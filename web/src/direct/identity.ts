@@ -1,0 +1,263 @@
+/**
+ * Who the application opened directly records as: the certificate the
+ * issuer gives the browser's key after a login with GitHub, renewed as it
+ * nears its end, as `inka auth` does for a device's key.
+ *
+ * - A certificate is asked for with a challenge the key signs, under the
+ *   namespace of a request, and the login of the review app.
+ * - It is renewed when fewer than 7 days of it are left, with a challenge
+ *   the key signs under the namespace of a renewal, while the login is fewer
+ *   than 90 days old; past that, the user logs in again.
+ * - A key the owner stopped gets no certificate: a login makes a new key in
+ *   its place, as `inka auth` does.
+ *
+ * Nothing here compares generations: what may be written is the store's to
+ * say (`store.ts`).
+ */
+
+import type { Core } from '../model/core'
+import type { DirectConfig } from './config'
+import { ISSUER_TIMEOUT_MS, post } from './issuer'
+import { type BrowserKey, browserKey, fingerprintOf } from './key'
+import { LoginChanged, type SessionAt } from './store'
+import { type Locking, TokenKeeper, webLocks } from './tokens'
+
+/** What the login works with: the settings, the core, and the browser's network, clock and locks. */
+export interface Browser {
+  config: DirectConfig
+  core: Core
+  fetcher: typeof fetch
+  /** The time now, in milliseconds. */
+  now: () => number
+  locking: Locking
+}
+
+/** The browser as it is; a test replaces parts of it. */
+export function browser(config: DirectConfig, core: Core): Browser {
+  return { config, core, fetcher: (input, init) => fetch(input, init), now: Date.now, locking: webLocks }
+}
+
+/** The time now, in Unix seconds. */
+export const seconds = (of: Browser) => of.now() / 1000
+
+/** The sshsig namespace of the proof that asks for a certificate. */
+export const REQUEST_NAMESPACE = 'certificate-request@inka-project.org'
+
+/** The sshsig namespace of the proof that asks for a renewal. */
+export const RENEWAL_NAMESPACE = 'certificate-renewal@inka-project.org'
+
+/** How long before its end a certificate is renewed: 7 days. */
+export const RENEW_BEFORE_SECONDS = 7 * 24 * 60 * 60
+
+/** For how many days after the login a certificate is renewed: 90. */
+export const LOGIN_DAYS = 90
+
+/** What the page reads of a certificate (`certificateSummary` of the core). */
+export interface Summary {
+  reviewer: string
+  display_name: string
+  provider: string
+  account: string
+  key_fingerprint: string
+  valid_after: number
+  valid_before: number
+  logged_in: string | null
+}
+
+/** A certificate with what is read of it. */
+export interface Held {
+  certificate: string
+  summary: Summary
+}
+
+/** The login of the review app, as the issuer takes it in a request. */
+const loginOf = (token: string) => ({ provider: 'github-web', access_token: token })
+
+/** The challenge the issuer hands out. */
+async function challenge(of: Browser): Promise<string> {
+  const answer = await post<{ challenge: string }>(of.config.issuer, '/challenge', {}, of.fetcher)
+  return answer.challenge
+}
+
+/** The sshsig, base64, of `key` over the characters of `text` under `namespace`. */
+async function proof(core: Core, key: BrowserKey, namespace: string, text: string): Promise<string> {
+  const message = new TextEncoder().encode(text)
+  const signature = await key.sign(core.signedData(namespace, message))
+  return core.sshsig(key.publicKey, namespace, message, signature)
+}
+
+/**
+ * `certificate` with what is read of it.
+ *
+ * @throws When the core does not hold it to an issuer key it trusts.
+ */
+export function held(core: Core, certificate: string): Held {
+  return { certificate, summary: JSON.parse(core.certificateSummary(certificate)) as Summary }
+}
+
+/** The account a certificate is of, as a login's record names it. */
+export const accountOfSummary = (summary: Summary) => `${summary.provider}:${summary.account}`
+
+/** Asks the issuer for a certificate for `key` with the login of `token`. */
+export async function certify(of: Browser, key: BrowserKey, token: string): Promise<string> {
+  const value = await challenge(of)
+  const answer = await post<{ certificate: string }>(
+    of.config.issuer,
+    '/certificate',
+    {
+      public_key: of.core.publicKeyLine(key.publicKey),
+      challenge: value,
+      signature: await proof(of.core, key, REQUEST_NAMESPACE, value),
+      login: loginOf(token),
+    },
+    of.fetcher,
+  )
+  return answer.certificate
+}
+
+/** GitHub's API, which tells whose a token is. */
+export const GITHUB_API = 'https://api.github.com'
+
+/** The account `token` logs in as, `github:<account number>`, as a certificate's summary names it. */
+export async function accountOf(token: string, fetcher: typeof fetch): Promise<string> {
+  let answer: Response
+  try {
+    answer = await fetcher(`${GITHUB_API}/user`, {
+      headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(ISSUER_TIMEOUT_MS),
+    })
+  } catch {
+    throw new Error('GitHub could not be asked whose the login is')
+  }
+  if (!answer.ok) throw new Error(`GitHub did not say whose the login is (${answer.status})`)
+  const user = (await answer.json()) as { id?: unknown }
+  if (typeof user.id !== 'number') throw new Error('GitHub did not say whose the login is')
+  return `github:${user.id}`
+}
+
+/** What a certificate needs, at `now` (Unix seconds). */
+export type Due = 'none' | 'renewal' | 'login'
+
+/** The UTC day `day` (`YYYY-MM-DD`) at its start, in Unix seconds. */
+const dayStart = (day: string) => Date.parse(`${day}T00:00:00Z`) / 1000
+
+export function due(summary: Summary, now: number): Due {
+  const loginOver =
+    summary.logged_in === null || now >= dayStart(summary.logged_in) + LOGIN_DAYS * 24 * 60 * 60
+  if (summary.valid_before - now >= RENEW_BEFORE_SECONDS) return 'none'
+  if (loginOver) return now < summary.valid_before ? 'none' : 'login'
+  return 'renewal'
+}
+
+/**
+ * The certificate of the login `session` shows, renewed first when fewer
+ * than 7 days of it are left, with the login's key alone; none when there
+ * is no login, or when the certificate has ended and cannot be renewed (past
+ * the login's 90 days, or refused): the user logs in again. Nothing is
+ * deleted for that.
+ *
+ * A renewed certificate is read by the core before it is written, and is
+ * written in place of the one it renews and of no other. When the issuer
+ * cannot be reached or refuses, or gives one the core does not hold, the
+ * certificate held is used to its end, asked of the clock again once the
+ * issuer has answered.
+ *
+ * @throws `LoginChanged` when the login is no longer the one `session` shows.
+ */
+export async function renewIfDue(of: Browser, session: SessionAt): Promise<Held | undefined> {
+  const login = await session.login()
+  if (login === null) return undefined
+  let latest: Held
+  try {
+    latest = held(of.core, login.certificate)
+  } catch {
+    return undefined
+  }
+  const need = due(latest.summary, seconds(of))
+  if (need === 'none') return latest
+  if (need === 'login') return undefined
+  const toItsEnd = () => (seconds(of) < latest.summary.valid_before ? latest : undefined)
+  let renewed: Held
+  try {
+    const value = await challenge(of)
+    const answer = await post<{ certificate: string }>(
+      of.config.issuer,
+      '/renew',
+      {
+        certificate: latest.certificate,
+        challenge: value,
+        signature: await proof(of.core, browserKey(login.key), RENEWAL_NAMESPACE, value),
+      },
+      of.fetcher,
+    )
+    renewed = held(of.core, answer.certificate)
+    if (
+      renewed.summary.key_fingerprint !== latest.summary.key_fingerprint ||
+      accountOfSummary(renewed.summary) !== login.account
+    ) {
+      throw new Error('the issuer renewed another certificate')
+    }
+  } catch {
+    return toItsEnd()
+  }
+  const written = await session.commit((now) =>
+    now !== null && now.certificate === latest.certificate ? { ...now, certificate: renewed.certificate } : now,
+  )
+  // Another tab renewed it meanwhile: its certificate is the one held.
+  if (written.login === null) return undefined
+  return written.login.certificate === renewed.certificate ? renewed : held(of.core, written.login.certificate)
+}
+
+/** What logging out did. */
+export interface LogOutResult {
+  /** The generation the logout started: that of the browser with no login. */
+  generation: number
+  /** Why the key could not be stopped, when it was to be and was not; the browser is cleared all the same. */
+  stopFailure?: string
+}
+
+/**
+ * Logs out of the login `session` shows: deletes the login and the work not
+ * sent and starts a new generation, in one write, so that nothing another
+ * tab began under the login is written after it.
+ *
+ * With `stop`, for a device that is not the user's, the login's key is first
+ * stopped at the issuer, with the login's own token, so that no certificate
+ * is given to it again; the issuer's answer must name that key. The browser
+ * is cleared even when the stop fails, and why is returned.
+ *
+ * @throws `LoginChanged` when the login is no longer the one `session`
+ * shows: nothing is stopped and nothing is cleared.
+ */
+export async function logOut(of: Browser, session: SessionAt, stop: boolean): Promise<LogOutResult> {
+  const login = await session.login()
+  let stopFailure: string | undefined
+  if (stop && login === null) {
+    stopFailure = 'this browser holds no key to stop'
+  } else if (stop && login !== null) {
+    try {
+      const token = await new TokenKeeper(session, of.config.issuer, of.fetcher, of.locking, of.now).access()
+      const fingerprint = await fingerprintOf(login.key.publicKey)
+      const answer = await post<{ row?: { key_fingerprint?: unknown } }>(
+        of.config.issuer,
+        '/stop',
+        { login: loginOf(token), key_fingerprint: fingerprint },
+        of.fetcher,
+      )
+      if (answer.row?.key_fingerprint !== fingerprint) {
+        throw new Error(`the issuer did not say it stopped this browser's key ${fingerprint}`)
+      }
+    } catch (error) {
+      if (error instanceof LoginChanged) throw error
+      stopFailure = error instanceof Error ? error.message : String(error)
+    }
+  }
+  const { generation } = await session.commit(() => null, { advance: true, clear: true })
+  return stopFailure === undefined ? { generation } : { generation, stopFailure }
+}
+
+/**
+ * The channel a page tells the other tabs of the origin on, once it has
+ * logged in or out: the message is the generation that started.
+ */
+export const SESSION_CHANNEL = 'inka-session'

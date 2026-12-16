@@ -1,0 +1,217 @@
+// The page of the application opened directly: as a visitor, signed in, where
+// no review app is set up, coming back from GitHub, and (L3) when the login
+// changes in another tab, which the page does not follow: it asks for a
+// reload. The issuer and GitHub are the stand-in of `test/loginWorld.ts`.
+
+import { StrictMode } from 'react'
+
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
+
+import { provideCore } from '../model/core'
+import { CONFIG, Tab, World } from '../test/loginWorld'
+import { CERTIFICATE, testCore } from '../test/testCore'
+import { DirectApp } from './DirectApp'
+import { SESSION_CHANNEL } from './identity'
+import { keepPending } from './pkce'
+import { type MemoryStore, memoryStore, SESSION } from './store'
+
+beforeAll(() => {
+  provideCore(testCore())
+})
+
+let world: World
+let store: MemoryStore
+/** Another tab's end of the channel, and what it was told. */
+let other: BroadcastChannel
+let told: unknown[]
+beforeEach(() => {
+  world = new World(CERTIFICATE)
+  // The page reads the browser's clock: the certificates are of now.
+  world.now = Date.now()
+  store = memoryStore()
+  vi.stubGlobal('fetch', world.fetcherFor('page'))
+  other = new BroadcastChannel(SESSION_CHANNEL)
+  told = []
+  other.onmessage = (event: MessageEvent) => told.push(event.data)
+})
+afterEach(() => {
+  other.close()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+  window.sessionStorage.clear()
+  window.history.replaceState(null, '', '/')
+})
+
+/** Another tab of the browser. */
+const otherTab = () => new Tab('other', world, store, testCore()).load()
+
+/** The page, with `account` logged in before it opened. */
+async function signedIn(account = 1001) {
+  await (await otherTab()).logIn(account)
+  const page = render(<DirectApp config={CONFIG} store={store} />)
+  expect(await screen.findByText(/Recording as ✓ .*<iwata> in the browser/)).toBeInTheDocument()
+  return page
+}
+
+const actions = () => screen.queryAllByRole('button').map((button) => button.textContent)
+
+test('a visitor gets a read-only page and a login', async () => {
+  render(<DirectApp config={CONFIG} store={store} />)
+  expect(await screen.findByText(/This page is read-only/)).toBeInTheDocument()
+  expect(actions()).toEqual(['Log in with GitHub'])
+})
+
+test('without a review app, no one is offered a login', async () => {
+  render(<DirectApp config={{ ...CONFIG, githubClientId: '' }} store={store} />)
+  expect(await screen.findByText(/not set up yet/)).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Log in with GitHub' })).not.toBeInTheDocument()
+})
+
+test('a user signed in sees who they record as, and the ways out', async () => {
+  await signedIn()
+  expect(actions()).toEqual(['Log out', "Log out and stop this device's key (not my device)"])
+})
+
+test('a browser without Web Locks is told so, and offered no login', async () => {
+  const locks = Object.getOwnPropertyDescriptor(navigator, 'locks')
+  Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined })
+  try {
+    render(<DirectApp config={CONFIG} store={store} />)
+    expect(await screen.findByText(/lacks Web Locks/)).toBeInTheDocument()
+    expect(actions()).toEqual([])
+  } finally {
+    if (locks) Object.defineProperty(navigator, 'locks', locks)
+  }
+})
+
+test('a login that cannot start says why', async () => {
+  render(<DirectApp config={CONFIG} store={store} />)
+  const button = await screen.findByRole('button', { name: 'Log in with GitHub' })
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw new Error('the storage is full')
+  })
+  fireEvent.click(button)
+  expect(await screen.findByText(/The login could not start: the storage is full/)).toBeInTheDocument()
+})
+
+test('coming back from GitHub, the page finishes the login once, and tells the other tabs', async () => {
+  keepPending({ verifier: 'v'.repeat(43), state: 'S', returnTo: '/o/r/tree/main', generation: 0 })
+  window.history.replaceState(null, '', `/auth/callback?code=${encodeURIComponent(world.code(1001))}&state=S`)
+  const replaced = vi.spyOn(window.history, 'replaceState')
+  // In StrictMode, whose effects run twice in development: the callback is used once.
+  render(
+    <StrictMode>
+      <DirectApp config={CONFIG} store={store} />
+    </StrictMode>,
+  )
+  expect(await screen.findByText(/Recording as ✓ .*<iwata> in the browser/)).toBeInTheDocument()
+  expect(world.asked.filter((asked) => asked.path === '/github/web/token')).toHaveLength(1)
+  expect(window.location.pathname).toBe('/o/r/tree/main')
+  // No second opening found the callback used up and left it for the start.
+  expect(replaced.mock.calls.map((call) => call[2])).toEqual(['/o/r/tree/main'])
+  expect(await store.session()).toMatchObject({ generation: 1, login: { account: 'github:1001' } })
+  await waitFor(() => expect(told).toEqual([1]))
+})
+
+test('a redirect this tab did not ask for fails, is used up, and offers a login again', async () => {
+  window.history.replaceState(null, '', '/auth/callback?code=c&state=s')
+  render(<DirectApp config={CONFIG} store={store} />)
+  expect(await screen.findByText(/not started from this tab/)).toBeInTheDocument()
+  expect(window.location.pathname + window.location.search).toBe('/')
+  expect(actions()).toEqual(['Log in with GitHub', "Clear this browser's login"])
+  expect(world.asked).toEqual([])
+})
+
+test('a login that fails at the issuer leaves the browser as it was, and says why', async () => {
+  await (await otherTab()).logIn(1001)
+  const before = await store.session()
+  keepPending({ verifier: 'v'.repeat(43), state: 'S', returnTo: '/', generation: 1 })
+  window.history.replaceState(null, '', `/auth/callback?code=${encodeURIComponent(world.code(2002))}&state=S`)
+  world.gate = async (asked) => {
+    if (asked.path === '/certificate') throw new TypeError('the network is down')
+  }
+  render(<DirectApp config={CONFIG} store={store} />)
+  expect(await screen.findByText(/the issuer could not be reached/)).toBeInTheDocument()
+  expect(await store.session()).toEqual(before)
+  expect(told).toEqual([])
+})
+
+test('logging out clears the browser, tells the other tabs, and offers a login', async () => {
+  await signedIn()
+  store.values.set('held:work', ['a judgement'])
+  fireEvent.click(screen.getByRole('button', { name: 'Log out' }))
+  expect(await screen.findByText(/Log in with GitHub to record your judgements/)).toBeInTheDocument()
+  expect([...store.values.keys()]).toEqual([SESSION])
+  expect(await store.session()).toEqual({ generation: 2, login: null })
+  await waitFor(() => expect(told).toEqual([2]))
+  expect(world.stopped.size).toBe(0)
+})
+
+test('logging out of a device that is not mine stops its key, and says so when it could not', async () => {
+  await signedIn()
+  // The issuer refuses the stop: the browser is cleared all the same.
+  world.certified.clear()
+  fireEvent.click(screen.getByRole('button', { name: /not my device/ }))
+  expect(await screen.findByText(/but the key could not be stopped: not_your_key/)).toBeInTheDocument()
+  expect(await store.session()).toEqual({ generation: 2, login: null })
+  // The page's own message does not come back to it and hide the warning.
+  await waitFor(() => expect(told).toEqual([2]))
+  expect(screen.getByText(/but the key could not be stopped/)).toBeInTheDocument()
+})
+
+test('a login that is over can be cleared from the browser, without logging in', async () => {
+  world.now = Date.now() - 40 * 86_400_000
+  await (await otherTab()).logIn(1001)
+  render(<DirectApp config={CONFIG} store={store} />)
+  expect(await screen.findByText(/Your login is over/)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: "Clear this browser's login" }))
+  expect(await screen.findByText(/Log in with GitHub to record your judgements/)).toBeInTheDocument()
+  expect(await store.session()).toEqual({ generation: 2, login: null })
+})
+
+test('L3: told of a login or logout in another tab, the page shows nothing but a reload', async () => {
+  await signedIn()
+  // A message about the login this page shows changes nothing.
+  other.postMessage(1)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(screen.getByText(/Recording as ✓/)).toBeInTheDocument()
+  const asked = world.asked.length
+  other.postMessage(2)
+  expect(await screen.findByText(/The login changed in another tab/)).toBeInTheDocument()
+  expect(actions()).toEqual(['Reload'])
+  // Nothing is read again, and nothing asked: a reload does that.
+  expect(world.asked.length).toBe(asked)
+  expect(screen.queryByText(/Recording as ✓/)).not.toBeInTheDocument()
+})
+
+test.each(['Log out', "Log out and stop this device's key (not my device)"])(
+  'L3: "%s" in a page whose login another tab replaced ends nothing, and asks for a reload',
+  async (button) => {
+    await signedIn()
+    // Another account logs in in another tab, and its message has not come yet.
+    await (await otherTab()).logIn(2002)
+    const after = await store.session()
+    const asked = world.asked.length
+    fireEvent.click(screen.getByRole('button', { name: button }))
+    expect(await screen.findByText(/The login changed in another tab/)).toBeInTheDocument()
+    expect(actions()).toEqual(['Reload'])
+    expect(await store.session()).toEqual(after)
+    expect(world.asked.length).toBe(asked)
+    expect(world.stopped.size).toBe(0)
+    expect(told).toEqual([])
+  },
+)
+
+test('L3: a login this tab began before another tab logged in writes nothing, and asks for a reload', async () => {
+  keepPending({ verifier: 'v'.repeat(43), state: 'S', returnTo: '/o/r', generation: 0 })
+  await (await otherTab()).logIn(2002)
+  const after = await store.session()
+  window.history.replaceState(null, '', `/auth/callback?code=${encodeURIComponent(world.code(1001))}&state=S`)
+  render(<DirectApp config={CONFIG} store={store} />)
+  expect(await screen.findByText(/The login changed in another tab/)).toBeInTheDocument()
+  expect(actions()).toEqual(['Reload'])
+  expect(await store.session()).toEqual(after)
+  // A reload opens what the browser holds, not the callback again.
+  expect(window.location.pathname + window.location.search).toBe('/')
+})

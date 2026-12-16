@@ -1,0 +1,253 @@
+/**
+ * The application opened directly in a browser, at `app.inka-project.org`:
+ * a login with GitHub, a key made in the browser and its certificate, and a
+ * way out. Reading a branch on GitHub comes with #449; until then a page
+ * signed in says who it records as, and nothing more.
+ *
+ * A visitor who has not logged in gets a read-only page.
+ *
+ * A page shows the login it loaded, and acts on that login only. When the
+ * login changes in another tab, the page does not follow it: it says so and
+ * asks for a reload.
+ */
+
+import { useCallback, useEffect, useRef, useState } from 'react'
+
+import { core } from '../model/core'
+import type { DirectConfig } from './config'
+import { browser, logOut, seconds, SESSION_CHANNEL } from './identity'
+import { beginLogin, finishLogin, isCallback, type LoginState, openingState, signedInAt } from './login'
+import { browserStore, LoginChanged, SessionAt, type Store } from './store'
+import { hasWebLocks } from './tokens'
+
+interface Props {
+  config: DirectConfig
+  /** The browser's store; a test hands one in memory. */
+  store?: Store
+}
+
+type Shown =
+  | LoginState
+  | { status: 'opening' }
+  /** The browser lacks what the login needs (Web Locks): the page is read-only. */
+  | { status: 'unsupported' }
+  | { status: 'failed'; message: string }
+  /** Logged out; when the key was to be stopped and could not be, why. */
+  | { status: 'logged-out'; stopFailure?: string | undefined }
+  /** The login changed in another tab: nothing is offered but a reload. */
+  | { status: 'changed' }
+
+/** What the page shows, with the generation of the login it is about; none while that is not known. */
+interface View {
+  shown: Shown
+  generation?: number | undefined
+}
+
+const CHANGED: View = { shown: { status: 'changed' } }
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/** Shows a failure of something done for the login `generation`: a changed login asks for a reload. */
+const showFailure =
+  (setView: (view: View) => void, generation: number | undefined, prefix = '') =>
+  (error: unknown) => {
+    if (error instanceof LoginChanged) setView(CHANGED)
+    else setView({ shown: { status: 'failed', message: `${prefix}${messageOf(error)}` }, generation })
+  }
+
+export function DirectApp({ config, store: given }: Props) {
+  const [store] = useState(() => given ?? browserStore())
+  const [view, setView] = useState<View>({ shown: { status: 'opening' } })
+  const shown = view.shown
+  // The page's channel to the other tabs: it tells them of its own login and
+  // logout, and a channel is not given what it sent itself.
+  const channel = useRef<BroadcastChannel | null>(null)
+  /**
+   * Opens the page: finishes the login GitHub sent the user back with, or
+   * shows what the browser holds. It goes on only while `live`: an opening
+   * its effect has cleaned up does nothing, so a callback's code is
+   * exchanged once though React runs an effect twice in development.
+   */
+  const open = useCallback(
+    async (live: () => boolean) => {
+      const show = (next: View) => {
+        if (live()) setView(next)
+      }
+      if (!hasWebLocks()) {
+        show({ shown: { status: 'unsupported' } })
+        return
+      }
+      let generation: number | undefined
+      try {
+        generation = (await store.session()).generation
+        const of = browser(config, await core())
+        if (!live()) return
+        const url = new URL(window.location.href)
+        if (!isCallback(url)) {
+          show({ shown: await openingState(of, new SessionAt(store, generation)), generation })
+          return
+        }
+        try {
+          const finished = await finishLogin(url, of, store)
+          window.history.replaceState(null, '', finished.returnTo)
+          channel.current?.postMessage(finished.generation)
+          show({ shown: signedInAt(finished.held, seconds(of)), generation: finished.generation })
+        } catch (error) {
+          // The callback is used up: a reload opens what the browser holds
+          // instead of exchanging its code again.
+          window.history.replaceState(null, '', '/')
+          throw error
+        }
+      } catch (error) {
+        showFailure(show, generation)(error)
+      }
+    },
+    [config, store],
+  )
+
+  useEffect(() => {
+    let live = true
+    void open(() => live)
+    return () => {
+      live = false
+    }
+  }, [open])
+
+  // A login or a logout in another tab: this page showed another generation,
+  // and says so. It reads nothing again; a reload does.
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return
+    const listening = new BroadcastChannel(SESSION_CHANNEL)
+    listening.onmessage = (event: MessageEvent) => {
+      setView((before) =>
+        before.generation === undefined || before.generation === event.data ? before : CHANGED,
+      )
+    }
+    channel.current = listening
+    return () => {
+      if (channel.current === listening) channel.current = null
+      listening.close()
+    }
+  }, [])
+
+  const logIn = () => {
+    beginLogin(config, store).catch(showFailure(setView, view.generation, 'The login could not start: '))
+  }
+
+  /** A login button, offered only when the application has a review app to log in with. */
+  const loginButton = config.githubClientId === '' ? null : (
+    <button type="button" onClick={logIn}>
+      Log in with GitHub
+    </button>
+  )
+
+  /** Logs out of the login this view shows, stopping its key first with `stop`. */
+  const leave = async (stop: boolean) => {
+    const generation = view.generation
+    if (generation === undefined) return
+    try {
+      const of = browser(config, await core())
+      const { generation: after, stopFailure } = await logOut(of, new SessionAt(store, generation), stop)
+      channel.current?.postMessage(after)
+      setView({ shown: { status: 'logged-out', stopFailure }, generation: after })
+    } catch (error) {
+      showFailure(setView, generation, 'Logging out failed: ')(error)
+    }
+  }
+
+  /**
+   * Clears what this browser holds of a login — tokens, key, certificate, work
+   * not sent — without a login or a valid certificate: offered wherever the
+   * page is not signed in but may still hold some of it.
+   */
+  const clearButton = view.generation === undefined ? null : (
+    <button type="button" onClick={() => void leave(false)}>
+      Clear this browser&apos;s login
+    </button>
+  )
+
+  return (
+    <main className="direct">
+      <h1>inka</h1>
+      {shown.status === 'opening' && <p className="notice">Opening…</p>}
+      {shown.status === 'unsupported' && (
+        <section aria-label="Login">
+          <p className="notice" role="alert">
+            This browser cannot hold a login: it lacks Web Locks, which let one tab at a time renew the login. This
+            page is read-only; open it in a current browser to log in.
+          </p>
+        </section>
+      )}
+      {shown.status === 'changed' && (
+        <section aria-label="Login">
+          <p className="notice" role="alert">
+            The login changed in another tab. Reload this page to go on.
+          </p>
+          <button type="button" onClick={() => window.location.reload()}>
+            Reload
+          </button>
+        </section>
+      )}
+      {shown.status === 'unavailable' && (
+        <section aria-label="Login">
+          <p className="notice">Logging in from the browser is not set up yet. This page is read-only.</p>
+          {clearButton}
+        </section>
+      )}
+      {(shown.status === 'visitor' || shown.status === 'logged-out') && (
+        <section aria-label="Login">
+          {shown.status === 'logged-out' && shown.stopFailure !== undefined && (
+            <p className="notice notice--error" role="alert">
+              You are logged out, and this browser holds nothing of the login any more, but the key could not
+              be stopped: {shown.stopFailure}. Stop it from another device with <code>inka auth --stop</code>.
+            </p>
+          )}
+          <p className="notice">This page is read-only. Log in with GitHub to record your judgements.</p>
+          {loginButton}
+        </section>
+      )}
+      {shown.status === 'login-again' && (
+        <section aria-label="Login">
+          <p className="notice" role="alert">
+            Your login is over ({shown.reason}). Log in with GitHub again to record.
+          </p>
+          {loginButton}
+          {clearButton}
+        </section>
+      )}
+      {shown.status === 'clock-behind' && (
+        <section aria-label="Login">
+          <p className="notice" role="alert">
+            This browser&apos;s clock seems to be behind: the certificate it holds is valid only from{' '}
+            {new Date(shown.validAfter * 1000).toISOString()}. Set the clock right and open the page again; nothing
+            is signed until then.
+          </p>
+          {clearButton}
+        </section>
+      )}
+      {shown.status === 'signed-in' && (
+        <section aria-label="Session">
+          <p>
+            Recording as ✓ {shown.held.summary.display_name} &lt;{shown.held.summary.reviewer}&gt; in the browser
+          </p>
+          <p className="notice">
+            Opening a branch on GitHub comes next. Until then, this page only says who you record as.
+          </p>
+          <button type="button" onClick={() => void leave(false)}>
+            Log out
+          </button>
+          <button type="button" onClick={() => void leave(true)}>
+            Log out and stop this device&apos;s key (not my device)
+          </button>
+        </section>
+      )}
+      {shown.status === 'failed' && (
+        <div className="notice notice--error" role="alert">
+          <p>{shown.message}</p>
+          {loginButton}
+          {clearButton}
+        </div>
+      )}
+    </main>
+  )
+}
