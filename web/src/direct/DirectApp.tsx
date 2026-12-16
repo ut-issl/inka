@@ -42,6 +42,8 @@ export function DirectApp({ config, store: given }: Props) {
   // and a channel is not given what it sent itself, so that a logout here is
   // not taken for one in another tab, which would show nothing of how it went.
   const channel = useRef<BroadcastChannel | null>(null)
+  // Whether this page is finishing the login GitHub sent it back with.
+  const callbackActive = useRef(false)
 
   const open = useCallback(async () => {
     const epoch = logouts.current
@@ -54,12 +56,24 @@ export function DirectApp({ config, store: given }: Props) {
       const loaded = await core()
       const url = new URL(window.location.href)
       if (isCallback(url)) {
-        const { returnTo, held } = await finishLogin(url, config, loaded, store, tokens)
+        callbackActive.current = true
+        let finished: Awaited<ReturnType<typeof finishLogin>>
+        try {
+          finished = await finishLogin(url, config, loaded, store, tokens)
+        } catch (error) {
+          // The callback is used up, whether or not the login finished: a
+          // reload, or a login in another tab, opens what the browser holds
+          // instead of exchanging its code again.
+          window.history.replaceState(null, '', '/')
+          throw error
+        } finally {
+          callbackActive.current = false
+        }
         // The other tabs show what the browser holds now: this login's account.
         channel.current?.postMessage(LOGGED_IN)
         if (!current()) return
-        window.history.replaceState(null, '', returnTo)
-        setShown(signedInAt(held, Date.now() / 1000))
+        window.history.replaceState(null, '', finished.returnTo)
+        setShown(signedInAt(finished.held, Date.now() / 1000))
         return
       }
       const state = await openingState(config, loaded, store, tokens)
@@ -82,8 +96,9 @@ export function DirectApp({ config, store: given }: Props) {
     const listening = new BroadcastChannel(LOGOUT_CHANNEL)
     listening.onmessage = (event: MessageEvent) => {
       if (event.data === LOGGED_IN) {
-        // A tab finishing its own login shows how that went instead.
-        if (isCallback(new URL(window.location.href))) return
+        // A tab finishing its own login shows how that went instead; once it
+        // has finished, or failed, a login elsewhere is opened as in any tab.
+        if (callbackActive.current) return
         logouts.current += 1
         void open()
         return

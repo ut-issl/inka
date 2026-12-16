@@ -17,6 +17,7 @@ import { fingerprintOf } from './key'
 import { beginLogin, finishLogin, openingState, returnToOf, signedInAt } from './login'
 import { authorizeUrl, challengeOf, keepPending, takePending } from './pkce'
 import { generationOf, LoggedOut, memoryStore, NAMES, type Store } from './store'
+import { keyOfLine, reissued } from '../test/reissue'
 import { LoginNeeded, NoWebLocks, TokenKeeper, webLocks, type Locking } from './tokens'
 
 function repositoryRoot(): string {
@@ -112,7 +113,7 @@ const freshTokens = () => ({
 })
 
 /** The key of the seed of 32 bytes `seed`, kept in `store` as the browser keeps one. */
-async function keepKeyOf(store: Store, seed: number): Promise<void> {
+async function keepKeyOf(store: Store, seed: number, account?: string): Promise<void> {
   const pkcs8 = new Uint8Array([
     0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
     ...new Array<number>(32).fill(seed),
@@ -122,6 +123,8 @@ async function keepKeyOf(store: Store, seed: number): Promise<void> {
   const jwk = await crypto.subtle.exportKey('jwk', exportable)
   const publicKey = new Uint8Array(Buffer.from(jwk.x!, 'base64url'))
   await store.put(NAMES.key, { privateKey, publicKey })
+  // The account the key was certified for, when a test has it certified.
+  if (account !== undefined) await store.put(NAMES.keyAccount, account)
 }
 
 describe('the settings', () => {
@@ -433,6 +436,20 @@ describe('the certificate', () => {
     expect(await store.get(NAMES.certificate)).toBe(CERTIFICATE)
   })
 
+  test('a renewed certificate the core does not trust replaces nothing', async () => {
+    const store = memoryStore()
+    await keepKeyOf(store, 3)
+    await store.put(NAMES.certificate, 'old')
+    const untrusted = `${CERTIFICATE.slice(0, -8)}AAAAAAAA`
+    const { fetcher } = issuer({
+      '/challenge': () => [200, { challenge: 'ef'.repeat(32), expires_at: 1 }],
+      '/renew': () => [200, { certificate: untrusted }],
+    })
+    const current = { certificate: 'old', summary: summary(now + day, '2026-12-01') }
+    expect(await renewIfDue(CONFIG, core, store, current, fetcher, () => now)).toBe(current)
+    expect(await store.get(NAMES.certificate)).toBe('old')
+  })
+
   test('the issuer will not renew is used to its end, then dropped', async () => {
     const store = memoryStore()
     await keepKeyOf(store, 3)
@@ -466,7 +483,7 @@ describe('logging out', () => {
 
   test("on a device that is not the user's, stops the key first", async () => {
     const store = memoryStore()
-    await keepKeyOf(store, 3)
+    await keepKeyOf(store, 3, 'github:1001')
     await store.put(NAMES.tokens, {
       access: 'ghu_1',
       accessExpiresAt: Date.now() + 3_600_000,
@@ -639,7 +656,7 @@ describe('the login across tabs and logouts', () => {
 
   test("clears the browser when the key of a device that is not the user's cannot be stopped", async () => {
     const store = memoryStore()
-    await keepKeyOf(store, 3)
+    await keepKeyOf(store, 3, 'github:1001')
     await store.put(NAMES.tokens, freshTokens())
     await store.put(NAMES.certificate, CERTIFICATE)
     await store.put('held:o/r/main/iwata', ['a judgement'])
@@ -766,12 +783,29 @@ describe('one login at a time', () => {
     const tokens = new TokenKeeper(store, CONFIG.issuer, first.fetcher, noLock)
     await issue(CONFIG, core, store, tokens, first.fetcher, noLock, { token: 'ghu_1', generation: 0 })
     const before = await publicKeyOf(store)
-    const other = issuer(answers, () => json(200, { id: 2002, login: 'someone-else' }))
-    await issue(CONFIG, core, store, tokens, other.fetcher, noLock, { token: 'ghu_other', generation: 0 })
+    // The issuer certifies the new key for the second account.
+    const other = issuer(
+      {
+        ...answers,
+        '/certificate': () => [200, { certificate: second }] as [number, unknown],
+      },
+      () => json(200, { id: 2002, login: 'someone-else' }),
+    )
+    let second = ''
+    const otherFetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (new URL(String(input)).pathname === '/certificate') {
+        const body = JSON.parse(String(init?.body)) as { public_key: string }
+        second = await reissued(CERTIFICATE, keyOfLine(body.public_key), 'github:2002')
+      }
+      return other.fetcher(input, init)
+    }) as typeof fetch
+    const got = await issue(CONFIG, core, store, tokens, otherFetcher, noLock, { token: 'ghu_other', generation: 0 })
     const after = await publicKeyOf(store)
     expect(Buffer.from(after).equals(Buffer.from(before))).toBe(false)
     const asked = other.asked.find(({ path }) => path === '/certificate')?.body as { public_key: string }
     expect(asked.public_key).toBe(core.publicKeyLine(after))
+    expect(got.summary.account).toBe('2002')
+    expect(await store.get(NAMES.keyAccount)).toBe('github:2002')
   })
 
   test('a key whose account is not known is not used for a login', async () => {
@@ -809,6 +843,21 @@ describe('one login at a time', () => {
     // A second tab began its login at generation 0, before the first finished.
     await expect(tokens.exchange('CODE2', 'v'.repeat(43), 0)).rejects.toBeInstanceOf(LoggedOut)
     expect((await tokens.kept())?.access).toBe('ghu_1')
+  })
+
+  test('a finished login drops the certificate of the login before in the same write, and keeps the key', async () => {
+    const store = memoryStore()
+    await keepKeyOf(store, 3, 'github:1001')
+    await store.put(NAMES.certificate, CERTIFICATE)
+    const { fetcher } = issuer({ '/github/web/token': tokensAnswer('ghu_2', 'ghr_2') })
+    const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
+    await tokens.exchange('CODE', 'v'.repeat(43), 0)
+    // Were the account lookup to fail now, no certificate of the login before is left beside the new tokens.
+    expect(await store.get(NAMES.certificate)).toBeUndefined()
+    expect((await tokens.kept())?.access).toBe('ghu_2')
+    expect(await store.get(NAMES.key)).toBeDefined()
+    expect(await store.get(NAMES.keyAccount)).toBe('github:1001')
+    expect((await openingState(CONFIG, core, store, tokens, fetcher)).status).toBe('login-again')
   })
 
   test('a renewal of an older login does not replace the tokens of a newer one', async () => {
@@ -890,7 +939,7 @@ describe("stopping the key of a device that is not the user's", () => {
 
   test('stops the key the browser holds as it clears it, though another tab replaced the one shown', async () => {
     const store = memoryStore()
-    await keepKeyOf(store, 4)
+    await keepKeyOf(store, 4, 'github:1001')
     await store.put(NAMES.tokens, freshTokens())
     const replacement = await fingerprintOf((await store.get<{ publicKey: Uint8Array }>(NAMES.key))!.publicKey)
     const { fetcher, asked } = issuer({ '/stop': acknowledging })
@@ -903,7 +952,7 @@ describe("stopping the key of a device that is not the user's", () => {
 
   test('warns when the issuer acknowledges another key than the one cleared', async () => {
     const store = memoryStore()
-    await keepKeyOf(store, 3)
+    await keepKeyOf(store, 3, 'github:1001')
     await store.put(NAMES.tokens, freshTokens())
     const { fetcher } = issuer({ '/stop': () => [200, { row: { kind: 'stop', key_fingerprint: 'SHA256:other' } }] })
     const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
@@ -912,9 +961,22 @@ describe("stopping the key of a device that is not the user's", () => {
     expect(await store.get(NAMES.key)).toBeUndefined()
   })
 
+  test("does not ask the issuer to stop a key with another account's login, and says so", async () => {
+    const store = memoryStore()
+    await keepKeyOf(store, 3, 'github:1001')
+    await store.put(NAMES.tokens, freshTokens())
+    // The tokens are of another account, whose login has not replaced the key yet.
+    const { fetcher, asked } = issuer({ '/stop': acknowledging }, () => json(200, { id: 2002, login: 'someone-else' }))
+    const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
+    const result = await logOut(CONFIG, store, tokens, true, signedIn(), fetcher, noLock, () => undefined)
+    expect(asked).toEqual([])
+    expect(result.stopFailure).toMatch(/github:2002, not of github:1001/)
+    expect(await store.get(NAMES.key)).toBeUndefined()
+  })
+
   test('no other tab replaces the key between its stop and the clearing', async () => {
     const store = memoryStore()
-    await keepKeyOf(store, 3)
+    await keepKeyOf(store, 3, 'github:1001')
     await store.put(NAMES.tokens, freshTokens())
     const stopping = gate()
     const stopped = gate()

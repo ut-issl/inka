@@ -67,9 +67,14 @@ jobs:
         working-directory: web
         run: npm run build:app
 
-      - name: Put the headers and the settings beside the bundle
+      # The issuer keys the core was built with, served so that a promotion
+      # of an issuer key (issuer-keys.yaml) can check the application trusts
+      # it before the issuer signs with it.
+      - name: Put the headers, the settings and the issuer keys beside the bundle
         working-directory: app
-        run: cp _headers app-config.json public/
+        run: |
+          cp _headers app-config.json public/
+          cp ../crate/inka-core/issuer-keys public/issuer-keys
 
       - name: Deploy the Worker
         working-directory: app

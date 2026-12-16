@@ -196,3 +196,27 @@ test('a login another tab finished is shown here too', async () => {
   expect(await screen.findByText(/Recording as ✓ .*<iwata> in the browser/)).toBeInTheDocument()
   vi.unstubAllGlobals()
 })
+
+test('a login another tab finished is shown in a tab whose own callback failed, without that callback again', async () => {
+  const channels: BroadcastChannel[] = []
+  const Real = globalThis.BroadcastChannel
+  class Recorded extends Real {
+    constructor(name: string) {
+      super(name)
+      channels.push(this)
+    }
+  }
+  vi.stubGlobal('BroadcastChannel', Recorded)
+  window.history.replaceState(null, '', '/auth/callback?code=c&state=s')
+  const store = memoryStore()
+  render(<DirectApp config={CONFIG} store={store} />)
+  expect(await screen.findByText(/not started from this tab/)).toBeInTheDocument()
+  // The callback is used up: a reload opens what the browser holds.
+  expect(window.location.pathname + window.location.search).toBe('/')
+  const certificate = readFileSync(join(repository, 'web/src/test/iwata-test-certificate.txt'), 'utf8').trim()
+  await store.put(NAMES.certificate, certificate)
+  await store.put(NAMES.key, { privateKey: null, publicKey: new Uint8Array(32) })
+  channels[0]!.onmessage?.(new MessageEvent('message', { data: 'logged-in' }))
+  expect(await screen.findByText(/Recording as ✓ .*<iwata> in the browser/)).toBeInTheDocument()
+  vi.unstubAllGlobals()
+})

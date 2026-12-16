@@ -430,10 +430,12 @@ Worker は次のシークレットと、設定を 1 つ持つ。
 2. その行を、プルリクエストで `crate/inka-core/issuer-keys` の既存の鍵の下に加える。古い鍵は残す。その下で
    証明された記録は検証できたままになる。
 3. inka をリリースし ([RELEASING.ja.md](https://github.com/ut-issl/inka/blob/main/RELEASING.ja.md))、新しい発行者の
-   鍵を信頼することをリリースノートに書く。
+   鍵を信頼することをリリースノートに書く。`app-deploy.yaml` も `main` で実行する。ブラウザで直接開くアプリは、
+   デプロイしたコミットの発行者の鍵でビルドされ、それを `https://app.inka-project.org/issuer-keys` で配る。
 4. 利用者が更新する時間を置く。そのリリースより古い inka は、新しい鍵が署名したものを信頼しない。
 5. `issuer-keys.yaml` を `promote` で実行し、`next-public-key` にその公開鍵を渡す。Worker の次の鍵がその鍵であり、
-   最新のリリースがそれを含むことを確かめ、古い鍵を `RENEWABLE_ISSUER_KEYS` に入れてから、新しい鍵を現在の鍵にする。
+   最新のリリースがそれを含み、ブラウザで直接開くアプリが配る発行者の鍵にそれがあることを確かめ、古い鍵を
+   `RENEWABLE_ISSUER_KEYS` に入れてから、新しい鍵を現在の鍵にする。
 6. `GET /issuer-key` がそれを `current` として示し、古い鍵を `renewable` に示すことを確かめる。古い鍵はもう一方の
    スロットに `next` として残り、何にも署名しない。古い鍵が署名した証明書は新しい鍵の下で更新されるので、取り替えの
    ために誰もログインし直さなくてよい。新しい次の鍵を作るときは、`GET /issuer-key` が示すその古い鍵を
@@ -472,7 +474,10 @@ Worker は次のシークレットと、設定を 1 つ持つ。
    何も変わっていない。どちらの場合も、`current` が新しい鍵であること、`not_renewable` が古い鍵を示し、`renewable`
    が示さないことを改めて確かめる。
 2. 新しい公開鍵をプルリクエストで `crate/inka-core/issuer-keys` に加え、すぐに inka をリリースする。利用者が
-   更新するまで、その inka は発行者が出す証明書を信頼しない。
+   更新するまで、その inka は発行者が出す証明書を信頼しない。プルリクエストをマージしたら、すぐに
+   `app-deploy.yaml` も実行する。デプロイするまでは、ブラウザで直接開くアプリもそれを信頼せず、証明書を更新する
+   ブラウザは持っている証明書を残して、その期限まで使う。古いバンドルをデプロイし直しても、発行者は新しい鍵でしか
+   署名しないので役に立たない。
 3. 古い鍵は `issuer-keys` に残し、その下で証明された記録が検証できたままにする。その鍵の下の証明書をどう扱うかを
    issue で決める。発行者が記録した証明書は発行者が出したもので、古い鍵の下の証明書で公開ログにないものは、
    発行者が出したものではない。
@@ -486,8 +491,8 @@ Worker のデプロイは、同じく `main` で手で起動し、環境 `issuer
 発行者についてのプライバシーポリシーと利用規約は、サイトの `https://inka-project.org/privacy/` と `/terms/`
 (と `/ja/privacy/`、`/ja/terms/`)にあり、そのページは `homepage/public` にある。サイトは発行者とは別の Worker `inka-site` で、それらのファイルだけを配る。
 デプロイは、ワークフロー `site-deploy.yaml` を `main` で手で起動し、環境 `site` で動かす。ブラウザで直接開く
-アプリの `app-deploy.yaml` も同じである。この 2 つの静的な Worker は専用のトークンでデプロイし、そのトークンは D1
-のデータベースに届かない (「準備」の手順 11)。発行者が
+アプリの `app-deploy.yaml` も同じである。この 2 つの静的な Worker は、D1 の権限のない専用のトークンでデプロイする
+(「準備」の手順 11)。発行者が
 受け取るもの、保存するものを変えるときは、同じプルリクエストでポリシーも変え、マージしたあと
 `issuer-deploy.yaml` に加えて `site-deploy.yaml` も動かして、公開しているポリシーをデプロイした発行者のものに
 そろえる。
@@ -502,9 +507,11 @@ Worker のデプロイは、同じく `main` で手で起動し、環境 `issuer
   必須レビュアーは inka をリリースできる人で、D1 のデータベースに届く Cloudflare の API トークンを持つのはその環境
   だけである。
 - 静的な Worker (サイトと、ブラウザで直接開くアプリ) は、必須レビュアーが同じ環境 `site` で、D1 の権限のない
-  トークンでデプロイする。Cloudflare は *Workers Scripts: Edit* を Worker ごとではなくアカウント全体に与えるので、
-  このトークンでも発行者の Worker のコードは置き換えられる。公開のログ、アカウントの鍵、Worker のシークレットは
-  読むことも変えることもできない。
+  トークンでデプロイする。このトークンでは、Cloudflare の API を通して D1 のデータベースに届かない。ただし
+  Cloudflare は *Workers Scripts: Edit* を Worker ごとではなくアカウント全体に与えるので、このトークンでも発行者の
+  Worker のコードを置き換え、そのシークレットを変えられる。そうして置き換えた Worker は、発行者のデータベースと鍵で
+  動く。専用のトークンにするのは、それが漏れてもデータベースに直接は届かないようにするためで、残りは `issuer` と
+  同じく `site` の必須レビュアーが守る。
 - Worker を動かす Cloudflare アカウントのメンバーは、inka をリリースできる人だけである。
 - GitHub のログイン用アプリは組織 inka-project のもので、組織のオーナーが管理する。
 - Google のログイン用クライアントは、inka をリリースできる人がオーナーである Google Cloud のプロジェクトに属する。
@@ -571,13 +578,17 @@ inka をリリースできるメンテナが、次の順で 1 度だけ行う。
        `github-web-client-secret` で実行して、もう要らない環境のシークレット `INKA_GITHUB_WEB_CLIENT_SECRET` を
        消す。
 11. **静的な Worker。** サイト (`site-deploy.yaml`) と、ブラウザで直接開くアプリ (`app-deploy.yaml`) は、発行者の
-    ものでない専用のトークンでデプロイする。静的なページのデプロイが D1 のデータベースに届かないようにするためである。
+    ものでない、D1 の権限のない専用のトークンでデプロイする。
     1. Cloudflare のダッシュボードの My Profile → API Tokens で、そのアカウントだけに使えるトークンを作る。権限は
        *Workers Scripts: Edit* と、ゾーン `inka-project.org` の *Workers Routes: Edit*、*DNS: Edit* (カスタム
-       ドメインは自分の DNS レコードを作る) である。ほかの権限は与えない。*D1* も与えない。Cloudflare は
-       *Workers Scripts: Edit* をアカウント全体に与えるので、このトークンでも発行者の Worker のコードは置き換え
-       られる。公開のログとアカウントの鍵を持つ D1 のデータベースは、読むことも変えることもできない。
+       ドメインは自分の DNS レコードを作る) である。ほかの権限は与えない。*D1* も与えないので、公開のログと
+       アカウントの鍵を持つ D1 のデータベースを、Cloudflare の API を通して読むことも変えることもできない。
+       Cloudflare は *Workers Scripts: Edit* をアカウント全体に与えるので、このトークンでも発行者の Worker の
+       コードを置き換え、そのシークレットを変えられる ([発行者を変えられる人](#発行者を変えられる人))。
     2. GitHub の Settings → Environments で `site` を作り、必須レビュアーは `issuer` と同じにし、デプロイできる
        ブランチを `main` に限る。トークンを環境のシークレット `CLOUDFLARE_STATIC_API_TOKEN` に、Cloudflare の
        アカウント ID を環境の変数 `CLOUDFLARE_ACCOUNT_ID` に入れる。
-    3. `site-deploy.yaml` と `app-deploy.yaml` を実行する。
+    3. `app/app-config.json` の `github_client_id` が、手順 10 のレビュー用アプリのクライアント ID (発行者の
+       `GITHUB_WEB_CLIENT_ID`) であることを確かめる。ブラウザは前者で GitHub にログインを頼み、発行者は後者で
+       そのコードを交換する。違っていればプルリクエストで直し、先にマージする。
+    4. `site-deploy.yaml` と `app-deploy.yaml` を実行する。

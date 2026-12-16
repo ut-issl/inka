@@ -210,7 +210,8 @@ export function due(summary: Summary, now: number): Due {
 /**
  * Renews the certificate when fewer than 7 days of it are left, with the
  * browser's key alone. An expired one past the login's 90 days, or one the
- * issuer will not renew, is dropped: the user logs in again.
+ * issuer will not renew, is dropped: the user logs in again. A renewed one
+ * the page's core does not trust is not kept in place of what is held.
  *
  * One tab at a time renews (`IDENTITY_LOCK`); a tab that waited finds the
  * certificate another tab renewed and uses it. Whether what is held is still
@@ -262,9 +263,21 @@ export async function renewIfDue(
       await store.delete(NAMES.certificate)
       return undefined
     }
+    // Read before it is kept: one this core does not trust (an issuer key
+    // newer than this page's core) replaces nothing, and what is held is used
+    // to its end, as when the issuer refuses.
+    let got: Held
+    try {
+      got = held(core, renewed)
+    } catch {
+      if (clock() < latest.summary.valid_before) return latest
+      await stillLoggedIn(store, generation)
+      await store.delete(NAMES.certificate)
+      return undefined
+    }
     await stillLoggedIn(store, generation)
     await store.put(NAMES.certificate, renewed)
-    return held(core, renewed)
+    return got
   })
 }
 
@@ -288,8 +301,9 @@ export const LOGGED_IN = 'logged-in'
  * browser holds is first stopped at the issuer, so that no certificate is
  * given to it again: under the same lock as the deletion, so that no other
  * tab replaces the key between the two, and the issuer's answer must name
- * that key. The browser is cleared even when the stop fails, and the failure
- * is returned.
+ * that key. The stop is asked for only with a login of the account the key
+ * was certified for, which alone may stop it. The browser is cleared even
+ * when the stop fails or is not asked for, and why is returned.
  */
 export async function logOut(
   config: DirectConfig,
@@ -305,18 +319,34 @@ export async function logOut(
   const failed = (error: unknown) => {
     result.stopFailure = error instanceof Error ? error.message : String(error)
   }
-  // The token first: renewing it takes the lock this holds below.
+  // The token, and whose it is, first: renewing it takes the lock this
+  // holds below, and asking GitHub is not done under it.
   let token: string | undefined
+  let account: string | undefined
   if (stop && current !== undefined) {
     try {
       token = await tokens.access()
+      account = await accountOf(token, fetcher)
     } catch (error) {
+      token = undefined
       failed(error)
     }
   }
   await locking(IDENTITY_LOCK, async () => {
     const key = token === undefined ? undefined : await keptKey(store)
-    if (token !== undefined && key !== undefined) {
+    // Only the account the key was certified for may stop it: the tokens may
+    // be of another login that has not replaced the key yet. The issuer would
+    // refuse; the stop is not asked for, and the user is told before anything
+    // is taken for stopped.
+    const owner = await store.get<string>(NAMES.keyAccount)
+    if (token !== undefined && key !== undefined && owner !== account) {
+      failed(
+        new Error(
+          `the login is of ${account ?? 'an unknown account'}, not of ${owner ?? 'the account'} the key was certified for; ` +
+            'log in as that account, or stop the key with inka auth --stop',
+        ),
+      )
+    } else if (token !== undefined && key !== undefined) {
       try {
         const fingerprint = await fingerprintOf(key.publicKey)
         const answer = await post<{ row?: { key_fingerprint?: unknown } }>(

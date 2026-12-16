@@ -106,10 +106,14 @@ export class TokenKeeper {
 
   /**
    * Exchanges the code GitHub redirected with, and keeps the tokens as those
-   * of a new login: the generation is one more, written with them. `generation`
-   * is the login's when the login started, the generation now when not given:
-   * after a logout or another login since, the code is not exchanged, and
-   * what it gets is not kept.
+   * of a new login: the generation is one more, written with them, and the
+   * certificate of the login before is deleted in the same write, so that
+   * the new tokens are never held beside a certificate another login was
+   * given, which could be another account's. The key, and the account it was
+   * certified for, are kept: a login of the same account certifies the same
+   * key again. `generation` is the login's when the login started, the
+   * generation now when not given: after a logout or another login since,
+   * the code is not exchanged, and what it gets is not kept.
    */
   async exchange(code: string, verifier: string, generation?: number): Promise<NewLogin> {
     const at = generation ?? (await generationOf(this.store))
@@ -124,7 +128,7 @@ export class TokenKeeper {
     const tokens = kept(exchanged, this.clock(), next)
     await this.locking(IDENTITY_LOCK, async () => {
       await stillLoggedIn(this.store, at)
-      await this.store.putAll({ [NAMES.tokens]: tokens, [NAMES.generation]: next })
+      await this.store.putAll({ [NAMES.tokens]: tokens, [NAMES.generation]: next }, [NAMES.certificate])
     })
     return { tokens, generation: next }
   }

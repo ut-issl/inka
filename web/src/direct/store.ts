@@ -14,8 +14,8 @@ export interface Store {
   delete(name: string): Promise<void>
   /** Deletes everything. */
   clear(): Promise<void>
-  /** Puts each of `values` under its name, all or none. */
-  putAll(values: Record<string, unknown>): Promise<void>
+  /** Puts each of `values` under its name, and deletes each name of `remove`, all or none. */
+  putAll(values: Record<string, unknown>, remove?: readonly string[]): Promise<void>
   /** Deletes everything and puts `values` in its place, all or none. */
   clearTo(values: Record<string, unknown>): Promise<void>
 }
@@ -78,7 +78,8 @@ export function memoryStore(): Store {
     clear: async () => {
       values.clear()
     },
-    putAll: async (given) => {
+    putAll: async (given, remove = []) => {
+      for (const name of remove) values.delete(name)
       for (const [name, value] of Object.entries(given)) values.set(name, value)
     },
     clearTo: async (given) => {
@@ -141,8 +142,11 @@ export function browserStore(): Store {
     clear: async () => {
       await within('readwrite', (objects) => objects.clear())
     },
-    putAll: async (values) => {
-      await within('readwrite', (objects) => putEach(objects, values))
+    putAll: async (values, remove = []) => {
+      await within('readwrite', (objects) => {
+        for (const name of remove) objects.delete(name)
+        return putEach(objects, values)
+      })
     },
     clearTo: async (values) => {
       await within('readwrite', (objects) => {
