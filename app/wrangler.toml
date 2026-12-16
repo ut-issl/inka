@@ -1,7 +1,8 @@
 # The application opened directly in a browser, at https://app.inka-project.org
 # (docs/en/design/web-ui.md): the same bundle `inka serve` serves, built with an
 # absolute base (`npm run build:app` in web/), served by Cloudflare Workers from
-# public/ with the files of this directory beside it.
+# public/ with the files of this directory beside it. Deployed by
+# .github/workflows/app-deploy.yaml.
 name = "inka-app"
 compatibility_date = "2026-12-01"
 

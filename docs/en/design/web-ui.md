@@ -461,7 +461,8 @@ with GitHub.
   token is refused for is retried once with the latest token.
 - **Where it is served, and how it logs in.** The application is the bundle `inka serve` serves, built with an
   absolute base (`npm run build:app`) and served from `app/public` at `https://app.inka-project.org`, its own
-  origin, under a content security policy that lets it talk to that origin, to GitHub's API and to the issuer
+  origin ([Deploying and operating the application](#deploying-and-operating-the-application)), under a content
+  security policy that lets it talk to that origin, to GitHub's API and to the issuer
   only. It knows it is the application opened directly by the `app-config.json` served beside it (the issuer, the
   review app's client id, the origin), which `inka serve` does not serve. The build puts that file and
   `_headers`, which carries the policy, beside the bundle, and fails without either, so what is served from
@@ -582,6 +583,8 @@ What the user sees when something fails:
   one does not hold for the core, is used to its end, and replaced by nothing, while the login is still the one
   the tab shows; when it changed meanwhile, the tab asks for a reload. A certificate is used up to its
   `valid_before`, which it is not valid at.
+- A certificate under an issuer key newer than the page's core asks for a reload, and nothing is deleted
+  ([Deploying and operating the application](#deploying-and-operating-the-application)).
 - A certificate not valid yet by the browser's clock is kept, and the page says the clock seems behind instead
   of signing in.
 
@@ -600,6 +603,69 @@ What is not prevented:
 - Clearing the browser needs no core, so it works in a page that could not load it.
 - The tokens of a login that was exchanged and then not written, because the login changed meanwhile, are kept
   nowhere and are not revoked: they end by themselves.
+
+### Deploying and operating the application
+
+How the application opened directly is deployed, what is accepted of that, and what is done when it goes wrong.
+This is about operating the hosted application; how it logs in is above.
+
+- **Deployed by hand, with a token of its own.** `app-deploy.yaml` builds the bundle from `main` and deploys it,
+  run by hand in the environment `site`, whose required reviewers approve each deploy. It uses the Cloudflare
+  token of the static Workers, which has no D1 permission (`issuer.md`, Setting up, step 11).
+- **What is served is checked after the deploy.** The run then asks the origin itself and fails unless `/` is
+  answered with every header of `app/_headers`, the Content-Security-Policy among them, each with the value of
+  the file, `/app-config.json` with the settings of `app/app-config.json`, and `/issuer-keys` with the issuer
+  keys of the commit. A run that fails there has deployed already: the maintainers deploy again or put it right
+  before the application is used.
+- **The issuer keys it was built with are served.** The core in the bundle trusts the issuer keys of the commit
+  it was built from, and the deploy serves that file at `/issuer-keys`. Before an issuer key is promoted,
+  `issuer-keys.yaml` reads it and refuses while the application does not serve the next key (`issuer.md`,
+  Replacing the issuer key).
+- **A page older than an issuer key says to reload.** A tab keeps the core it loaded. When it meets a certificate
+  under an issuer key that core does not trust — one given at a login, one a renewal gave once the certificate
+  held has ended, or one a newer tab wrote — it writes nothing, deletes nothing, and asks for a reload, which
+  loads the core the application serves now. It offers to clear the browser too, as elsewhere. Until the
+  application is deployed with the key, the reload shows the same notice again.
+
+Two things are accepted as they are:
+
+- **The static token can change any Worker of the account.** Cloudflare grants *Workers Scripts: Edit* for a
+  whole account, so the token could replace the issuer Worker's code and change its secrets, though it cannot
+  reach the D1 database through Cloudflare's API (`issuer.md`, Who can change the issuer).
+- **The code served is trusted (P3).** The origin holds the user's GitHub tokens of the review app and can have
+  the browser's key sign. Code served from it, by a deploy of a changed bundle or with the static token, could
+  do on GitHub whatever the review app's permissions (contents and pull requests, read and write) allow on the
+  repositories where the app is installed and the user has access, not only the one the page shows, and record
+  judgements in the user's name. What limits it is the Content-Security-Policy, which lets the page run only
+  its own scripts and talk only to its origin, GitHub's API and the issuer; the deploy by hand from `main` with
+  required reviewers; and the token of its own.
+
+If a bundle that was not reviewed was served, in this order:
+
+1. Revoke the static token in Cloudflare and put a new one in the environment `site`, so that whoever deployed
+   with it cannot deploy again.
+2. Check the issuer Worker's deployments and secrets in Cloudflare, since that token could change them. If they
+   changed, or it cannot be ruled out, a Worker so replaced could have read every secret bound to the issuer.
+   Then:
+   - replace the issuer key at once with `issuer-keys.yaml` and `emergency` (`issuer.md`, When the current key
+     may be known to others);
+   - deploy the issuer from `main` with `issuer-deploy.yaml`;
+   - make new client secrets for the logins the Worker holds (`GITHUB_CLIENT_SECRET`,
+     `GITHUB_WEB_CLIENT_SECRET` and, when set, `GOOGLE_CLIENT_SECRET`) and put them with `issuer-keys.yaml`;
+   - `ACCOUNT_HMAC_KEY` cannot be replaced without losing the accounts of the keys already certified; the report
+     of the incident says that it, and the table `accounts`, may be known.
+3. Deploy a good bundle with `app-deploy.yaml`.
+4. Revoke the review app's user tokens (the app's owners can on GitHub, and each user can revoke the app's
+   authorization in their settings).
+5. Stop the keys of the browsers that may have been reached (`issuer.md`, Stopping a key).
+6. Tell the users to close the application's tabs or reload them.
+
+Deploying a good bundle ends the exposure from then on. It revokes no token and undoes nothing done with them.
+A page that loaded the bundle before keeps running it until it is closed or reloaded. A stopped key gets no new
+certificate, but the one it holds still verifies offline until its end, at most 30 days: the check against the
+public log turns away the records of a stopped key (`inka eval --since --online`), and people decide on the
+others with `inka eval --signed-by` (`cli.md`). These steps are what the maintainers do; they are not a
+guarantee that nothing was done meanwhile.
 
 ## Narrow screens
 

@@ -108,6 +108,13 @@ export class World {
     return certificate
   }
 
+  /** The certificate the issuer would give in place of `certificate`, which it gave: a renewal a newer page made. */
+  async renewed(certificate: string): Promise<string> {
+    const known = this.certificates.get(certificate)
+    if (known === undefined) throw new Error('the issuer did not give that certificate')
+    return this.certificate(known.key, known.account)
+  }
+
   private accountOf(login: unknown): number | undefined {
     const token = (login as { access_token?: unknown } | undefined)?.access_token
     return typeof token === 'string' ? this.access.get(token) : undefined

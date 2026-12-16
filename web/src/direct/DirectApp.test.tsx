@@ -178,6 +178,30 @@ test('a login that fails at the issuer leaves the browser as it was, and says wh
   expect(told).toEqual([])
 })
 
+test('a login the issuer signs with a key newer than the page asks for a reload, and writes nothing', async () => {
+  keepPending({ verifier: 'v'.repeat(43), state: 'S', returnTo: '/', generation: 0 })
+  window.history.replaceState(null, '', `/auth/callback?code=${encodeURIComponent(world.code(1001))}&state=S`)
+  world.signerSeed = 0x77
+  render(<DirectApp config={CONFIG} store={store} />)
+  expect(await screen.findByText(/The issuer signs with a key newer than this page/)).toBeInTheDocument()
+  expect(actions()).toEqual(['Reload', "Clear this browser's login"])
+  expect(await store.session()).toEqual({ generation: 0, login: null })
+  expect(told).toEqual([])
+})
+
+test('a certificate a newer page wrote asks for a reload, and nothing is deleted', async () => {
+  const tab = await otherTab()
+  await tab.logIn(1001)
+  world.signerSeed = 0x77
+  const newer = await world.renewed((await store.session()).login!.certificate)
+  await store.commit(1, (now) => now && { ...now, certificate: newer })
+  const before = await store.session()
+  render(<DirectApp config={CONFIG} store={store} />)
+  expect(await screen.findByText(/The issuer signs with a key newer than this page/)).toBeInTheDocument()
+  expect(actions()).toEqual(['Reload', "Clear this browser's login"])
+  expect(await store.session()).toEqual(before)
+})
+
 test('logging out clears the browser, tells the other tabs, and offers a login', async () => {
   await signedIn()
   store.values.set('held:work', ['a judgement'])
