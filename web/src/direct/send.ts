@@ -17,13 +17,17 @@
  *   read is opened for it. While that pull request is open, a later sending
  *   from the same branch adds a commit to it: two would always conflict in
  *   the reviewer's record file.
- * - A branch is never replaced. A reviewer's branch left by a pull request
- *   merged or closed is left as it is, and the next free name is taken
- *   (`…-2`, `…-3`); a reviewer's branch is made only if it is not there
- *   (`POST /git/refs`), so two devices of one reviewer cannot overwrite each
- *   other's commit. A reviewer's branch that no pull request was ever opened
- *   for — one made by a sending whose pull request could not be opened — is
- *   taken up again, and its pull request opened.
+ * - A branch is never replaced, nor taken up. A reviewer's name held by a
+ *   branch with no open pull request into the branch read — left by a pull
+ *   request merged or closed, made by someone else, or made by a sending
+ *   whose pull request was not opened — is left as it is, and the next free
+ *   name is taken (`…-2`, `…-3`); a reviewer's branch is made only if it is
+ *   not there (`POST /git/refs`), so two devices of one reviewer cannot
+ *   overwrite each other's commit.
+ * - When the commit is on the reviewer's branch but its pull request could
+ *   not be opened, the sending ends there: the page names the branch and
+ *   links to GitHub's page for opening the pull request, and never opens it
+ *   later.
  * - A record line already on the branch committed onto is not added again,
  *   and a sending that would change nothing makes no commit: sending work
  *   again that was sent before, because the browser could not forget it,
@@ -55,10 +59,10 @@ export type Sent =
   /**
    * The commit is on the reviewer's branch `branch`, made for the branch
    * `base`, but its pull request could not be opened, for the reason given:
-   * opening it again ({@link openReviewPull}), or sending again from `base`,
-   * opens it.
+   * the reviewer opens it on GitHub, at `compare`. The page does not open it
+   * later, and a later sending does not add to `branch`.
    */
-  | { outcome: 'unopened'; commit: string; branch: string; base: string; message: string }
+  | { outcome: 'unopened'; commit: string; branch: string; base: string; compare: string; message: string }
   /** The branch advanced past the commit read: nothing was committed. */
   | { outcome: 'moved' }
   /**
@@ -97,6 +101,16 @@ export function reviewBranch(reviewer: string, base?: string, attempt = 1): stri
 
 /** How many names {@link reviewBranch} tries before giving up. */
 const NAMES_TRIED = 20
+
+/** A branch's name as a path of GitHub's pages spells it: each part encoded, the `/` between them kept. */
+function pathOf(branch: string): string {
+  return branch.split('/').map(encodeURIComponent).join('/')
+}
+
+/** GitHub's page for opening a pull request from `head` into `base` of `owner`/`repo`. */
+export function compareUrl(owner: string, repo: string, base: string, head: string): string {
+  return `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/compare/${pathOf(base)}...${pathOf(head)}?expand=1`
+}
 
 /** The title of the pull request a sending from a branch without one opens. */
 export function reviewTitle(reviewer: string): string {
@@ -293,9 +307,9 @@ interface Onto {
  * The reviewer's branch for sending from `base`. An open pull request into
  * `base` from any of the reviewer's names is looked for first, among all of
  * them: work added later goes into it, not into a second one. Without one,
- * the first name whose branch is not there, or was made by a sending whose
- * pull request was never opened. A name held by a branch left by a pull
- * request merged or closed is passed over, never replaced.
+ * the first name whose branch is not there. A name held by a branch without
+ * such a pull request is passed over, never replaced nor taken up: nothing
+ * shows that its history is this reviewer's.
  */
 async function reviewerOnto(github: Writer, reviewer: string, base: string, isDefault: boolean): Promise<Onto> {
   const names = Array.from({ length: NAMES_TRIED }, (_, at) =>
@@ -310,11 +324,9 @@ async function reviewerOnto(github: Writer, reviewer: string, base: string, isDe
     if (tip !== undefined) return { name, tip, open: pull }
   }
   for (const name of names) {
-    const tip = await github.tipOf(name)
-    if (tip === undefined) return { name }
-    if ((await github.pullsFrom(name, 'all')).length === 0) return { name, tip }
+    if ((await github.tipOf(name)) === undefined) return { name }
   }
-  throw new Error(`the reviewer's branches for ${base} are all taken; delete those left by closed pull requests`)
+  throw new Error(`the reviewer's branches for ${base} are all taken; delete those without an open pull request`)
 }
 
 /**
@@ -654,27 +666,14 @@ async function viaReviewer(
     const made = await openAsLogin(github, asLogin, bound, onto.name, branch, reviewer)
     return { outcome: 'sent', commit: tip, branch: onto.name, pull: pullOf(made, true) }
   } catch (error) {
-    return { outcome: 'unopened', commit: tip, branch: onto.name, base: branch, message: reason(error) }
-  }
-}
-
-/**
- * Opens again the pull request of a sending whose commit reached the
- * reviewer's branch but whose pull request could not be opened.
- */
-export async function openReviewPull(
-  read: BranchRead,
-  unopened: Extract<Sent, { outcome: 'unopened' }>,
-  reviewer: string,
-  request: Requesting,
-  asLogin: AsLogin = AS_ANY_LOGIN,
-): Promise<Sent> {
-  const github = new Writer(read.branch.owner, read.branch.repo, request)
-  try {
-    const open = (await github.pullsFrom(unopened.branch, 'open', unopened.base))[0]
-    const made = open ?? (await openAsLogin(github, asLogin, undefined, unopened.branch, unopened.base, reviewer))
-    return { outcome: 'sent', commit: unopened.commit, branch: unopened.branch, pull: pullOf(made, open === undefined) }
-  } catch (error) {
-    return { ...unopened, message: reason(error) }
+    const { owner, repo } = read.branch
+    return {
+      outcome: 'unopened',
+      commit: tip,
+      branch: onto.name,
+      base: branch,
+      compare: compareUrl(owner, repo, branch, onto.name),
+      message: reason(error),
+    }
   }
 }

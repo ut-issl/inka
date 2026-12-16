@@ -570,12 +570,25 @@ with GitHub.
     `inka/<reviewer>` for the default branch, `inka/<reviewer>-on-<branch>` for another, each name with every
     character but letters, digits and `_` percent-encoded, so that two branches read never share a reviewer's
     branch — and the pull request `review: <reviewer>` into the branch read is opened for it.
-  - No branch is ever replaced. A reviewer's branch is made only when it is not there, so two devices of one
-    reviewer cannot overwrite each other: one that another device made meanwhile is added to. A reviewer's
-    branch left by a pull request merged or closed is kept, and the next free name, `…-2`, `…-3`, is taken; an
-    open pull request is looked for under every one of the reviewer's names first, by its head and base. A
-    reviewer's branch no pull request was ever opened for — its sending's pull request could not be opened — is
-    taken up again; the page also offers to open that pull request at once.
+  - No branch is ever replaced, nor taken up. An open pull request into the branch read is looked for under
+    every one of the reviewer's names first, by its head and base, and a later sending adds to it. Without one,
+    a reviewer's branch is made only under a name no branch holds, so two devices of one reviewer cannot
+    overwrite each other. A name held by a branch with no such pull request — left by a pull request merged or
+    closed, made by someone for other work, made by another device meanwhile, or made by a sending whose pull
+    request could not be opened — is kept as it is, and the next free name, `…-2`, `…-3`, is taken: nothing
+    shows that its history is the reviewer's.
+  - When the commit is on the reviewer's branch but its pull request could not be opened, the sending ends
+    there: the page names the branch and links to GitHub's page for opening the pull request from it. The page
+    never opens that pull request later, and a later sending does not add to that branch.
+  - The branch is moved, and the pull request opened, under the lock of the login, as the login the sending
+    began under and with its token: after a logout, or a logout and another login, the pull request is not
+    opened. The token is renewed only outside that lock: a token GitHub refuses is renewed with the lock
+    released, and the move made again after its check. Each request under the lock gives up after 20 seconds,
+    its answer read whole included.
+  - When GitHub does not answer the move of a branch, or its answer cannot be read, the branch is read again:
+    the work is sent if the branch holds the commit, and not sent if not. When the branch cannot be read either,
+    the page says it is not known whether the work was sent, and the work stays claimed by the sending until
+    the claim runs out.
   - A tree GitHub lists only in part is not sent onto, since a file left out of the listing would be replaced.
     Nothing is published onto a reviewer's branch when the branch read moved while the commit was made.
   - The branch of a pull request from a fork is not sent onto: the page says to send from a branch of the

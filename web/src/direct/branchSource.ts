@@ -33,11 +33,10 @@ import type { Session } from '../generated/Session'
 import { type Core, coreOfVersion } from '../model/core'
 import type { ProjectRead, ProjectSource } from '../model/project'
 import { type BranchRead, branchId, checkHistory, type Opened, readBranch, type Requesting } from './github'
-import { LOCKED_WITHIN_MS, openReviewPull, send, type Sent } from './send'
+import { LOCKED_WITHIN_MS, send, type Sent } from './send'
 import {
   affectedOn,
   asLoginOf,
-  type HeldGuard,
   type HeldItem,
   forgetSent,
   heldIn,
@@ -104,8 +103,6 @@ export class BranchSource implements ProjectSource {
   private unforgotten: { name: string; ids: readonly string[] } | null = null
   /** The held judgements the last reading found affected. */
   private affected: HeldItem[] = []
-  /** The login of the last sending whose pull request could not be opened. */
-  private sentAs: HeldGuard | null = null
 
   constructor(
     private readonly opened: Opened,
@@ -314,7 +311,6 @@ export class BranchSource implements ProjectSource {
     } finally {
       clearInterval(renewing)
     }
-    if (sent.outcome === 'unopened') this.sentAs = guard
     if (sent.outcome === 'failed' && sent.uncertain === true) {
       // The work may be on GitHub: the mark is left to run out, not ended now.
       return sent
@@ -341,17 +337,6 @@ export class BranchSource implements ProjectSource {
       }
     }
     return sent
-  }
-
-  /** Opens the pull request a sending could not open, its commit already on the reviewer's branch. */
-  async openPull(unopened: Extract<Sent, { outcome: 'unopened' }>): Promise<Sent> {
-    if (this.recording === null || this.last === null) return { outcome: 'failed', message: 'log in to send' }
-    const recording = this.recording
-    // As the login the sending began under: none, when it has ended since.
-    const login = this.sentAs ?? { generation: await generationOf(recording.store), locking: recording.locking }
-    return openReviewPull(this.last, unopened, recording.held.summary.reviewer, this.request, (act) =>
-      asLoginOf(recording.store, login, act),
-    )
   }
 
   /**

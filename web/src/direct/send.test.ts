@@ -34,7 +34,7 @@ import {
 } from './held'
 import type { Held, Summary } from './identity'
 import { keptKey } from './key'
-import { reviewBranch, type Sent, UNDONE_WHILE_SENDING } from './send'
+import { compareUrl, reviewBranch, UNDONE_WHILE_SENDING } from './send'
 import { IDENTITY_LOCK, memoryStore, NAMES, type Store } from './store'
 
 function repositoryRoot(): string {
@@ -405,7 +405,7 @@ describe('sending what is held', () => {
     expect(github.asked.some((asked) => (asked.body as { force?: boolean } | undefined)?.force === true)).toBe(false)
   })
 
-  test('a reviewer’s branch another device made meanwhile is added to, not replaced', async () => {
+  test('a reviewer’s branch another device made meanwhile is neither replaced nor taken up', async () => {
     // Arrange: the other device makes `inka/iwata` just before this one's would be made.
     const github = repositoryWithMain()
     const { source } = await openAsIwata(github, '/owner/repo/tree/main')
@@ -426,9 +426,26 @@ describe('sending what is held', () => {
     // Act
     const sent = await source.send()
 
-    // Assert: the other device's commit is still on the branch, below this one's.
-    expect(sent).toMatchObject({ outcome: 'sent', branch: 'inka/iwata' })
-    expect(github.commits.get(github.refs.get('inka/iwata') as string)?.parents).toEqual([other])
+    // Assert: the other device's branch is left as it is; this one's commit is on the next name.
+    expect(sent).toMatchObject({ outcome: 'sent', branch: 'inka/iwata-2', pull: { opened: true } })
+    expect(github.refs.get('inka/iwata')).toBe(other)
+  })
+
+  test('a reviewer’s name held by a branch no pull request was opened from is passed over', async () => {
+    // Arrange: `inka/iwata`, made by someone for other work, with no pull request.
+    const github = repositoryWithMain()
+    const theirs = github.commitFiles('inka/iwata', fixture(), 'unrelated work')
+    const { source } = await openAsIwata(github, '/owner/repo/tree/main')
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+
+    // Act
+    const sent = await source.send()
+
+    // Assert: its history is not added to; the next name is made from `main`.
+    expect(sent).toMatchObject({ outcome: 'sent', branch: 'inka/iwata-2', pull: { number: 1, opened: true } })
+    expect(github.refs.get('inka/iwata')).toBe(theirs)
+    expect(github.commits.get(github.refs.get('inka/iwata-2') as string)?.parents).toEqual([github.refs.get('main')])
   })
 
   test('a tree GitHub lists only in part is not sent onto', async () => {
@@ -549,7 +566,7 @@ describe('sending what is held', () => {
     expect(github.pulls).toHaveLength(0)
   })
 
-  test('a pull request that could not be opened is said so, and opened again on request', async () => {
+  test('a pull request that could not be opened is said so, with GitHub’s page for opening it', async () => {
     // Arrange
     const github = repositoryWithMain()
     github.refusePulls = true
@@ -561,17 +578,21 @@ describe('sending what is held', () => {
     const sent = await source.send()
 
     // Assert: the commit is on the reviewer's branch; the work is no longer held.
-    expect(sent).toMatchObject({ outcome: 'unopened', branch: 'inka/iwata', base: 'main' })
+    expect(sent).toMatchObject({
+      outcome: 'unopened',
+      branch: 'inka/iwata',
+      base: 'main',
+      compare: 'https://github.com/owner/repo/compare/main...inka/iwata?expand=1',
+    })
     expect(github.refs.has('inka/iwata')).toBe(true)
     expect(await heldIn(store, heldName('github.com/owner/repo/tree/main', 'iwata'))).toBeUndefined()
+    expect(github.pulls).toHaveLength(0)
+  })
 
-    // Act again: opening it.
-    github.refusePulls = false
-    const opened = await source.openPull(sent as Extract<Sent, { outcome: 'unopened' }>)
-
-    // Assert
-    expect(opened).toMatchObject({ outcome: 'sent', branch: 'inka/iwata', pull: { number: 1, opened: true } })
-    expect(github.pulls).toHaveLength(1)
+  test('GitHub’s page for opening a pull request spells each name encoded', () => {
+    expect(compareUrl('owner', 'repo', 'feature/x y', reviewBranch('a.b@example.org', 'feature/x y'))).toBe(
+      'https://github.com/owner/repo/compare/feature/x%20y...inka/a%252Eb%2540example%252Eorg-on-feature%252Fx%2520y?expand=1',
+    )
   })
 
   test('what is being sent cannot be undone meanwhile, and can again once a sending committed nothing', async () => {
@@ -929,13 +950,11 @@ describe('sending what is held', () => {
     const shown = await page()
     await judge(shown, judgeable(shown), ACCEPT)
 
-    // Act: the sending, and opening its pull request again.
+    // Act
     const sent = await source.send()
-    const again = sent.outcome === 'unopened' ? await source.openPull(sent) : sent
 
     // Assert: the commit is on the reviewer's branch, and no pull request was opened.
     expect(sent).toMatchObject({ outcome: 'unopened', message: expect.stringContaining('logged out') })
-    expect(again).toMatchObject({ outcome: 'unopened' })
     expect(github.refs.has(reviewBranch('iwata'))).toBe(true)
     expect(github.pulls).toEqual([])
   })

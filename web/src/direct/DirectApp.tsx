@@ -381,10 +381,10 @@ export function Branch({
     setUndoFailure(failure)
     if (failure === null) projectChanged()
   }
-  const sendHeld = async (unopened?: Extract<Sent, { outcome: 'unopened' }>) => {
+  const sendHeld = async () => {
     setSending(true)
     try {
-      setSent(await (unopened === undefined ? source.send() : source.openPull(unopened)))
+      setSent(await source.send())
     } finally {
       setSending(false)
       // Sent, the work is on GitHub; moved, the branch is read again and the
@@ -396,7 +396,7 @@ export function Branch({
     <>
       <HistoryNotice checked={checked} />
       {sent !== null && (
-        <SentNotice sent={sent} onOpenPull={(unopened) => void sendHeld(unopened)} opening={sending} />
+        <SentNotice sent={sent} />
       )}
       {recording !== null && (
         <HeldPanel
@@ -470,15 +470,7 @@ export function HeldPanel({
 }
 
 /** What became of the last sending. */
-export function SentNotice({
-  sent,
-  onOpenPull = () => {},
-  opening = false,
-}: {
-  sent: Sent
-  onOpenPull?: (unopened: Extract<Sent, { outcome: 'unopened' }>) => void
-  opening?: boolean
-}) {
+export function SentNotice({ sent }: { sent: Sent }) {
   if (sent.outcome === 'sent') {
     return (
       <>
@@ -505,10 +497,11 @@ export function SentNotice({
     return (
       <p className="notice notice--stale" role="alert">
         The commit is on <code>{sent.branch}</code>, but its pull request into <code>{sent.base}</code> could not be
-        opened: {sent.message}.{' '}
-        <button type="button" onClick={() => onOpenPull(sent)} disabled={opening}>
-          {opening ? 'Opening…' : 'Open the pull request'}
-        </button>
+        opened: {sent.message}. Open it on GitHub:{' '}
+        <a href={sent.compare}>
+          open a pull request from <code>{sent.branch}</code>
+        </a>
+        . A later sending does not add to that branch.
       </p>
     )
   }
