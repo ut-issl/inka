@@ -57,13 +57,11 @@ export class World {
   forgedAccount: number | undefined
   /** A misbehaving issuer, or one newer than the page: certificates are signed by the key of this seed. */
   signerSeed: number | undefined
-  /** The day of the login written in a certificate, instead of today's. */
-  loggedIn: string | undefined
   /** How often a refresh token was presented after it was spent. */
   respent = 0
   private readonly spent = new Set<string>()
   private readonly codes = new Set<string>()
-  private readonly certificates = new Map<string, { key: Uint8Array; account: number }>()
+  private readonly certificates = new Map<string, { key: Uint8Array; account: number; loggedIn: string }>()
   private count = 0
 
   /**
@@ -90,15 +88,23 @@ export class World {
     }
   }
 
-  private async certificate(key: Uint8Array, account: number): Promise<string> {
+  /**
+   * A certificate for `key` and `account`, from now. `loggedIn` is the day of
+   * the login a renewal keeps; a certificate given at a login is of today.
+   */
+  private async certificate(
+    key: Uint8Array,
+    account: number,
+    loggedIn = new Date(this.now).toISOString().slice(0, 10),
+  ): Promise<string> {
     const from = Math.floor(this.now / 1000)
     // Each one differs, as the issuer's do by their serial: by a second of its start.
     const certificate = await reissued(this.template, key, `github:${this.forgedAccount ?? account}`, {
       validity: [from - 300 - (++this.count % 60), from + this.validDays * 86_400],
-      loggedIn: this.loggedIn ?? new Date(this.now).toISOString().slice(0, 10),
+      loggedIn,
       ...(this.signerSeed === undefined ? {} : { signerSeed: this.signerSeed }),
     })
-    this.certificates.set(certificate, { key, account })
+    this.certificates.set(certificate, { key, account, loggedIn })
     return certificate
   }
 
@@ -145,7 +151,7 @@ export class World {
         const known = this.certificates.get(String(given.certificate))
         if (known === undefined) return refusal(400, 'certificate_refused')
         if (this.stopped.has(await fingerprintOf(known.key))) return refusal(400, 'key_stopped')
-        return json(200, { certificate: await this.certificate(known.key, known.account) })
+        return json(200, { certificate: await this.certificate(known.key, known.account, known.loggedIn) })
       }
       case '/stop': {
         const account = this.accountOf(given.login)

@@ -119,6 +119,8 @@ test('a login that cannot start says why', async () => {
   })
   fireEvent.click(button)
   expect(await screen.findByText(/The login could not start: the storage is full/)).toBeInTheDocument()
+  // The start that failed is over: the login is offered again.
+  expect(screen.getByRole('button', { name: 'Log in with GitHub' })).toBeEnabled()
 })
 
 test('coming back from GitHub, the page finishes the login once, and tells the other tabs', async () => {
@@ -215,6 +217,59 @@ test('a logout runs once: while it runs nothing more is offered, and its warning
   expect(told).toEqual([2])
 })
 
+test.each<[string, (world: World) => void, RegExp]>([
+  ['stopped the key', () => undefined, /the key was stopped at the issuer before the login changed/],
+  ['refused to stop it', (w) => w.certified.clear(), /the key could not be stopped: not_your_key/],
+])(
+  'L3: a logout refused after the issuer %s says so beside the reload, and no message ends it early',
+  async (_how, arrange, outcome) => {
+    await signedIn()
+    arrange(world)
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    world.gate = async (asked) => {
+      if (asked.path === '/stop') await held
+    }
+    fireEvent.click(screen.getByRole('button', { name: /not my device/ }))
+    await waitFor(() => expect(world.asked.some((asked) => asked.path === '/stop')).toBe(true))
+    // Another tab logs out meanwhile, and says so: the logout here still runs.
+    world.gate = async () => undefined
+    const result = await (await otherTab()).logOut()
+    other.postMessage(result.generation)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(screen.getByText('Logging out…')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Reload' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/The login changed in another tab/)).not.toBeInTheDocument()
+    release()
+    // Its own end shows the reload, with how the stop it asked for went.
+    expect(await screen.findByText(/The login changed in another tab/)).toBeInTheDocument()
+    expect(screen.getByText(outcome)).toBeInTheDocument()
+    expect(screen.getByText(/Nothing was cleared from this browser/)).toBeInTheDocument()
+    expect(actions()).toEqual(['Reload'])
+    expect(screen.getByRole('button', { name: 'Reload' })).toBeEnabled()
+    expect(await store.session()).toEqual({ generation: 2, login: null })
+  },
+)
+
+test('a login is started once: a second click keeps what the first kept to finish it', async () => {
+  render(<DirectApp config={CONFIG} store={store} />)
+  const button = await screen.findByRole('button', { name: 'Log in with GitHub' })
+  const kept = vi.spyOn(Storage.prototype, 'setItem')
+  // jsdom goes nowhere: the page stays, as it does while the browser is on its way to GitHub.
+  vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  fireEvent.click(button)
+  fireEvent.click(button)
+  await waitFor(() => expect(kept).toHaveBeenCalledTimes(1))
+  expect(button).toBeDisabled()
+  const state = (JSON.parse(String(kept.mock.calls[0]![1])) as { state: string }).state
+  fireEvent.click(button)
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  expect(kept).toHaveBeenCalledTimes(1)
+  expect((JSON.parse(window.sessionStorage.getItem('inka-login')!) as { state: string }).state).toBe(state)
+})
+
 test('a login that is over can be cleared from the browser, without logging in', async () => {
   world.now = Date.now() - 40 * 86_400_000
   await (await otherTab()).logIn(1001)
@@ -227,8 +282,10 @@ test('a login that is over can be cleared from the browser, without logging in',
 
 test('L3: told of a login or logout in another tab, the page shows nothing but a reload', async () => {
   await signedIn()
-  // A message about the login this page shows changes nothing.
+  // A message about the login this page shows, or about one before it, is late: it changes nothing.
+  other.postMessage(0)
   other.postMessage(1)
+  other.postMessage('1')
   await new Promise((resolve) => setTimeout(resolve, 20))
   expect(screen.getByText(/Recording as ✓/)).toBeInTheDocument()
   const asked = world.asked.length

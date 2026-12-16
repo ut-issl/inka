@@ -22,7 +22,7 @@ import type { Core } from '../model/core'
 import { FakeIndexedDB } from '../test/fakeIndexedDB'
 import { CONFIG, noLock, oneAtATime, Tab, World, type Asked } from '../test/loginWorld'
 import { CERTIFICATE, testCore } from '../test/testCore'
-import { accountOfSummary, held } from './identity'
+import { accountOfSummary, held, logOut, LogoutRefused } from './identity'
 import { fingerprintOf } from './key'
 import { openingState } from './login'
 import { browserStore, LoginChanged, type Session, SESSION, SessionAt } from './store'
@@ -347,8 +347,13 @@ describe('L4: one tab at a time renews the tokens', () => {
     expect(response.status).toBe(200)
     expect(made).toEqual([old, (await session()).login?.tokens.access])
     // Refused again, it is not made a third time.
-    const again = await a.tokens().authorized(async () => new Response(null, { status: 401 }))
+    let calls = 0
+    const again = await a.tokens().authorized(async () => {
+      calls += 1
+      return new Response(null, { status: 401 })
+    })
     expect(again.status).toBe(401)
+    expect(calls).toBe(2)
   })
 
   test('the login is over once the refresh token has expired or GitHub no longer takes it', async () => {
@@ -419,6 +424,70 @@ describe('L5: a logout deletes the login and starts a generation, in one write',
     expect(result.stopFailure).toMatch(message)
     expect(world.stopped.size).toBe(0)
     expect(await session()).toEqual({ generation: 2, login: null })
+  })
+
+  test('L4: a stop the issuer refuses the token for is asked once more with the renewed token', async () => {
+    const a = await tab('A')
+    await a.logIn(1001)
+    const { tokens, key } = (await session()).login!
+    // GitHub no longer takes the access token, though it has not expired.
+    world.access.delete(tokens.access)
+    expect(await a.logOut(true)).toEqual({ generation: 2 })
+    const stops = world.asked.filter((asked) => asked.path === '/stop')
+    expect(stops).toHaveLength(2)
+    const used = stops.map((asked) => (asked.body as { login: { access_token: string } }).login.access_token)
+    expect(used[0]).toBe(tokens.access)
+    expect(used[1]).not.toBe(tokens.access)
+    expect(world.stopped).toEqual(new Set([await fingerprintOf(key.publicKey)]))
+    expect(await session()).toEqual({ generation: 2, login: null })
+  })
+
+  test('L4: a stop refused with the renewed token too is not asked a third time, and is a stop that failed', async () => {
+    const a = await tab('A')
+    await a.logIn(1001)
+    world.gate = async (asked) => {
+      if (asked.path === '/stop') world.access.clear()
+    }
+    const result = await a.logOut(true)
+    expect(result.stopFailure).toMatch(/login_refused/)
+    expect(world.asked.filter((asked) => asked.path === '/stop')).toHaveLength(2)
+    expect(world.stopped.size).toBe(0)
+    expect(await session()).toEqual({ generation: 2, login: null })
+  })
+
+  test.each<[string, (world: World) => void, object]>([
+    ['stopped the key', () => undefined, {}],
+    ['refused to stop it', (w) => w.certified.clear(), { failure: expect.stringMatching(/not_your_key/) as unknown }],
+  ])(
+    'L3: a logout refused after the issuer %s still says how the stop went, and clears nothing',
+    async (_how, arrange, stop) => {
+      const [a, b] = [await tab('A'), await tab('B')]
+      await a.logIn(1001)
+      await b.load()
+      arrange(world)
+      const held = holding('/stop', 'A')
+      const logout = a.logOut(true)
+      await held.arrived
+      // Another tab logs out meanwhile: the logout of the login A shows is refused.
+      await b.logOut()
+      const after = await session()
+      held.release()
+      const refusal = await logout.catch((error: unknown) => error)
+      expect(refusal).toBeInstanceOf(LogoutRefused)
+      expect(refusal).toBeInstanceOf(LoginChanged)
+      expect((refusal as LogoutRefused).stop).toEqual(stop)
+      expect(await session()).toEqual(after)
+    },
+  )
+
+  test('a logout needs no core', async () => {
+    const a = await tab('A')
+    await a.logIn(1001)
+    const { config, fetcher, now, locking } = a.of
+    expect(await logOut({ config, fetcher, now, locking }, new SessionAt(a.store, a.generation), true)).toEqual({
+      generation: 2,
+    })
+    expect(world.stopped.size).toBe(1)
   })
 
   test('the issuer must name the key it stopped', async () => {
@@ -547,13 +616,22 @@ describe('the certificate of the login', () => {
     expect(await a.renewCertificate()).toBeUndefined()
   })
 
-  test('is not renewed past the 90 days of the login', async () => {
+  test('is renewed while the login is younger than 90 days, then used to its end, then the user logs in', async () => {
     const a = await tab('A')
-    world.loggedIn = '2026-09-01'
     await a.logIn(1001)
+    const day = (await a.renewCertificate())!.summary.logged_in
+    // Renewed on days 25, 50 and 75: each renewal keeps the day of the login.
+    for (let renewals = 1; renewals <= 3; renewals += 1) {
+      world.now += 25 * DAY_MS
+      const renewed = await a.renewCertificate()
+      expect(renewed?.summary.logged_in).toBe(day)
+      expect(world.asked.filter((asked) => asked.path === '/renew')).toHaveLength(renewals)
+    }
+    // Day 100: the login is 90 days old or more. What is held is used, and not renewed.
     world.now += 25 * DAY_MS
     const asked = world.asked.length
-    expect(await a.renewCertificate()).toBeDefined()
+    expect((await a.renewCertificate())?.certificate).toBe((await session()).login?.certificate)
+    // Day 106: it has ended, and the user logs in again.
     world.now += 6 * DAY_MS
     expect(await a.renewCertificate()).toBeUndefined()
     expect(world.asked.length).toBe(asked)

@@ -17,28 +17,37 @@
 
 import type { Core } from '../model/core'
 import type { DirectConfig } from './config'
-import { ISSUER_TIMEOUT_MS, post } from './issuer'
+import { ISSUER_TIMEOUT_MS, IssuerError, post } from './issuer'
 import { type BrowserKey, browserKey, fingerprintOf } from './key'
 import { LoginChanged, type SessionAt } from './store'
 import { type Locking, TokenKeeper, webLocks } from './tokens'
 
-/** What the login works with: the settings, the core, and the browser's network, clock and locks. */
-export interface Browser {
+/** What needs no core: the settings, and the browser's network, clock and locks. */
+export interface Network {
   config: DirectConfig
-  core: Core
   fetcher: typeof fetch
   /** The time now, in milliseconds. */
   now: () => number
   locking: Locking
 }
 
-/** The browser as it is; a test replaces parts of it. */
+/** What the login works with: the network, and the core, which reads certificates and builds what a key signs. */
+export interface Browser extends Network {
+  core: Core
+}
+
+/** The browser's network as it is; a test replaces parts of it. */
+export function network(config: DirectConfig): Network {
+  return { config, fetcher: (input, init) => fetch(input, init), now: Date.now, locking: webLocks }
+}
+
+/** The browser as it is, with the core `core`. */
 export function browser(config: DirectConfig, core: Core): Browser {
-  return { config, core, fetcher: (input, init) => fetch(input, init), now: Date.now, locking: webLocks }
+  return { ...network(config), core }
 }
 
 /** The time now, in Unix seconds. */
-export const seconds = (of: Browser) => of.now() / 1000
+export const seconds = (of: Network) => of.now() / 1000
 
 /** The sshsig namespace of the proof that asks for a certificate. */
 export const REQUEST_NAMESPACE = 'certificate-request@inka-project.org'
@@ -215,10 +224,57 @@ export interface LogOutResult {
   stopFailure?: string
 }
 
+/** How the stop of a key went, when one was asked for: why it failed, or nothing when the issuer stopped it. */
+export interface Stop {
+  failure?: string
+}
+
+/**
+ * A logout was refused because the login changed in another tab, after the
+ * issuer had been asked to stop the key: nothing was cleared, and how the
+ * stop went is still told, by the tab that asked.
+ */
+export class LogoutRefused extends LoginChanged {
+  constructor(readonly stop: Stop) {
+    super()
+    this.name = 'LogoutRefused'
+  }
+}
+
+/**
+ * Asks the issuer to stop the key of `fingerprint` with the login of
+ * `session`. As any request made with the token, it is made once more with
+ * the latest token when the issuer refuses the first (401). `asked` is told
+ * each time the issuer is asked.
+ */
+async function stopKey(of: Network, session: SessionAt, fingerprint: string, asked: () => void): Promise<void> {
+  const tokens = new TokenKeeper(session, of.config.issuer, of.fetcher, of.locking, of.now)
+  const ask = (token: string) => {
+    asked()
+    return post<{ row?: { key_fingerprint?: unknown } }>(
+      of.config.issuer,
+      '/stop',
+      { login: loginOf(token), key_fingerprint: fingerprint },
+      of.fetcher,
+    )
+  }
+  const token = await tokens.access()
+  let answer: { row?: { key_fingerprint?: unknown } }
+  try {
+    answer = await ask(token)
+  } catch (error) {
+    if (!(error instanceof IssuerError && error.status === 401)) throw error
+    answer = await ask(await tokens.access(token))
+  }
+  if (answer.row?.key_fingerprint !== fingerprint) {
+    throw new Error(`the issuer did not say it stopped this browser's key ${fingerprint}`)
+  }
+}
+
 /**
  * Logs out of the login `session` shows: deletes the login and the work not
  * sent and starts a new generation, in one write, so that nothing another
- * tab began under the login is written after it.
+ * tab began under the login is written after it. It needs no core.
  *
  * With `stop`, for a device that is not the user's, the login's key is first
  * stopped at the issuer, with the login's own token, so that no certificate
@@ -226,33 +282,39 @@ export interface LogOutResult {
  * is cleared even when the stop fails, and why is returned.
  *
  * @throws `LoginChanged` when the login is no longer the one `session`
- * shows: nothing is stopped and nothing is cleared.
+ * shows: nothing is cleared. It is a `LogoutRefused`, which says how the stop
+ * went, when the issuer had been asked to stop the key by then.
  */
-export async function logOut(of: Browser, session: SessionAt, stop: boolean): Promise<LogOutResult> {
+export async function logOut(of: Network, session: SessionAt, stop: boolean): Promise<LogOutResult> {
   const login = await session.login()
-  let stopFailure: string | undefined
+  // How the stop went, once it is known.
+  let stopped: Stop | undefined
+  let asked = false
   if (stop && login === null) {
-    stopFailure = 'this browser holds no key to stop'
+    stopped = { failure: 'this browser holds no key to stop' }
   } else if (stop && login !== null) {
     try {
-      const token = await new TokenKeeper(session, of.config.issuer, of.fetcher, of.locking, of.now).access()
-      const fingerprint = await fingerprintOf(login.key.publicKey)
-      const answer = await post<{ row?: { key_fingerprint?: unknown } }>(
-        of.config.issuer,
-        '/stop',
-        { login: loginOf(token), key_fingerprint: fingerprint },
-        of.fetcher,
-      )
-      if (answer.row?.key_fingerprint !== fingerprint) {
-        throw new Error(`the issuer did not say it stopped this browser's key ${fingerprint}`)
-      }
+      await stopKey(of, session, await fingerprintOf(login.key.publicKey), () => {
+        asked = true
+      })
+      stopped = {}
     } catch (error) {
-      if (error instanceof LoginChanged) throw error
-      stopFailure = error instanceof Error ? error.message : String(error)
+      const failure = error instanceof Error ? error.message : String(error)
+      if (error instanceof LoginChanged) {
+        if (!asked) throw error
+        throw new LogoutRefused({ failure: `the issuer refused the login's token, and ${failure}` })
+      }
+      stopped = { failure }
     }
   }
-  const { generation } = await session.commit(() => null, { advance: true, clear: true })
-  return stopFailure === undefined ? { generation } : { generation, stopFailure }
+  let generation: number
+  try {
+    generation = (await session.commit(() => null, { advance: true, clear: true })).generation
+  } catch (error) {
+    if (error instanceof LoginChanged && asked && stopped !== undefined) throw new LogoutRefused(stopped)
+    throw error
+  }
+  return stopped?.failure === undefined ? { generation } : { generation, stopFailure: stopped.failure }
 }
 
 /**

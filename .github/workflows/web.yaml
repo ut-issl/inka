@@ -200,6 +200,15 @@ jobs:
       - name: Build the bundle
         run: npm run build
 
+      # The application opened directly is served from app/public alone: its
+      # settings and the headers of its answers must be in what is built.
+      - name: Build the application opened directly, with its settings and headers
+        run: |
+          npm run build:app
+          test -s ../app/public/index.html
+          test -s ../app/public/app-config.json
+          test -s ../app/public/_headers
+
   collect:
     name: Collect Web CI results
     needs: [determine-changes, check, test, e2e, build]

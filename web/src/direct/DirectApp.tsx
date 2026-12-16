@@ -15,7 +15,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { core } from '../model/core'
 import type { DirectConfig } from './config'
-import { browser, logOut, seconds, SESSION_CHANNEL } from './identity'
+import { browser, logOut, LogoutRefused, network, seconds, SESSION_CHANNEL, type Stop } from './identity'
 import { beginLogin, finishLogin, isCallback, type LoginState, openingState, signedInAt } from './login'
 import { hasEd25519 } from './key'
 import { browserStore, LoginChanged, SessionAt, type Store } from './store'
@@ -35,15 +35,21 @@ type Shown =
   | { status: 'failed'; message: string }
   /** Logged out; when the key was to be stopped and could not be, why. */
   | { status: 'logged-out'; stopFailure?: string | undefined }
-  /** The login changed in another tab: nothing is offered but a reload. */
-  | { status: 'changed' }
+  /**
+   * The login changed in another tab: nothing is offered but a reload. When
+   * this page had asked the issuer to stop the key by then, how that went.
+   */
+  | { status: 'changed'; stop?: Stop | undefined }
 
 /** What the page shows, with the generation of the login it is about; none while that is not known. */
 interface View {
   shown: Shown
   generation?: number | undefined
-  /** A logout is under way: nothing more is offered until it has ended. */
-  leaving?: boolean
+  /**
+   * What the page is doing for the user, when it is: logging out, or sending
+   * them to GitHub to log in. Nothing more is offered until it has ended.
+   */
+  busy?: 'leaving' | 'starting'
 }
 
 const CHANGED: View = { shown: { status: 'changed' } }
@@ -54,7 +60,8 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 const showFailure =
   (setView: (view: View) => void, generation: number | undefined, prefix = '') =>
   (error: unknown) => {
-    if (error instanceof LoginChanged) setView(CHANGED)
+    if (error instanceof LogoutRefused) setView({ shown: { status: 'changed', stop: error.stop } })
+    else if (error instanceof LoginChanged) setView(CHANGED)
     else setView({ shown: { status: 'failed', message: `${prefix}${messageOf(error)}` }, generation })
   }
 
@@ -117,14 +124,23 @@ export function DirectApp({ config, store: given }: Props) {
     }
   }, [open])
 
-  // A login or a logout in another tab: this page showed another generation,
-  // and says so. It reads nothing again; a reload does.
+  // A login or a logout in another tab: this page showed an older generation,
+  // and says so. It reads nothing again; a reload does. A message of the
+  // generation shown, or of one before it, is late and says nothing new. A
+  // logout this page is running ends by itself, and says how it went: no
+  // message replaces what it will show.
   useEffect(() => {
     if (typeof BroadcastChannel === 'undefined') return
     const listening = new BroadcastChannel(SESSION_CHANNEL)
     listening.onmessage = (event: MessageEvent) => {
+      const told: unknown = event.data
       setView((before) =>
-        before.generation === undefined || before.generation === event.data ? before : CHANGED,
+        before.busy !== 'leaving' &&
+        before.generation !== undefined &&
+        typeof told === 'number' &&
+        told > before.generation
+          ? CHANGED
+          : before,
       )
     }
     channel.current = listening
@@ -137,7 +153,10 @@ export function DirectApp({ config, store: given }: Props) {
   /** Starts a login from the login this view shows: a page that shows an older one asks for a reload. */
   const logIn = () => {
     const generation = view.generation
-    if (generation === undefined) return
+    // One start at a time: a second click would replace what the first kept
+    // to finish the login with. A start that fails shows why, and offers it again.
+    if (generation === undefined || view.busy !== undefined) return
+    setView({ ...view, busy: 'starting' })
     beginLogin(config, new SessionAt(store, generation)).catch(
       showFailure(setView, generation, 'The login could not start: '),
     )
@@ -148,20 +167,27 @@ export function DirectApp({ config, store: given }: Props) {
    * in with, and the page knows which login it shows.
    */
   const loginButton = config.githubClientId === '' || view.generation === undefined ? null : (
-    <button type="button" onClick={logIn} disabled={view.leaving === true}>
+    <button type="button" onClick={logIn} disabled={view.busy !== undefined}>
       Log in with GitHub
     </button>
   )
 
-  /** Logs out of the login this view shows, stopping its key first with `stop`. */
+  /**
+   * Logs out of the login this view shows, stopping its key first with
+   * `stop`. It waits for no core: a browser whose page could not load it can
+   * still be cleared.
+   */
   const leave = async (stop: boolean) => {
     const generation = view.generation
     // One logout at a time: a second click while one runs does nothing.
-    if (generation === undefined || view.leaving) return
-    setView({ ...view, leaving: true })
+    if (generation === undefined || view.busy !== undefined) return
+    setView({ ...view, busy: 'leaving' })
     try {
-      const of = browser(config, await core())
-      const { generation: after, stopFailure } = await logOut(of, new SessionAt(store, generation), stop)
+      const { generation: after, stopFailure } = await logOut(
+        network(config),
+        new SessionAt(store, generation),
+        stop,
+      )
       channel.current?.postMessage(after)
       setView({ shown: { status: 'logged-out', stopFailure }, generation: after })
     } catch (error) {
@@ -175,7 +201,7 @@ export function DirectApp({ config, store: given }: Props) {
    * page is not signed in but may still hold some of it.
    */
   const clearButton = view.generation === undefined ? null : (
-    <button type="button" onClick={() => void leave(false)} disabled={view.leaving === true}>
+    <button type="button" onClick={() => void leave(false)} disabled={view.busy !== undefined}>
       Clear this browser&apos;s login
     </button>
   )
@@ -184,7 +210,7 @@ export function DirectApp({ config, store: given }: Props) {
     <main className="direct">
       <h1>inka</h1>
       {shown.status === 'opening' && <p className="notice">Opening…</p>}
-      {view.leaving && (
+      {view.busy === 'leaving' && (
         <p className="notice" role="status">
           Logging out…
         </p>
@@ -203,6 +229,18 @@ export function DirectApp({ config, store: given }: Props) {
           <p className="notice" role="alert">
             The login changed in another tab. Reload this page to go on.
           </p>
+          {shown.stop !== undefined &&
+            (shown.stop.failure === undefined ? (
+              <p className="notice" role="status">
+                Nothing was cleared from this browser, but the key was stopped at the issuer before the login
+                changed: no certificate is given to it again.
+              </p>
+            ) : (
+              <p className="notice notice--error" role="alert">
+                Nothing was cleared from this browser, and the key could not be stopped: {shown.stop.failure}. Stop
+                it from another device with <code>inka auth --stop</code>.
+              </p>
+            ))}
           <button type="button" onClick={() => window.location.reload()}>
             Reload
           </button>
@@ -253,10 +291,10 @@ export function DirectApp({ config, store: given }: Props) {
           <p className="notice">
             Opening a branch on GitHub comes next. Until then, this page only says who you record as.
           </p>
-          <button type="button" onClick={() => void leave(false)} disabled={view.leaving === true}>
+          <button type="button" onClick={() => void leave(false)} disabled={view.busy !== undefined}>
             Log out
           </button>
-          <button type="button" onClick={() => void leave(true)} disabled={view.leaving === true}>
+          <button type="button" onClick={() => void leave(true)} disabled={view.busy !== undefined}>
             Log out and stop this device&apos;s key (not my device)
           </button>
         </section>
