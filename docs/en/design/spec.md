@@ -951,7 +951,8 @@ the key on the device, sign records with that key.
 - The check before a shared branch. eval is offline and a timestamp is
   self-declared, so "now" is checked online, by `inka eval --since <commit>
   --online`, meant for the checks that guard a shared branch. For each signed
-  record added since the commit, it confirms that the certificate is valid
+  record added since the commit, a record v2 or a record v3, on a node or on
+  a part of the policy, it confirms that the certificate is valid
   now, that it is in the issuer's public log, and that the key has not been
   stopped, and fails otherwise (`cli.md`, Checking added records online). A
   project that does not run it, and eval on its own, do not stop such
@@ -1008,7 +1009,10 @@ record can be written.
     out what such a key signs for a record, or for the sshsig of a request
     to the issuer, and wraps the 64 bytes of signature it gets back into the
     signed record or the sshsig: what the browser's key makes is byte for
-    byte what a key the core holds makes.
+    byte what a key the core holds makes. A record v3 on a node is signed so
+    as a record v2 is: the draft is read in the layout its `v` names, and
+    what the key signs are the bytes of that layout. A record on a part of
+    the policy is not signed this way.
   - The two builds are compared on each change: the native build writes what
     it computes from the fixtures, the Wasm build is handed the same files
     and requests and must answer the same bytes, and the golden vectors of
