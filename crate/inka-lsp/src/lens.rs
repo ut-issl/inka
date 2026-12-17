@@ -108,8 +108,10 @@ fn title(established: bool, blame: Option<&Blame>) -> String {
 /// A policy that is not formal, in one line: that it is not accepted, the
 /// parts whose acceptances are missing — to replace any of the versions its
 /// acceptances name, each part once — or that no acceptance names one yet,
-/// then that a version named is not formal, and the parts on hold. `inka
-/// eval` says which rules are not met, and of which version.
+/// then that a version named is not formal, with the parts whose holds
+/// keep one out — its own, or those of a version it rests on, each part
+/// once — and the parts on hold. `inka eval` says which rules are not met,
+/// and of which version, and which version each hold keeps out.
 fn not_formal_title(not_formal: &NotFormal) -> String {
     let mut missing: Vec<&str> = Vec::new();
     for part in not_formal
@@ -137,6 +139,21 @@ fn not_formal_title(not_formal: &NotFormal) -> String {
         .any(|replacing| !replacing.formal)
     {
         said.push("; a version named as replaced is not formal".to_owned());
+        let mut keeping_out: Vec<&str> = Vec::new();
+        for replacing in &not_formal.replacing {
+            let through = replacing
+                .kept_out_through
+                .iter()
+                .flat_map(|through| &through.holds);
+            for hold in replacing.kept_out_by.iter().chain(through) {
+                if !keeping_out.contains(&hold.part.as_str()) {
+                    keeping_out.push(&hold.part);
+                }
+            }
+        }
+        if !keeping_out.is_empty() {
+            said.push(format!(", kept out by holds on {}", keeping_out.join(", ")));
+        }
     }
     if !not_formal.holds.is_empty() {
         let held: Vec<&str> = not_formal

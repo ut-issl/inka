@@ -92,13 +92,30 @@ pub struct Replacing {
     /// Whether the version named is formal; `true` for none. A version that
     /// is not formal cannot be replaced, whatever the acceptances.
     pub formal: bool,
-    /// The holds in force that keep the version named from being formal,
-    /// in record order.
+    /// The holds in force on the parts of the version named that keep it
+    /// from being formal, in record order.
     pub kept_out_by: Vec<PartHold>,
+    /// The holds in force that keep the version named from being formal
+    /// through a version it rests on: for each such version that a hold
+    /// keeps out, the holds on its parts that do. Empty when the version
+    /// named would not be formal were there no hold.
+    pub kept_out_through: Vec<KeptOutThrough>,
     /// The parts whose acceptances are missing, in the canonical order of
     /// the parts. Empty when the version named is not formal: what it
     /// would ask is not read.
     pub missing: Vec<MissingPart>,
+}
+
+/// A version that a version named as replaced rests on, which holds keep
+/// from being formal, and with it the version named.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct KeptOutThrough {
+    /// The hash of the version the holds are on parts of.
+    pub version: String,
+    /// The holds in force that keep that version from being formal, in
+    /// record order.
+    pub holds: Vec<PartHold>,
 }
 
 /// A part of the policy whose acceptances are missing.
@@ -191,10 +208,30 @@ impl Formality {
             .filter(|hold| versions[0].has_part_of(hold))
             .map(|hold| part_hold_of(hold))
             .collect();
+        // The versions the version `index`, which is not formal, rests on
+        // that a hold keeps out, each with the holds that do: what it would
+        // be formal by were there no hold, followed through the versions
+        // that are not formal. A version that is formal all the same is not
+        // followed: nothing it rests on keeps `index` out.
+        let kept_out_through = |index: usize| -> Vec<KeptOutThrough> {
+            let mut through = unheld.reaches(index, |replaced| !formal[replaced]);
+            through.sort_unstable();
+            through
+                .into_iter()
+                .filter(|through| kept_out[*through])
+                .map(|through| KeptOutThrough {
+                    version: versions[through].name.clone(),
+                    holds: keeping_out(through).map(part_hold_of).collect(),
+                })
+                .collect()
+        };
         let not_formal = (!formal[0]).then(|| NotFormal {
             version: versions[0].name.clone(),
             replacing: replacing(&versions, &formal, parts, &roles, |index| {
-                keeping_out(index).map(part_hold_of).collect()
+                (
+                    keeping_out(index).map(part_hold_of).collect(),
+                    kept_out_through(index),
+                )
             }),
             holds: holds.clone(),
         });
@@ -587,11 +624,19 @@ impl Unheld<'_> {
     /// The versions the version `index` rests on: those it replaced, those
     /// they replaced, and so on, each once.
     fn rests_on(&self, index: usize) -> Vec<usize> {
+        self.reaches(index, |_| true)
+    }
+
+    /// The versions the version `index` rests on that are reached from it
+    /// through versions `followed` takes alone: of those it replaced, the
+    /// ones `followed` takes, of those they replaced, the same, and so on,
+    /// each once.
+    fn reaches(&self, index: usize, followed: impl Fn(usize) -> bool) -> Vec<usize> {
         let mut found: Vec<usize> = Vec::new();
         let mut pending = vec![index];
         while let Some(next) = pending.pop() {
             for replaced in self.replaced_by(next) {
-                if replaced != index && !found.contains(&replaced) {
+                if replaced != index && followed(replaced) && !found.contains(&replaced) {
                     found.push(replaced);
                     pending.push(replaced);
                 }
@@ -624,8 +669,9 @@ impl Unheld<'_> {
 /// What the version in the file, `versions[0]`, which is not formal, lacks
 /// to replace each version that an acceptance of one of its parts names, in
 /// record order; `formal` says which of `versions` are formal, `roles` are
-/// theirs, and `kept_out_by` gives the holds in force that keep a version
-/// from being formal.
+/// theirs, and `kept_out` gives the holds in force that keep a version
+/// from being formal: those on its own parts, and those on the parts of
+/// the versions it rests on.
 ///
 /// Nothing is chosen here: only what the records name is reported. An
 /// acceptance names a version as the one replaced when that version does
@@ -639,7 +685,7 @@ fn replacing(
     formal: &[bool],
     parts: &[PartRecord],
     roles: &Roles,
-    kept_out_by: impl Fn(usize) -> Vec<PartHold>,
+    kept_out: impl Fn(usize) -> (Vec<PartHold>, Vec<KeptOutThrough>),
 ) -> Vec<Replacing> {
     let file = &versions[0];
     let mut named: Vec<Option<ViewHash>> = Vec::new();
@@ -669,6 +715,7 @@ fn replacing(
                     replaces: None,
                     formal: true,
                     kept_out_by: Vec::new(),
+                    kept_out_through: Vec::new(),
                     missing: missing(file, None, parts, roles),
                 };
             };
@@ -678,15 +725,20 @@ fn replacing(
                     replaces: Some(versions[index].name.clone()),
                     formal: true,
                     kept_out_by: Vec::new(),
+                    kept_out_through: Vec::new(),
                     missing: missing(file, Some(&versions[index]), parts, roles),
                 },
                 // Not formal, or not stored: nothing can replace it.
-                _ => Replacing {
-                    replaces: Some(version.to_string()),
-                    formal: false,
-                    kept_out_by: index.map(&kept_out_by).unwrap_or_default(),
-                    missing: Vec::new(),
-                },
+                _ => {
+                    let (kept_out_by, kept_out_through) = index.map(&kept_out).unwrap_or_default();
+                    Replacing {
+                        replaces: Some(version.to_string()),
+                        formal: false,
+                        kept_out_by,
+                        kept_out_through,
+                        missing: Vec::new(),
+                    }
+                }
             }
         })
         .collect()
@@ -696,8 +748,10 @@ fn replacing(
 /// each: that the policy is not accepted, then, for each version an
 /// acceptance of its parts names as the one it replaces, the parts whose
 /// acceptances are missing, or that the version named is not formal with
-/// the holds that keep it out; that none is named yet when none is; then
-/// the holds in force on its parts.
+/// the holds that keep it out, those on its own parts and then, under
+/// each version it rests on that holds keep out, those on the parts of that
+/// one; that none is named yet when none is; then the holds in force on
+/// its parts.
 #[must_use]
 pub fn not_formal_lines(not_formal: &NotFormal) -> Vec<String> {
     let mut lines = vec![format!(
@@ -713,7 +767,7 @@ pub fn not_formal_lines(not_formal: &NotFormal) -> Vec<String> {
             None => "under no policy".to_owned(),
         };
         if !replacing.formal {
-            if replacing.kept_out_by.is_empty() {
+            if replacing.kept_out_by.is_empty() && replacing.kept_out_through.is_empty() {
                 lines.push(format!("  {replaced}: that version is not formal"));
                 continue;
             }
@@ -722,6 +776,15 @@ pub fn not_formal_lines(not_formal: &NotFormal) -> Vec<String> {
             ));
             for hold in &replacing.kept_out_by {
                 lines.push(format!("    {}", part_hold(hold)));
+            }
+            for through in &replacing.kept_out_through {
+                lines.push(format!(
+                    "    through {}, a version it rests on:",
+                    through.version
+                ));
+                for hold in &through.holds {
+                    lines.push(format!("      {}", part_hold(hold)));
+                }
             }
             continue;
         }

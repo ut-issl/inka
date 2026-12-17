@@ -446,6 +446,7 @@ fn a_policy_that_is_not_formal_is_reported_and_the_argument_is_not_established()
                 "replaces": null,
                 "formal": true,
                 "kept_out_by": [],
+                "kept_out_through": [],
                 "missing": [{"part": "list", "rules": []}],
             }],
             "holds": [],

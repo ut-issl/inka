@@ -82,12 +82,13 @@
           "replaces": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
           "formal": true,
           "kept_out_by": [],
+          "kept_out_through": [],
           "missing": [
             { "part": "role:chief", "rules": ["accept policy", "accept policy role *"] },
             { "part": "current", "rules": [] }
           ]
         },
-        { "replaces": null, "formal": true, "kept_out_by": [], "missing": [] },
+        { "replaces": null, "formal": true, "kept_out_by": [], "kept_out_through": [], "missing": [] },
         {
           "replaces": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
           "formal": false,
@@ -99,12 +100,26 @@
               "comment": "wait for the board"
             }
           ],
+          "kept_out_through": [
+            {
+              "version": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "holds": [
+                {
+                  "id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                  "part": "current",
+                  "by": { "reviewer": "erin", "display_name": null, "frontend": "review" },
+                  "comment": "not before the review"
+                }
+              ]
+            }
+          ],
           "missing": []
         },
         {
           "replaces": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
           "formal": false,
           "kept_out_by": [],
+          "kept_out_through": [],
           "missing": []
         }
       ],
@@ -125,6 +140,8 @@
       "  under no policy: no acceptance is missing",
       "  to replace sha256:7777777777777777777777777777777777777777777777777777777777777777: that version is not formal, kept out by:",
       "    phases: on hold by ? erin in inka review: wait for the board",
+      "    through sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, a version it rests on:",
+      "      current: on hold by ? erin in inka review: not before the review",
       "  to replace sha256:9999999999999999999999999999999999999999999999999999999999999999: that version is not formal",
       "  list: on hold by ? sato on the command line: a rule is missing"
     ]

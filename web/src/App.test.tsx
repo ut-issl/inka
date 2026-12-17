@@ -64,6 +64,7 @@ describe('App', () => {
           replaces: 'sha256:bb',
           formal: true,
           kept_out_by: [],
+          kept_out_through: [],
           missing: [{ part: 'role:chief', rules: ['accept policy'] }],
         },
       ],
