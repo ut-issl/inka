@@ -247,7 +247,9 @@ ever reduces what counts, so the full list is an option.
   defeater whose only holds are left out is not registered. A session does not write a registration hold that
   those rules would leave out, since it would register nothing and another would be written at every start; it
   says so instead, with the rule and the filters the hold would not pass, and the defeater waits for a session
-  whose hold the rules keep.
+  whose hold the rules keep. Where the device of the session has only a certificate, and the key signs the
+  hold after the core drafts it, as under a page, the hold is judged as the record that key will sign: `signed`
+  keeps it (`spec.md`, Recording).
 - An acceptance rule asks for more the more rules there are. A `hold` rule asks for less: it reduces the holds that
   count. It is a part of the policy like any rule, so adding one changes the list and needs its acceptance (see
   [Reviewing the policy](#reviewing-the-policy)).
