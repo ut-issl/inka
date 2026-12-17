@@ -700,6 +700,11 @@ What is not prevented:
   and says it still when it is given up, fails, goes through, or finds the login changed.
 - Undoing an item undoes every item held after it, those another tab of the same account held meanwhile
   included.
+- Held work is named by the repository's owner and name, not by an identifier GitHub never gives again. When a
+  repository is deleted or renamed and another takes the same owner and name, with a branch and a project
+  directory of the same names, what this browser holds for the same account is shown over the new repository.
+  It stays in this browser until the user sends it or undoes it, and showing it writes nothing to GitHub.
+  Naming it otherwise later is a change to what the store holds (P6).
 - What an account holds stays in a shared browser while another account uses it (H3), readable by the code
   served (P3), until someone logs out or clears the browser.
 
