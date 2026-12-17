@@ -20,6 +20,10 @@
  * the hold a session places on each defeater of the source that is not
  * registered and on each place a hold does not reach ({@link startSession}),
  * and what that wrote is signed and written as a decision's records are.
+ *
+ * A source the page reads from in place of `inka serve` may keep what is
+ * decided itself ({@link ProjectSource.record}): the application opened
+ * directly signs with the browser's key and holds the work in the browser.
  */
 
 import { FILES_URL, SESSION_URL, SIGN_URL, WRITE_URL } from '../config'
@@ -29,7 +33,7 @@ import type { Page } from '../generated/Page'
 import type { Preview } from '../generated/Preview'
 import type { ReviewerSession } from '../generated/ReviewerSession'
 import type { Session } from '../generated/Session'
-import { core } from './core'
+import { type Core, type Frontend, core } from './core'
 
 /** One reading of the project, as `GET /api/files` answers it. */
 export interface ProjectRead {
@@ -60,6 +64,67 @@ let startFailure: string | null = null
 let session: Promise<Session> | null = null
 let started: Promise<string | null> | null = null
 
+/**
+ * Where the project is read from when it is not `inka serve`: the
+ * application opened directly reads a branch on GitHub. The page is
+ * computed from what it reads as from what the server hands over.
+ */
+export interface ProjectSource {
+  /** One reading of the project. */
+  read(signal?: AbortSignal): Promise<ProjectRead>
+  /** Who records, asked once. */
+  session(): Promise<Session>
+  /**
+   * The core `read` is computed with, when it is not the bundle's: the core
+   * of the version of inka the project names.
+   */
+  coreOf?(read: ProjectRead): Promise<Core>
+  /**
+   * The front end the records made through this source name: the
+   * application opened directly says `browser`; `inka serve`'s, the default,
+   * says `serve`.
+   */
+  readonly frontend?: Frontend
+  /**
+   * Keeps what a decision or the start of a session wrote, in place of
+   * signing and writing it through `inka serve`: the application opened
+   * directly signs with the browser's key and holds the work in the
+   * browser until it is sent (#450). `writes` are the files as the core
+   * wrote them on `read`; `request` is the decision, absent for the start
+   * of a session. `null` when everything was kept, and the outcome that
+   * says otherwise when not: `changed` when what `read` was computed from
+   * is no longer what the source holds.
+   */
+  record?(
+    reviewer: ReviewerSession,
+    read: ProjectRead,
+    writes: Map<string, Uint8Array>,
+    request?: DecisionRequest,
+  ): Promise<DecisionResponse | null>
+}
+
+let source: ProjectSource | null = null
+
+/**
+ * Reads the project through `given` from now on, in place of `inka serve`;
+ * what was read before is forgotten.
+ */
+export function readFrom(given: ProjectSource): void {
+  source = given
+  forgetProject()
+}
+
+/**
+ * The event the page reads the project again on, besides coming back to the
+ * window: the source says so when what it holds changed by itself.
+ */
+export const PROJECT_CHANGED = 'inka:project-changed'
+
+/** Has the page read the project again: what the source holds changed. */
+export function projectChanged(): void {
+  window.dispatchEvent(new Event(PROJECT_CHANGED))
+}
+
 /** The snapshot the page computed last was computed from, if one was read. */
 export function currentRead(): ProjectRead | null {
   return lastRead
@@ -75,6 +140,10 @@ export function readOfPage(page: object): ProjectRead | null {
  * started. A server that cannot be asked is one that does not record.
  */
 export function sessionOf(url: string = SESSION_URL): Promise<Session> {
+  if (source !== null) {
+    session ??= source.session()
+    return session
+  }
   session ??= (async () => {
     try {
       const response = await fetch(url, { headers: { Accept: 'application/json' } })
@@ -92,6 +161,15 @@ export function sessionOf(url: string = SESSION_URL): Promise<Session> {
 export function forgetProject(): void {
   lastRead = null
   session = null
+  started = null
+}
+
+/**
+ * Has the session started again the next time a page is computed: what its
+ * start placed was undone. A start places only what is not there, so one
+ * made again registers nothing twice.
+ */
+export function restartSession(): void {
   started = null
 }
 
@@ -115,18 +193,30 @@ export function startSession(reviewer: ReviewerSession): Promise<string | null> 
       let answer: { started: string; writes: Map<string, Uint8Array> }
       try {
         read = await readProject()
-        answer = (await core()).start(
+        answer = (await coreFor(read)).start(
           read.files,
           reviewer.approver,
           now(),
           reviewer.certificate ?? undefined,
+          source?.frontend,
         )
       } catch (error) {
         return message(error)
       }
       const said = JSON.parse(answer.started) as { failed: { message: string } | null; more: boolean }
       let writes = answer.writes
-      if (writes.size > 0) {
+      if (writes.size > 0 && source?.record !== undefined) {
+        let kept: DecisionResponse | null
+        try {
+          kept = await source.record(reviewer, read, writes)
+        } catch (error) {
+          // A source that should answer and throws instead leaves the start
+          // to be made again, not a rejected start remembered.
+          return message(error)
+        }
+        if (kept !== null && kept.outcome === 'changed') continue
+        if (kept !== null) return describe(kept)
+      } else if (writes.size > 0) {
         if (reviewer.certificate !== null) {
           const signed = await signRecords(reviewer, read, writes)
           if (!(signed instanceof Map)) return describe(signed)
@@ -157,12 +247,14 @@ export function sessionStartFailure(): string | null {
 }
 
 /**
- * Reads the project from the server.
+ * Reads the project from the server, or from the source the page reads
+ * from instead ({@link readFrom}).
  *
  * @throws {ReadError} when the server cannot be reached or does not answer
  * with a snapshot.
  */
 export async function readProject(signal?: AbortSignal): Promise<ProjectRead> {
+  if (source !== null) return source.read(signal)
   let response: Response
   try {
     response = await fetch(FILES_URL, { signal: signal ?? null, headers: { Accept: 'application/json' } })
@@ -202,7 +294,8 @@ export async function computePage(choice: string | undefined, signal?: AbortSign
   if (who.reviewer !== null) {
     startFailure = await startSession(who.reviewer)
   }
-  const [read, computing] = await Promise.all([readProject(signal), core()])
+  const read = await readProject(signal)
+  const computing = await coreFor(read)
   const reviewer = who.reviewer
   const text = computing.page(
     read.files,
@@ -253,18 +346,20 @@ export async function decide(
   if (read === undefined) return failed('the page on screen was not read from the project')
   let decided: { response: string; writes: Map<string, Uint8Array> }
   try {
-    decided = (await core()).decide(
+    decided = (await coreFor(read)).decide(
       read.files,
       reviewer.approver,
       JSON.stringify(request),
       now(),
       reviewer.certificate ?? undefined,
+      source?.frontend,
     )
   } catch (error) {
     return failed(message(error))
   }
   const response = JSON.parse(decided.response) as DecisionResponse
   if (response.outcome !== 'recorded' || decided.writes.size === 0) return response
+  if (source?.record !== undefined) return (await source.record(reviewer, read, decided.writes, request)) ?? response
   let writes = decided.writes
   if (reviewer.certificate !== null) {
     const signed = await signRecords(reviewer, read, writes)
@@ -284,7 +379,7 @@ export async function preview(written: string, shown: object): Promise<Preview> 
   const read = readOf.get(shown)
   if (read === undefined) return failed('the page on screen was not read from the project')
   try {
-    return JSON.parse((await core()).preview(read.files, written)) as Preview
+    return JSON.parse((await coreFor(read)).preview(read.files, written)) as Preview
   } catch (error) {
     return failed(message(error))
   }
@@ -373,6 +468,11 @@ async function write(
         note: 'Part of the write may be in the project. Read it again, and look at what it holds, before deciding anything more.',
       }
     : failed(why)
+}
+
+/** The core `read` is computed with: the source's, or the bundle's. */
+function coreFor(read: ProjectRead): Promise<Core> {
+  return source?.coreOf?.(read) ?? core()
 }
 
 /** Whether `path` is a record file of the store, not a stored view. */

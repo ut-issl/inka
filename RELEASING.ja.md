@@ -31,6 +31,7 @@
 | `inka-vscode-v<version>-<platform>.vsix` | `inka-lsp` を同梱した VS Code 拡張。プラットフォームごとに 1 つ |
 | `inka_evidence-<version>-*.whl`，`inka_evidence-<version>.tar.gz` | Python パッケージ `inka-evidence` とその sdist |
 | `inka-project-inka-evidence-<version>.tgz` | npm パッケージ `@inka-project/inka-evidence` |
+| `inka-core-<version>.tar.gz` | Wasm でビルドしたコア。`app-deploy.yaml` が `app.inka-project.org/core/<version>/` に置く |
 
 プラットフォームは x86_64 と aarch64 の Linux(musl の静的バイナリ)，x86_64 と aarch64 の macOS，x86_64 の Windows
 です。

@@ -36,6 +36,8 @@ status; a message names what was wrong, and quotes nothing of the request. No an
 | `POST /stop` | `{"row"}`: the row of the public log that stopped the key ([Stopping a key](#stopping-a-key)). |
 | `POST /google/device` | Google's start of a device flow, passed on ([Login with Google](#login-with-google)). |
 | `POST /google/token` | `{"access_token"}` once the user has entered the code ([Login with Google](#login-with-google)). |
+| `POST /github/web/token` | The tokens of the review app for the code of a redirect ([Login from the browser](#login-from-the-browser)). |
+| `POST /github/web/refresh` | New tokens of the review app for a refresh token ([Login from the browser](#login-from-the-browser)). |
 | `GET /log?after=<seq>&limit=<n>` | `{"rows", "next_after"}`: up to `limit` rows after `after`, in order. |
 | `GET /log/certificate/<hash>` | The row of the certificate of that hash, or 404. |
 | `GET /log/key/<fingerprint>` | `{"rows"}`: the rows of the key of that fingerprint, in order. |
@@ -118,6 +120,11 @@ status; a message names what was wrong, and quotes nothing of the request. No an
 - A Google login is `{"provider": "google", "access_token": "<from POST /google/token>"}` in `login`, in
   `POST /certificate`, `POST /keys` and `POST /stop` alike. Steps 6 to 8 are then those of
   [Login with Google](#login-with-google); every other step is the same.
+- A login from the application opened directly in a browser is
+  `{"provider": "github-web", "access_token": "<the review app's access token>"}` in `login`, in `POST /certificate`,
+  `POST /keys` and `POST /stop` alike. Step 6 then checks the token against the review app's client id and secret, in
+  place of the login app's; every other step is the same, and the certificate's key id is `github:<account number>`,
+  as for `inka auth` ([Login from the browser](#login-from-the-browser)).
 
 ## Login with Google
 
@@ -158,6 +165,47 @@ Renewal is the same for both providers.
 While `GOOGLE_CLIENT_ID` in `wrangler.toml` is empty or the secret `GOOGLE_CLIENT_SECRET` is missing
 ([Setting up](#setting-up), step 9), `POST /google/device`, `POST /google/token` and every request with a Google login
 answer 503 `unavailable`, and nothing else changes. A client id or secret that cannot be read is taken the same way.
+
+## Login from the browser
+
+The application opened directly in a browser (release 6, #448) reads and writes the repositories of a project
+through GitHub's API, in the name of the person who logs in, so it logs in with an app that can do so: inka's
+*review app*, a second GitHub App beside the login app of `inka auth`. The review app has the permissions Contents
+(read and write), Pull requests (read and write) and Metadata (read); the owner of a project installs it on the
+project's repository once. The login app keeps no permission, so a token of `inka auth` still reads and writes
+nothing.
+
+The application logs in by a redirect, with PKCE, and the code is exchanged through the issuer, which holds the
+review app's client secret:
+
+1. The application makes a code verifier, sends the user to GitHub's `https://github.com/login/oauth/authorize` with
+   the review app's client id, the redirect URL `<APP_ORIGIN>/auth/callback`, the S256 challenge of the verifier
+   and a state, and keeps the verifier and the state in the tab.
+2. GitHub redirects back with a code and the state. The application checks the state and calls
+   `POST /github/web/token` with `{"code", "code_verifier"}`, at most 16 KiB. The issuer asks GitHub's
+   `https://github.com/login/oauth/access_token` with the client id, the client secret, the code, the verifier and
+   the redirect URL, which the issuer builds from `APP_ORIGIN` and is not sent by the page. It answers
+   `{"access_token", "expires_in", "refresh_token", "refresh_token_expires_in"}`, or 401 `login_refused` when GitHub
+   does not take the code, and 502 `provider` for any other answer. An app whose user tokens do not expire gives no
+   refresh token, and is taken as one set up wrong (502).
+3. Before the access token expires (8 hours), the application calls `POST /github/web/refresh` with
+   `{"refresh_token"}`, and the issuer asks the same endpoint with the grant `refresh_token`. GitHub gives a new
+   refresh token each time, and the old one stops working.
+
+The issuer keeps none of the tokens, logs nothing of them, and passes them to no one but the page that asked. The
+application keeps them in the browser (`web-ui.md`).
+
+A page may call the issuer only from `APP_ORIGIN`, the variable of `wrangler.toml`: the answer to a request whose
+`Origin` is that origin exactly carries `Access-Control-Allow-Origin` with it; a preflight (`OPTIONS`) from it is
+answered 204 with the methods `GET, POST` and the header `Content-Type`. Every answer, preflights included, carries
+`Vary: Origin`. A page of any other origin gets no `Access-Control-Allow-Origin`, so its browser does not let it read
+the answer. Nothing is sent with credentials: the
+issuer sets no cookie, and a login travels in the body.
+
+While `GITHUB_WEB_CLIENT_ID` in `wrangler.toml` is empty, or the secret `GITHUB_WEB_CLIENT_SECRET` or the variable
+`APP_ORIGIN` is missing or cannot be read ([Setting up](#setting-up), step 10), `POST /github/web/token`,
+`POST /github/web/refresh` and every request with a `github-web` login answer 503 `unavailable`, and nothing else
+changes. `APP_ORIGIN` must be `https://` and a host name, with nothing after it.
 
 ## The certificate
 
@@ -310,7 +358,7 @@ finds only these values.
 | What | Limit |
 | --- | --- |
 | A challenge | used once, within 5 minutes |
-| The body of `POST /certificate`, `POST /renew`, `POST /keys`, `POST /stop` or `POST /google/token` | 16 KiB |
+| The body of any `POST` route but `POST /challenge` and `POST /google/device` | 16 KiB |
 | A display name | 1 to 100 characters, no control character |
 | `GET /log` | 100 rows by default, 500 at most |
 | `GET /log/key/` | 1000 rows at most |
@@ -321,14 +369,15 @@ finds only these values.
 | `POST /keys`, `POST /stop` | 10 per minute per address, each |
 | `POST /google/device` | 20 per minute per address |
 | `POST /google/token` | 120 per minute per address: one login polls every 5 seconds or more |
+| `POST /github/web/token`, `POST /github/web/refresh` | 20 per minute per address, together |
 | Renewing a certificate | while its `logged-in` day began less than 90 days ago |
 
 The rate limits are the Workers Rate Limiting bindings `CHALLENGE_LIMIT`, `CERTIFICATE_LIMIT`, `RENEWAL_LIMIT`,
-`KEYS_LIMIT`, `STOP_LIMIT`, `GOOGLE_DEVICE_LIMIT` and `GOOGLE_TOKEN_LIMIT` of `wrangler.toml`, counted per client
-address over 60 seconds. They are generous enough for a room of people behind one address to log in at once. A request
-over the limit gets 429 `rate_limited` with `Retry-After: 60`, and changes nothing: no challenge is stored or used, and
-no provider is asked. Should the rate limiter itself fail, requests are let through, so that its outage does not keep
-everyone out.
+`KEYS_LIMIT`, `STOP_LIMIT`, `GOOGLE_DEVICE_LIMIT`, `GOOGLE_TOKEN_LIMIT` and `GITHUB_WEB_LIMIT` of `wrangler.toml`,
+counted per client address over 60 seconds. They are generous enough for a room of people behind one address to log in
+at once. A request over the limit gets 429 `rate_limited` with `Retry-After: 60`, and changes nothing: no challenge is
+stored or used, and no provider is asked. Should the rate limiter itself fail, requests are let through, so that its
+outage does not keep everyone out.
 
 ## The keys
 
@@ -395,18 +444,29 @@ followed by one that trusts the new key before the issuer signs with it:
 2. Add the line to `crate/inka-core/issuer-keys` by a pull request, below the keys already there. Keep the old keys:
    records certified under them still verify.
 3. Release inka ([RELEASING.md](https://github.com/ut-issl/inka/blob/main/RELEASING.md)), and say in the release
-   notes that it trusts a new issuer key.
+   notes that it trusts a new issuer key. Run `app-deploy.yaml` on `main` too: the application opened directly is
+   built with the issuer keys of the commit it is deployed from, and serves them at
+   `https://app.inka-project.org/issuer-keys`.
 4. Give people time to update: an inka older than the release does not trust what the new key signs.
 5. Run `issuer-keys.yaml` with `promote`, giving the public key as `next-public-key`. The run checks that the
-   Worker's next key is that key and that the latest release ships it, lists the old key in
-   `RENEWABLE_ISSUER_KEYS`, then makes the new key current.
-6. Check that `GET /issuer-key` shows it as `current`, and the old key in `renewable`. The old key stays in the other
+   Worker's next key is that key, that the latest release ships it and that the application opened directly serves
+   it among its issuer keys, lists the old key in `RENEWABLE_ISSUER_KEYS`, then makes the new key current. The
+   check of the application is not skipped, even when only the command line is in use: the application opened
+   directly is part of what inka deploys, and while it is unreachable or serves older keys, `promote` is refused and
+   the old key keeps signing; deploy it with `app-deploy.yaml` and run `promote` again. A `promote` and a deploy
+   of the application never run at once (the one waits for the other), so the keys the check read are those
+   served when the key is made current. `emergency` does not check it, and takes no group of the application's
+   deploy.
+6. Tell the users of the application opened directly to reload its tabs: a tab opened before the deploy of step 3
+   keeps the core it loaded, which does not trust the new key. Such a tab says to reload when it meets a
+   certificate under the new key, and deletes nothing.
+7. Check that `GET /issuer-key` shows it as `current`, and the old key in `renewable`. The old key stays in the other
    slot as `next`, and signs nothing; the certificates it signed are renewed under the new key, so no one logs in
    again for the change. To make a new next key, run `make-next` with `replace-next-public-key` set to that old key, as
    `GET /issuer-key` shows it: `make-next` does not overwrite a next key that is not named.
 
 A key that was ever current stays in `crate/inka-core/issuer-keys` for good: records certified under it must keep
-verifying, and inka trusts only the keys of that file. The key that `make-next` replaces in step 6 is such a key.
+verifying, and inka trusts only the keys of that file. The key that `make-next` replaces in step 7 is such a key.
 Only a next key that was never promoted may be removed from the file, when `make-next` replaces it before any
 `promote`: it never signed, and a release that shipped it shipped a key that will never be used.
 
@@ -427,8 +487,11 @@ any certificate is relied on. Since that release ships the next key too, the fir
 
 ### When the current key may be known to others
 
-1. Run `issuer-keys.yaml` with `emergency`. The old key is listed in `UNRENEWABLE_ISSUER_KEYS` first, so no
-   certificate under it is renewed; then the issuer signs with a new key at once, and the old key signs nothing more.
+1. If a run of `issuer-keys.yaml` with `promote` is waiting for a deploy of the application, cancel it first: the
+   operations of that workflow run one at a time, so the emergency would wait behind it, and a promotion that
+   waits has changed nothing yet. Then run `issuer-keys.yaml` with `emergency`. The old key is listed in
+   `UNRENEWABLE_ISSUER_KEYS` first, so no certificate under it is renewed; then the issuer signs with a new key at
+   once, and the old key signs nothing more.
    Check that `GET /issuer-key` shows the old key in `not_renewable` and not in `renewable`. Its devices log in again
    with `inka auth`.
 
@@ -439,7 +502,12 @@ any certificate is relied on. Since that release ships the next key too, the fir
    the old key yet, nothing was changed. Either way, check again that `current` is a new key, that `not_renewable`
    lists the old one, and that `renewable` does not.
 2. Add the new public key to `crate/inka-core/issuer-keys` by a pull request and release inka at once. Until people
-   update, their inka does not trust the certificates the issuer gives.
+   update, their inka does not trust the certificates the issuer gives. Once the pull request is merged, run
+   `app-deploy.yaml` at once too: until it is deployed, the application opened directly does not trust them either,
+   and a browser renewing its certificate keeps the one it holds, which it uses to its end. Deploying an older
+   bundle again does not help, since the issuer signs with the new key only. Then tell the users to reload the
+   application's tabs: a tab opened before the deploy keeps its core, and says to reload when it meets a
+   certificate under the new key.
 3. Keep the old key in `issuer-keys`, so that records certified under it still verify. Decide, in an issue, what to
    do about certificates under it: those the issuer logged were issued by the issuer, and one under the old key that
    is not in the public log was not.
@@ -453,10 +521,11 @@ Worker built from that commit. A release of inka does not deploy the issuer.
 The privacy policy and the terms of service that cover the issuer are on the site
 `https://inka-project.org/privacy/` and `/terms/` (and `/ja/privacy/`, `/ja/terms/`), whose pages are in
 `homepage/public`. The site is a Worker of its own, `inka-site`, that serves those files and
-nothing else, deployed by the workflow `site-deploy.yaml` in the same way: by hand, on `main`, in the environment
-`issuer`. A change to what the issuer receives or stores changes the policy in the same pull request, and once it
-is merged, `site-deploy.yaml` is run as well as `issuer-deploy.yaml`, so that the published policy is that of the
-issuer deployed.
+nothing else, deployed by the workflow `site-deploy.yaml` by hand, on `main`, in the environment `site`, as the
+application opened directly is by `app-deploy.yaml`: the two static Workers are deployed with a token of their
+own, without the D1 permission ([Setting up](#setting-up), step 11). A change to what the issuer
+receives or stores changes the policy in the same pull request, and once it is merged, `site-deploy.yaml` is run as
+well as `issuer-deploy.yaml`, so that the published policy is that of the issuer deployed.
 
 ## Who can change the issuer
 
@@ -466,7 +535,16 @@ settings are those who can release inka:
 
 - the code and `wrangler.toml` are changed only through pull requests to `main`, which is protected;
 - the keys and the deploys go through `issuer-keys.yaml` and `issuer-deploy.yaml`, which run only in the environment
-  `issuer`, whose required reviewers are those who can release inka, and which holds the only Cloudflare API token;
+  `issuer`, whose required reviewers are those who can release inka, and which holds the only Cloudflare API token
+  that reaches the D1 database;
+- the static Workers (the site and the application opened directly) are deployed in the environment `site`, whose
+  required reviewers are the same, with a token without the D1 permission, so that it cannot reach the D1 database
+  through Cloudflare's API. Cloudflare grants *Workers Scripts: Edit* for a whole account, not for one Worker, so
+  that token could still replace the issuer Worker's code and change its secrets, and a Worker so replaced would run
+  with the issuer's database and keys. The separate token keeps a leak of it from reaching the database directly;
+  the required reviewers of `site` guard the rest, as those of `issuer` do. What code served from the application
+  could do with the GitHub tokens and the key a browser holds there, and how putting it right starts if it was
+  not reviewed, is in `web-ui.md` (Deploying and operating the application);
 - the Cloudflare account that runs the Worker has as members only those who can release inka;
 - the GitHub login app belongs to the organization inka-project, and is managed by its owners;
 - the Google login client belongs to a Google Cloud project whose owners are those who can release inka.
@@ -523,3 +601,33 @@ Done once by a maintainer who can release inka, in this order:
       `google-client-secret`, and delete the environment secret `INKA_GOOGLE_CLIENT_SECRET`, which is no longer
       needed.
    6. Log in with `inka auth --provider google`, and check that a record signed under the certificate verifies.
+10. **Login from the browser.** It can come after the rest; until then a login from the browser is refused as not set
+    up.
+    1. In the settings of the organization inka-project, under Developer settings → GitHub Apps, create the review
+       app (inka's is *inka-review*): homepage `https://inka-project.org`, callback URL
+       `https://app.inka-project.org/auth/callback`, *Expire user authorization tokens* on, *Request user
+       authorization (OAuth) during installation* off, no webhook. Repository permissions: Contents read and write,
+       Pull requests read and write, Metadata read; no other. Make it public, so that any project can install it.
+    2. Put its client id into `issuer/wrangler.toml` as `GITHUB_WEB_CLIENT_ID` by a pull request; it is public.
+       Generate a client secret and store it as the environment secret `INKA_GITHUB_WEB_CLIENT_SECRET` of the
+       environment `issuer`.
+    3. Once the pull request is merged, run `issuer-deploy.yaml`; then run `issuer-keys.yaml` with
+       `github-web-client-secret`, and delete the environment secret `INKA_GITHUB_WEB_CLIENT_SECRET`, which is no
+       longer needed.
+11. **The static Workers.** The site (`site-deploy.yaml`) and the application opened directly (`app-deploy.yaml`)
+    are deployed with a token of their own, not the issuer's, which has no permission on the D1 database.
+    1. In the Cloudflare dashboard, under My Profile → API Tokens, create a token for that account only, with the
+       permissions *Workers Scripts: Edit* and, for the zone `inka-project.org`, *Workers Routes: Edit* and
+       *DNS: Edit* (a custom domain makes its own DNS record). Give it no other permission: no *D1*, so that it
+       cannot read or change the D1 database, which holds the public log and the keys of the accounts, through
+       Cloudflare's API. Cloudflare grants *Workers Scripts: Edit* for the whole account, so this token could still
+       replace the issuer Worker's code and change its secrets
+       ([Who can change the issuer](#who-can-change-the-issuer)).
+    2. In GitHub's Settings → Environments, create `site`, with the same required reviewers as `issuer` and its
+       deployment branches limited to `main`. Store the token as the environment secret
+       `CLOUDFLARE_STATIC_API_TOKEN`, and the Cloudflare account id as the environment variable
+       `CLOUDFLARE_ACCOUNT_ID`.
+    3. Check that `github_client_id` in `app/app-config.json` is the client ID of the review app of step 10, which
+       the issuer has as `GITHUB_WEB_CLIENT_ID`: the browser asks GitHub for a login with the one, and the issuer
+       exchanges its code with the other. Change it by a pull request, if it is not, and merge it first.
+    4. Run `site-deploy.yaml` and `app-deploy.yaml`.

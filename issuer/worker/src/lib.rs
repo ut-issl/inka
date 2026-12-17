@@ -8,6 +8,7 @@
 
 use futures_util::StreamExt;
 use inka_issuer::body::BodyError;
+use inka_issuer::cors;
 use inka_issuer::provider::HttpError;
 use inka_issuer::service::handle;
 use inka_issuer::store::{StoreError, sql};
@@ -36,6 +37,14 @@ const GITHUB_CLIENT_SECRET: &str = "GITHUB_CLIENT_SECRET";
 const GOOGLE_CLIENT_ID: &str = "GOOGLE_CLIENT_ID";
 /// The secret holding its client secret.
 const GOOGLE_CLIENT_SECRET: &str = "GOOGLE_CLIENT_SECRET";
+/// The variable holding the client id of inka's GitHub review app, the app
+/// the application opened directly logs in with; empty until it is made.
+const GITHUB_WEB_CLIENT_ID: &str = "GITHUB_WEB_CLIENT_ID";
+/// The secret holding its client secret.
+const GITHUB_WEB_CLIENT_SECRET: &str = "GITHUB_WEB_CLIENT_SECRET";
+/// The variable holding the origin the application opened directly is served
+/// from: the one origin pages may call the issuer from.
+const APP_ORIGIN: &str = "APP_ORIGIN";
 /// The secret listing the earlier issuer keys whose certificates are
 /// renewed, set by `promote`.
 const RENEWABLE_ISSUER_KEYS: &str = "RENEWABLE_ISSUER_KEYS";
@@ -56,11 +65,54 @@ const STOP_LIMIT: &str = "STOP_LIMIT";
 const GOOGLE_DEVICE_LIMIT: &str = "GOOGLE_DEVICE_LIMIT";
 /// The rate limit of `POST /google/token` per client address.
 const GOOGLE_TOKEN_LIMIT: &str = "GOOGLE_TOKEN_LIMIT";
+/// The rate limit of `POST /github/web/token` and `POST /github/web/refresh`
+/// per client address.
+const GITHUB_WEB_LIMIT: &str = "GITHUB_WEB_LIMIT";
 
 #[event(fetch)]
 async fn fetch(mut request: Request, env: Env, _context: Context) -> worker::Result<Response> {
+    // A page of the application opened directly may read the answers; a page
+    // of any other origin may not.
+    let origin = request.headers().get("Origin").ok().flatten();
+    let app_origin = variable(&env, APP_ORIGIN);
+    let allowed = cors::allowed(origin.as_deref(), app_origin.as_deref()).map(str::to_owned);
+    if request.method() == Method::Options {
+        return preflight(allowed.as_deref());
+    }
     let answer = answer(&mut request, &env).await;
-    respond(answer)
+    let response = respond(answer)?;
+    if let Some(origin) = allowed {
+        response
+            .headers()
+            .set("Access-Control-Allow-Origin", &origin)?;
+    }
+    // The answer depends on the Origin header, so a cache must not give one
+    // origin's answer to another.
+    response.headers().set("Vary", "Origin")?;
+    Ok(response)
+}
+
+/// The answer to a CORS preflight: the methods and headers a page of the
+/// application may use, or, for any other origin, nothing that allows it.
+fn preflight(allowed: Option<&str>) -> worker::Result<Response> {
+    let headers = Headers::new();
+    headers.set("Vary", "Origin")?;
+    headers.set("Cache-Control", "no-store")?;
+    if let Some(origin) = allowed {
+        headers.set("Access-Control-Allow-Origin", origin)?;
+        headers.set("Access-Control-Allow-Methods", cors::ALLOW_METHODS)?;
+        headers.set("Access-Control-Allow-Headers", cors::ALLOW_HEADERS)?;
+        headers.set("Access-Control-Max-Age", cors::MAX_AGE)?;
+    }
+    Ok(Response::empty()?.with_status(204).with_headers(headers))
+}
+
+/// The variable `name`, when it is set and not empty.
+fn variable(env: &Env, name: &str) -> Option<String> {
+    env.var(name)
+        .ok()
+        .map(|var| var.to_string())
+        .filter(|value| !value.trim().is_empty())
 }
 
 async fn answer(request: &mut Request, env: &Env) -> Result<String, Error> {
@@ -77,7 +129,13 @@ async fn answer(request: &mut Request, env: &Env) -> Result<String, Error> {
     // the rate limit, and only up to the limit.
     if matches!(
         route,
-        Route::Certificate | Route::Renewal | Route::Keys | Route::Stop | Route::GoogleToken
+        Route::Certificate
+            | Route::Renewal
+            | Route::Keys
+            | Route::Stop
+            | Route::GoogleToken
+            | Route::GitHubWebToken
+            | Route::GitHubWebRefresh
     ) && declared_length(request).is_some_and(|n| n > MAX_BODY_BYTES)
     {
         return Err(Error::TooLarge);
@@ -102,12 +160,13 @@ async fn answer(request: &mut Request, env: &Env) -> Result<String, Error> {
         let github_client_secret = secret(GITHUB_CLIENT_SECRET)?;
         // Google's client is optional: without it, only a Google login is
         // refused.
-        let google_client_id = env
-            .var(GOOGLE_CLIENT_ID)
-            .ok()
-            .map(|var| var.to_string())
-            .filter(|id| !id.trim().is_empty());
+        let google_client_id = variable(env, GOOGLE_CLIENT_ID);
         let google_client_secret = optional(GOOGLE_CLIENT_SECRET);
+        // So is the review app of the application opened directly: without
+        // it, only a login from the browser is refused.
+        let github_web_client_id = variable(env, GITHUB_WEB_CLIENT_ID);
+        let github_web_client_secret = optional(GITHUB_WEB_CLIENT_SECRET);
+        let app_origin = variable(env, APP_ORIGIN);
         let renewable = optional(RENEWABLE_ISSUER_KEYS);
         let unrenewable = optional(UNRENEWABLE_ISSUER_KEYS);
         Issuer::from_secrets(&Secrets {
@@ -119,6 +178,9 @@ async fn answer(request: &mut Request, env: &Env) -> Result<String, Error> {
             github_client_secret: &github_client_secret,
             google_client_id: google_client_id.as_deref(),
             google_client_secret: google_client_secret.as_deref(),
+            github_web_client_id: github_web_client_id.as_deref(),
+            github_web_client_secret: github_web_client_secret.as_deref(),
+            app_origin: app_origin.as_deref(),
             renewable_issuer_keys: renewable.as_deref(),
             unrenewable_issuer_keys: unrenewable.as_deref(),
         })
@@ -168,6 +230,7 @@ impl RateLimiter for AddressLimiter<'_> {
             Limited::Stop => STOP_LIMIT,
             Limited::GoogleDevice => GOOGLE_DEVICE_LIMIT,
             Limited::GoogleToken => GOOGLE_TOKEN_LIMIT,
+            Limited::GitHubWeb => GITHUB_WEB_LIMIT,
         };
         // A limiter that cannot be asked lets the request through: the
         // limits keep out floods, and an outage of theirs should not keep

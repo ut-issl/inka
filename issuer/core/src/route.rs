@@ -26,6 +26,12 @@ pub enum Route {
     /// `POST /google/token`: the access token of a Google device flow, once
     /// the user has entered the code.
     GoogleToken,
+    /// `POST /github/web/token`: the tokens of a user of the review app, for
+    /// the code GitHub redirected the application opened directly with.
+    GitHubWebToken,
+    /// `POST /github/web/refresh`: new tokens of a user of the review app,
+    /// for a refresh token.
+    GitHubWebRefresh,
     /// `GET /log?after=<seq>&limit=<n>`: up to `limit` rows after `after`.
     Log { after: u64, limit: u32 },
     /// `GET /log/certificate/<hash>`.
@@ -61,6 +67,10 @@ impl Route {
             ("POST", Route::GoogleDevice)
         } else if path == "/google/token" {
             ("POST", Route::GoogleToken)
+        } else if path == "/github/web/token" {
+            ("POST", Route::GitHubWebToken)
+        } else if path == "/github/web/refresh" {
+            ("POST", Route::GitHubWebRefresh)
         } else if path == "/issuer-key" {
             ("GET", Route::IssuerKey)
         } else if path == "/log" {
@@ -185,6 +195,18 @@ mod tests {
         );
         assert_eq!(
             Route::parse("GET", "/google/token", ""),
+            Err(Error::MethodNotAllowed)
+        );
+        assert_eq!(
+            Route::parse("POST", "/github/web/token", ""),
+            Ok(Route::GitHubWebToken)
+        );
+        assert_eq!(
+            Route::parse("POST", "/github/web/refresh", ""),
+            Ok(Route::GitHubWebRefresh)
+        );
+        assert_eq!(
+            Route::parse("GET", "/github/web/refresh", ""),
             Err(Error::MethodNotAllowed)
         );
         assert_eq!(

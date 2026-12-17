@@ -977,6 +977,11 @@ record can be written.
     the answer to a decision with the files the decision created or changed;
     it reads and writes no file, runs no `git` and reads no clock. A record
     is written unsigned there: the key that signs it stays where it is kept.
+    A key kept in a browser signs raw bytes only, so the Wasm build hands
+    out what such a key signs for a record, or for the sshsig of a request
+    to the issuer, and wraps the 64 bytes of signature it gets back into the
+    signed record or the sshsig: what the browser's key makes is byte for
+    byte what a key the core holds makes.
   - The two builds are compared on each change: the native build writes what
     it computes from the fixtures, the Wasm build is handed the same files
     and requests and must answer the same bytes, and the golden vectors of

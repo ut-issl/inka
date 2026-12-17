@@ -21,13 +21,15 @@
 #   that was ever current stays in crate/inka-core/issuer-keys.
 # * `promote`: makes the next key current. Only after a release of inka
 #   ships its public key: the run checks that the latest release's
-#   crate/inka-core/issuer-keys has it, and that it is the key given in
-#   `next-public-key`. It first lists the key it replaces in
+#   crate/inka-core/issuer-keys has it, that the application opened
+#   directly (app-deploy.yaml) serves a core that trusts it, and that it is
+#   the key given in `next-public-key`. It first lists the key it replaces in
 #   RENEWABLE_ISSUER_KEYS, so that POST /renew goes on renewing the
 #   certificates issued under it and no one logs in again for the change.
 # * `emergency`: makes a new key in the slot that is not current and makes
 #   it current at once, for when the current key may be known to others.
-#   Until a release ships it, inka does not trust what the issuer gives. It
+#   Until a release ships it, and app-deploy.yaml deploys the application
+#   with it, neither trusts what the issuer gives. It
 #   first lists the key it replaces in UNRENEWABLE_ISSUER_KEYS and takes it
 #   out of RENEWABLE_ISSUER_KEYS, so that no certificate under it is renewed
 #   from then on.
@@ -39,6 +41,9 @@
 #   INKA_OAUTH_CLIENT_SECRET into the Worker as GITHUB_CLIENT_SECRET.
 # * `google-client-secret`: puts the environment secret
 #   INKA_GOOGLE_CLIENT_SECRET into the Worker as GOOGLE_CLIENT_SECRET.
+# * `github-web-client-secret`: puts the environment secret
+#   INKA_GITHUB_WEB_CLIENT_SECRET, the client secret of inka's review app,
+#   into the Worker as GITHUB_WEB_CLIENT_SECRET.
 
 name: Issuer keys
 
@@ -57,6 +62,7 @@ on:
           - emergency
           - github-client-secret
           - google-client-secret
+          - github-web-client-secret
       next-public-key:
         description: For `promote`, the public key of the next key, as the release ships it
         required: false
@@ -81,6 +87,19 @@ jobs:
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # `promote` reads the issuer keys the application serves and then makes
+    # the next key current: it takes app-deploy.yaml's group, so that no
+    # deploy of the application runs between the two. The other operations
+    # read nothing of the application and take no group of its deploy.
+    # Every operation still waits for the others in the workflow's own group
+    # above, and a `promote` that waits here for a deploy is the operation
+    # running there: an `emergency` started then waits behind it, until a
+    # maintainer cancels that run of `promote`, which has changed nothing
+    # yet (docs/en/design/issuer.md, When the current key may be known to
+    # others).
+    concurrency:
+      group: ${{ inputs.operation == 'promote' && 'app-deploy' || format('issuer-keys-{0}', github.run_id) }}
+      cancel-in-progress: false
     environment:
       name: issuer
       url: https://issuer.inka-project.org/issuer-key
@@ -97,19 +116,31 @@ jobs:
       WRANGLER_SEND_METRICS: "false"
 
     steps:
+      # For scripts/issuer_keys.py alone, which `promote` asks whether a file
+      # of issuer keys lists the next key.
+      - name: Checkout the script that reads issuer keys
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+          sparse-checkout-cone-mode: false
+
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
 
       - name: Change the issuer keys
-        if: ${{ inputs.operation != 'github-client-secret' && inputs.operation != 'google-client-secret' }}
+        if: ${{ inputs.operation != 'github-client-secret' && inputs.operation != 'google-client-secret' && inputs.operation != 'github-web-client-secret' }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           NEXT_PUBLIC_KEY: ${{ inputs.next-public-key }}
           REPLACE_NEXT_PUBLIC_KEY: ${{ inputs.replace-next-public-key }}
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
+          # The issuer keys the application opened directly was built with
+          # (app-deploy.yaml serves them beside its bundle).
+          APP_ISSUER_KEYS: https://app.inka-project.org/issuer-keys
         run: |
           set -euo pipefail
           # A command substitution stops at a failure too, as the script does.
@@ -252,8 +283,15 @@ jobs:
                 || fail "The latest release could not be read."
               shipped="$(gh api "repos/${REPOSITORY}/contents/crate/inka-core/issuer-keys?ref=${tag}" \
                 --jq .content | base64 -d)" || fail "The issuer keys of ${tag} could not be read."
-              grep -qxF "${next}" <<< "$(awk '!/^#/ && NF { print $1 " " $2 }' <<< "${shipped}")" \
+              python3 scripts/issuer_keys.py lists "${next}" <<< "${shipped}" \
                 || fail "The latest release, ${tag}, does not ship the next key yet."
+              # The application opened directly is a relying party of its own:
+              # the core it serves must trust the key too, or it refuses the
+              # certificates the key signs.
+              served="$(curl --fail --silent --show-error --max-time 20 "${APP_ISSUER_KEYS}")" \
+                || fail "The issuer keys the application serves, ${APP_ISSUER_KEYS}, could not be read."
+              python3 scripts/issuer_keys.py lists "${next}" <<< "${served}" \
+                || fail "The application does not trust the next key yet: run app-deploy.yaml on main, then promote."
               # A key an emergency replaced is never made current again.
               jq -e --arg key "${next}" 'any((.not_renewable // [])[]; . == $key) | not' \
                 <<< "${state}" > /dev/null \
@@ -302,8 +340,9 @@ jobs:
               {
                 echo "**Until a release of inka ships this key, inka does not trust the"
                 echo "certificates the issuer gives.** Add the line to"
-                echo "\`crate/inka-core/issuer-keys\` by a pull request and release inka now. Keep the"
-                echo "line of the key it replaced: records certified under it must keep verifying."
+                echo "\`crate/inka-core/issuer-keys\` by a pull request and release inka now, and run"
+                echo "\`app-deploy.yaml\` once it is merged, so that the application trusts it too. Keep"
+                echo "the line of the key it replaced: records certified under it must keep verifying."
               } >> "${GITHUB_STEP_SUMMARY}"
               ;;
 
@@ -350,4 +389,24 @@ jobs:
             echo
             echo "GOOGLE_CLIENT_SECRET is in the Worker. It is shown nowhere. The environment"
             echo "secret INKA_GOOGLE_CLIENT_SECRET may now be deleted."
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Put the GitHub review app's client secret into the Worker
+        if: ${{ inputs.operation == 'github-web-client-secret' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLIENT_SECRET: ${{ secrets.INKA_GITHUB_WEB_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLIENT_SECRET}" ]; then
+            echo "::error title=Issuer keys::Set the environment secret INKA_GITHUB_WEB_CLIENT_SECRET first."
+            exit 1
+          fi
+          printf '%s' "${CLIENT_SECRET}" \
+            | npx --yes "${WRANGLER}" secret put GITHUB_WEB_CLIENT_SECRET --name "${WORKER}" >&2
+          {
+            echo "## Issuer keys: github-web-client-secret"
+            echo
+            echo "GITHUB_WEB_CLIENT_SECRET is in the Worker. It is shown nowhere. The environment"
+            echo "secret INKA_GITHUB_WEB_CLIENT_SECRET may now be deleted."
           } >> "${GITHUB_STEP_SUMMARY}"

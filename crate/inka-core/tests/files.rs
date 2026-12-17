@@ -273,6 +273,97 @@ fn a_decision_on_the_files_writes_what_it_writes_on_the_disk() {
 }
 
 #[test]
+fn a_decision_made_in_the_browser_names_the_browser_and_writes_what_serve_writes_otherwise() {
+    // Arrange
+    let dir = copy_of("aocs");
+    let files = files_of(dir.path());
+    let page = json_of(
+        &files::page(
+            &files,
+            Some(Reviewing::unsigned("e2e")),
+            Issuers::shipped(),
+            &QueueChoice::default(),
+        )
+        .expect("inside"),
+    );
+    let request = acceptance_of(&page);
+
+    // Act
+    let served = files::decide(
+        &files,
+        "e2e",
+        request.clone(),
+        stamp(),
+        Issuers::shipped(),
+        None,
+    )
+    .expect("inside");
+    let browsed = files::decide_in(
+        &files,
+        "e2e",
+        request,
+        stamp(),
+        Issuers::shipped(),
+        None,
+        Frontend::Browser,
+    )
+    .expect("inside");
+
+    // Assert: the same file is written, and its new line differs only in
+    // the front end it names.
+    assert!(matches!(
+        browsed.response,
+        DecisionResponse::Recorded { .. }
+    ));
+    let paths = |decided: &files::Decided| decided.writes.keys().cloned().collect::<Vec<_>>();
+    assert_eq!(paths(&browsed), paths(&served));
+    let line = |decided: &files::Decided| -> Value {
+        let (_, content) = decided.writes.iter().next().expect("a file written");
+        let text = String::from_utf8(content.clone()).expect("UTF-8");
+        serde_json::from_str(text.lines().last().expect("a line")).expect("a record")
+    };
+    let (mut in_browser, mut in_serve) = (line(&browsed), line(&served));
+    assert_eq!(in_browser["frontend"], "browser");
+    assert_eq!(in_serve["frontend"], "serve");
+    for record in [&mut in_browser, &mut in_serve] {
+        let fields = record.as_object_mut().expect("an object");
+        fields.remove("frontend");
+        fields.remove("id");
+    }
+    assert_eq!(in_browser, in_serve);
+}
+
+#[test]
+fn a_session_started_in_the_browser_names_the_browser_in_its_holds() {
+    // Arrange
+    let dir = format_2_with_a_new_defeater();
+    let files = files_of(dir.path());
+
+    // Act
+    let started = files::start_in(
+        &files,
+        "e2e",
+        &stamp(),
+        Issuers::shipped(),
+        None,
+        Frontend::Browser,
+    )
+    .expect("paths inside the project");
+
+    // Assert
+    assert!(!started.holds.is_empty(), "a defeater to register");
+    for content in started.writes.values() {
+        let text = String::from_utf8(content.clone()).expect("UTF-8");
+        for line in text.lines().filter(|line| line.contains("\"frontend\"")) {
+            let record: Value = serde_json::from_str(line).expect("a record");
+            if record["timestamp"] == stamp().to_string() {
+                assert_eq!(record["frontend"], "browser", "{line}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_refused_decision_on_the_files_writes_nothing() {
     let files = files_of(&fixture("aocs"));
     let page = json_of(
@@ -1252,4 +1343,282 @@ fn a_name_a_link_takes_elsewhere_after_the_snapshot_is_no_longer_bound() {
 /// `text` as a TOML basic string.
 fn toml_string(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// The files a page that reads a project file by file fetches: those the
+/// snapshot of the same project on the disk hands a page.
+fn wanted_of(dir: &Path) -> Vec<String> {
+    let all = files_of(dir);
+    let paths: Vec<String> = all.keys().cloned().collect();
+    files::wanted(all.get("inka.toml").map(Vec::as_slice), &paths).expect("the names resolve")
+}
+
+/// What a listing of `paths` wants, with the manifest `manifest`.
+fn wanted_from(manifest: &str, paths: &[&str]) -> Result<Vec<String>, files::SnapshotError> {
+    let paths: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
+    files::wanted(Some(manifest.as_bytes()), &paths)
+}
+
+#[test]
+fn a_listing_wants_the_root_policies_and_every_argument_file_below_the_argument() {
+    // Arrange: a policy at the root and one below it, and an argument file
+    // in a directory of the argument.
+    let paths = [
+        "inka.toml",
+        "root.inkapolicy",
+        "nested/inner.inkapolicy",
+        "argument/top.inka",
+        "argument/nested/example.inka",
+        "argument/notes.txt",
+    ];
+
+    // Act
+    let wanted = wanted_from("", &paths).expect("nothing to refuse");
+
+    // Assert: exactly the root policy and the argument files.
+    assert_eq!(
+        wanted,
+        [
+            "argument/nested/example.inka",
+            "argument/top.inka",
+            "inka.toml",
+            "root.inkapolicy",
+        ]
+    );
+}
+
+#[test]
+fn a_listing_refuses_a_parent_after_a_name_that_is_no_directory_of_it() {
+    // Arrange: `alias` is a link, which a listing leaves out, and `missing`
+    // is not there; `argument/..` is a directory of the listing.
+    let paths = [
+        "inka.toml",
+        "values.toml",
+        "argument/a.inka",
+        "nested/deeper/x.txt",
+    ];
+    let dogfood =
+        fs::read_to_string(fixture("dogfood").join("inka.toml")).expect("the manifest reads");
+    let manifest = |name: &str| {
+        dogfood.replace(
+            r#"files = ["values.toml"]"#,
+            &format!(r#"files = ["{name}"]"#),
+        )
+    };
+
+    // Act & Assert
+    for name in [
+        "alias/../values.toml",
+        "missing/../values.toml",
+        "nested/deeper/x.txt/../../values.toml",
+    ] {
+        let error = wanted_from(&manifest(name), &paths).expect_err(name);
+        assert!(
+            error.to_string().contains("name the file without `..`"),
+            "{name}: {error}"
+        );
+    }
+    let wanted =
+        wanted_from(&manifest("argument/../values.toml"), &paths).expect("a directory before `..`");
+    assert!(wanted.contains(&"values.toml".to_owned()));
+}
+
+#[test]
+fn a_listing_of_the_project_wants_the_files_the_snapshot_hands_a_page() {
+    for name in FIXTURES {
+        // Arrange: every file of the fixture, as a tree lists them.
+        let dir = fixture(name);
+
+        // Act
+        let wanted = wanted_of(&dir);
+
+        // Assert: the very files the snapshot of the project on the disk has.
+        let snapshot = files::snapshot(&WorkingTree::new(&dir), &dir).expect("the project reads");
+        assert_eq!(
+            wanted,
+            snapshot.keys().cloned().collect::<Vec<_>>(),
+            "the fixture {name}"
+        );
+    }
+}
+
+#[test]
+fn a_listing_wants_what_the_manifest_names_through_a_parent_and_not_outside() {
+    // Arrange: the manifest names the values through `argument/..`, and an
+    // evidence file above the project and one by an absolute path.
+    let dir = copy_of("dogfood");
+    let manifest = dir.path().join("inka.toml");
+    let text = fs::read_to_string(&manifest).expect("the manifest reads");
+    let through = text
+        .replace(
+            r#"files = ["values.toml"]"#,
+            r#"files = ["argument/../values.toml"]"#,
+        )
+        .replace(
+            r#"files = ["evidence/test-evidence.json"]"#,
+            r#"files = ["../outside.json", "/abs/evidence.json", "evidence/test-evidence.json"]"#,
+        );
+    fs::write(&manifest, through).expect("the manifest is written");
+    fs::write(dir.path().join("notes.txt"), "not the project's").expect("written");
+
+    // Act
+    let wanted = wanted_of(dir.path());
+
+    // Assert
+    assert!(wanted.contains(&"values.toml".to_owned()));
+    assert!(wanted.contains(&"evidence/test-evidence.json".to_owned()));
+    assert!(
+        !wanted
+            .iter()
+            .any(|path| path.contains("outside") || path.contains("abs"))
+    );
+    assert!(!wanted.contains(&"notes.txt".to_owned()));
+}
+
+#[test]
+fn the_check_of_one_step_finds_a_line_a_parent_holds_and_the_tip_lacks() {
+    // Arrange: a parent holds two lines; the tip, and the project read from
+    // it, hold the second only.
+    let files_with = |lines: &str| -> Files {
+        Files::from([("records/alice.jsonl".to_owned(), lines.as_bytes().to_vec())])
+    };
+    let parent = files::Committed {
+        files: files_with("{\"a\":1}\n{\"b\":2}\n"),
+        links: Vec::new(),
+    };
+    let tip = files::Committed {
+        files: files_with("{\"b\":2}\n"),
+        links: Vec::new(),
+    };
+
+    // Act
+    let missing = files::history_check(&tip.files, &tip, &[("1a2b3c4".to_owned(), parent)])
+        .expect("paths inside the project");
+
+    // Assert: the line, by its number in the parent and the parent's id,
+    // and the file as the repository names it, relative to the project and
+    // with `/` on every platform.
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert!(
+        missing[0].starts_with("records/alice.jsonl: "),
+        "{missing:?}"
+    );
+    assert!(missing[0].contains("line 1"), "{missing:?}");
+    assert!(missing[0].contains("1a2b3c4"), "{missing:?}");
+}
+
+#[test]
+fn the_check_of_one_step_compares_the_tip_with_the_project_read_apart() {
+    // Arrange: the tip and its parent hold the same line; the project as
+    // read, with what is held on top, lacks it.
+    let line = "{\"a\":1}\n";
+    let committed = files::Committed {
+        files: Files::from([("records/alice.jsonl".to_owned(), line.as_bytes().to_vec())]),
+        links: Vec::new(),
+    };
+    let read = Files::from([("records/alice.jsonl".to_owned(), Vec::new())]);
+
+    // Act
+    let missing = files::history_check(
+        &read,
+        &committed,
+        &[("1a2b3c4".to_owned(), committed.clone())],
+    )
+    .expect("paths inside the project");
+
+    // Assert: what HEAD holds is missing from what was read, and only that.
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert!(
+        missing[0].starts_with("records/alice.jsonl: "),
+        "{missing:?}"
+    );
+    assert!(missing[0].contains("of HEAD"), "{missing:?}");
+}
+
+#[test]
+fn the_check_of_one_step_reports_a_record_file_committed_as_a_link() {
+    // Arrange: the tip holds the record file as a symbolic link.
+    let tip = files::Committed {
+        files: Files::new(),
+        links: vec!["records/alice.jsonl".to_owned()],
+    };
+
+    // Act
+    let missing = files::history_check(&Files::new(), &tip, &[]).expect("paths inside the project");
+
+    // Assert
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert!(
+        missing[0].starts_with("records/alice.jsonl: "),
+        "{missing:?}"
+    );
+    assert!(
+        missing[0].contains("a symbolic link in HEAD"),
+        "{missing:?}"
+    );
+}
+
+#[test]
+fn the_check_of_one_step_refuses_a_path_outside_the_project_in_any_input() {
+    let outside = |path: &str| files::Committed {
+        files: Files::from([(path.to_owned(), b"{}\n".to_vec())]),
+        links: Vec::new(),
+    };
+    let link = |path: &str| files::Committed {
+        files: Files::new(),
+        links: vec![path.to_owned()],
+    };
+    let fine = files::Committed::default();
+    for bad in [
+        "../records/a.jsonl",
+        "/records/a.jsonl",
+        "records//a.jsonl",
+        "",
+    ] {
+        // In the tip's files and links.
+        assert!(
+            files::history_check(&Files::new(), &outside(bad), &[]).is_err(),
+            "{bad}"
+        );
+        assert!(
+            files::history_check(&Files::new(), &link(bad), &[]).is_err(),
+            "{bad}"
+        );
+        // In a parent's files and links.
+        assert!(
+            files::history_check(&Files::new(), &fine, &[("p".to_owned(), outside(bad))]).is_err(),
+            "{bad}"
+        );
+        assert!(
+            files::history_check(&Files::new(), &fine, &[("p".to_owned(), link(bad))]).is_err(),
+            "{bad}"
+        );
+        // In the project as read.
+        let read = Files::from([(bad.to_owned(), Vec::new())]);
+        assert!(files::history_check(&read, &fine, &[]).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn the_check_of_one_step_holds_when_the_tip_keeps_what_its_parent_holds() {
+    // Arrange
+    let files = Files::from([(
+        "records/alice.jsonl".to_owned(),
+        b"{\"a\":1}\n{\"b\":2}\n".to_vec(),
+    )]);
+    let parent = files::Committed {
+        files: Files::from([("records/alice.jsonl".to_owned(), b"{\"a\":1}\n".to_vec())]),
+        links: Vec::new(),
+    };
+    let tip = files::Committed {
+        files: files.clone(),
+        links: Vec::new(),
+    };
+
+    // Act
+    let missing = files::history_check(&files, &tip, &[("1a2b3c4".to_owned(), parent)])
+        .expect("paths inside the project");
+
+    // Assert
+    assert!(missing.is_empty(), "{missing:?}");
 }

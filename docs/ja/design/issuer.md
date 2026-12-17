@@ -35,6 +35,8 @@
 | `POST /stop` | `{"row"}`: 鍵を止めた公開ログの行 ([鍵を止める](#鍵を止める))。 |
 | `POST /google/device` | Google のデバイスフローの開始を、そのまま返す ([Google でのログイン](#google-でのログイン))。 |
 | `POST /google/token` | 利用者がコードを入力し終えたら `{"access_token"}` ([Google でのログイン](#google-でのログイン))。 |
+| `POST /github/web/token` | リダイレクトのコードと引き換えの、レビュー用アプリのトークン ([ブラウザからのログイン](#ブラウザからのログイン))。 |
+| `POST /github/web/refresh` | リフレッシュトークンと引き換えの、レビュー用アプリの新しいトークン ([ブラウザからのログイン](#ブラウザからのログイン))。 |
 | `GET /log?after=<seq>&limit=<n>` | `{"rows", "next_after"}`: `after` より後の行を順に `limit` 行まで。 |
 | `GET /log/certificate/<hash>` | そのハッシュの証明書の行。なければ 404。 |
 | `GET /log/key/<fingerprint>` | `{"rows"}`: そのフィンガープリントの鍵の行を順に。 |
@@ -115,6 +117,11 @@
 - Google でのログインは、`login` に `{"provider": "google", "access_token": "<POST /google/token から>"}` を
   入れる。`POST /certificate`、`POST /keys`、`POST /stop` のどれでも同じである。そのとき手順 6 から 8 は
   [Google でのログイン](#google-でのログイン) のとおりで、ほかの手順は同じである。
+- ブラウザで直接開くアプリからのログインは、`login` に
+  `{"provider": "github-web", "access_token": "<レビュー用アプリのアクセストークン>"}` を入れる。
+  `POST /certificate`、`POST /keys`、`POST /stop` のどれでも同じである。そのとき手順 6 は、ログイン用アプリでは
+  なくレビュー用アプリの client id とシークレットでトークンを確かめる。ほかの手順は同じで、証明書の key id は
+  `inka auth` と同じく `github:<アカウント番号>` になる ([ブラウザからのログイン](#ブラウザからのログイン))。
 
 ## Google でのログイン
 
@@ -154,6 +161,46 @@ Google でのログインの証明書は、メールアドレスをプリンシ�
 `wrangler.toml` の `GOOGLE_CLIENT_ID` が空か、シークレット `GOOGLE_CLIENT_SECRET` がないあいだ ([準備](#準備) の
 手順 9)、`POST /google/device`、`POST /google/token` と、Google でのログインを使うすべてのリクエストは
 503 `unavailable` を返し、ほかは何も変わらない。読めない client id やシークレットも同じに扱う。
+
+## ブラウザからのログイン
+
+ブラウザで直接開くアプリ (リリース 6、#448) は、ログインした人の名前で、GitHub の API を通してプロジェクトの
+リポジトリを読み書きする。そのため、それができるアプリでログインする。`inka auth` のログイン用アプリとは別の
+2 つ目の GitHub App、inka の *レビュー用アプリ* である。レビュー用アプリの権限は Contents (読み書き)、
+Pull requests (読み書き)、Metadata (読み取り) で、プロジェクトの持ち主がプロジェクトのリポジトリに一度
+インストールする。ログイン用アプリは権限を持たないままなので、`inka auth` のトークンは今も何も読み書きできない。
+
+アプリは PKCE つきのリダイレクトでログインし、コードはレビュー用アプリの client secret を持つ発行者を通して
+引き換える。
+
+1. アプリはコード検証子を作り、レビュー用アプリの client id、リダイレクト先 `<APP_ORIGIN>/auth/callback`、
+   検証子の S256 のチャレンジ、state をつけて、利用者を GitHub の `https://github.com/login/oauth/authorize` に
+   送る。検証子と state はそのタブに持つ。
+2. GitHub はコードと state をつけてリダイレクトで戻す。アプリは state を確かめ、`POST /github/web/token` を
+   `{"code", "code_verifier"}` で呼ぶ (最大 16 KiB)。発行者は GitHub の
+   `https://github.com/login/oauth/access_token` に、client id、client secret、コード、検証子、リダイレクト先を
+   送って尋ねる。リダイレクト先は発行者が `APP_ORIGIN` から作り、ページからは受け取らない。応答は
+   `{"access_token", "expires_in", "refresh_token", "refresh_token_expires_in"}` で、GitHub がコードを受け
+   付けなければ 401 `login_refused`、ほかの応答なら 502 `provider` を返す。ユーザーのトークンが期限切れにならない
+   設定のアプリはリフレッシュトークンを返さないので、設定の誤りとみなす (502)。
+3. アクセストークンが切れる前 (8 時間)、アプリは `POST /github/web/refresh` を `{"refresh_token"}` で呼び、
+   発行者は同じエンドポイントに grant `refresh_token` で尋ねる。GitHub はそのたびに新しいリフレッシュトークンを
+   返し、古いものは使えなくなる。
+
+発行者はトークンを保存せず、記録もせず、尋ねたページのほかには渡さない。アプリはそれをブラウザに持つ
+(`web-ui.md`)。
+
+ページが発行者を呼べるのは、`wrangler.toml` の変数 `APP_ORIGIN` のオリジンからだけである。`Origin` がその
+オリジンにちょうど等しいリクエストへの応答には、そのオリジンの `Access-Control-Allow-Origin` をつける。そこからの
+プリフライト (`OPTIONS`) には、メソッド `GET, POST` とヘッダー `Content-Type` をつけて 204 で答える。プリフライトを
+含むすべての応答に `Vary: Origin` をつける。ほかのオリジンのページには `Access-Control-Allow-Origin` をつけない
+ので、そのブラウザは応答を読ませない。資格情報は
+何も送らない。発行者は Cookie を使わず、ログインは本文で送る。
+
+`wrangler.toml` の `GITHUB_WEB_CLIENT_ID` が空か、シークレット `GITHUB_WEB_CLIENT_SECRET` か変数 `APP_ORIGIN`
+がないか読めないあいだ ([準備](#準備) の手順 10)、`POST /github/web/token`、`POST /github/web/refresh` と、
+`github-web` のログインを使うすべてのリクエストは 503 `unavailable` を返し、ほかは何も変わらない。
+`APP_ORIGIN` は `https://` とホスト名だけで、その後に何もつけない。
 
 ## 証明書
 
@@ -300,7 +347,7 @@ inka は `logged-in` 拡張があってもなくても証明書を検証する�
 | 対象 | 上限 |
 | --- | --- |
 | チャレンジ | 5 分以内に 1 回だけ使える |
-| `POST /certificate`、`POST /renew`、`POST /keys`、`POST /stop`、`POST /google/token` の本文 | 16 KiB |
+| `POST /challenge` と `POST /google/device` のほかの `POST` の本文 | 16 KiB |
 | 表示名 | 制御文字を含まない 1 から 100 文字 |
 | `GET /log` | 既定 100 行、最大 500 行 |
 | `GET /log/key/` | 最大 1000 行 |
@@ -311,10 +358,11 @@ inka は `logged-in` 拡張があってもなくても証明書を検証する�
 | `POST /keys`、`POST /stop` | それぞれ 1 アドレスにつき 1 分に 10 回 |
 | `POST /google/device` | 1 アドレスにつき 1 分に 20 回 |
 | `POST /google/token` | 1 アドレスにつき 1 分に 120 回。1 つのログインは 5 秒以上おきに問い合わせる |
+| `POST /github/web/token`、`POST /github/web/refresh` | 合わせて 1 アドレスにつき 1 分に 20 回 |
 | 証明書の更新 | `logged-in` の日の始まりから 90 日経たないうち |
 
 レート制限は `wrangler.toml` の Workers Rate Limiting のバインディング `CHALLENGE_LIMIT`、`CERTIFICATE_LIMIT`、
-`RENEWAL_LIMIT`、`KEYS_LIMIT`、`STOP_LIMIT`、`GOOGLE_DEVICE_LIMIT`、`GOOGLE_TOKEN_LIMIT` で、
+`RENEWAL_LIMIT`、`KEYS_LIMIT`、`STOP_LIMIT`、`GOOGLE_DEVICE_LIMIT`、`GOOGLE_TOKEN_LIMIT`、`GITHUB_WEB_LIMIT` で、
 接続元アドレスごとに 60 秒の間の回数を数える。1 つのアドレスの後ろにいる 1 部屋の人が一斉にログインしても足りる
 大きさにしてある。上限を超えたリクエストは `Retry-After: 60` 付きの 429 `rate_limited` になり、何も変えない。
 チャレンジは保存も使用もされず、提供者にも尋ねない。レート制限そのものが失敗したときはリクエストを通す。
@@ -382,17 +430,27 @@ Worker は次のシークレットと、設定を 1 つ持つ。
 2. その行を、プルリクエストで `crate/inka-core/issuer-keys` の既存の鍵の下に加える。古い鍵は残す。その下で
    証明された記録は検証できたままになる。
 3. inka をリリースし ([RELEASING.ja.md](https://github.com/ut-issl/inka/blob/main/RELEASING.ja.md))、新しい発行者の
-   鍵を信頼することをリリースノートに書く。
+   鍵を信頼することをリリースノートに書く。`app-deploy.yaml` も `main` で実行する。ブラウザで直接開くアプリは、
+   デプロイしたコミットの発行者の鍵でビルドされ、それを `https://app.inka-project.org/issuer-keys` で配る。
 4. 利用者が更新する時間を置く。そのリリースより古い inka は、新しい鍵が署名したものを信頼しない。
 5. `issuer-keys.yaml` を `promote` で実行し、`next-public-key` にその公開鍵を渡す。Worker の次の鍵がその鍵であり、
-   最新のリリースがそれを含むことを確かめ、古い鍵を `RENEWABLE_ISSUER_KEYS` に入れてから、新しい鍵を現在の鍵にする。
-6. `GET /issuer-key` がそれを `current` として示し、古い鍵を `renewable` に示すことを確かめる。古い鍵はもう一方の
+   最新のリリースがそれを含み、ブラウザで直接開くアプリが配る発行者の鍵にそれがあることを確かめ、古い鍵を
+   `RENEWABLE_ISSUER_KEYS` に入れてから、新しい鍵を現在の鍵にする。コマンドラインだけを使っているときも、
+   アプリの確認は省かない。ブラウザで直接開くアプリは inka がデプロイするものの一部であり、それに届かないか、
+   古い鍵を配っている間は `promote` は断られ、古い鍵が署名を続ける。`app-deploy.yaml` でデプロイしてから
+   `promote` をもう一度実行する。`promote` とアプリのデプロイは同時には走らない(一方がもう一方を待つ)ので、
+   確認が読んだ鍵は、鍵を現在の鍵にする時点で配られている鍵である。`emergency` はこれを確かめず、アプリの
+   デプロイのグループも取らない。
+6. ブラウザで直接開くアプリの利用者に、タブを読み直すよう伝える。手順 3 のデプロイより前に開いたタブは、
+   読み込んだ core を持ち続け、それは新しい鍵を信頼しない。そのタブは、新しい鍵の下の証明書に出会うと読み直す
+   よう伝え、何も消さない。
+7. `GET /issuer-key` がそれを `current` として示し、古い鍵を `renewable` に示すことを確かめる。古い鍵はもう一方の
    スロットに `next` として残り、何にも署名しない。古い鍵が署名した証明書は新しい鍵の下で更新されるので、取り替えの
    ために誰もログインし直さなくてよい。新しい次の鍵を作るときは、`GET /issuer-key` が示すその古い鍵を
    `replace-next-public-key` に渡して `make-next` を実行する。名前を挙げていない次の鍵を `make-next` は上書きしない。
 
 一度でも現在の鍵だった鍵は、`crate/inka-core/issuer-keys` にずっと残す。その下で証明された記録は検証できなければ
-ならず、inka が信頼するのはそのファイルの鍵だけだからである。手順 6 で `make-next` が置き換える鍵はこれにあたる。
+ならず、inka が信頼するのはそのファイルの鍵だけだからである。手順 7 で `make-next` が置き換える鍵はこれにあたる。
 ファイルから消してよいのは、一度も昇格しないまま `make-next` に置き換えられた次の鍵だけである。その鍵は何にも署名して
 おらず、それを含めたリリースは、使われることのない鍵を含めたことになる。
 
@@ -412,8 +470,10 @@ Worker は次のシークレットと、設定を 1 つ持つ。
 
 ### 現在の鍵が他人に知られたおそれがあるとき
 
-1. `issuer-keys.yaml` を `emergency` で実行する。まず古い鍵を `UNRENEWABLE_ISSUER_KEYS` に入れるので、その鍵の
-   下の証明書は更新されない。続けて発行者はすぐに新しい鍵で署名し、古い鍵はもう何にも署名しない。
+1. `issuer-keys.yaml` の `promote` の実行がアプリのデプロイを待っているときは、先にそれを取り消す。この
+   ワークフローの操作は 1 つずつ走るので、緊急の取り替えはその後ろで待つことになる。待っている昇格は、まだ何も
+   変えていない。そのうえで `issuer-keys.yaml` を `emergency` で実行する。まず古い鍵を
+   `UNRENEWABLE_ISSUER_KEYS` に入れるので、その鍵の下の証明書は更新されない。続けて発行者はすぐに新しい鍵で署名し、古い鍵はもう何にも署名しない。
    `GET /issuer-key` が古い鍵を `not_renewable` に示し、`renewable` に示さないことを確かめる。そのデバイスは
    `inka auth` でログインし直す。
 
@@ -424,7 +484,11 @@ Worker は次のシークレットと、設定を 1 つ持つ。
    何も変わっていない。どちらの場合も、`current` が新しい鍵であること、`not_renewable` が古い鍵を示し、`renewable`
    が示さないことを改めて確かめる。
 2. 新しい公開鍵をプルリクエストで `crate/inka-core/issuer-keys` に加え、すぐに inka をリリースする。利用者が
-   更新するまで、その inka は発行者が出す証明書を信頼しない。
+   更新するまで、その inka は発行者が出す証明書を信頼しない。プルリクエストをマージしたら、すぐに
+   `app-deploy.yaml` も実行する。デプロイするまでは、ブラウザで直接開くアプリもそれを信頼せず、証明書を更新する
+   ブラウザは持っている証明書を残して、その期限まで使う。古いバンドルをデプロイし直しても、発行者は新しい鍵でしか
+   署名しないので役に立たない。そのあと、利用者にアプリのタブを読み直すよう伝える。デプロイより前に開いたタブは
+   その core を持ち続け、新しい鍵の下の証明書に出会うと読み直すよう伝える。
 3. 古い鍵は `issuer-keys` に残し、その下で証明された記録が検証できたままにする。その鍵の下の証明書をどう扱うかを
    issue で決める。発行者が記録した証明書は発行者が出したもので、古い鍵の下の証明書で公開ログにないものは、
    発行者が出したものではない。
@@ -437,7 +501,9 @@ Worker のデプロイは、同じく `main` で手で起動し、環境 `issuer
 
 発行者についてのプライバシーポリシーと利用規約は、サイトの `https://inka-project.org/privacy/` と `/terms/`
 (と `/ja/privacy/`、`/ja/terms/`)にあり、そのページは `homepage/public` にある。サイトは発行者とは別の Worker `inka-site` で、それらのファイルだけを配る。
-デプロイは、同じくワークフロー `site-deploy.yaml` を `main` で手で起動し、環境 `issuer` で動かす。発行者が
+デプロイは、ワークフロー `site-deploy.yaml` を `main` で手で起動し、環境 `site` で動かす。ブラウザで直接開く
+アプリの `app-deploy.yaml` も同じである。この 2 つの静的な Worker は、D1 の権限のない専用のトークンでデプロイする
+(「準備」の手順 11)。発行者が
 受け取るもの、保存するものを変えるときは、同じプルリクエストでポリシーも変え、マージしたあと
 `issuer-deploy.yaml` に加えて `site-deploy.yaml` も動かして、公開しているポリシーをデプロイした発行者のものに
 そろえる。
@@ -449,7 +515,15 @@ Worker のデプロイは、同じく `main` で手で起動し、環境 `issuer
 
 - コードと `wrangler.toml` は、保護された `main` へのプルリクエストでしか変えられない。
 - 鍵とデプロイは `issuer-keys.yaml` と `issuer-deploy.yaml` を通り、これらは環境 `issuer` でしか動かない。その環境の
-  必須レビュアーは inka をリリースできる人で、Cloudflare の API トークンを持つのはその環境だけである。
+  必須レビュアーは inka をリリースできる人で、D1 のデータベースに届く Cloudflare の API トークンを持つのはその環境
+  だけである。
+- 静的な Worker (サイトと、ブラウザで直接開くアプリ) は、必須レビュアーが同じ環境 `site` で、D1 の権限のない
+  トークンでデプロイする。このトークンでは、Cloudflare の API を通して D1 のデータベースに届かない。ただし
+  Cloudflare は *Workers Scripts: Edit* を Worker ごとではなくアカウント全体に与えるので、このトークンでも発行者の
+  Worker のコードを置き換え、そのシークレットを変えられる。そうして置き換えた Worker は、発行者のデータベースと鍵で
+  動く。専用のトークンにするのは、それが漏れてもデータベースに直接は届かないようにするためで、残りは `issuer` と
+  同じく `site` の必須レビュアーが守る。アプリから配るコードが、ブラウザがそこに持つ GitHub のトークンと鍵で
+  できることと、レビューしていないものが配られたときに対応をどう始めるかは、`web-ui.md` の「アプリのデプロイと運用」にある。
 - Worker を動かす Cloudflare アカウントのメンバーは、inka をリリースできる人だけである。
 - GitHub のログイン用アプリは組織 inka-project のもので、組織のオーナーが管理する。
 - Google のログイン用クライアントは、inka をリリースできる人がオーナーである Google Cloud のプロジェクトに属する。
@@ -502,3 +576,31 @@ inka をリリースできるメンテナが、次の順で 1 度だけ行う。
    5. プルリクエストをマージしたら `issuer-deploy.yaml` を実行し、続けて `issuer-keys.yaml` を
       `google-client-secret` で実行して、もう要らない環境のシークレット `INKA_GOOGLE_CLIENT_SECRET` を消す。
    6. `inka auth --provider google` でログインし、その証明書で署名したレコードが検証できることを確かめる。
+10. **ブラウザからのログイン。** ほかより後でよい。それまでブラウザからのログインは、準備されていないとして
+    断られる。
+    1. organization inka-project の設定の Developer settings → GitHub Apps で、レビュー用アプリを作る (inka の
+       ものは *inka-review*)。ホームページ `https://inka-project.org`、コールバック URL
+       `https://app.inka-project.org/auth/callback`、*Expire user authorization tokens* は有効、*Request user
+       authorization (OAuth) during installation* は無効、Webhook なし。リポジトリの権限は Contents の読み書き、
+       Pull requests の読み書き、Metadata の読み取りだけにする。どのプロジェクトもインストールできるよう、公開に
+       する。
+    2. その client id をプルリクエストで `issuer/wrangler.toml` の `GITHUB_WEB_CLIENT_ID` に入れる。公開してよい。
+       client secret を作り、環境 `issuer` のシークレット `INKA_GITHUB_WEB_CLIENT_SECRET` に入れる。
+    3. プルリクエストをマージしたら `issuer-deploy.yaml` を実行し、続けて `issuer-keys.yaml` を
+       `github-web-client-secret` で実行して、もう要らない環境のシークレット `INKA_GITHUB_WEB_CLIENT_SECRET` を
+       消す。
+11. **静的な Worker。** サイト (`site-deploy.yaml`) と、ブラウザで直接開くアプリ (`app-deploy.yaml`) は、発行者の
+    ものでない、D1 の権限のない専用のトークンでデプロイする。
+    1. Cloudflare のダッシュボードの My Profile → API Tokens で、そのアカウントだけに使えるトークンを作る。権限は
+       *Workers Scripts: Edit* と、ゾーン `inka-project.org` の *Workers Routes: Edit*、*DNS: Edit* (カスタム
+       ドメインは自分の DNS レコードを作る) である。ほかの権限は与えない。*D1* も与えないので、公開のログと
+       アカウントの鍵を持つ D1 のデータベースを、Cloudflare の API を通して読むことも変えることもできない。
+       Cloudflare は *Workers Scripts: Edit* をアカウント全体に与えるので、このトークンでも発行者の Worker の
+       コードを置き換え、そのシークレットを変えられる ([発行者を変えられる人](#発行者を変えられる人))。
+    2. GitHub の Settings → Environments で `site` を作り、必須レビュアーは `issuer` と同じにし、デプロイできる
+       ブランチを `main` に限る。トークンを環境のシークレット `CLOUDFLARE_STATIC_API_TOKEN` に、Cloudflare の
+       アカウント ID を環境の変数 `CLOUDFLARE_ACCOUNT_ID` に入れる。
+    3. `app/app-config.json` の `github_client_id` が、手順 10 のレビュー用アプリのクライアント ID (発行者の
+       `GITHUB_WEB_CLIENT_ID`) であることを確かめる。ブラウザは前者で GitHub にログインを頼み、発行者は後者で
+       そのコードを交換する。違っていればプルリクエストで直し、先にマージする。
+    4. `site-deploy.yaml` と `app-deploy.yaml` を実行する。

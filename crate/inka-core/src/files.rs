@@ -116,9 +116,36 @@ pub fn decide(
     issuers: &Issuers,
     device: Option<&Device>,
 ) -> Result<Decided, OutsidePath> {
+    decide_in(
+        files,
+        approver,
+        request,
+        timestamp,
+        issuers,
+        device,
+        Frontend::Serve,
+    )
+}
+
+/// [`decide`], for a decision made in `frontend`: the records the decision
+/// writes name it. The Web UI opened directly in a browser gives
+/// [`Frontend::Browser`]; [`decide`] is the Web UI of `inka serve`.
+///
+/// # Errors
+///
+/// As [`decide`].
+pub fn decide_in(
+    files: &Files,
+    approver: &str,
+    request: DecisionRequest,
+    timestamp: Timestamp,
+    issuers: &Issuers,
+    device: Option<&Device>,
+    frontend: Frontend,
+) -> Result<Decided, OutsidePath> {
     let storage = storage(files)?;
     let before = storage.all();
-    let response = wire::decide_with(
+    let response = wire::decide_in(
         &storage,
         Path::new(ROOT),
         approver,
@@ -126,6 +153,7 @@ pub fn decide(
         timestamp,
         issuers,
         device,
+        frontend,
     );
     let writes = written_since(&storage, &before);
     Ok(Decided { response, writes })
@@ -187,6 +215,22 @@ pub fn start(
     issuers: &Issuers,
     device: Option<&Device>,
 ) -> Result<Started, OutsidePath> {
+    start_in(files, approver, timestamp, issuers, device, Frontend::Serve)
+}
+
+/// [`start`], for a session in `frontend`: the holds it places name it.
+///
+/// # Errors
+///
+/// As [`start`].
+pub fn start_in(
+    files: &Files,
+    approver: &str,
+    timestamp: &Timestamp,
+    issuers: &Issuers,
+    device: Option<&Device>,
+    frontend: Frontend,
+) -> Result<Started, OutsidePath> {
     let storage = storage(files)?;
     let before = storage.all();
     let pause = device.is_some_and(|device| !device.signs());
@@ -195,7 +239,7 @@ pub fn start(
         Path::new(ROOT),
         approver,
         device,
-        Frontend::Serve,
+        frontend,
         timestamp,
         issuers,
         pause,
@@ -405,6 +449,185 @@ fn bound(
         }
     }
     Ok(Some(by_name))
+}
+
+/// Of the files at `paths` — every file of a project as a listing names
+/// them, relative to the project and written with `/`, such as the tree of a
+/// commit on GitHub — those [`snapshot`] hands a page, with `manifest` the
+/// bytes of `inka.toml`: what a page that reads a project file by file
+/// fetches, so that it computes with the files a page under `inka serve`
+/// gets for the same project.
+///
+/// A name the manifest gives is resolved by name, `..` included, and kept
+/// when it stays inside the project and is in `paths`; an absolute one names
+/// a file on someone's disk and is left out. The listing holds no links: a
+/// tree lists a link as what it is, and the caller leaves it out.
+///
+/// # Errors
+///
+/// Returns [`SnapshotError`] for a name whose `..` follows a name that is
+/// no directory of the listing: by name it would lead to another file than
+/// the disk of a checkout leads to.
+pub fn wanted(manifest: Option<&[u8]>, paths: &[String]) -> Result<Vec<String>, SnapshotError> {
+    let views = format!(
+        "{}/{}/",
+        crate::records::RECORDS_DIR,
+        crate::records::VIEWS_DIR
+    );
+    let store = format!("{}/", crate::records::RECORDS_DIR);
+    let mut kept: std::collections::BTreeSet<String> = paths
+        .iter()
+        .filter(|path| {
+            let path = path.as_str();
+            // As the snapshot compares an extension: by its exact spelling.
+            let of = |name: &str, extension: &str| {
+                Path::new(name)
+                    .extension()
+                    .is_some_and(|found| found == extension)
+            };
+            path == "inka.toml"
+                || (!path.contains('/') && of(path, "inkapolicy"))
+                || (path.starts_with("argument/") && of(path, "inka"))
+                || path
+                    .strip_prefix(&store)
+                    .is_some_and(|name| !name.contains('/') && of(name, "jsonl"))
+                || path
+                    .strip_prefix(&views)
+                    .is_some_and(|name| !name.contains('/') && of(name, "json"))
+        })
+        .cloned()
+        .collect();
+    let listed: std::collections::BTreeSet<&str> = paths.iter().map(String::as_str).collect();
+    // The directories of the listing: every directory a listed file is in.
+    // A link is not listed, so a name a link holds is no directory here.
+    let directories: std::collections::BTreeSet<&str> = paths
+        .iter()
+        .flat_map(|path| path.match_indices('/').map(move |(at, _)| &path[..at]))
+        .collect();
+    for file in named_files(manifest) {
+        if file.is_absolute() {
+            continue;
+        }
+        unwound_by_name(&file, &directories)?;
+        let Some(resolved) = resolved(&file) else {
+            continue;
+        };
+        let Some(name) = named(Path::new(""), &resolved) else {
+            continue;
+        };
+        if listed.contains(name.as_str()) {
+            kept.insert(name);
+        }
+    }
+    Ok(kept.into_iter().collect())
+}
+
+/// Checks that each `..` of `file`, a name the manifest gives relative to
+/// the project, follows a directory of the listing, so that resolving `..`
+/// by name leads where the disk leads. What comes before a `..` and is not
+/// such a directory — a link, which a listing leaves out, or a name that is
+/// not there — is refused, as [`snapshot`] refuses a name that leads on the
+/// disk to another file than by name.
+fn unwound_by_name(
+    file: &Path,
+    directories: &std::collections::BTreeSet<&str>,
+) -> Result<(), SnapshotError> {
+    let mut names: Vec<&str> = Vec::new();
+    for component in file.components() {
+        match component {
+            Component::Normal(name) => names.push(name.to_str().unwrap_or("\u{fffd}")),
+            Component::ParentDir => {
+                if !names.is_empty() && !directories.contains(names.join("/").as_str()) {
+                    return Err(SnapshotError::of(
+                        file,
+                        format!(
+                            "cannot be read by name: `{}` comes before `..` and is no directory of \
+                             the branch, a link or a name that is not there; name the file \
+                             without `..`",
+                            names.join("/")
+                        ),
+                    ));
+                }
+                names.pop();
+            }
+            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+        }
+    }
+    Ok(())
+}
+
+/// What one commit holds under the store of records, for
+/// [`history_check`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Committed {
+    /// The files, by their path relative to the project.
+    pub files: Files,
+    /// The paths held as symbolic links.
+    pub links: Vec<String>,
+}
+
+/// The record lines and stored views the parent commits of a commit hold
+/// that the commit lacks, and those the commit holds that `files` — the
+/// project as read, with what is held on top — lacks: the check of one step
+/// `inka eval` makes, for a project read from a commit, file by file.
+///
+/// `head` and each parent are what that commit holds under the store of
+/// records, each parent with its short id. Returns each thing missing as
+/// `inka eval` says it, in its order; none when the check holds.
+///
+/// # Errors
+///
+/// Returns [`OutsidePath`] when a path does not name a file inside the
+/// project.
+pub fn history_check(
+    files: &Files,
+    head: &Committed,
+    parents: &[(String, Committed)],
+) -> Result<Vec<String>, OutsidePath> {
+    let storage = storage(files)?;
+    let parents = parents
+        .iter()
+        .map(|(id, parent)| {
+            Ok(crate::storage::Parent {
+                id: id.clone(),
+                files: placed_files(&parent.files)?,
+                links: placed_links(&parent.links)?,
+            })
+        })
+        .collect::<Result<Vec<_>, OutsidePath>>()?;
+    storage.set_history(Ok(crate::storage::Committed {
+        head: placed_files(&head.files)?,
+        links: placed_links(&head.links)?,
+        parents,
+    }));
+    match crate::history::check(Path::new(ROOT), &storage) {
+        // A page names a file as the repository does: relative to the
+        // project and with `/`, whatever the separator of the platform.
+        Ok(missing) => Ok(missing
+            .into_iter()
+            .map(|mut line| {
+                if let Some(path) = relative(&line.path) {
+                    line.path = PathBuf::from(path);
+                }
+                line.to_string()
+            })
+            .collect()),
+        // The history was given whole: nothing of it is left unread.
+        Err(unread) => Ok(vec![unread.to_string()]),
+    }
+}
+
+/// `files` under [`ROOT`], as a storage's history holds them.
+fn placed_files(files: &Files) -> Result<BTreeMap<PathBuf, Vec<u8>>, OutsidePath> {
+    files
+        .iter()
+        .map(|(path, content)| Ok((placed(path)?, content.clone())))
+        .collect()
+}
+
+/// `links` under [`ROOT`].
+fn placed_links(links: &[String]) -> Result<std::collections::BTreeSet<PathBuf>, OutsidePath> {
+    links.iter().map(|path| placed(path)).collect()
 }
 
 /// Whether every file the manifest of the project names still leads on the

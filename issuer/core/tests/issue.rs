@@ -649,6 +649,9 @@ fn secrets<'a>(slot: &'a str, a: Option<&'a str>, b: Option<&'a str>) -> Secrets
         github_client_secret: CLIENT_SECRET,
         google_client_id: None,
         google_client_secret: None,
+        github_web_client_id: None,
+        github_web_client_secret: None,
+        app_origin: None,
         renewable_issuer_keys: None,
         unrenewable_issuer_keys: None,
     }

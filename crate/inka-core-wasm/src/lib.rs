@@ -19,9 +19,10 @@ use std::collections::BTreeMap;
 
 use inka_core::counting::Reviewing;
 use inka_core::files::{self, Files};
-use inka_core::identity::{self, Device, Issuers, Signer};
+use inka_core::identity::{self, Device, Issuers, Signer, outside};
 use inka_core::queue::{QueueChoice, QueueOrder, StateFilter};
 use inka_core::record::Timestamp;
+use inka_core::record::v2::{Frontend, Record};
 use inka_core::wire::{DecisionRequest, PreviewRequest};
 use serde::Deserialize;
 use wasm_bindgen::JsCast;
@@ -215,10 +216,15 @@ pub fn preview(files: &FilesJs, text: &str) -> Result<String, JsValue> {
 /// and the certificate its signature will carry and `sig` `-`, for the
 /// key to sign where it is kept.
 ///
+/// `frontend` is the front end the records name: `"browser"` for the Web UI
+/// opened directly in a browser, `"serve"` or nothing for that of `inka
+/// serve`.
+///
 /// # Errors
 ///
 /// Throws a `TypeError` when `files` is not a `Map` of paths to
-/// `Uint8Array`s or `request` is not a decision, and an `Error` when a path
+/// `Uint8Array`s, `request` is not a decision or `frontend` is not one of a
+/// page, and an `Error` when a path
 /// does not name a file inside the project, `timestamp` is not an instant
 /// in the stored spelling, or the certificate does not hold at it.
 #[wasm_bindgen]
@@ -232,7 +238,9 @@ pub fn decide(
     request: &str,
     timestamp: &str,
     certificate: Option<String>,
+    frontend: Option<String>,
 ) -> Result<DecidedJs, JsValue> {
+    let frontend = frontend_of(frontend.as_deref())?;
     let files = files_of(files)?;
     let request: DecisionRequest = serde_json::from_str(request)
         .map_err(|failure| js_sys::TypeError::new(&format!("not a decision: {failure}")))?;
@@ -243,13 +251,14 @@ pub fn decide(
         None => None,
         Some(certificate) => Some(device_of(certificate, timestamp)?),
     };
-    let decided = files::decide(
+    let decided = files::decide_in(
         &files,
         approver,
         request,
         stamp,
         Issuers::shipped(),
         device.as_ref(),
+        frontend,
     )
     .map_err(|outside| error(&outside.to_string()))?;
     let response =
@@ -269,7 +278,7 @@ pub fn decide(
 /// under `certificate` registered something and is to start again once
 /// those records are signed and written — with the files written.
 /// Records are written as [`decide`] writes them, with or without
-/// `certificate`.
+/// `certificate`, and name `frontend` as [`decide`]'s do.
 ///
 /// # Errors
 ///
@@ -287,7 +296,9 @@ pub fn start(
     approver: &str,
     timestamp: &str,
     certificate: Option<String>,
+    frontend: Option<String>,
 ) -> Result<StartedJs, JsValue> {
+    let frontend = frontend_of(frontend.as_deref())?;
     let files = files_of(files)?;
     let stamp: Timestamp = timestamp
         .parse()
@@ -296,12 +307,13 @@ pub fn start(
         None => None,
         Some(certificate) => Some(device_of(certificate, timestamp)?),
     };
-    let started = files::start(
+    let started = files::start_in(
         &files,
         approver,
         &stamp,
         Issuers::shipped(),
         device.as_ref(),
+        frontend,
     )
     .map_err(|outside| error(&outside.to_string()))?;
     let said = serde_json::json!({
@@ -313,6 +325,21 @@ pub fn start(
     js_sys::Reflect::set(&answer, &"started".into(), &said.to_string().into())?;
     js_sys::Reflect::set(&answer, &"writes".into(), &writes_of(started.writes))?;
     Ok(answer.unchecked_into())
+}
+
+/// The front end a decision or a session start is made in, as the page names
+/// it: `"browser"` for the Web UI opened directly in a browser, `"serve"` —
+/// or nothing — for the Web UI of `inka serve`. The terminal's front ends are
+/// not the page's to name.
+fn frontend_of(named: Option<&str>) -> Result<Frontend, JsValue> {
+    match named {
+        None | Some("serve") => Ok(Frontend::Serve),
+        Some("browser") => Ok(Frontend::Browser),
+        Some(other) => Err(js_sys::TypeError::new(&format!(
+            "not a front end of a page: `{other}`; `browser` or `serve`"
+        ))
+        .into()),
+    }
 }
 
 /// The files written, as a `Map` from path to bytes.
@@ -346,6 +373,119 @@ fn device_of(certificate: &str, timestamp: &str) -> Result<Device, JsValue> {
     Device::certified(certificate, Issuers::shipped(), now).map_err(|failure| held(&failure))
 }
 
+/// The OpenSSH line, without a comment, of the ed25519 public key whose 32
+/// bytes are `raw`: as a browser exports the public half of a key it holds.
+///
+/// # Errors
+///
+/// Throws an `Error` when `raw` is not 32 bytes.
+#[wasm_bindgen(js_name = publicKeyLine)]
+pub fn public_key_line(raw: &[u8]) -> Result<String, JsValue> {
+    outside::public_key(raw)
+        .map_err(|failure| error(&failure.to_string()))?
+        .to_openssh()
+        .map_err(|failure| error(&failure.to_string()))
+}
+
+/// The bytes an ed25519 key signs, raw, for the sshsig of `message` under
+/// `namespace`: what a page has the key it holds sign before [`sshsig`].
+///
+/// # Errors
+///
+/// Throws an `Error` for an empty namespace.
+#[wasm_bindgen(js_name = signedData)]
+pub fn signed_data(namespace: &str, message: &[u8]) -> Result<Vec<u8>, JsValue> {
+    outside::signed_data(namespace, message).map_err(|failure| error(&failure.to_string()))
+}
+
+/// The sshsig, base64 of its binary form as the issuer reads it, that the
+/// raw ed25519 `signature` of the key `public_key` (32 bytes) makes over
+/// `message` under `namespace`.
+///
+/// # Errors
+///
+/// Throws an `Error` when the key is not 32 bytes, or the signature is not
+/// 64 bytes or does not verify.
+#[wasm_bindgen]
+pub fn sshsig(
+    public_key: &[u8],
+    namespace: &str,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<String, JsValue> {
+    let fail = |failure: &dyn std::fmt::Display| error(&failure.to_string());
+    let key = outside::public_key(public_key).map_err(|failure| fail(&failure))?;
+    let sshsig =
+        outside::sshsig(&key, namespace, message, signature).map_err(|failure| fail(&failure))?;
+    outside::encoded(&sshsig).map_err(|failure| fail(&failure))
+}
+
+/// The bytes the key of a record's certificate signs, raw, for `line`: a
+/// record a session that signs drafted, its `sig` `-`.
+///
+/// # Errors
+///
+/// Throws an `Error` when `line` is not a record that waits for its
+/// signature.
+#[wasm_bindgen(js_name = recordToSign)]
+pub fn record_to_sign(line: &str) -> Result<Vec<u8>, JsValue> {
+    let record = Record::from_line(line).map_err(|failure| error(&failure.to_string()))?;
+    outside::record_signed_data(&record).map_err(|failure| error(&failure.to_string()))
+}
+
+/// `line`, a drafted record, with the raw ed25519 `signature` of its
+/// certificate's key filled in, as the JSON line the store holds: the line
+/// a session whose key the core held would have written. The signed record
+/// must verify under an issuer key inka ships.
+///
+/// # Errors
+///
+/// Throws an `Error` when `line` is not a record that waits for its
+/// signature, or the signed record does not verify.
+#[wasm_bindgen(js_name = recordWithSignature)]
+pub fn record_with_signature(line: &str, signature: &[u8]) -> Result<String, JsValue> {
+    let fail = |failure: &dyn std::fmt::Display| error(&failure.to_string());
+    let record = Record::from_line(line).map_err(|failure| fail(&failure))?;
+    let signed = outside::with_signature(&record, signature)
+        .map_err(|failure| fail(&failure))?
+        .verified(Issuers::shipped())
+        .map_err(|failure| error(&format!("the signed record does not verify: {failure}")))?;
+    serde_json::to_string(&signed).map_err(|failure| fail(&failure))
+}
+
+/// The `name` of the `Error` [`certificate_summary`] throws for a certificate
+/// whose signer is none of the issuer keys inka ships.
+const UNKNOWN_ISSUER_KEY: &str = "UnknownIssuerKey";
+
+/// What a page that holds a key reads of `certificate`, one OpenSSH
+/// certificate line, as JSON text: `reviewer`, `display_name`, `provider`,
+/// `account`, `key_fingerprint`, `valid_after` and `valid_before` (Unix
+/// seconds) and `logged_in` (`YYYY-MM-DD` or `null`). It is held to an issuer
+/// key inka ships, not to a clock: whether it is valid now is the page's to
+/// compare.
+///
+/// # Errors
+///
+/// Throws an `Error` when the certificate does not hold. Its `name` is
+/// [`UNKNOWN_ISSUER_KEY`] when the certificate names as its signer a key
+/// that is none of the issuer keys inka ships, which a newer inka may ship;
+/// any other failure, of a certificate that names a key inka ships too, is
+/// an `Error` by its usual name.
+#[wasm_bindgen(js_name = certificateSummary)]
+pub fn certificate_summary(certificate: &str) -> Result<String, JsValue> {
+    let issuers = Issuers::shipped();
+    let summary = outside::certificate_summary(certificate, issuers).map_err(|failure| {
+        let thrown = js_sys::Error::new(&format!("the certificate does not hold: {failure}"));
+        if failure == identity::SignatureError::UntrustedCertificate
+            && identity::names_unknown_issuer(certificate, issuers)
+        {
+            thrown.set_name(UNKNOWN_ISSUER_KEY);
+        }
+        JsValue::from(thrown)
+    })?;
+    serde_json::to_string(&summary).map_err(|failure| error(&failure.to_string()))
+}
+
 /// Replays one vector of `tests/golden/hash/v2/`, given as its text.
 ///
 /// # Errors
@@ -366,4 +506,94 @@ pub fn replay_hash_v2(text: &str) -> Result<(), JsValue> {
 #[wasm_bindgen(js_name = replayRecordV2)]
 pub fn replay_record_v2(text: &str) -> Result<(), JsValue> {
     inka_core::golden::replay_record_v2(text).map_err(|failure| error(&failure))
+}
+
+/// Of the files at `paths` — every file of a project as a listing names
+/// them, relative to the project and written with `/`, such as the tree of
+/// a commit on GitHub — those a page computes with, `manifest` being the
+/// bytes of `inka.toml` when the listing has it: the files `inka serve`
+/// hands a page for the same project, in order.
+///
+/// # Errors
+///
+/// Throws a `TypeError` when a path is not a string, and an `Error` saying
+/// why for a name of the manifest whose `..` follows a name that is no
+/// directory of the listing.
+#[wasm_bindgen(js_name = wantedFiles)]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "wasm-bindgen takes an optional byte argument as an owned `Option<Vec<u8>>`"
+)]
+pub fn wanted_files(manifest: Option<Vec<u8>>, paths: Vec<String>) -> Result<Vec<String>, JsError> {
+    files::wanted(manifest.as_deref(), &paths).map_err(|error| JsError::new(&error.to_string()))
+}
+
+/// The record lines and stored views the parent commits of the commit a
+/// project was read from hold that it lacks, and those it holds that
+/// `files` — the project as read — lacks, each said as `inka eval` says
+/// it; an empty array when the check holds.
+///
+/// `head` is `{files, links}`: what the commit holds under the store of
+/// records, the files a `Map` by path and `links` the paths it holds as
+/// symbolic links. `parents` is an array of the same with the parent's
+/// short id as `id`, in the order the commit names them.
+///
+/// # Errors
+///
+/// Throws a `TypeError` when an argument does not have that form, and an
+/// `Error` when a path does not name a file inside the project.
+#[wasm_bindgen(js_name = historyCheck)]
+pub fn history_check(
+    files: &FilesJs,
+    head: &JsValue,
+    parents: &js_sys::Array,
+) -> Result<Vec<String>, JsValue> {
+    let files = files_of(files)?;
+    let head = committed_of(head)?;
+    let parents = parents
+        .iter()
+        .map(|parent| {
+            let id = js_sys::Reflect::get(&parent, &"id".into())?
+                .as_string()
+                .ok_or_else(|| js_sys::TypeError::new("a parent has no `id`"))?;
+            Ok((id, committed_of(&parent)?))
+        })
+        .collect::<Result<Vec<_>, JsValue>>()?;
+    files::history_check(&files, &head, &parents).map_err(|outside| error(&outside.to_string()))
+}
+
+/// What one commit holds under the store of records: `{files, links}`.
+fn committed_of(value: &JsValue) -> Result<files::Committed, JsValue> {
+    let files = js_sys::Reflect::get(value, &"files".into())?;
+    let files = files_of(files.unchecked_ref())?;
+    let links = js_sys::Reflect::get(value, &"links".into())?;
+    let links: &js_sys::Array = links
+        .dyn_ref()
+        .ok_or_else(|| js_sys::TypeError::new("`links` is not an array"))?;
+    let links = links
+        .iter()
+        .map(|link| {
+            link.as_string()
+                .ok_or_else(|| JsValue::from(js_sys::TypeError::new("a link is not a string")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(files::Committed { files, links })
+}
+
+/// The version of inka this core is built from, as in `0.1.2`: the
+/// version a project's `[project] inka-version` names when it is computed
+/// with this core.
+#[wasm_bindgen(js_name = coreVersion)]
+#[must_use]
+pub fn core_version() -> String {
+    env!("CARGO_PKG_VERSION").to_owned()
+}
+
+/// The version of inka the manifest `manifest`, the bytes of `inka.toml`,
+/// names in `[project] inka-version`, read as inka reads it before anything
+/// else of the manifest; none when it names none written as a version.
+#[wasm_bindgen(js_name = projectVersion)]
+#[must_use]
+pub fn project_version(manifest: &[u8]) -> Option<String> {
+    inka_core::manifest::declared_version(std::str::from_utf8(manifest).ok()?)
 }
