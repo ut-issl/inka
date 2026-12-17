@@ -1288,7 +1288,35 @@ fn a_state_the_check_cannot_read_is_never_taken_for_one_without_a_policy() {
             with(&manifest, b"[project\n"),
         ),
         (
-            "a manifest with a key this inka does not know",
+            "a manifest that is TOML and has no `[project]`",
+            Is::NoPolicy,
+            with(&manifest, b"[later]\nkey = 1\n"),
+        ),
+        (
+            "a manifest of format 1",
+            Is::NoPolicy,
+            with(
+                &manifest,
+                b"[project]\nname = \"t\"\nformat = 1\n\n[phases]\norder = [\"M1\"]\n\
+                  current = \"M1\"\n",
+            ),
+        ),
+        (
+            "a manifest of format 2 with a key this inka does not know",
+            Is::NoPolicy,
+            with(
+                &manifest,
+                b"[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\n\
+                  current = \"M1\"\n\n[later]\nkey = 1\n",
+            ),
+        ),
+        (
+            "a manifest that names no format, with a key this inka does not know",
+            Is::NoPolicy,
+            with(&manifest, b"[project]\nname = \"t\"\n\n[later]\nkey = 1\n"),
+        ),
+        (
+            "a manifest of format 3 with a key this inka does not know",
             Is::ManifestNotRead,
             with(
                 &manifest,
@@ -1297,7 +1325,7 @@ fn a_state_the_check_cannot_read_is_never_taken_for_one_without_a_policy() {
         ),
         (
             "a manifest of a format this inka does not know",
-            Is::ManifestNotRead,
+            Is::NoPolicy,
             with(
                 &manifest,
                 founded_manifest

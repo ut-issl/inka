@@ -974,8 +974,10 @@ enum Named {
 /// is a fact the commit gives whole. A manifest the state holds and that
 /// does not read is another thing ([`NotRead::Manifest`]): a symbolic link,
 /// a directory, bytes that are not UTF-8, or a text this inka does not
-/// parse as a manifest. The version of inka a manifest names is not held
-/// against the one that runs: a commit is read by the inka that runs.
+/// parse as a manifest and that does not say it is of another format than
+/// 3 ([`says_another_format`]). The version of inka a manifest names is
+/// not held against the one that runs: a commit is read by the inka that
+/// runs.
 ///
 /// The path is taken from the project directory, and a `..` in it steps
 /// back over the name before it: `sub/../project.inkapolicy` is
@@ -998,10 +1000,14 @@ fn policy_named(project_dir: &Path, state: State) -> Result<Named, NotRead> {
             Ok(Named::Before)
         };
     };
-    let manifest = std::str::from_utf8(manifest)
-        .ok()
-        .and_then(|manifest| parse_manifest(manifest).ok())
-        .ok_or(NotRead::Manifest)?;
+    let text = std::str::from_utf8(manifest).map_err(|_| NotRead::Manifest)?;
+    let Ok(manifest) = parse_manifest(text) else {
+        return if says_another_format(text) {
+            Ok(Named::Before)
+        } else {
+            Err(NotRead::Manifest)
+        };
+    };
     if manifest.project.format != Format::V3 {
         return Ok(Named::Before);
     }
@@ -1025,6 +1031,25 @@ fn policy_named(project_dir: &Path, state: State) -> Result<Named, NotRead> {
         Named::Elsewhere
     } else {
         Named::Inside { file, stepped_over }
+    })
+}
+
+/// Whether `text`, a manifest this inka does not parse as one, says all the
+/// same that it is of another format than 3: it is TOML, and its
+/// `project.format` is not 3 — it is not there, as in a manifest of format
+/// 2 that does not name its format, or it is any other value.
+///
+/// Only format 3 has a policy, so such a state names none, as one of
+/// format 2 does, whatever else of its manifest this inka does not read:
+/// the manifests of format 1, and a key an older or a newer inka knows. A
+/// text that is not TOML says nothing, and one that says format 3 has a
+/// policy this inka cannot find.
+fn says_another_format(text: &str) -> bool {
+    text.parse::<toml::Table>().is_ok_and(|manifest| {
+        let format = manifest
+            .get("project")
+            .and_then(|project| project.get("format"));
+        format.and_then(toml::Value::as_integer) != Some(3)
     })
 }
 

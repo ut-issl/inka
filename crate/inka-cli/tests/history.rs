@@ -2926,3 +2926,44 @@ fn a_policy_path_that_steps_back_over_a_committed_link_is_said_not_to_be_checked
     );
     assert_eq!((since.stdout.as_str(), since.code), ("", Some(1)));
 }
+
+#[test]
+fn a_range_of_format_2_that_starts_at_a_manifest_of_format_1_says_nothing_of_versions() {
+    // Arrange: a history of format 2 whose first commit has a manifest of
+    // format 1, which this inka does not parse, and whose second names
+    // format 2 with a key of another inka, before the manifest of today.
+    let sandbox = Sandbox::new();
+    let project = sandbox.project();
+    write_project(&project);
+    let manifest = fs::read_to_string(project.join("inka.toml")).expect("the manifest reads");
+    fs::write(
+        project.join("inka.toml"),
+        manifest.replace("format = 2", "format = 1"),
+    )
+    .expect("the manifest writes");
+    let base = sandbox.commit("the project, in format 1");
+    fs::write(
+        project.join("inka.toml"),
+        format!("{manifest}\n[later]\nkey = 1\n"),
+    )
+    .expect("the manifest writes");
+    sandbox.commit("format 2, with a key of another inka");
+    fs::write(project.join("inka.toml"), &manifest).expect("the manifest writes");
+    let moved = sandbox.commit("the manifest of today");
+    let after_the_move = sandbox.evaluated();
+    sandbox.accept(&project, "alice", "leaf");
+    sandbox.commit("a record");
+
+    // Act
+    let since = sandbox.evaluated_with(&project, &["--since", &base]);
+    let from_the_move = sandbox.evaluated_with(&project, &["--since", &moved]);
+
+    // Assert: nothing is said of the versions of the policy, of a step
+    // from a manifest this inka does not parse or of any other, by `eval`
+    // or over the range.
+    assert_eq!(after_the_move.stderr, "");
+    assert!(after_the_move.completed(), "{after_the_move:?}");
+    assert_eq!(since.stderr, "");
+    assert!(since.completed(), "{since:?}");
+    assert_eq!(from_the_move.stderr, "");
+}

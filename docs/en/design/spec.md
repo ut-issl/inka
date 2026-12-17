@@ -1259,11 +1259,17 @@ record can be written.
       What is read, in this order:
       - The manifest, `inka.toml`. A state that does not hold it holds no
         project, and names no policy. It is not read when the state holds
-        a symbolic link or a directory there, a file that is not UTF-8,
-        or a text this inka does not parse as a manifest, a format it does
-        not know among the reasons. The `inka-version` a manifest names is
-        not held against the inka that runs: a commit is read by the inka
-        that runs, whichever version wrote it.
+        a symbolic link or a directory there, or a file that is not UTF-8.
+        Of a text this inka does not parse as a manifest, `project.format`
+        alone is looked at, as plain TOML. When the text is TOML and the
+        format is not 3 — it is not named, or it is 1, 2 or any other
+        value — the state names no policy, as one of format 2, and
+        nothing is reported: only format 3 has a policy, and a history of
+        format 2 holds manifests of format 1 and keys of another inka.
+        When the text is not TOML, or is TOML and names format 3, the
+        manifest is not read. The `inka-version` a manifest names is not
+        held against the inka that runs: a commit is read by the inka that
+        runs, whichever version wrote it.
       - The format the manifest names. A state of format 2 names no
         policy, and nothing more is read of it.
       - The policy file the manifest names. A manifest of format 3
