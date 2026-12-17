@@ -23,23 +23,19 @@ import { Link, useNavigate, useParams } from 'react-router'
 import { LocalView } from '../components/LocalView'
 import { NodeReference } from '../components/NodeReference'
 import { Sidebar } from '../components/Sidebar'
-import { DECISIONS_URL } from '../config'
-import type { DecisionData } from '../generated/DecisionData'
 import type { FailingHold } from '../generated/FailingHold'
 import type { LeftOutRecord } from '../generated/LeftOutRecord'
 import type { NodeData } from '../generated/NodeData'
 import type { ReviewerSession } from '../generated/ReviewerSession'
-import type { Side } from '../generated/Side'
 import type { Snapshot } from '../generated/Snapshot'
 import type { UncoveredPlace } from '../generated/UncoveredPlace'
-import { failingHoldName, holdLine, remainingHolds, targetOf } from '../model/format2'
+import { failingHoldName, holdLine, targetOf } from '../model/format2'
 import { useDrawer } from '../hooks/useDrawer'
 import { useNarrow } from '../hooks/useNarrow'
-import { forgetDraft } from '../model/remembered'
-import { recordAboutHold, recordDecision } from '../model/session'
 import { leftOutEntry, whyAHoldFails } from '../model/wording'
 import { graphPath, holdPath, reviewPath } from '../paths'
 import { neutralize } from '../text/neutralize'
+import { LeftLine, OutcomeLine, useLeftJudgement, useOutcome, useRecord, useReleasedNote } from './deciding'
 import { Difference } from './Difference'
 import { FailingHoldScreen } from './FailingHoldScreen'
 import { HoldCard } from './HoldText'
@@ -62,17 +58,6 @@ interface Props {
   readonly sessionKnown?: boolean
 }
 
-interface Outcome {
-  readonly kind: 'recorded' | 'problem'
-  readonly message: string
-  /**
-   * A further line about what came of it: how many holds a release left, or
-   * what a write that failed part-way left behind and what to do, as the core
-   * words it.
-   */
-  readonly note?: string | undefined
-}
-
 export function ReviewSurface({
   snapshot,
   nodes,
@@ -91,11 +76,7 @@ export function ReviewSurface({
   // the reviewer has abstained on, or has released without ending it, is
   // not asked about again: it stays listed above.
   const toAsk = reviewer === null ? [] : failing.filter((hold) => !hold.abstained && !hold.released)
-  const [outcome, setOutcome] = useState<Outcome | null>(null)
-  const say = useCallback(
-    (kind: Outcome['kind'], message: string, note?: string) => setOutcome({ kind, message, note }),
-    [],
-  )
+  const { outcome, setOutcome, say } = useOutcome()
   const reload = useCallback(() => onReload?.(), [onReload])
 
   const showingHold = requestedHold !== undefined
@@ -115,34 +96,10 @@ export function ReviewSurface({
   }, [showingHold, requestedId, sessionKnown, first, firstTarget, navigate])
 
   // A judgement left waiting on a target that is left is dropped, and said.
-  const waitingRef = useRef<{ key: string; target: string; judgement: string } | null>(null)
-  const [left, setLeft] = useState<string | null>(null)
   const shownKey = showingHold ? `hold:${requestedHold}` : `node:${currentId ?? ''}`
-  useEffect(() => {
-    const waited = waitingRef.current
-    if (waited !== null && waited.key !== shownKey) {
-      setLeft(
-        `The ${waited.judgement} of ${waited.target} was not recorded: the target was left before every hold on it was dealt with.`,
-      )
-      waitingRef.current = null
-    } else setLeft(null)
-  }, [shownKey])
-  // Told by the steps of the target `id`; the steps of another target never
-  // clear what this one left waiting.
-  const waiting = useCallback((id: string, target: string, judgement: string | null) => {
-    const key = `node:${id}`
-    if (judgement !== null) waitingRef.current = { key, target, judgement }
-    else if (waitingRef.current?.key === key) waitingRef.current = null
-  }, [])
+  const { left, waiting } = useLeftJudgement(shownKey)
 
-  const record = async (on: { id: string; hash: string; side: Side } | null, decision: DecisionData) => {
-    if (!reviewer) return { outcome: 'refused' as const, message: 'this server records nothing' }
-    if (on === null) return recordAboutHold(DECISIONS_URL, reviewer, decision)
-    const response = await recordDecision(DECISIONS_URL, reviewer, on.id, on.hash, decision, on.side)
-    // The draft of a comment on this content has become a record.
-    if (response.outcome === 'recorded') forgetDraft(snapshot.project, on.id, on.hash)
-    return response
-  }
+  const record = useRecord(snapshot, reviewer)
 
   /** The walk as it was when the target was shown: the next one is found in it. */
   const walkAtShow = useRef(walk)
@@ -169,20 +126,7 @@ export function ReviewSurface({
 
   // After a release, the page read after it says how many holds remain on
   // the defeater it was on, as `inka review` says it; kept when the walk moves on.
-  const releasedOn = useRef<{ id: string; before: Snapshot } | null>(null)
-  const released = useCallback((id: string) => {
-    releasedOn.current = { id, before: snapshotNow.current }
-  }, [])
-  const snapshotNow = useRef(snapshot)
-  snapshotNow.current = snapshot
-  useEffect(() => {
-    const on = releasedOn.current
-    if (on === null || on.before === snapshot) return
-    releasedOn.current = null
-    const node = nodes.get(on.id)
-    const remaining = node ? remainingHolds(node) : null
-    if (remaining !== null) setOutcome((last) => (last ? { ...last, note: remaining } : last))
-  }, [snapshot, nodes])
+  const released = useReleasedNote(snapshot, nodes, setOutcome)
 
   // A new target is read from its top.
   const main = useRef<HTMLElement>(null)
@@ -231,17 +175,8 @@ export function ReviewSurface({
         <Unregistered ids={snapshot.unregistered} />
         <Uncovered places={snapshot.uncovered} />
         <FailingHolds holds={failing} leftOut={snapshot.left_out} />
-        {left ? (
-          <p className="outcome outcome--problem" role="alert">
-            {neutralize(left)}
-          </p>
-        ) : null}
-        {outcome ? (
-          <div className={`outcome outcome--${outcome.kind}`} role={outcome.kind === 'problem' ? 'alert' : 'status'}>
-            <p className="outcome__message">{neutralize(outcome.message)}</p>
-            {outcome.note ? <p className="outcome__note">{neutralize(outcome.note)}</p> : null}
-          </div>
-        ) : null}
+        <LeftLine left={left} />
+        <OutcomeLine outcome={outcome} />
         {showingHold ? (
           hold ? (
             <FailingHoldScreen
@@ -259,7 +194,12 @@ export function ReviewSurface({
           )
         ) : current ? (
           <>
-            <Progress walk={walk} currentId={current.id} moveOn={reviewer === null || !current.situation} />
+            <Progress
+              walk={walk}
+              currentId={current.id}
+              moveOn={reviewer === null || !current.situation}
+              whole={snapshot.listing?.filters ? snapshot.listing.whole_walk : undefined}
+            />
             <Folded
               when={folded}
               open={unfolded}
@@ -344,7 +284,18 @@ function Folded({
 }
 
 /** Where the target sits in the walk, what remains, and the way on. */
-function Progress({ walk, currentId, moveOn }: { walk: readonly string[]; currentId: string; moveOn: boolean }) {
+function Progress({
+  walk,
+  currentId,
+  moveOn,
+  whole,
+}: {
+  walk: readonly string[]
+  currentId: string
+  moveOn: boolean
+  /** Under a filter, how many targets a walk of the whole queue visits. */
+  whole?: number | undefined
+}) {
   const index = walk.indexOf(currentId)
   const previous = index > 0 ? walk[index - 1] : undefined
   // Where the steps are taken, Skip target moves on; elsewhere a link does.
@@ -355,6 +306,7 @@ function Progress({ walk, currentId, moveOn }: { walk: readonly string[]; curren
         {index >= 0
           ? `Target ${index + 1} of ${walk.length} · ${walk.length - index - 1} after this one`
           : `Not in the walk · ${walk.length} target${walk.length === 1 ? '' : 's'} can take a decision`}
+        {whole === undefined ? '' : ` · the walk is narrowed by a filter; the whole queue has ${whole}`}
       </p>
       <div className="progress__moves">
         {previous !== undefined ? (

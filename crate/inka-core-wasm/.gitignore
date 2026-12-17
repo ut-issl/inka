@@ -1,0 +1,5 @@
+node_modules/
+pkg/
+pkg-test/
+# Written by the native build for the comparison, on each run
+tests/native/

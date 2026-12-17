@@ -306,6 +306,134 @@ pub struct NewDefeater<'a> {
     pub until: Option<&'a str>,
 }
 
+/// Whether `after` is `before` with one defeater written into it, exactly
+/// as [`with_defeater`] writes one: a `fiat` block that `before` does not
+/// have, added to the `defeaters:` of one block of it, and nothing else
+/// changed. This is the change a page may write to an argument file; it is
+/// told from the two texts alone, and nothing about the argument is
+/// decided by it.
+///
+/// Returns the id of the defeater added, as it is written in the file.
+///
+/// # Errors
+///
+/// Returns why `after` is not such a change.
+pub fn adds_one_defeater<S: BuildHasher>(
+    file_id: FileId,
+    before: &str,
+    after: &str,
+    values: &HashMap<String, String, S>,
+) -> Result<String, String> {
+    let not_one = || "the change is not one defeater added to one block".to_owned();
+    let old = lex_and_parse(file_id, before).map_err(|_| "the file does not parse".to_owned())?;
+    let new = lex_and_parse(file_id, after).map_err(|_| "the change does not parse".to_owned())?;
+    let had: std::collections::HashSet<&str> = old
+        .blocks
+        .iter()
+        .map(|block| block.common().id.value.as_str())
+        .collect();
+    let mut added = new
+        .blocks
+        .iter()
+        .filter(|block| !had.contains(block.common().id.value.as_str()));
+    let (Some(Block::Fiat(defeater)), None) = (added.next(), added.next()) else {
+        return Err(not_one());
+    };
+    let id = defeater.common.id.value.as_str();
+    let lists = |block: &Block| {
+        block
+            .common()
+            .defeaters
+            .as_ref()
+            .is_some_and(|defeaters| defeaters.entries.iter().any(|entry| entry.id.value == id))
+    };
+    let mut on = new
+        .blocks
+        .iter()
+        .filter(|block| had.contains(block.common().id.value.as_str()) && lists(block));
+    let (Some(on), None) = (on.next(), on.next()) else {
+        return Err(not_one());
+    };
+    let until = defeater
+        .deadline
+        .as_ref()
+        .map(|deadline| deadline.deadline.until.value.as_str());
+    // The description as it was typed: the content of the fence without its
+    // indent, its bytes kept as they are; the content exactly as written,
+    // for a fence the formatter kept as it was because re-indenting it would
+    // change the contract (a value of several lines interpolated); and, for
+    // a fence whose text the formatter laid out differently, the
+    // description as the core reads it. The change is the one written only
+    // if one of them writes it exactly.
+    let raw = &defeater.common.description.raw;
+    let candidates = [
+        dedented(raw),
+        verbatim(raw),
+        crate::normalize::description(raw),
+    ];
+    let writes_it = |description: &String| {
+        let written = NewDefeater {
+            id,
+            description,
+            until,
+        };
+        matches!(
+            with_defeater(file_id, before, &on.common().id.value, &written, values),
+            Ok(Some(expected)) if expected == after
+        )
+    };
+    if candidates.iter().any(writes_it) {
+        Ok(id.to_owned())
+    } else {
+        Err(not_one())
+    }
+}
+
+/// The content of a fence, `raw`, without the indent its lines share: the
+/// line ending of the last line, and the indent of the closing fence, are
+/// the fence's own; everything else is kept as it is — no composition of
+/// Unicode, no blank line taken away.
+fn dedented(raw: &str) -> String {
+    // Every line break the lexer takes for one — LF, CRLF, a lone CR — is
+    // one here too.
+    let unified = raw.replace("\r\n", "\n").replace('\r', "\n");
+    let body = match unified.strip_suffix('\n') {
+        Some(body) => body,
+        None => unified
+            .rsplit_once('\n')
+            .filter(|(_, last)| last.trim().is_empty())
+            .map_or(unified.as_str(), |(body, _)| body),
+    };
+    let lines: Vec<&str> = body.split('\n').collect();
+    let indent = lines
+        .iter()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| line.len() - line.trim_start_matches(' ').len())
+        .min()
+        .unwrap_or(0);
+    lines
+        .iter()
+        .map(|line| {
+            if line.trim().is_empty() {
+                ""
+            } else {
+                &line[indent..]
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The content of a fence, `raw`, exactly as written but for the line
+/// ending of its last line, which is the fence's own.
+fn verbatim(raw: &str) -> String {
+    raw.strip_suffix("\r\n")
+        .or_else(|| raw.strip_suffix('\n'))
+        .or_else(|| raw.strip_suffix('\r'))
+        .unwrap_or(raw)
+        .to_owned()
+}
+
 /// `text` with `new` written as a `fiat` block directly after the block
 /// named `on`, and its id added to that block's `defeaters:`; `None` when
 /// `text` has no block of that name.

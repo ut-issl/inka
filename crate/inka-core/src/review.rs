@@ -460,7 +460,7 @@ impl ReviewQueue {
 /// view's node order, so nothing is left out. A child the view does not
 /// define is skipped, and a cycle in a hand-built view is cut where the walk
 /// meets a node it has already entered.
-fn leaves_first(view: &ArgumentView) -> Vec<&ViewNode> {
+pub(crate) fn leaves_first(view: &ArgumentView) -> Vec<&ViewNode> {
     let by_id: HashMap<&str, &ViewNode> = view
         .nodes
         .iter()
@@ -1302,6 +1302,297 @@ pub fn apply<S: Storage>(
         .map(|written| Records::on_nodes_of(argument.view.format, written))
 }
 
+/// A step of what a session does when it starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartStep {
+    /// The holds on the defeaters that are not registered.
+    Registering,
+    /// The holds on the places a hold does not reach.
+    Covering,
+}
+
+/// How far the start of a session came when it could not finish: what was
+/// written before the step that failed, which stays written, the step, and
+/// why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartFailed<T> {
+    /// What was written, which stays written.
+    pub done: Vec<T>,
+    /// The step that failed.
+    pub step: StartStep,
+    /// Why.
+    pub message: String,
+}
+
+impl<T> std::fmt::Display for StartFailed<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.step {
+            StartStep::Registering => f.write_str(&self.message),
+            StartStep::Covering => write!(
+                f,
+                "the places a hold does not reach are not covered: {}",
+                self.message
+            ),
+        }
+    }
+}
+
+/// The steps of a session's start, in order, each through `step`, which
+/// writes what the operation asks for and returns what it wrote: the
+/// defeaters first, since a registration hold may itself name a place a
+/// hold of its text stands, which is then not covered twice. What a step
+/// wrote stays written, and is returned, when a later one fails.
+///
+/// # Errors
+///
+/// Returns the step that failed, why, and what the steps before it wrote.
+pub fn started<T>(
+    mut step: impl FnMut(Operation) -> Result<Vec<T>, String>,
+) -> Result<Vec<T>, StartFailed<T>> {
+    let mut done = step(Operation::Register).map_err(|message| StartFailed {
+        done: Vec::new(),
+        step: StartStep::Registering,
+        message,
+    })?;
+    match step(Operation::Cover) {
+        Ok(written) => {
+            done.extend(written);
+            Ok(done)
+        }
+        Err(message) => Err(StartFailed {
+            done,
+            step: StartStep::Covering,
+            message,
+        }),
+    }
+}
+
+/// A record the start of a session wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartRecord {
+    /// Whether it covers a place a hold does not reach; a registration of a
+    /// defeater otherwise.
+    pub covering: bool,
+    /// The record.
+    pub record: v2::Record,
+    /// The file it was appended to, relative to the project's directory and
+    /// written with `/`.
+    pub file: String,
+}
+
+/// What a session of `approver` does when it starts, on the project at
+/// `project_dir` read and written through `storage`: the hold it places on
+/// each defeater of the source that is not registered, and then on each
+/// place a hold stands on by its text and does not reach. Nothing is written
+/// when every defeater is registered and every place covered.
+///
+/// The terminal, `inka serve` and the core in a browser all start a session
+/// through this, so a session places the same holds wherever it starts. A
+/// session whose device holds its certificate alone stops after the
+/// registrations that wrote something, as [`start_session_until`] says.
+///
+/// # Errors
+///
+/// Returns what is to be said when the project or its records do not read,
+/// or the holds could not be written, with the records written before: the
+/// registrations stay when the covering fails.
+pub fn start_session<S: Storage>(
+    storage: &S,
+    project_dir: &Path,
+    approver: &str,
+    device: Option<&Device>,
+    frontend: Frontend,
+    timestamp: &Timestamp,
+    issuers: &Issuers,
+) -> Result<Vec<StartRecord>, StartFailed<StartRecord>> {
+    start_session_until(
+        storage,
+        project_dir,
+        approver,
+        device,
+        frontend,
+        timestamp,
+        issuers,
+        false,
+    )
+}
+
+/// [`start_session`], stopping after the registrations when they wrote
+/// something and `pause` is set. A session whose device holds its certificate
+/// alone writes records the key has yet to sign, which the store does not
+/// read back: the covering, which reads the store, is then left to a second
+/// start, on the records once they are signed and written. Such a session
+/// always stops there, `pause` or not: its caller signs what was returned,
+/// writes it, and starts again.
+///
+/// # Errors
+///
+/// As [`start_session`].
+#[allow(clippy::too_many_arguments)]
+pub fn start_session_until<S: Storage>(
+    storage: &S,
+    project_dir: &Path,
+    approver: &str,
+    device: Option<&Device>,
+    frontend: Frontend,
+    timestamp: &Timestamp,
+    issuers: &Issuers,
+    pause: bool,
+) -> Result<Vec<StartRecord>, StartFailed<StartRecord>> {
+    let written = |notes: Vec<StartNote>| -> Vec<StartRecord> {
+        notes
+            .into_iter()
+            .filter_map(|note| match note {
+                StartNote::Wrote(record) => Some(*record),
+                StartNote::Skipped(_) => None,
+            })
+            .collect()
+    };
+    start_notes(
+        storage,
+        project_dir,
+        approver,
+        device,
+        frontend,
+        timestamp,
+        issuers,
+        pause,
+        false,
+    )
+    .map(written)
+    .map_err(|failed| StartFailed {
+        done: written(failed.done),
+        step: failed.step,
+        message: failed.message,
+    })
+}
+
+/// What the start of a session says of one defeater or one place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartNote {
+    /// A record the start wrote.
+    Wrote(Box<StartRecord>),
+    /// A defeater the session does not register, since its `hold` rules
+    /// would leave the session's hold out.
+    Skipped(recording::Unregistrable),
+}
+
+/// [`start_session`], saying too which defeaters the session does not
+/// register ([`recording::unregistrable`]): after the registrations, and
+/// before what covers a place.
+///
+/// # Errors
+///
+/// As [`start_session`]; what was said before the step that failed is
+/// returned with it.
+pub fn start_session_noting<S: Storage>(
+    storage: &S,
+    project_dir: &Path,
+    approver: &str,
+    device: Option<&Device>,
+    frontend: Frontend,
+    timestamp: &Timestamp,
+    issuers: &Issuers,
+) -> Result<Vec<StartNote>, StartFailed<StartNote>> {
+    start_notes(
+        storage,
+        project_dir,
+        approver,
+        device,
+        frontend,
+        timestamp,
+        issuers,
+        false,
+        true,
+    )
+}
+
+/// The start of a session, as [`start_session_until`] makes it. With
+/// `noting`, the defeaters the session does not register are said after the
+/// registrations.
+#[allow(clippy::too_many_arguments)]
+fn start_notes<S: Storage>(
+    storage: &S,
+    project_dir: &Path,
+    approver: &str,
+    device: Option<&Device>,
+    frontend: Frontend,
+    timestamp: &Timestamp,
+    issuers: &Issuers,
+    pause: bool,
+    noting: bool,
+) -> Result<Vec<StartNote>, StartFailed<StartNote>> {
+    let before = |message: String| StartFailed {
+        done: Vec::new(),
+        step: StartStep::Registering,
+        message,
+    };
+    let argument = crate::argument::load_argument_with(project_dir, storage).map_err(|_| {
+        before("the project does not check; run `inka check` to see why".to_owned())
+    })?;
+    let format = argument.view.format;
+    let store = records::store_dir(project_dir, format);
+    check_store(&store, format, storage, issuers).map_err(|error| before(error.to_string()))?;
+    let reviewer = Reviewer {
+        storage,
+        records_dir: &store,
+        approver,
+        phase: &argument.manifest.phases.current,
+        policy_canonical: argument.policy_canonical.as_ref(),
+        frontend,
+        issuers,
+        device,
+    };
+    let file = format!(
+        "{}/{}.jsonl",
+        records::store_name(format),
+        records::file_stem_with(&store, format, approver, storage)
+    );
+    // Covering would read back the drafts a certificate alone writes, which
+    // do not load until signed.
+    let pause = pause || device.is_some_and(|device| !device.signs());
+    let mut registered = false;
+    started(|operation| {
+        let covering = matches!(operation, Operation::Cover);
+        if covering && pause && registered {
+            return Ok(Vec::new());
+        }
+        // What the session leaves unregistered is read before its own
+        // registrations are written: a draft under a certificate alone
+        // does not read back, and a defeater is left out whatever else is
+        // registered.
+        let skipped = if noting && !covering {
+            recording::unregistrable(&reviewer, &argument, timestamp.clone())
+                .map_err(|error| error.to_string())?
+        } else {
+            Vec::new()
+        };
+        let written = apply(
+            &reviewer,
+            project_dir,
+            &argument,
+            None,
+            operation,
+            timestamp.clone(),
+        )
+        .map_err(|error| error.to_string())?;
+        let written = written.into_nodes();
+        registered |= !covering && !written.is_empty();
+        Ok(written
+            .into_iter()
+            .map(|record| {
+                StartNote::Wrote(Box::new(StartRecord {
+                    covering,
+                    record,
+                    file: file.clone(),
+                }))
+            })
+            .chain(skipped.into_iter().map(StartNote::Skipped))
+            .collect())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1377,6 +1668,7 @@ mod tests {
             edges,
             roots,
             format: crate::manifest::Format::V2,
+            declared_at: std::collections::BTreeMap::new(),
         }
     }
 

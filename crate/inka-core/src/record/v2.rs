@@ -407,11 +407,67 @@ impl Record {
         })
     }
 
+    /// The fields of a record v2, when the record is one: [`Record::new`]
+    /// of them gives the record back. With the signature left out, they are
+    /// what a key signs to make the signed record of the same judgement.
+    /// A record v3 on a node gives its own through [`Record::v3_fields`].
+    #[must_use]
+    pub fn fields(&self) -> Option<RecordFields> {
+        (self.v == RECORD_VERSION).then(|| RecordFields {
+            target: self.target.clone(),
+            view_hash: self.view_hash,
+            side: self.side,
+            label: self.label,
+            comment: self.comment.clone(),
+            re: self.re,
+            ancestors: self.ancestors.clone(),
+            tags: self.tags.clone(),
+            approver: self.approver.clone(),
+            timestamp: self.timestamp.clone(),
+            // A record v2 always names its phase.
+            phase: self.phase.clone().unwrap_or_default(),
+            until: self.until.clone(),
+            policy_hash: self.policy_hash.clone(),
+            frontend: self.frontend,
+            signature: self.signature.0.clone(),
+        })
+    }
+
+    /// The record of the same fields, in the layout it is written in, with
+    /// `signature` in place of its own: what a key that signs the record
+    /// makes of it, whichever version it is.
+    ///
+    /// # Errors
+    ///
+    /// As [`Record::new`].
+    pub fn with_signature(&self, signature: Option<Signature>) -> Result<Self, RecordError> {
+        let record = Self {
+            signature: Signed(signature),
+            signer: Verified::default(),
+            ..self.clone()
+        };
+        record.validate()?;
+        Ok(record)
+    }
+
     /// The version of the layout the record is written in: 2, or 3 for a
     /// record v3 on a node.
     #[must_use]
     pub fn version(&self) -> u64 {
         self.v
+    }
+
+    /// The record as it reads once the key `signer`'s certificate certifies
+    /// has signed it: what the rules of a policy are asked about for a
+    /// draft under a certificate alone ([`crate::identity::Device::sign`]),
+    /// which is no one's until then. Nothing here verifies; it is for
+    /// asking, and what is written is the draft.
+    #[must_use]
+    pub(crate) fn as_signed_by(&self, signer: &Signer) -> Self {
+        Self {
+            signer: Verified(Some(signer.clone())),
+            ..self.clone()
+        }
     }
 
     /// The one place every record invariant is spelled: construction and

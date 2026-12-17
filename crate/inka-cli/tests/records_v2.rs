@@ -1291,6 +1291,37 @@ fn as_may_repeat_the_name_of_the_certificate_and_names_no_one_else() {
 }
 
 #[test]
+fn the_queue_of_another_name_than_the_certificate_is_listed() {
+    let dir = project();
+    let config = valid_device("iwata");
+    let none = tempfile::tempdir().expect("a temp dir creates");
+    review_on(dir.path(), config.path(), Some("Iwata"))
+        .arg("leaf")
+        .arg("--accept")
+        .assert()
+        .success();
+
+    // `--list` records nothing, so the certificate does not refuse the name:
+    // the queue is the one sato sees with no certificate on the device.
+    let unsigned = review_on(dir.path(), none.path(), Some("sato"))
+        .arg("--list")
+        .assert()
+        .success()
+        .stderr("")
+        .get_output()
+        .stdout
+        .clone();
+    review_on(dir.path(), config.path(), Some("sato"))
+        .arg("--list")
+        .assert()
+        .success()
+        .stderr("")
+        .stdout(unsigned);
+    assert!(!dir.path().join("records/sato.jsonl").exists());
+    assert_eq!(lines(dir.path(), "iwata").len(), 1);
+}
+
+#[test]
 fn with_no_certificate_as_writes_an_unsigned_record_and_says_nothing() {
     let dir = project();
     let config = tempfile::tempdir().expect("a temp dir creates");

@@ -19,9 +19,49 @@ pub enum Error {
     /// key.
     #[error("{0}")]
     Signature(String),
+    /// The certificate given to be renewed is not one the issuer renews: it
+    /// does not read, is not of the form the issuer issues, does not verify
+    /// under the current issuer key, has expired, or is not in the public
+    /// log.
+    #[error("{0}")]
+    Certificate(String),
+    /// The login the certificate was issued after is [`crate::LOGIN_DAYS`]
+    /// days old or more, or the certificate does not say when it was.
+    #[error(
+        "the last login is {} days old or more, or the certificate does not say when it was; \
+         log in again",
+        crate::LOGIN_DAYS
+    )]
+    LoginExpired,
+    /// The certified key was stopped by its owner.
+    #[error("the key was stopped, and is certified no more")]
+    KeyStopped,
+    /// No key of the fingerprint asked for was certified for the account
+    /// that logged in. Whether it was for another account is not said.
+    #[error("no key of that fingerprint was certified for the account that logged in")]
+    UnknownKey,
     /// The provider did not confirm a login with the token.
     #[error("the provider did not confirm a login with the access token")]
     LoginRefused,
+    /// Google has not verified the email address of the account, which
+    /// would be the reviewer name.
+    #[error("Google has not verified the email address of the account")]
+    EmailNotVerified,
+    /// The user has not yet entered the code of a device flow.
+    #[error("the login is not done yet; ask again after the interval")]
+    LoginPending,
+    /// A device flow was polled more often than the provider allows.
+    #[error("the login is polled too often; ask less often")]
+    SlowDown,
+    /// The user refused the login of a device flow.
+    #[error("the login was refused at the provider")]
+    LoginDenied,
+    /// The code of a device flow expired, or is not one the provider gave.
+    #[error("the code of the login expired; start the login again")]
+    LoginCodeExpired,
+    /// What the issuer is not set up for: it names it.
+    #[error("{0} is not set up on this issuer")]
+    Unavailable(&'static str),
     /// The provider's account name cannot be a reviewer name in inka.
     #[error("the account name cannot be a reviewer name in inka: {0}")]
     ReviewerName(String),
@@ -53,15 +93,26 @@ impl Error {
     #[must_use]
     pub fn status(&self) -> u16 {
         match self {
-            Error::BadRequest(_) | Error::Challenge | Error::Signature(_) => 400,
+            Error::BadRequest(_)
+            | Error::Challenge
+            | Error::Signature(_)
+            | Error::Certificate(_)
+            | Error::LoginPending
+            | Error::SlowDown
+            | Error::LoginCodeExpired => 400,
             Error::LoginRefused => 401,
-            Error::NotFound => 404,
+            Error::LoginExpired
+            | Error::KeyStopped
+            | Error::EmailNotVerified
+            | Error::LoginDenied => 403,
+            Error::NotFound | Error::UnknownKey => 404,
             Error::MethodNotAllowed => 405,
             Error::TooLarge => 413,
             Error::ReviewerName(_) => 422,
             Error::RateLimited => 429,
             Error::Internal(_) => 500,
             Error::Provider(_) => 502,
+            Error::Unavailable(_) => 503,
         }
     }
 
@@ -72,7 +123,18 @@ impl Error {
             Error::BadRequest(_) => "bad_request",
             Error::Challenge => "challenge",
             Error::Signature(_) => "signature",
+            Error::Certificate(_) => "certificate",
+            Error::LoginExpired => "login_expired",
+            Error::KeyStopped => "key_stopped",
+            Error::UnknownKey => "unknown_key",
             Error::LoginRefused => "login_refused",
+            Error::EmailNotVerified => "email_not_verified",
+            // The codes of OAuth's device flow, as the provider says them.
+            Error::LoginPending => "authorization_pending",
+            Error::SlowDown => "slow_down",
+            Error::LoginDenied => "access_denied",
+            Error::LoginCodeExpired => "expired_token",
+            Error::Unavailable(_) => "unavailable",
             Error::ReviewerName(_) => "reviewer_name",
             Error::Provider(_) => "provider",
             Error::Internal(_) => "internal",

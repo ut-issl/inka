@@ -145,6 +145,7 @@ mod tests {
         edges: Vec::new(),
         roots: Vec::new(),
         format: Format::V2,
+        declared_at: std::collections::BTreeMap::new(),
     };
 
     fn offered<'r>(records: &'r [Record], signer: &Signer) -> Vec<&'r Record> {
