@@ -154,8 +154,9 @@
 
 ## ログイン: `inka auth`
 
-`inka auth` は、端末が署名するのに要るもの、つまり鍵と、GitHub でログインした後に発行者 (`issuer.md`) から
-受け取るその鍵の証明書を用意する。フラグは `--display-name <NAME>` の 1 つである。
+`inka auth` は、端末が署名するのに要るもの、つまり鍵と、GitHub (`--provider google` なら Google) でログインした
+後に発行者 (`issuer.md`) から受け取るその鍵の証明書を用意する。フラグは `--provider <github|google>` (省けば
+`github`) と `--display-name <NAME>` である。`--stop` を付けると、代わりに鍵を止める (後の「鍵を止める」)。
 
 - **鍵。** 設定ディレクトリに `device_ed25519` がなければ、`inka auth` は必要ならディレクトリを作り、そこに
   パスフレーズのない ed25519 の鍵を作る。Unix では所有者だけが読み書きできるようにし、標準エラーにそう示す:
@@ -165,8 +166,17 @@
 - **ログイン。** inka のログイン用アプリの client id (バイナリに組み込んである) で GitHub のデバイスフローを
   行う。標準エラーに `inka auth: open https://github.com/login/device and enter the code WDJB-MJHT`、続けて
   `inka auth: waiting for the login on GitHub…` と示し、コードが入力されるか期限が切れるまで待つ。バイナリは
-  秘密を持たない。GitHub のアクセストークンは発行者への 1 回のリクエストに使ってメモリから消す。それも、GitHub が
-  一緒に渡すリフレッシュトークンも保存しない。
+  秘密を持たない。GitHub のアクセストークンはこのコマンドの発行者へのリクエストに使ってメモリから消す。それも、
+  GitHub が一緒に渡すリフレッシュトークンも保存しない。
+- **Google でのログイン。** `--provider google` では、デバイスフローは発行者を通る。Google が求めるシークレットは
+  発行者が持つ (`issuer.md` の「Google でのログイン」)。標準エラーに
+  `inka auth: open https://www.google.com/device and enter the code GQVQ-JKEC`、続けて
+  `inka auth: waiting for the login on Google…` と示す。レビュアー名は Google アカウントのメールアドレスで、
+  Google が確かめたものでなければならない。表示名を渡さず覚えてもいなければ、表示名もメールアドレスになる。
+  Google のアクセストークンも GitHub のものと同じく使って消し、発行者はほかのトークンを渡さない。発行者が
+  まだ提供していなければ `error: the issuer does not offer login with Google yet; log in with GitHub` で終わる。
+  端末が持つ証明書は 1 つなので、別の提供者でログインすると置き換わり、端末はそれからは別のレビュアー名で
+  記録する。
 - **証明書。** 発行者からチャレンジを受け取り、鍵で署名し、トークンを添えて証明書を求める。証明書は
   [署名](#署名) と同じく確かめてから `device_ed25519-cert.pub` に書き、前のものと置き換える。標準出力には、端末が
   誰として記録するかを、すべてのフロントエンドと同じ言葉で、いつまで有効かとともに示す:
@@ -176,13 +186,17 @@
   the certificate is valid until 2027-01-12T09:00:00Z
   ```
 
+- **止められた鍵。** 鍵が止められていると発行者が答えたときは、`inka auth` は鍵とその証明書を消して標準エラーに
+  そう示し (`inka auth: the key SHA256:… on this device was stopped; it is removed with its certificate`)、新しい
+  鍵を作り、同じトークンでその証明書を求める。ログインは 1 回で済む。
 - **書き込み。** 鍵も証明書も、まずそれぞれ専用のファイルに
   すべて書いてから所定の場所に置くので、書きかけで残ることはない。途中で別の鍵が現れたときは、その上に鍵を
   置かない。証明書は空のファイル `device_ed25519-cert.pub.lock` のロックを持って置くので、2 つの inka が同時に
   置き換えても 1 つずつになる。表示名を覚えられなかっただけのときは、そのことを警告し、ログインは成り立つ。
 - **表示名。** `--display-name` はその表示名を求め、証明書を書いた後に、設定ディレクトリのファイル
   `display-name` に保存して端末に覚えておく。フラグがなければ覚えている名前を求め、それもなければ、発行者は
-  GitHub のアカウントのプロフィール名を、それもなければログイン名を使う。表示名は制御文字を含まない 1 から
+  GitHub のアカウントのプロフィール名を、それもなければログイン名を使う。Google のアカウントではメールアドレスを
+  使う。表示名は制御文字を含まない 1 から
   100 文字で、前後の空白は落とす。そうでないものは何かを尋ねる前に拒否する。プロフィール名に戻すには、
   このファイルを消す。
 - **発行者と GitHub はバイナリに組み込んである**: `https://issuer.inka-project.org` と `https://github.com`。
@@ -193,6 +207,42 @@
   (`` the code expired before the login; run `inka auth` again ``)、ログインの取り消し、発行者の拒否
   (`the issuer gave no certificate: it refused: …` で、発行者のメッセージを添える)、発行者に届かないとき
   である。端末の証明書はそのまま残る。
+
+### 鍵を止める: `inka auth --stop`
+
+なくしたり盗まれたりした端末の持ち主は、その鍵を止め、発行者がもう証明しないようにする (`issuer.md` の
+「鍵を止める」)。取り消すことはできない。`inka auth --stop` は `inka auth` と同じく、GitHub で、または
+`--provider google` なら Google でログインする。どの端末からでもよく、証明書は受け取らない。一覧し止めるのは、
+ログインしたアカウントの鍵だけである。
+
+- **選ぶ。** `inka auth --stop` は、アカウントで証明された鍵を番号つきで標準出力に並べる。鍵ごとに最初と最後の
+  証明書の日付を示し、この端末の鍵と、止められた鍵にはそう添える:
+
+  ```text
+  the keys certified for this account:
+    1. SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s  certified 2026-11-02 to 2026-12-01
+    2. SHA256:K3LBypgidbV5WkMq9cGZNArW1jkUP25JwpEVtGCrsoE  certified 2026-12-14 to 2026-12-14, this device
+  ```
+
+  続けて、止める鍵の番号を標準エラーで尋ねる。何も入れなければ何も止めない。止められた鍵は選べない。
+  一覧には、最初に証明された鍵から 1000 個までが並ぶ。その数に達したときはそう示し、一覧にない鍵も、
+  指定すれば止められる。
+- **指定する。** `inka auth --stop SHA256:…` は、一覧を出さずにその鍵を止める。
+- **確かめる。** どちらでも
+  `stop the key SHA256:…? It is certified no more, and this cannot be undone. Type y to stop it:` と尋ね、
+  `y` のときだけ止める。`--yes` を付けると尋ねずに止める。入力が端末でないときは、フィンガープリントと `--yes` が
+  要る。なければ、GitHub にも発行者にも何も尋ねる前にエラーで終わる。
+- **止めた。** 標準出力に、公開ログの行とともにそう示す:
+  `stopped the key SHA256:… on 2026-12-14: the issuer certifies it no more, and its stop is row 17 of the public
+  log`。ほかのアカウントで証明された鍵や、どのアカウントでも証明されていない鍵は止めない:
+  `` error: no key SHA256:… was certified for the account you logged in with; `inka auth --stop` lists those that
+  were ``。
+- **この端末の鍵。** この端末の鍵を止めると、鍵とその証明書を設定ディレクトリから消す。端末は `inka auth` が
+  新しい鍵を作るまで何にも署名しない:
+  `` inka auth: the key of this device and its certificate are removed; it signs nothing until `inka auth` makes
+  a new key ``。
+- トークンは一覧と停止に使ってメモリから消し、保存しない。その鍵がそれまでに署名した記録は変わらない。
+  `inka eval --signed-by` がそれを並べる (「鍵で署名されたレコード」)。
 
 ### 更新
 
@@ -217,6 +267,12 @@
   そのようなセッションのたびにそう示す:
   `` warning: the certificate on this device does not say when you logged in, so it is not renewed, and it
   expires at 2027-01-12T09:00:00Z; run `inka auth` to log in again ``。
+- Google アカウントの証明書では、これらの警告は `inka auth` の代わりに `inka auth --provider google` を示す。
+  端末が同じレビュアーとしてログインし直せるようにするためである。
+- 鍵が止められていると発行者が答えたときは、証明書はまだ有効でも使わない。セッションはほかの使えない証明書と
+  同じく警告し ([署名](#署名))、
+  `` warning: the certificate on this device cannot sign: its key was stopped by the owner of the account, and is
+  certified no more; … ``、`inka auth` が新しい鍵を作る。
 - 期限が切れた証明書は更新しない。使えない証明書であり ([署名](#署名))、`inka auth` で新しいものを得る。有効な
   証明書があれば、ネットワークがなくても署名はいつもどおりできる。署名にネットワークは要らない。
 
@@ -246,8 +302,10 @@
   場合は、hold を書く。
 - 登録するのはセッションだけである。`inka review --list` と、コマンドラインで指定した判断は、この hold を
   書かない。記録する `inka serve`(`--as` を付けて起動したもの、または有効な証明書のある端末で `--as` なしで
-  起動したもの。「署名」を参照)はセッションであり、起動時に、アドレスを確保してから
-  登録する。待ち受けられなかったサーバーは何も登録しない。read-only で起動した `inka serve` は何も書かず、
+  起動したもの。「署名」を参照)では、ページがセッションである。ページを開くと、ブラウザの中のコアが登録し、
+  サーバーは、署名するときはそれに署名して、書く(`POST /api/sign`、`POST /api/write`)。サーバー自身は起動時に
+  何も書かないので、待ち受けられなかったサーバーは何も登録しない。署名するセッションは、まず登録し、
+  その登録が署名されて書かれたあとの 2 回目の開始で覆う。read-only で起動した `inka serve` は何も書かず、
   登録されていない defeater を警告する。
 - セッションは、登録のあとで、hold が文面によって(あるいは編集のあとに id によって)適用されていながら
   届いていない場所を覆う(`spec.md` の
@@ -255,9 +313,9 @@
   それぞれについて 1 行を出力する。
   `covered fiat:twin under structure:right for hold sha256:…: recorded a hold on it in records/alice.jsonl`
   である。すべてを一緒に書くか、何も書かないかのどちらかである。もう一度始めたセッションは何も書かない。
-  記録する `inka serve` は、登録と同じく覆う。read-only で起動したときは何も書かず、場所ごとに
+  記録する `inka serve` では、ページが登録と同じく覆う。read-only で起動したときは何も書かず、場所ごとに
   警告する。`` warning: hold sha256:… does not cover fiat:twin under structure:right; a read-only server
-  writes nothing: start `inka review`, or `inka serve` with --as, to cover it `` である。
+  writes nothing: start `inka review`, or `inka serve` with --as and open its page, to cover it `` である。
 - `inka check` は、そのような場所ごとにエラーにし、それを示す。
   `` hold sha256:… does not cover `fiat:twin` under `structure:right`: no hold names it there; start
   `inka review` to cover it `` である。
@@ -719,6 +777,77 @@ hold は、置かれたノードがどうなっても、解除されるまで残
 - 範囲の検査が比べるのは、いまあるコミットである。rebase や force push で書き換えられたブランチには、
   それまであったコミットがもうないので、それらが持っていたものは何とも比べない。これはホスティング
   サービスのブランチ保護に任せる。
+
+### 追加されたレコードをオンラインで確かめる
+
+評価はオフラインで行い、レコードの timestamp は書いた人の自己申告なので、`inka eval` は証明書が今
+有効かどうかを判断できない(`spec.md` の「本人確認」)。`inka eval --since <コミット> --online` は
+それを問い合わせる。共有ブランチに取り込む前の検査である。`--online` は `--since` とだけ併用でき、
+`--since` がなければ使い方の誤りとして終了コード 2 で終わる。
+
+- 確かめるのは、作業ツリーのレコードの置き場が読み込むレコードのうち、`<コミット>` の置き場が
+  読み込んだレコードの行になかった、署名のあるレコードである。範囲のコミットが追加したもの、置き場の
+  外から移したり名前を変えて置き場に入れたファイルのもの、作業ツリーにだけあるもの、どれも含む。
+  どちらの側も評価が読むものに限る。置き場の直下の `*.jsonl` のファイルで、同じレコードの行が
+  いくつかあれば最初の行である。`<コミット>` で置き場にあっても読まれなかった行(別の種類の
+  ファイルにある行や、同じレコードの前の行のあとにある行)は、今読まれるなら確かめる。レコードは
+  置き場全体で比べるので、置き場の中で別のファイルに移っただけのレコードは確かめ直さない。署名の
+  ないレコードは確かめない。署名のあるレコードが追加されていなければ、何も問い合わせず、
+  ネットワークも使わない。
+- 発行者の公開の記録を `GET /log` でページごとに全部読み、最初の行から、発行者と同じ形でハッシュの
+  鎖を確かめる(`issuer.md` の「公開ログ」)。そのうえで、レコードごとに次の 3 つを確かめる。
+  1. レコードが持つ証明書が記録にあること。漏れた発行者の鍵で作った証明書はここで拒否される。
+  2. その鍵が止められていないこと(「鍵を止める: `inka auth --stop`」)。
+  3. 証明書が、コマンドを実行する端末の時計で今有効であること。その後に期限が切れた証明書で
+     作ったレコードは、timestamp が有効期間の中にあって `inka eval` が受け入れるものでも、
+     失敗する。
+- この検査は、範囲の検査と HEAD の検査のあとに行い、それらと同じ形で報告する。失敗したレコード
+  ごとに、ファイルと行とすべての理由を `error:` の 1 行で、ファイルと行の順に出力する。標準出力には
+  何も出力せず、終了コードは 1 である。
+  - `error: records/alice.jsonl:3: the certificate is not in the public log of the issuer`
+  - `error: records/alice.jsonl:3: the key SHA256:nThbg6… was stopped on 2026-12-20`
+  - `error: records/alice.jsonl:3: the certificate expired at 2026-12-08T00:00:00Z; the change adds a record
+    under a certificate that has expired: rewrite the unmerged branch so that it no longer adds this record,
+    then record the judgement again under a current certificate`
+- 確かめられないときも失敗とし、`error:` の 1 行を出力して終了コード 1 で終わる。確かめていない
+  ものを共有ブランチに入れないためである。ネットワークが応答しなかったときは、もう一度実行すれば
+  よい。
+  - ``error: the records added since `main` cannot be checked online: the public log of the issuer cannot
+    be read: it could not be reached: …``
+  - ``error: the records added since `main` cannot be checked online: the public log of the issuer is not
+    one chain: row 7 does not follow the row before it``
+  - ``error: the records added since `main` cannot be checked online: what the record store held at `main`
+    cannot be read from the history: …``
+- `<コミット>` が指すコミットは範囲の検査のときに一度だけ解決し、レコードの置き場はそのコミットと
+  比べる。コマンドの実行中にブランチが動いても、何が追加されたかは変わらない。レコードも一度だけ
+  読み、オンラインで確かめたものを評価する。その間にレコードのファイルが変わったとき(別の `inka`
+  が追記したときなど)は評価を止める。もう一度実行すれば、そのときのものを確かめる。
+  - `error: records/alice.jsonl changed while the records were checked online: what would be evaluated is
+    not what was checked; run the check again`
+- すべてのレコードが通れば、出力と終了コードは `inka eval --since <コミット>` と同じである。`--json` と
+  `--tag` もそこでの扱いと同じである。
+- 証明書の 30 日を過ぎても開いたままのプルリクエストは、検査をもう一度実行すると失敗する。レコードは
+  追記するだけなので、判断を記録し直しても期限切れのレコードは範囲から消えない。まだマージしていない
+  ブランチを、そのレコードを追加しないように書き直し、そのうえでその時点で端末が持つ証明書で判断を
+  記録し直す。共有ブランチがすでに持っているものは書き直さない。
+
+CI では、範囲を読めるように完全なクローンの上で、プルリクエストが追加したレコードに対して実行する。
+
+```yaml
+on: pull_request
+
+jobs:
+  records:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: cargo install --locked inka-cli
+      - run: inka eval --since ${{ github.event.pull_request.base.sha }} --online
+```
+
+この検査を実行しないプロジェクトと、`inka eval` だけでは、そのようなレコードは止まらない。
 
 ## 鍵で署名されたレコード
 

@@ -23,7 +23,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::argument::{Argument, Rejected, load_argument, load_argument_with};
+use crate::argument::{Argument, Rejected, load_argument_with};
 use crate::counting::Reviewing;
 use crate::eval::{BlameReason, Evaluation};
 use crate::graph::Side;
@@ -43,7 +43,7 @@ use crate::review::{
     Reviewer, current_hash,
 };
 use crate::source::{DiagnosticRef, Diagnostics, Error, SourceMap, Warning};
-use crate::storage::{DiskText, Pinned, Storage, WorkingTree};
+use crate::storage::{DiskText, Pinned, ReadText, Storage, WorkingTree};
 use crate::view::{ArgumentView, Mode};
 
 /// What one request for a project answers with.
@@ -648,6 +648,11 @@ pub struct ReviewerSession {
     /// Proof that a request comes from a page this server served for this
     /// run; sent back with every decision.
     pub token: String,
+    /// The certificate the server signs under, as one OpenSSH line: a page
+    /// that computes presents the session that signs under it, and writes
+    /// its records for the server's key to sign. `null` when it records
+    /// unsigned.
+    pub certificate: Option<String>,
 }
 
 /// One decision, as a page asks for it to be recorded.
@@ -753,7 +758,17 @@ pub enum Preview {
 /// files, and writes nothing.
 #[must_use]
 pub fn preview(project_dir: &Path, request: &PreviewRequest) -> Preview {
-    match crate::project::render_text(project_dir, &DiskText, &request.text) {
+    preview_with(&DiskText, project_dir, request)
+}
+
+/// [`preview`], with the project read through `reader`.
+#[must_use]
+pub fn preview_with(
+    reader: &dyn ReadText,
+    project_dir: &Path,
+    request: &PreviewRequest,
+) -> Preview {
+    match crate::project::render_text(project_dir, reader, &request.text) {
         Ok(text) => Preview::Rendered { text },
         Err(crate::project::RenderTextError::Undefined(messages)) => {
             Preview::Undefined { messages }
@@ -874,6 +889,36 @@ pub fn decide_with<S: Storage>(
     issuers: &Issuers,
     device: Option<&Device>,
 ) -> DecisionResponse {
+    decide_in(
+        storage,
+        project_dir,
+        approver,
+        request,
+        timestamp,
+        issuers,
+        device,
+        Frontend::Serve,
+    )
+}
+
+/// [`decide_with`], for a decision made in `frontend`: the Web UI opened
+/// directly in a browser records through the same function as `inka serve`,
+/// and its records name the browser.
+#[must_use]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the arguments of decide_with, and the front end the decision is made in"
+)]
+pub fn decide_in<S: Storage>(
+    storage: &S,
+    project_dir: &Path,
+    approver: &str,
+    request: DecisionRequest,
+    timestamp: Timestamp,
+    issuers: &Issuers,
+    device: Option<&Device>,
+    frontend: Frontend,
+) -> DecisionResponse {
     let refused = |message: String| DecisionResponse::Refused {
         message,
         comment_required: None,
@@ -911,8 +956,7 @@ pub fn decide_with<S: Storage>(
         records_dir: &records_dir,
         approver,
         phase: &argument.manifest.phases.current,
-        // The one front end that records through this function.
-        frontend: Frontend::Serve,
+        frontend,
         issuers,
         device,
     };
@@ -1112,7 +1156,23 @@ pub fn page_chosen(
     issuers: &Issuers,
     choice: &QueueChoice,
 ) -> Page {
-    let argument = match load_argument(project_dir) {
+    page_with(&DiskText, project_dir, reviewer, issuers, choice)
+}
+
+/// [`page_chosen`] on a project read through `reader` instead of the disk:
+/// the manifest, the values and evidence files, the argument files and the
+/// record store are all read through it, and nothing else is. A project
+/// held in memory — the files a browser hands over — is presented by the
+/// same code as one on the disk.
+#[must_use]
+pub fn page_with(
+    reader: &dyn ReadText,
+    project_dir: &Path,
+    reviewer: Option<Reviewing<'_>>,
+    issuers: &Issuers,
+    choice: &QueueChoice,
+) -> Page {
+    let argument = match load_argument_with(project_dir, reader) {
         Ok(argument) => argument,
         Err(Rejected {
             source_map,
@@ -1125,7 +1185,7 @@ pub fn page_chosen(
         }
     };
     let store = records::store_dir(project_dir, argument.view.format);
-    match review::page_for(&argument, &store, &DiskText, reviewer, issuers) {
+    match review::page_for(&argument, &store, reader, reviewer, issuers) {
         Ok(mut page) => {
             if *choice != QueueChoice::default() {
                 arrange(&mut page.snapshot, &argument.view, &page.queue, choice);
@@ -1645,6 +1705,7 @@ fn findings(source_map: &SourceMap, diagnostics: &Diagnostics) -> Vec<Finding> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::argument::load_argument;
 
     /// An unsigned judge, as the records of these tests are made.
     fn unsigned(reviewer: &str) -> crate::judge::Judge {

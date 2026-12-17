@@ -13,7 +13,6 @@
 
 import { type Dispatch, type SetStateAction, useCallback, useEffect, useRef, useState } from 'react'
 
-import { DECISIONS_URL } from '../config'
 import type { DecisionData } from '../generated/DecisionData'
 import type { DecisionResponse } from '../generated/DecisionResponse'
 import type { NodeData } from '../generated/NodeData'
@@ -28,18 +27,22 @@ import { neutralize } from '../text/neutralize'
 /** Where a decision is made: the node, the hash on screen and its side; `null` for one about a hold. */
 export type On = { readonly id: string; readonly hash: string; readonly side: Side } | null
 
-/** Sends one decision as the server that records takes it. */
-export function useRecord(project: string | undefined, reviewer: ReviewerSession | null) {
+/**
+ * Sends one decision, decided on `shown`, the page on screen that the
+ * reviewer acted on: a page read meanwhile and not shown yet is never
+ * decided on in its place.
+ */
+export function useRecord(shown: Snapshot, reviewer: ReviewerSession | null) {
   return useCallback(
     async (on: On, decision: DecisionData): Promise<DecisionResponse> => {
       if (!reviewer) return { outcome: 'refused', message: 'this server records nothing' }
-      if (on === null) return recordAboutHold(DECISIONS_URL, reviewer, decision)
-      const response = await recordDecision(DECISIONS_URL, reviewer, on.id, on.hash, decision, on.side)
+      if (on === null) return recordAboutHold(reviewer, shown, decision)
+      const response = await recordDecision(reviewer, shown, on.id, on.hash, decision, on.side)
       // The draft of a comment on this content has become a record.
-      if (response.outcome === 'recorded') forgetDraft(project, on.id, on.hash)
+      if (response.outcome === 'recorded') forgetDraft(shown.project, on.id, on.hash)
       return response
     },
-    [project, reviewer],
+    [shown, reviewer],
   )
 }
 

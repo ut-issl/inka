@@ -79,7 +79,7 @@ describe('GraphSurface', () => {
 })
 
 describe('Deciding from the graph', () => {
-  const reviewer = { approver: 'iwata', display_name: null, token: 'the-token' }
+  const reviewer = { approver: 'iwata', display_name: null, token: 'the-token', certificate: null }
 
   afterEach(() => vi.unstubAllGlobals())
 

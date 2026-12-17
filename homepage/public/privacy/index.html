@@ -13,7 +13,7 @@
     </header>
     <main>
       <h1>Privacy policy</h1>
-      <p>Effective 14 December 2026.</p>
+      <p>Effective 15 December 2026.</p>
 
       <h2>Who this covers</h2>
       <p>
@@ -22,9 +22,8 @@
         <code>issuer.inka-project.org</code>, which certifies the key of a device after its owner logs in with
         GitHub or Google through <code>inka auth</code>, and this site, <code>inka-project.org</code>. The inka
         program itself runs on your computer, and sends nothing to anyone unless you run <code>inka auth</code>,
-        or a command that renews a certificate or checks one online. Login with Google is being added
-        (<a href="https://github.com/ut-issl/inka/issues/470">#470</a>); what this policy says of Google applies
-        once it is available.
+        or a command that renews a certificate or checks one online. Login with Google is
+        <code>inka auth --provider google</code>.
       </p>
 
       <h2>What the issuer receives</h2>
@@ -95,15 +94,30 @@
         except in the transformed form described above. Google's refresh token is not kept.
       </p>
 
+      <h2>The application opened directly in a browser</h2>
+      <p>
+        The application at <code>app.inka-project.org</code> lets you review a project on GitHub from a browser
+        alone. You log in with GitHub through inka's review app, a GitHub App the owner of a project installs on
+        its repository. That app may read and write the contents and the pull requests of the repositories it is
+        installed on, and the application uses it only to read the project you open and to commit the judgements
+        you send. The code GitHub gives after a login, and the refresh token of the app, are exchanged through the
+        issuer, which passes the tokens on to your browser and keeps none of them.
+      </p>
+      <p>
+        The application keeps in your browser, on its own origin: your GitHub tokens, a key it makes for signing
+        your judgements, which cannot be read out of the browser, the certificate of that key, and the judgements
+        you have made and not sent yet. None of it leaves your browser except the tokens, sent to GitHub and to the
+        issuer, and what you send to your repository. Logging out deletes all of it from the browser.
+      </p>
+
       <h2>This site</h2>
       <p>This site has static pages only. It sets no cookies, runs no analytics, and keeps no log of visits.</p>
 
       <h2>Your choices</h2>
       <ul>
         <li>
-          Stopping a key of your account with <code>inka auth --stop</code> is being added to inka and the issuer
-          (<a href="https://github.com/ut-issl/inka/issues/441">#441</a>). Once it is available, you can stop a
-          key at any time, and the stop is added to the public log.
+          You can stop a key of your account at any time with <code>inka auth --stop</code>; the stop is added to
+          the public log.
         </li>
         <li>
           You can ask the inka project to delete the transformed account values of your account. After that, the
@@ -115,6 +129,11 @@
         <li>
           You can revoke inka's access in the settings of your GitHub or Google account at any time. The issuer
           holds no token, so nothing further is needed on its side.
+        </li>
+        <li>
+          In the application opened directly, you can log out at any time, which deletes your tokens, the key, its
+          certificate and what you have not sent from the browser; on a device that is not yours, you can also stop
+          the key first.
         </li>
       </ul>
 

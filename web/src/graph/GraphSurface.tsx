@@ -96,7 +96,7 @@ export function GraphSurface({ snapshot, nodes, reviewer = null, onReload, faile
     [waitingOn, layout],
   )
   useEffect(() => setOutcome(null), [selectedId, setOutcome])
-  const record = useRecord(project, reviewer)
+  const record = useRecord(snapshot, reviewer)
   const released = useReleasedNote(snapshot, nodes, setOutcome)
   // A step that wrote asks for the page again; the steps start again on the
   // page that replaces it, so they offer what the node takes now, and wait

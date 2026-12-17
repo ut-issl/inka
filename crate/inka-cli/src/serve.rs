@@ -1,17 +1,17 @@
-//! The `inka serve` command: an interactive, read-only view of one argument.
+//! The `inka serve` command: the Web UI of one argument, on this machine.
 //!
 //! Confirming an argument is the reason this exists. A reviewer walks the DAG,
 //! focuses a node or a namespace, reads the descriptions, and follows the
 //! objective down to its evidence — none of which is reading a static picture,
-//! and all of which happens in the browser. The server's whole job is to hand
-//! the front-end bundle and one JSON document to it.
+//! and all of which happens in the browser. The server hands the browser the
+//! bundle and the project's files; the page computes everything it shows with
+//! the core built as Wasm, the code `inka review` runs (#446).
 //!
-//! The server keeps no state of its own. Every request for the page reads the
-//! project from disk through the core's [`wire::page`] and answers with what
-//! it finds then, so the browser and the command line never disagree about
-//! what the repository says, and an edit shows on the next request without a
-//! restart. A project that does not check is answered too — with its findings
-//! — rather than refused: the page is where the reader is looking.
+//! The server keeps no state of its own and computes nothing. Every snapshot
+//! (`GET /api/files`) reads the files the core reads as they are then, so the
+//! browser and the command line never disagree about what the repository
+//! says, and an edit shows on the next load without a restart. A project that
+//! does not check is handed over too: the page shows its findings.
 //!
 //! Started plainly, the server is read-only: the router answers `GET` and
 //! offers no route that writes anything — neither to the argument, nor to
@@ -19,29 +19,37 @@
 //!
 //! Started with an approver (`--as`), or on a loopback address on a device
 //! with a valid certificate, whose reviewer is then the approver, it also
-//! records decisions: one route
-//! through the core's [`wire::decide`], the code path `inka review` writes
-//! through. Two things can change through it and nothing else: records are
-//! appended, and, for Raise defeater, Answer defeater and Turn into defeater,
-//! one defeater is added to the argument — one new block and one entry in
-//! a `defeaters:` list. It does so under conditions the router enforces
-//! rather than trusts the page to respect:
+//! writes what a decision made in the page wrote (`POST /api/write`), and, with
+//! the certificate, signs its records first (`POST /api/sign`). Three things
+//! can change through it and nothing else: records of the session appended to
+//! the reviewer's file, stored views, and argument files, for the defeater a
+//! decision adds. It does so under conditions the router enforces rather than
+//! trusts the page to respect:
 //!
-//! - the approver and the key id are fixed here, at startup; a request cannot
-//!   name them;
+//! - the approver and the key are fixed here, at startup; a record of another
+//!   reviewer, or one not signed by this key on a server that signs, is
+//!   refused;
 //! - a recording server listens on a loopback address only;
 //! - a request must be addressed to this server by a name it answers to (its
 //!   `Host`), so a foreign name pointed at the loopback address is refused;
-//! - a decision must come from a page this server served for this run: it
+//! - a write must come from a page this server served for this run: it
 //!   carries the session token only such a page can read, and, where the
 //!   browser says where the request comes from (`Origin`), that is this
 //!   server;
-//! - a decision names the view hash that was on screen and is recorded only
-//!   if that is still the target's current hash.
+//! - a write carries the state of the snapshot the decision was computed
+//!   from, and is made only if that state still holds, the check and the
+//!   write being one step among inka's own writes, which take the project's
+//!   lock: a decision on content edited since, or beside a record another
+//!   reviewer added since, writes nothing. An editor's save takes no lock, so
+//!   one that lands between the check and the write, to a file the write
+//!   does not replace, is not seen.
 //!
-//! The core is synchronous and reads files, so each load runs on the
-//! runtime's blocking pool rather than on the threads that accept
-//! connections.
+//! A read-only server on a loopback address also answers only under its own
+//! names, since what it serves is the argument; one that listens beyond this
+//! machine is exposed on purpose and answers to any name.
+//!
+//! What the server does read and write runs on the runtime's blocking pool
+//! rather than on the threads that accept connections.
 //!
 //! The bundle itself is compiled into the binary (see `build.rs`), so an
 //! installed `inka` serves the viewer with nothing else on disk. `--assets`
@@ -53,7 +61,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use axum::extract::{Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
@@ -62,29 +70,39 @@ use axum::{Json, Router};
 use inka_core::identity::Device;
 use inka_core::project::version_mismatch;
 use inka_core::storage::DiskText;
-use inka_core::wire::{
-    self, DecisionRequest, DecisionResponse, Page, PreviewRequest, ReviewerSession, Session,
-};
+use inka_core::wire::{ReviewerSession, Session};
 use tokio::net::TcpListener;
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::check::Outcome;
 use crate::load::load_project_view;
-use crate::review::now;
 
-/// Path the viewer fetches the page from.
-const PAGE_PATH: &str = "/api/page";
+mod files;
 
 /// Path the viewer asks who the server records as.
 const SESSION_PATH: &str = "/api/session";
 
-/// Path a decision is posted to; routed only on a recording server.
-const DECISIONS_PATH: &str = "/api/decisions";
+/// Path a page reads the project's files from, in one snapshot, to compute
+/// the page itself.
+const FILES_PATH: &str = "/api/files";
 
-/// Path the text of a defeater being written is posted to, to be shown as
-/// its block would read; routed only on a recording server, which alone
-/// offers the form.
-const PREVIEW_PATH: &str = "/api/preview";
+/// Path a page reads one file of the project from: the image of a figure.
+const FILE_PATH: &str = "/api/files/{*path}";
+
+/// Path a page has the records it wrote signed at; routed only on a server
+/// that signs.
+const SIGN_PATH: &str = "/api/sign";
+
+/// Path a page writes what a decision wrote to; routed only on a recording
+/// server.
+const WRITE_PATH: &str = "/api/write";
+
+/// The largest body the write route takes. An argument file that takes a
+/// defeater is sent whole, base64-encoded (4/3 of its size), with the JSON
+/// around it; axum's default of 2 MiB would refuse a file of about 1.5 MiB.
+/// 64 MiB takes an argument file of up to 48 MiB with room for the rest of
+/// the write; the core sets no size of its own on an argument file.
+const MAX_WRITE_BODY: usize = 64 * 1024 * 1024;
 
 /// The port a browser leaves out of `Host` and `Origin`.
 const DEFAULT_HTTP_PORT: u16 = 80;
@@ -103,19 +121,23 @@ const TOKEN_HEADER: &str = "x-inka-session";
 /// - `default-src 'none'`: whatever is not named below is refused — images,
 ///   media, frames, objects, workers and manifests among them. The bundle
 ///   has none of its own, so text that names one loads nothing.
-/// - `script-src 'self'`: the bundle's own script file. No inline script, no
-///   event-handler attribute, no `javascript:` destination and no `eval`.
+/// - `script-src 'self' 'wasm-unsafe-eval'`: the bundle's own script file,
+///   and the compiling of the core the bundle carries as WebAssembly, which
+///   comes from this server too. No inline script, no event-handler
+///   attribute, no `javascript:` destination and no `eval` of text:
+///   `'wasm-unsafe-eval'` lets a module be compiled, and nothing else.
 /// - `style-src 'self'`: the bundle's own style sheet. No `<style>` element
 ///   and no `style` attribute in markup; the positions the graph and the
 ///   previews set go through the style object of an element, which a policy
 ///   does not govern.
 /// - `font-src 'self'`: the typeface vendored into the bundle.
-/// - `connect-src 'self'`: the page, the session and a decision, on this
-///   server.
+/// - `connect-src 'self'`: the project's files, the session, the core's
+///   module, and what the page has signed and written, on this server.
 /// - `base-uri 'none'`, `form-action 'none'`, `frame-ancestors 'none'`: what
 ///   `default-src` does not cover. No `<base>` moves the bundle's relative
 ///   addresses, no form posts anywhere, and no other page frames this one.
-const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
+const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; \
+     style-src 'self'; \
      font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; \
      frame-ancestors 'none'";
 
@@ -150,12 +172,16 @@ pub struct Options {
     pub reviewer: Option<ReviewerOptions>,
 }
 
-/// What a server says of the defeaters of the source when it starts. One
-/// that records places the hold a session places on each that is not
-/// registered, and says so; a read-only one writes nothing and warns of
-/// them.
+/// What a server says of the defeaters of the source when it starts. A
+/// read-only one writes nothing and warns of those that are not registered
+/// and of the places a hold does not reach. One that records says nothing:
+/// the page starts the session itself, with the core in the browser, and
+/// has the server sign and write what the start wrote.
 fn defeaters_at_start(project_dir: &Path, reviewer: Option<&ReviewerOptions>) -> Vec<String> {
-    let Some(reviewer) = reviewer else {
+    if reviewer.is_some() {
+        return Vec::new();
+    }
+    {
         let missing = match crate::review::unregistered(project_dir) {
             Ok(missing) => missing,
             Err(message) => {
@@ -172,7 +198,7 @@ fn defeaters_at_start(project_dir: &Path, reviewer: Option<&ReviewerOptions>) ->
             };
             warnings.push(format!(
                 "warning: {count} not registered: {}; a read-only server writes nothing: start \
-                 `inka review`, or `inka serve` with --as, to register them",
+                 `inka review`, or `inka serve` with --as and open its page, to register them",
                 missing.join(", ")
             ));
         }
@@ -195,48 +221,13 @@ fn defeaters_at_start(project_dir: &Path, reviewer: Option<&ReviewerOptions>) ->
                 } else {
                     format!(
                         "{what}; a read-only server writes nothing: start `inka review`, or \
-                         `inka serve` with --as, to cover it"
+                         `inka serve` with --as and open its page, to cover it"
                     )
                 });
             }
         }
-        return warnings;
-    };
-    match crate::review::register(
-        project_dir,
-        &reviewer.approver,
-        reviewer.device.as_ref(),
-        inka_core::record::v2::Frontend::Serve,
-        &crate::review::now(),
-    ) {
-        Ok(lines) => lines
-            .into_iter()
-            .map(|line| format!("inka serve: {line}"))
-            .collect(),
-        Err(failed) => started_in_part(&failed),
+        warnings
     }
-}
-
-/// What a recording server says when its start could not finish: what was
-/// written before the step that failed, which stays written, and a warning
-/// for the step.
-fn started_in_part(failed: &crate::review::StartFailed) -> Vec<String> {
-    let warning = match failed.step {
-        crate::review::StartStep::Registering => format!(
-            "warning: the defeaters of the source are not registered: {}",
-            failed.message
-        ),
-        crate::review::StartStep::Covering => format!(
-            "warning: the places a hold does not reach are not covered: {}",
-            failed.message
-        ),
-    };
-    failed
-        .done
-        .iter()
-        .map(|line| format!("inka serve: {line}"))
-        .chain([warning])
-        .collect()
 }
 
 /// The identity a recording server records under: the reviewer `--as`
@@ -281,14 +272,6 @@ impl Recording {
         })
     }
 
-    /// Who the session is, as its records are told apart.
-    fn reviewing(&self) -> inka_core::counting::Reviewing<'_> {
-        match &self.device {
-            Some(device) => inka_core::counting::Reviewing::signed(device.signer()),
-            None => inka_core::counting::Reviewing::unsigned(&self.approver),
-        }
-    }
-
     fn session(&self) -> ReviewerSession {
         ReviewerSession {
             approver: self.approver.clone(),
@@ -297,6 +280,10 @@ impl Recording {
                 .as_ref()
                 .map(|device| device.signer().display_name().to_owned()),
             token: self.token.clone(),
+            certificate: self
+                .device
+                .as_ref()
+                .and_then(|device| device.certificate_line().ok()),
         }
     }
 }
@@ -331,6 +318,11 @@ fn loopback_hosts(bound: SocketAddr) -> Vec<String> {
 struct App {
     project_dir: PathBuf,
     recording: Option<Arc<Recording>>,
+    /// The names a read-only server bound to a loopback address answers to,
+    /// as a `Host` header spells them; `None` for one that listens beyond
+    /// this machine, which answers to any name it is reached by. A recording
+    /// server keeps its names in [`Recording`].
+    hosts: Option<Vec<String>>,
 }
 
 /// Runs `inka serve` against `project_dir` until the process is interrupted.
@@ -389,8 +381,8 @@ pub fn run(
     if assets == Assets::None {
         writeln!(
             err,
-            "warning: this inka was built without the viewer bundle; serving {PAGE_PATH} only \
-             (run `npm run build` in `web/` and rebuild inka, or pass --assets)"
+            "warning: this inka was built without the viewer bundle; serving {FILES_PATH} only \
+             (run `npm run core` and `npm run build` in `web/` and rebuild inka, or pass --assets)"
         )?;
     }
 
@@ -452,10 +444,12 @@ pub fn run(
                 )?,
             }
         }
+        let hosts = bound.ip().is_loopback().then(|| loopback_hosts(bound));
         let app = router(
             App {
                 project_dir,
                 recording,
+                hosts,
             },
             assets,
         );
@@ -483,25 +477,53 @@ fn router(app: App, assets: Assets) -> Router {
     routes(app, assets).layer(middleware::map_response(with_content_security_policy))
 }
 
-/// Sets the policy on a response, replacing any it already names.
+/// Sets the policy on a response, replacing any it already names but the
+/// stricter one a file of the project is answered under
+/// ([`files::PROJECT_FILE_POLICY`]).
 async fn with_content_security_policy(mut response: Response) -> Response {
-    response.headers_mut().insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(CONTENT_SECURITY_POLICY),
-    );
+    let stricter = response
+        .headers()
+        .get(header::CONTENT_SECURITY_POLICY)
+        .is_some_and(|policy| policy == files::PROJECT_FILE_POLICY);
+    if !stricter {
+        response.headers_mut().insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(CONTENT_SECURITY_POLICY),
+        );
+    }
     response
 }
 
 fn routes(app: App, assets: Assets) -> Router {
     let api = Router::new()
-        .route(PAGE_PATH, get(page))
-        .route(SESSION_PATH, get(session));
+        .route(SESSION_PATH, get(session))
+        .route(FILES_PATH, get(files::files))
+        .route(FILE_PATH, get(files::file));
     let api = match &app.recording {
-        Some(recording) => api
-            .route(DECISIONS_PATH, post(decide))
-            .route(PREVIEW_PATH, post(preview))
-            .layer(middleware::from_fn_with_state(recording.clone(), guard)),
-        None => api,
+        Some(recording) => {
+            let api = api.route(
+                WRITE_PATH,
+                post(files::write).layer(DefaultBodyLimit::max(MAX_WRITE_BODY)),
+            );
+            // Only a server that holds a key signs.
+            let api = if recording.device.as_ref().is_some_and(Device::signs) {
+                api.route(SIGN_PATH, post(files::sign))
+            } else {
+                api
+            };
+            api.layer(middleware::from_fn_with_state(recording.clone(), guard))
+        }
+        // A read-only server on a loopback address serves the argument to
+        // whatever names it: a foreign name resolved to the loopback address
+        // would be same-origin with itself and read the project. It answers
+        // only to its own names, as a recording server does.
+        None => match &app.hosts {
+            Some(hosts) => api.layer(middleware::from_fn_with_state(
+                Arc::new(hosts.clone()),
+                addressed_guard,
+            )),
+            None => api,
+        },
     };
     let argument = api.with_state(app);
 
@@ -518,134 +540,12 @@ fn routes(app: App, assets: Assets) -> Router {
     }
 }
 
-/// Reads the project and answers with its page. A recording server reads the
-/// review queue of its approver, who is also offered what only others have
-/// accepted.
-///
-/// The response is never cached: it is a reading of files that may have
-/// changed by the next request.
-///
-/// The request may choose how the queue is narrowed and ordered
-/// ([`PageQuery`]); the core arranges it, and the page says what was chosen.
-/// A choice it cannot read is refused, with why.
-async fn page(State(app): State<App>, Query(query): Query<PageQuery>) -> Response {
-    let choice = match query.choice() {
-        Ok(choice) => choice,
-        Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
-    };
-    let read = move || {
-        // A server that signs owns the signed records of its certificate's
-        // reviewer, as its records are told apart.
-        let reviewer = app.recording.as_deref().map(Recording::reviewing);
-        let mut page = wire::page_chosen(
-            &app.project_dir,
-            reviewer,
-            inka_core::identity::Issuers::shipped(),
-            &choice,
-        );
-        // What the page remembers in the browser is this project's alone.
-        if let Page::Argument(snapshot) = &mut page {
-            snapshot.project = Some(wire::project_id(&app.project_dir));
-        }
-        page
-    };
-    match tokio::task::spawn_blocking(read).await {
-        Ok(page) => page_response(&page),
-        // The load panicked; the core does not, so this is a bug to surface
-        // rather than a state to present.
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
-}
-
-/// How a request for the page chooses its queue: each value a list
-/// separated by commas, as `?state=on-hold,blocked&namespace=power&order=id`.
-/// What is left out is not chosen.
-#[derive(Debug, Default, serde::Deserialize)]
-struct PageQuery {
-    state: Option<String>,
-    tag: Option<String>,
-    namespace: Option<String>,
-    order: Option<String>,
-}
-
-impl PageQuery {
-    /// The choice this query makes, or why it cannot be read.
-    fn choice(&self) -> Result<inka_core::queue::QueueChoice, String> {
-        fn list(value: Option<&String>) -> Vec<String> {
-            value
-                .map(|value| {
-                    value
-                        .split(',')
-                        .filter(|part| !part.is_empty())
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default()
-        }
-        let states = list(self.state.as_ref())
-            .iter()
-            .map(|state| state.parse())
-            .collect::<Result<Vec<_>, _>>()?;
-        let order = match &self.order {
-            Some(order) => order.parse()?,
-            None => inka_core::queue::QueueOrder::default(),
-        };
-        Ok(inka_core::queue::QueueChoice::new(
-            states,
-            &list(self.tag.as_ref()),
-            &list(self.namespace.as_ref()),
-            order,
-        ))
-    }
-}
-
 /// Says who the server records as, or that it does not record.
 async fn session(State(app): State<App>) -> Response {
     let session = Session {
         reviewer: app.recording.as_deref().map(Recording::session),
     };
     ([(header::CACHE_CONTROL, "no-store")], Json(session)).into_response()
-}
-
-/// Records one decision. Routed only on a recording server, behind [`guard`].
-async fn decide(State(app): State<App>, Json(request): Json<DecisionRequest>) -> Response {
-    let Some(recording) = app.recording.clone() else {
-        // The route exists only with a session; this cannot be reached.
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let outcome = tokio::task::spawn_blocking(move || {
-        wire::decide(
-            &app.project_dir,
-            &recording.approver,
-            request,
-            now(),
-            inka_core::identity::Issuers::shipped(),
-            recording.device.as_ref(),
-        )
-    })
-    .await;
-    let Ok(response) = outcome else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    let status = match response {
-        DecisionResponse::Recorded { .. } => StatusCode::OK,
-        DecisionResponse::Changed => StatusCode::CONFLICT,
-        DecisionResponse::Refused { .. } => StatusCode::UNPROCESSABLE_ENTITY,
-        DecisionResponse::Failed { .. } => StatusCode::INTERNAL_SERVER_ERROR,
-    };
-    (status, Json(response)).into_response()
-}
-
-/// Shows a text written for a new block as the block would read. It writes
-/// nothing; it is routed with the decisions, behind [`guard`], since only a
-/// page that can write a defeater has a text to show.
-async fn preview(State(app): State<App>, Json(request): Json<PreviewRequest>) -> Response {
-    let outcome =
-        tokio::task::spawn_blocking(move || wire::preview(&app.project_dir, &request)).await;
-    match outcome {
-        Ok(preview) => ([(header::CACHE_CONTROL, "no-store")], Json(preview)).into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
 }
 
 /// Lets a request through to a recording server's API only if it is
@@ -665,6 +565,19 @@ async fn guard(State(recording): State<Arc<Recording>>, request: Request, next: 
         && !(from_own_page(headers, &recording.hosts) && carries(headers, &recording.token))
     {
         return refuse("this request does not come from a page this server served for this run");
+    }
+    next.run(request).await
+}
+
+/// Lets a request through to a read-only server's API only if it is
+/// addressed to this server, by one of `hosts`.
+async fn addressed_guard(
+    State(hosts): State<Arc<Vec<String>>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if !addressed_here(request.headers(), &hosts) {
+        return refuse("this request is not addressed to this server");
     }
     next.run(request).await
 }
@@ -707,10 +620,6 @@ fn carries(headers: &HeaderMap, token: &str) -> bool {
             .zip(token)
             .fold(0u8, |difference, (a, b)| difference | (a ^ b))
             == 0
-}
-
-fn page_response(page: &Page) -> Response {
-    ([(header::CACHE_CONTROL, "no-store")], Json(page)).into_response()
 }
 
 /// Answers a path from the embedded bundle, with the entry point standing in
@@ -764,9 +673,9 @@ async fn missing_bundle() -> impl IntoResponse {
         StatusCode::SERVICE_UNAVAILABLE,
         Html(format!(
             "<h1>inka serve</h1><p>This inka was built without the viewer bundle. \
-             Build it with <code>npm run build</code> in <code>web/</code> and rebuild inka, \
+             Build it with <code>npm run core</code> and <code>npm run build</code> in <code>web/</code> and rebuild inka, \
              or start the server with <code>--assets &lt;DIR&gt;</code>.</p>\
-             <p>The argument itself is being served at <code>{PAGE_PATH}</code>.</p>"
+             <p>The project's files are being served at <code>{FILES_PATH}</code>.</p>"
         )),
     )
 }
@@ -799,6 +708,376 @@ mod tests {
     use axum::body::{Body, to_bytes};
     use axum::http::{Method, Request};
     use tower::ServiceExt;
+
+    use inka_core::wire::{DecisionRequest, DecisionResponse};
+    use ssh_key::encoding::base64::{Base64, Encoding as _};
+
+    /// The names a page asks for its page, a decision and a preview by. The
+    /// server routes none of them: the page computes each with the core in
+    /// the browser, from the files the server hands over, and has the server
+    /// sign and write. [`through_the_page`] plays that part with the native
+    /// core, which the Wasm build answers the same bytes as.
+    const PAGE_PATH: &str = "/api/page";
+    const DECISIONS_PATH: &str = "/api/decisions";
+    const PREVIEW_PATH: &str = "/api/preview";
+
+    /// A response of `status` with `body` as JSON, never cached.
+    fn json_response(status: StatusCode, body: &impl serde::Serialize) -> axum::response::Response {
+        (status, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
+    }
+
+    /// What a page does when asked for its page, a decision or a preview:
+    /// it reads the snapshot and the session with `headers`, computes with
+    /// the core, and, for a decision that was recorded, has the server sign
+    /// and write what it wrote. `None` for any other path, which the server
+    /// answers itself.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "a page's requests, in the order it makes them, read best as one"
+    )]
+    async fn through_the_page(
+        app: &Router,
+        method: &Method,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<&str>,
+    ) -> Option<axum::response::Response> {
+        let (route, query) = path.split_once('?').unwrap_or((path, ""));
+        let asked = match route {
+            PAGE_PATH => *method == Method::GET,
+            DECISIONS_PATH | PREVIEW_PATH => *method == Method::POST,
+            _ => false,
+        };
+        if !asked {
+            return None;
+        }
+        // Who the server records as, and its certificate when it signs.
+        let session = to_bytes(
+            raw(app.clone(), Method::GET, SESSION_PATH, headers, None)
+                .await
+                .into_body(),
+            usize::MAX,
+        )
+        .await
+        .expect("the session reads");
+        let session: serde_json::Value = serde_json::from_slice(&session).unwrap_or_default();
+        let reviewer = &session["reviewer"];
+        let approver = reviewer["approver"].as_str().map(str::to_owned);
+        let certificate = reviewer["certificate"].as_str().map(str::to_owned);
+        if route != PAGE_PATH && (approver.is_none() || *method != Method::POST) {
+            // A page offers no decision and no preview where nothing records:
+            // what it would send is what the server is asked.
+            return Some(raw(app.clone(), method.clone(), WRITE_PATH, headers, body).await);
+        }
+        let snapshot = raw(app.clone(), Method::GET, FILES_PATH, headers, None).await;
+        if snapshot.status() != StatusCode::OK {
+            return Some(snapshot);
+        }
+        let snapshot: serde_json::Value = serde_json::from_slice(
+            &to_bytes(snapshot.into_body(), usize::MAX)
+                .await
+                .expect("the snapshot reads"),
+        )
+        .expect("the snapshot is JSON");
+        let files: inka_core::files::Files = snapshot["files"]
+            .as_object()
+            .expect("the files of a snapshot")
+            .iter()
+            .map(|(path, content)| {
+                (
+                    path.clone(),
+                    Base64::decode_vec(content.as_str().expect("base64")).expect("base64"),
+                )
+            })
+            .collect();
+        let issuers = inka_core::identity::Issuers::shipped();
+        let certified_as = certificate.as_deref().map(|certificate| {
+            inka_core::identity::certified_signer(certificate, issuers)
+                .expect("the server's certificate holds")
+        });
+        match route {
+            PAGE_PATH => {
+                let choice = match choice_of(query) {
+                    Ok(choice) => choice,
+                    Err(message) => {
+                        return Some((StatusCode::BAD_REQUEST, message).into_response());
+                    }
+                };
+                let reviewing = match (&certified_as, approver.as_deref()) {
+                    (Some(signer), _) => Some(inka_core::counting::Reviewing::signed(signer)),
+                    (None, Some(approver)) => {
+                        Some(inka_core::counting::Reviewing::unsigned(approver))
+                    }
+                    (None, None) => None,
+                };
+                let mut page = serde_json::to_value(
+                    inka_core::files::page(&files, reviewing, issuers, &choice).expect("inside"),
+                )
+                .expect("a page is JSON");
+                if page["kind"] == "argument" {
+                    page["project"] = snapshot["project"].clone();
+                }
+                Some(json_response(StatusCode::OK, &page))
+            }
+            PREVIEW_PATH => {
+                let Ok(request) = serde_json::from_str::<inka_core::wire::PreviewRequest>(
+                    body.unwrap_or_default(),
+                ) else {
+                    return Some(StatusCode::UNPROCESSABLE_ENTITY.into_response());
+                };
+                Some(json_response(
+                    StatusCode::OK,
+                    &inka_core::files::preview(&files, &request).expect("inside"),
+                ))
+            }
+            _ => {
+                let Ok(request) = serde_json::from_str::<DecisionRequest>(body.unwrap_or_default())
+                else {
+                    return Some(StatusCode::UNPROCESSABLE_ENTITY.into_response());
+                };
+                let approver = approver.expect("a recording session");
+                let device = certificate.as_deref().map(|certificate| {
+                    Device::certified(
+                        inka_core::identity::certificate_of(certificate, issuers)
+                            .expect("the certificate holds"),
+                        issuers,
+                        u64::try_from(jiff::Timestamp::now().as_second()).expect("after 1970"),
+                    )
+                    .expect("the certificate is valid now")
+                });
+                let decided = inka_core::files::decide(
+                    &files,
+                    &approver,
+                    request,
+                    crate::review::now(),
+                    issuers,
+                    device.as_ref(),
+                )
+                .expect("inside");
+                let status = match &decided.response {
+                    DecisionResponse::Recorded { .. } => StatusCode::OK,
+                    DecisionResponse::Changed => StatusCode::CONFLICT,
+                    DecisionResponse::Refused { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+                    DecisionResponse::Failed { .. } => StatusCode::INTERNAL_SERVER_ERROR,
+                };
+                if status != StatusCode::OK || decided.writes.is_empty() {
+                    return Some(json_response(status, &decided.response));
+                }
+                let mut writes = decided.writes.clone();
+                if device.is_some() {
+                    for (path, content) in &decided.writes {
+                        let Some(before) = path
+                            .strip_suffix(".jsonl")
+                            .map(|_| files.get(path).cloned().unwrap_or_default())
+                        else {
+                            continue;
+                        };
+                        let appended = std::str::from_utf8(&content[before.len()..])
+                            .expect("UTF-8")
+                            .lines()
+                            .collect::<Vec<_>>();
+                        let signed = raw(
+                            app.clone(),
+                            Method::POST,
+                            SIGN_PATH,
+                            headers,
+                            Some(&serde_json::json!({ "records": appended }).to_string()),
+                        )
+                        .await;
+                        if signed.status() != StatusCode::OK {
+                            return Some(signed);
+                        }
+                        let signed: serde_json::Value = serde_json::from_slice(
+                            &to_bytes(signed.into_body(), usize::MAX)
+                                .await
+                                .expect("read"),
+                        )
+                        .expect("JSON");
+                        let mut content = before.clone();
+                        for line in signed["records"].as_array().expect("records") {
+                            content.extend_from_slice(line.as_str().expect("a line").as_bytes());
+                            content.push(b'\n');
+                        }
+                        writes.insert(path.clone(), content);
+                    }
+                }
+                let written = raw(
+                    app.clone(),
+                    Method::POST,
+                    WRITE_PATH,
+                    headers,
+                    Some(&write_body(&snapshot, &writes)),
+                )
+                .await;
+                Some(match written.status() {
+                    StatusCode::OK => json_response(StatusCode::OK, &decided.response),
+                    StatusCode::CONFLICT => {
+                        json_response(StatusCode::CONFLICT, &DecisionResponse::Changed)
+                    }
+                    _ => written,
+                })
+            }
+        }
+    }
+
+    /// What a page does when it opens on a recording server: it reads the
+    /// session and the snapshot, starts the session with the core on the
+    /// snapshot, has the server sign what the start wrote when the server
+    /// signs, and writes it on the snapshot's state. The start, with what
+    /// the server answered to the write; `None` when nothing was written.
+    async fn start_through_the_page(
+        app: &Router,
+    ) -> (inka_core::files::Started, Option<StatusCode>) {
+        let headers = OWN_PAGE;
+        let json = |response: axum::response::Response| async move {
+            serde_json::from_slice::<serde_json::Value>(
+                &to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .expect("the body reads"),
+            )
+            .expect("JSON")
+        };
+        let session = json(raw(app.clone(), Method::GET, SESSION_PATH, &headers, None).await).await;
+        let approver = session["reviewer"]["approver"]
+            .as_str()
+            .expect("a recording server")
+            .to_owned();
+        let certificate = session["reviewer"]["certificate"]
+            .as_str()
+            .map(str::to_owned);
+        let snapshot = json(raw(app.clone(), Method::GET, FILES_PATH, &headers, None).await).await;
+        let files: inka_core::files::Files = snapshot["files"]
+            .as_object()
+            .expect("the files of a snapshot")
+            .iter()
+            .map(|(path, content)| {
+                (
+                    path.clone(),
+                    Base64::decode_vec(content.as_str().expect("base64")).expect("base64"),
+                )
+            })
+            .collect();
+        let issuers = inka_core::identity::Issuers::shipped();
+        let device = certificate.as_deref().map(|certificate| {
+            Device::certified(
+                inka_core::identity::certificate_of(certificate, issuers)
+                    .expect("the certificate holds"),
+                issuers,
+                u64::try_from(jiff::Timestamp::now().as_second()).expect("after 1970"),
+            )
+            .expect("the certificate is valid now")
+        });
+        let started = inka_core::files::start(
+            &files,
+            &approver,
+            &crate::review::now(),
+            issuers,
+            device.as_ref(),
+        )
+        .expect("inside");
+        if started.writes.is_empty() {
+            return (started, None);
+        }
+        let mut writes = started.writes.clone();
+        if device.is_some() {
+            for (path, content) in &started.writes {
+                if !path.starts_with("records/") || path.starts_with("records/views/") {
+                    continue;
+                }
+                let before = files.get(path).cloned().unwrap_or_default();
+                let appended: Vec<&str> = std::str::from_utf8(&content[before.len()..])
+                    .expect("UTF-8")
+                    .lines()
+                    .collect();
+                let signed = raw(
+                    app.clone(),
+                    Method::POST,
+                    SIGN_PATH,
+                    &headers,
+                    Some(&serde_json::json!({ "records": appended }).to_string()),
+                )
+                .await;
+                assert_eq!(signed.status(), StatusCode::OK, "the server signs");
+                let signed = json(signed).await;
+                let mut content = before;
+                for line in signed["records"].as_array().expect("records") {
+                    content.extend_from_slice(line.as_str().expect("a line").as_bytes());
+                    content.push(b'\n');
+                }
+                writes.insert(path.clone(), content);
+            }
+        }
+        let written = raw(
+            app.clone(),
+            Method::POST,
+            WRITE_PATH,
+            &headers,
+            Some(&write_body(&snapshot, &writes)),
+        )
+        .await;
+        (started, Some(written.status()))
+    }
+
+    /// The queue choice of a page's query, as `inka review` names its parts:
+    /// each value a list separated by commas, as
+    /// `state=on-hold,blocked&namespace=power&order=id`.
+    fn choice_of(query: &str) -> Result<inka_core::queue::QueueChoice, String> {
+        let mut states = Vec::new();
+        let mut tags = Vec::new();
+        let mut namespaces = Vec::new();
+        let mut order = inka_core::queue::QueueOrder::default();
+        for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            let value = value
+                .replace("%3A", ":")
+                .replace("%23", "#")
+                .replace("%2C", ",");
+            let list = value
+                .split(',')
+                .filter(|part| !part.is_empty())
+                .map(str::to_owned);
+            match key {
+                "state" => {
+                    for state in list {
+                        states.push(state.parse()?);
+                    }
+                }
+                "tag" => tags.extend(list),
+                "namespace" => namespaces.extend(list),
+                "order" => order = value.parse()?,
+                _ => {}
+            }
+        }
+        Ok(inka_core::queue::QueueChoice::new(
+            states,
+            &tags,
+            &namespaces,
+            order,
+        ))
+    }
+
+    /// Sends one request to the server itself.
+    async fn raw(
+        app: Router,
+        method: Method,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<&str>,
+    ) -> axum::response::Response {
+        let mut request = Request::builder().method(method).uri(path);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        if body.is_some() {
+            request = request.header(header::CONTENT_TYPE, "application/json");
+        }
+        let request = request
+            .body(Body::from(body.unwrap_or_default().to_owned()))
+            .expect("the test request should build");
+        app.oneshot(request)
+            .await
+            .expect("the router should answer")
+    }
 
     /// A project of one accepted-by-nobody objective over one fiat.
     fn project() -> tempfile::TempDir {
@@ -836,6 +1115,7 @@ mod tests {
             App {
                 project_dir: project_dir.to_path_buf(),
                 recording: None,
+                hosts: None,
             },
             assets,
         )
@@ -859,6 +1139,9 @@ mod tests {
 
     /// Sends one request through the router and returns the response.
     async fn call(app: Router, method: Method, path: &str) -> axum::response::Response {
+        if let Some(answer) = through_the_page(&app, &method, path, &[], None).await {
+            return answer;
+        }
         let request = Request::builder()
             .method(method)
             .uri(path)
@@ -1065,7 +1348,7 @@ mod tests {
         for method in [Method::POST, Method::PUT, Method::DELETE, Method::PATCH] {
             let app = bundle_router(Assets::None);
 
-            let response = call(app, method.clone(), PAGE_PATH).await;
+            let response = call(app, method.clone(), FILES_PATH).await;
 
             assert_eq!(
                 response.status(),
@@ -1105,6 +1388,7 @@ mod tests {
                     token: TOKEN.to_owned(),
                     hosts: loopback_hosts(local(8080)),
                 })),
+                hosts: None,
             },
             Assets::None,
         )
@@ -1140,19 +1424,10 @@ mod tests {
         headers: &[(&str, &str)],
         body: Option<&str>,
     ) -> axum::response::Response {
-        let mut request = Request::builder().method(method).uri(path);
-        for (name, value) in headers {
-            request = request.header(*name, *value);
+        if let Some(answer) = through_the_page(&app, &method, path, headers, body).await {
+            return answer;
         }
-        if body.is_some() {
-            request = request.header(header::CONTENT_TYPE, "application/json");
-        }
-        let request = request
-            .body(Body::from(body.unwrap_or_default().to_owned()))
-            .expect("the test request should build");
-        app.oneshot(request)
-            .await
-            .expect("the router should answer")
+        raw(app, method, path, headers, body).await
     }
 
     /// The headers a decision from one of this server's own pages carries.
@@ -1216,9 +1491,14 @@ mod tests {
         assert_eq!(session["reviewer"]["approver"], "iwata");
         assert_eq!(session["reviewer"].get("key_id"), None);
         assert_eq!(session["reviewer"]["token"], TOKEN);
-        // It records unsigned: the display name is there, and is null.
+        // It records unsigned: the display name and the certificate are
+        // there, and are null.
         assert_eq!(
             session["reviewer"].get("display_name"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(
+            session["reviewer"].get("certificate"),
             Some(&serde_json::Value::Null)
         );
     }
@@ -1636,8 +1916,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_recording_server_covers_a_held_node_edited_and_moved_under_another_lister() {
+    #[tokio::test]
+    async fn a_recording_server_covers_a_held_node_edited_and_moved_under_another_lister() {
         // Arrange: bob holds the leaf under `left`; the leaf is then edited
         // and moved under `right`.
         let dir = tempfile::tempdir().expect("a temp dir creates");
@@ -1703,7 +1983,7 @@ mod tests {
             defeaters_at_start(dir.path(), None),
             [format!(
                 "warning: hold {hold} does not cover fiat:leaf under structure:right; a read-only \
-                 server writes nothing: start `inka review`, or `inka serve` with --as, to cover \
+                 server writes nothing: start `inka review`, or `inka serve` with --as and open its page, to cover \
                  it"
             )]
         );
@@ -1715,10 +1995,21 @@ mod tests {
                     device: None,
                 }),
             ),
-            [format!(
-                "inka serve: covered fiat:leaf under structure:right for hold {hold}: recorded a \
-                 hold on it in records/iwata.jsonl"
-            )]
+            [] as [String; 0],
+            "a recording server leaves the start to the page"
+        );
+        let (started, written) = start_through_the_page(&recording(dir.path())).await;
+        assert_eq!(written, Some(StatusCode::OK));
+        assert_eq!(
+            started.holds,
+            [inka_core::files::StartedHold {
+                covering: true,
+                target: "fiat:leaf".to_owned(),
+            }]
+        );
+        assert_eq!(
+            records_of(dir.path(), "iwata")[0]["comment"],
+            format!("covers {hold} on structure:right")
         );
         assert_eq!(defeaters_at_start(dir.path(), None), [] as [String; 0]);
     }
@@ -1795,8 +2086,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_recording_server_covers_a_twin_a_hold_does_not_reach_and_a_read_only_one_warns() {
+    #[tokio::test]
+    async fn a_recording_server_covers_a_twin_a_hold_does_not_reach_and_a_read_only_one_warns() {
         // Arrange: a project of format 2 whose root rests on `left` and
         // `right`; bob holds the leaf under `left`, and then a twin of the
         // leaf is written under `right`.
@@ -1861,7 +2152,7 @@ mod tests {
             defeaters_at_start(dir.path(), None),
             [format!(
                 "warning: hold {hold} does not cover fiat:twin under structure:right; a read-only \
-                 server writes nothing: start `inka review`, or `inka serve` with --as, to cover \
+                 server writes nothing: start `inka review`, or `inka serve` with --as and open its page, to cover \
                  it"
             )]
         );
@@ -1870,7 +2161,7 @@ mod tests {
             [] as [serde_json::Value; 0]
         );
 
-        // Act: a server that records starts.
+        // Act: a server that records starts, and its page opens.
         let said = defeaters_at_start(
             dir.path(),
             Some(&ReviewerOptions {
@@ -1878,14 +2169,18 @@ mod tests {
                 device: None,
             }),
         );
+        let (started, written) = start_through_the_page(&recording(dir.path())).await;
 
-        // Assert: the place is covered with a hold of the server's reviewer.
+        // Assert: the server says nothing; the page covers the place with a
+        // hold of the server's reviewer.
+        assert_eq!(said, [] as [String; 0]);
+        assert_eq!(written, Some(StatusCode::OK));
         assert_eq!(
-            said,
-            [format!(
-                "inka serve: covered fiat:twin under structure:right for hold {hold}: recorded a \
-                 hold on it in records/iwata.jsonl"
-            )]
+            started.holds,
+            [inka_core::files::StartedHold {
+                covering: true,
+                target: "fiat:twin".to_owned(),
+            }]
         );
         let written = records_of(dir.path(), "iwata");
         assert_eq!(written.len(), 1);
@@ -1897,29 +2192,8 @@ mod tests {
         assert_eq!(defeaters_at_start(dir.path(), None), [] as [String; 0]);
     }
 
-    #[test]
-    fn a_server_whose_covering_fails_at_start_still_says_what_it_registered() {
-        let said = started_in_part(&crate::review::StartFailed {
-            done: vec![
-                "registered fiat:doubt from source: recorded a hold on it in \
-                        records/iwata.jsonl"
-                    .to_owned(),
-            ],
-            step: crate::review::StartStep::Covering,
-            message: "the store changed".to_owned(),
-        });
-        assert_eq!(
-            said,
-            [
-                "inka serve: registered fiat:doubt from source: recorded a hold on it in \
-                 records/iwata.jsonl",
-                "warning: the places a hold does not reach are not covered: the store changed",
-            ]
-        );
-    }
-
-    #[test]
-    fn a_recording_server_registers_the_defeaters_at_start_and_a_read_only_one_warns() {
+    #[tokio::test]
+    async fn a_recording_server_registers_the_defeaters_at_start_and_a_read_only_one_warns() {
         // Arrange: two defeaters in the source, and no record.
         let dir = project_of_format_2();
 
@@ -1929,26 +2203,31 @@ mod tests {
             defeaters_at_start(dir.path(), None),
             [
                 "warning: 2 defeaters are not registered: answer, doubt; a read-only server \
-                 writes nothing: start `inka review`, or `inka serve` with --as, to register \
+                 writes nothing: start `inka review`, or `inka serve` with --as and open its page, to register \
                  them"
             ]
         );
         assert!(!dir.path().join("records").exists());
 
-        // Act: a server that records starts.
+        // Act: a server that records starts, and its page opens.
         let reviewer = ReviewerOptions {
             approver: "iwata".to_owned(),
             device: None,
         };
         let said = defeaters_at_start(dir.path(), Some(&reviewer));
+        let app = recording(dir.path());
+        let (started, status) = start_through_the_page(&app).await;
 
-        // Assert: one hold on each, with the fixed comment, as the server.
+        // Assert: the server says nothing; the page places one hold on each,
+        // with the fixed comment, as the server's reviewer.
+        assert_eq!(said, [] as [String; 0]);
+        assert_eq!(status, Some(StatusCode::OK));
         assert_eq!(
-            said,
-            ["answer", "doubt"].map(|id| format!(
-                "inka serve: registered fiat:{id} from source: recorded a hold on it in \
-                 records/iwata.jsonl"
-            ))
+            started.holds,
+            ["answer", "doubt"].map(|id| inka_core::files::StartedHold {
+                covering: false,
+                target: format!("fiat:{id}"),
+            })
         );
         let written = records_of(dir.path(), "iwata");
         assert_eq!(written.len(), 2);
@@ -1958,9 +2237,11 @@ mod tests {
             assert_eq!(record["frontend"], "serve");
         }
 
-        // Started again, with or without a reviewer, it has nothing to
-        // write and nothing to say.
-        assert_eq!(defeaters_at_start(dir.path(), Some(&reviewer)), [""; 0]);
+        // Opened again, the page has nothing to write, and a read-only
+        // server nothing to say.
+        let (again, status) = start_through_the_page(&app).await;
+        assert_eq!(again.holds, []);
+        assert_eq!(status, None);
         assert_eq!(defeaters_at_start(dir.path(), None), [""; 0]);
         assert_eq!(records_of(dir.path(), "iwata"), written);
     }
@@ -2323,12 +2604,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_read_only_server_on_loopback_serves_files_only_under_its_own_name() {
+        // The files are the argument itself: a page under a foreign name
+        // resolved to the loopback address must not read them.
+        let dir = project();
+        std::fs::write(dir.path().join("argument/figure.png"), b"png").expect("written");
+        let app = router(
+            App {
+                project_dir: dir.path().to_path_buf(),
+                recording: None,
+                hosts: Some(loopback_hosts(local(8080))),
+            },
+            Assets::None,
+        );
+
+        for path in [FILES_PATH, "/api/files/argument/figure.png"] {
+            let foreign = send(
+                app.clone(),
+                Method::GET,
+                path,
+                &[("host", "evil.example:8080")],
+                None,
+            )
+            .await;
+            let none = send(app.clone(), Method::GET, path, &[], None).await;
+            let own = send(
+                app.clone(),
+                Method::GET,
+                path,
+                &[("host", "localhost:8080")],
+                None,
+            )
+            .await;
+
+            assert_eq!(foreign.status(), StatusCode::FORBIDDEN, "{path}");
+            assert_eq!(none.status(), StatusCode::FORBIDDEN, "{path}");
+            assert_eq!(own.status(), StatusCode::OK, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_read_only_server_beyond_loopback_answers_to_any_name() {
+        // One listening beyond this machine is reached by names it cannot
+        // know; it is exposed on purpose, and serves what it serves to all.
+        let dir = project();
+        let app = router(
+            App {
+                project_dir: dir.path().to_path_buf(),
+                recording: None,
+                hosts: None,
+            },
+            Assets::None,
+        );
+        let response = send(
+            app,
+            Method::GET,
+            FILES_PATH,
+            &[("host", "reviews.example:8080")],
+            None,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
     async fn a_recording_server_offers_no_retraction_edit_or_deletion() {
         let dir = project();
         let app = recording(dir.path());
 
         for method in [Method::PUT, Method::DELETE, Method::PATCH] {
-            for path in [DECISIONS_PATH, PAGE_PATH, SESSION_PATH] {
+            for path in [WRITE_PATH, FILES_PATH, SESSION_PATH] {
                 let response = send(app.clone(), method.clone(), path, &OWN_PAGE, None).await;
 
                 assert_eq!(
@@ -2351,23 +2696,19 @@ mod tests {
                     token: TOKEN.to_owned(),
                     hosts: loopback_hosts(bound),
                 })),
+                hosts: None,
             },
             Assets::None,
         )
     }
 
-    /// Whether a decision with these `Host` and `Origin` headers gets past
-    /// the guard; a stale hash is refused later, with 409, not 403.
+    /// Whether a write with these `Host` and `Origin` headers gets past the
+    /// guard. It is sent to the write route itself, not through the page,
+    /// so the router's guard is what answers; the body is not a write, and
+    /// is refused after the guard, with another status than 403.
     async fn passes_guard(app: Router, host: &str, origin: &str) -> bool {
         let headers = [("host", host), ("origin", origin), (TOKEN_HEADER, TOKEN)];
-        let response = send(
-            app,
-            Method::POST,
-            DECISIONS_PATH,
-            &headers,
-            Some(&acceptance("leaf", "sha256:00")),
-        )
-        .await;
+        let response = raw(app, Method::POST, WRITE_PATH, &headers, Some("{}")).await;
         response.status() != StatusCode::FORBIDDEN
     }
 
@@ -2394,6 +2735,39 @@ mod tests {
         assert!(passes_guard(app.clone(), "localhost:80", "http://localhost").await);
         assert!(!passes_guard(app.clone(), "127.0.0.1:8080", "http://127.0.0.1:8080").await);
         assert!(!passes_guard(app, "evil.example", "http://evil.example").await);
+    }
+
+    #[tokio::test]
+    async fn a_write_as_large_as_the_limit_reaches_the_route_and_a_larger_one_does_not() {
+        // A body of `len` bytes that is JSON but no write.
+        fn body(len: usize) -> String {
+            let pad = len - r#"{"pad":""}"#.len();
+            format!(r#"{{"pad":"{}"}}"#, "a".repeat(pad))
+        }
+        let dir = project();
+        let app = recording(dir.path());
+
+        let within = raw(
+            app.clone(),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&body(MAX_WRITE_BODY)),
+        )
+        .await;
+        let beyond = raw(
+            app,
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&body(MAX_WRITE_BODY + 1)),
+        )
+        .await;
+
+        // Read whole, it is refused as no write, not for its size.
+        assert_ne!(within.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_ne!(within.status(), StatusCode::FORBIDDEN);
+        assert_eq!(beyond.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     #[tokio::test]
@@ -2529,13 +2903,19 @@ mod tests {
         // server only.
         let policy = policy_of(&response);
         assert_eq!(sources(&policy, "default-src"), ["'none'"]);
-        assert_eq!(sources(&policy, "script-src"), ["'self'"]);
+        assert_eq!(
+            sources(&policy, "script-src"),
+            ["'self'", "'wasm-unsafe-eval'"]
+        );
         // Nothing anywhere in the policy lets text act or names another
-        // origin: every source is this server or nothing.
+        // origin: every source is this server or nothing, but for the
+        // compiling of the core's WebAssembly module, which is a script's.
         for (directive, sources) in &policy {
             for source in sources {
                 assert!(
-                    source == "'self'" || source == "'none'",
+                    source == "'self'"
+                        || source == "'none'"
+                        || (directive == "script-src" && source == "'wasm-unsafe-eval'"),
                     "`{directive}` allows `{source}`"
                 );
             }
@@ -2579,12 +2959,17 @@ mod tests {
                 call(bundle_router(Assets::None), Method::GET, "/").await,
             ),
             (
-                "the argument",
-                call(read_only(dir.path(), Assets::None), Method::GET, PAGE_PATH).await,
+                "the project's files",
+                call(read_only(dir.path(), Assets::None), Method::GET, FILES_PATH).await,
             ),
             (
                 "a refused method",
-                call(read_only(dir.path(), Assets::None), Method::POST, PAGE_PATH).await,
+                call(
+                    read_only(dir.path(), Assets::None),
+                    Method::POST,
+                    FILES_PATH,
+                )
+                .await,
             ),
             (
                 "a recording server",
@@ -2787,5 +3172,1162 @@ mod tests {
         }
         assert_eq!(source_of(dir.path()), before);
         assert!(!dir.path().join("records").exists());
+    }
+
+    // The routes a page that computes in the browser uses (#446). The page's
+    // part is played here by the native core over the files it was handed,
+    // as the Wasm build does in the browser.
+
+    use inka_core::files::Files;
+
+    /// The snapshot `GET /api/files` answers with, as JSON.
+    async fn snapshot_of(app: Router) -> serde_json::Value {
+        let response = send(app, Method::GET, FILES_PATH, &[("host", HOST)], None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .expect("a snapshot says it is not cached"),
+            "no-store"
+        );
+        serde_json::from_str(&body_of(response).await).expect("the snapshot is JSON")
+    }
+
+    /// The first bytes of a PNG image, which is all the route looks at.
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+
+    /// The files of a snapshot, decoded.
+    fn files_of_snapshot(snapshot: &serde_json::Value) -> Files {
+        snapshot["files"]
+            .as_object()
+            .expect("the files of a snapshot")
+            .iter()
+            .map(|(path, content)| {
+                (
+                    path.clone(),
+                    Base64::decode_vec(content.as_str().expect("base64 text")).expect("base64"),
+                )
+            })
+            .collect()
+    }
+
+    /// What a page sends to have `writes` written on `snapshot`'s state:
+    /// the records appended to a record file as the lines appended, which
+    /// the snapshot's bytes of the file are followed by; every other file
+    /// whole.
+    fn write_body(snapshot: &serde_json::Value, writes: &Files) -> String {
+        let read = files_of_snapshot(snapshot);
+        let mut files = serde_json::Map::new();
+        let mut append: Vec<String> = Vec::new();
+        for (path, content) in writes {
+            let is_record_file = path.starts_with("records/")
+                && !path.starts_with("records/views/")
+                && Path::new(path).extension().is_some_and(|e| e == "jsonl");
+            if is_record_file {
+                let before = read.get(path).cloned().unwrap_or_default();
+                let added = content
+                    .strip_prefix(before.as_slice())
+                    .expect("a record file is appended to");
+                append.extend(
+                    std::str::from_utf8(added)
+                        .expect("UTF-8")
+                        .lines()
+                        .filter(|line| !line.is_empty())
+                        .map(str::to_owned),
+                );
+            } else {
+                files.insert(path.clone(), Base64::encode_string(content).into());
+            }
+        }
+        serde_json::json!({"state": snapshot["state"], "files": files, "append": append})
+            .to_string()
+    }
+
+    /// The defeater a page raises on `leaf` from `files`, as `approver`:
+    /// the argument file with it written in, and the hold on it.
+    fn raised_on(files: &Files, approver: &str) -> inka_core::files::Decided {
+        let page = serde_json::to_value(
+            inka_core::files::page(
+                files,
+                Some(inka_core::counting::Reviewing::unsigned(approver)),
+                inka_core::identity::Issuers::shipped(),
+                &inka_core::queue::QueueChoice::default(),
+            )
+            .expect("inside"),
+        )
+        .expect("JSON");
+        let leaf = page["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .find(|node| node["id"] == "leaf")
+            .expect("leaf")
+            .clone();
+        let request = serde_json::json!({
+            "target": "leaf",
+            "view_hash": leaf["view_hash"],
+            "side": leaf["side"],
+            "decision": {
+                "label": "raise",
+                "id": "worry",
+                "description": "it may not hold",
+                "until": null,
+                "from_hold": null,
+            },
+        });
+        let decided = inka_core::files::decide(
+            files,
+            approver,
+            serde_json::from_value(request).expect("a request"),
+            crate::review::now(),
+            inka_core::identity::Issuers::shipped(),
+            None,
+        )
+        .expect("inside");
+        assert!(
+            matches!(decided.response, DecisionResponse::Recorded { .. }),
+            "{:?}",
+            decided.response
+        );
+        decided
+    }
+
+    /// The decision a page makes on `files`: an acceptance of `leaf`, by
+    /// `approver`, at the clock's instant, for `device` when it signs.
+    fn decided_on(
+        files: &Files,
+        approver: &str,
+        device: Option<&Device>,
+    ) -> inka_core::files::Decided {
+        let reviewing = match device {
+            Some(device) => inka_core::counting::Reviewing::signed(device.signer()),
+            None => inka_core::counting::Reviewing::unsigned(approver),
+        };
+        let page = serde_json::to_value(
+            inka_core::files::page(
+                files,
+                Some(reviewing),
+                inka_core::identity::Issuers::shipped(),
+                &inka_core::queue::QueueChoice::default(),
+            )
+            .expect("inside"),
+        )
+        .expect("JSON");
+        let hash = page["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .find(|node| node["id"] == "leaf")
+            .expect("leaf")["view_hash"]
+            .as_str()
+            .expect("a hash")
+            .to_owned();
+        let decided = inka_core::files::decide(
+            files,
+            approver,
+            serde_json::from_str(&acceptance("leaf", &hash)).expect("a request"),
+            crate::review::now(),
+            inka_core::identity::Issuers::shipped(),
+            device,
+        )
+        .expect("inside");
+        assert!(
+            matches!(decided.response, DecisionResponse::Recorded { .. }),
+            "{:?}",
+            decided.response
+        );
+        decided
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_holds_what_the_core_reads_and_the_page_from_it_is_the_server_s() {
+        // Arrange
+        let dir = project();
+        std::fs::write(dir.path().join("notes.txt"), "not the project's").expect("written");
+
+        // Act
+        let snapshot = snapshot_of(read_only(dir.path(), Assets::None)).await;
+        let files = files_of_snapshot(&snapshot);
+
+        // Assert: the files the core reads, and nothing else.
+        let names: Vec<&str> = files.keys().map(String::as_str).collect();
+        assert_eq!(names, ["argument/a.inka", "inka.toml"]);
+        assert_eq!(
+            snapshot["project"],
+            page_of(read_only(dir.path(), Assets::None)).await["project"]
+        );
+        let mut from_files = serde_json::to_value(
+            inka_core::files::page(
+                &files,
+                None,
+                inka_core::identity::Issuers::shipped(),
+                &inka_core::queue::QueueChoice::default(),
+            )
+            .expect("inside"),
+        )
+        .expect("JSON");
+        from_files["project"] = snapshot["project"].clone();
+        assert_eq!(
+            from_files,
+            page_of(read_only(dir.path(), Assets::None)).await
+        );
+    }
+
+    #[tokio::test]
+    async fn each_kind_of_image_is_shown_with_its_own_type() {
+        // Arrange: the first bytes of each image type that is shown.
+        let images: [(&str, &[u8], &str); 4] = [
+            ("figure.png", PNG, "image/png"),
+            (
+                "figure.jpg",
+                &[0xff, 0xd8, 0xff, 0xe0, 0, 0x10],
+                "image/jpeg",
+            ),
+            ("figure.gif", b"GIF89a\x01\x00\x01\x00", "image/gif"),
+            ("figure.webp", b"RIFF\x04\x00\x00\x00WEBPVP8 ", "image/webp"),
+        ];
+        let dir = project();
+        for (name, bytes, _) in &images {
+            std::fs::write(dir.path().join("argument").join(name), bytes).expect("written");
+        }
+
+        for (name, _, expected) in &images {
+            // Act
+            let response = call(
+                read_only(dir.path(), Assets::None),
+                Method::GET,
+                &format!("/api/files/argument/{name}"),
+            )
+            .await;
+
+            // Assert
+            assert_eq!(response.status(), StatusCode::OK, "{name}");
+            assert_eq!(
+                response
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .expect("a type"),
+                expected,
+                "{name}"
+            );
+            assert!(
+                response
+                    .headers()
+                    .get(header::CONTENT_DISPOSITION)
+                    .expect("a disposition")
+                    .to_str()
+                    .expect("text")
+                    .starts_with("inline"),
+                "{name}"
+            );
+            assert_eq!(
+                response
+                    .headers()
+                    .get(header::CONTENT_SECURITY_POLICY)
+                    .expect("a policy"),
+                files::PROJECT_FILE_POLICY,
+                "{name}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_of_the_project_is_read_and_nothing_outside_it_or_in_git() {
+        // Arrange
+        let dir = project();
+        std::fs::write(dir.path().join("argument/figure.png"), PNG).expect("written");
+        std::fs::write(
+            dir.path().join("argument/figure.svg"),
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>",
+        )
+        .expect("written");
+        std::fs::create_dir(dir.path().join(".git")).expect("made");
+        std::fs::write(dir.path().join(".git/config"), "[core]").expect("written");
+        let outside = tempfile::tempdir().expect("a directory");
+        std::fs::write(outside.path().join("secret"), "outside").expect("written");
+
+        // Act & Assert
+        let image = call(
+            read_only(dir.path(), Assets::None),
+            Method::GET,
+            "/api/files/argument/figure.png",
+        )
+        .await;
+        assert_eq!(image.status(), StatusCode::OK);
+        assert_eq!(
+            image.headers().get(header::CONTENT_TYPE).expect("a type"),
+            "image/png"
+        );
+        // Shown, under a policy that lets it do nothing else.
+        assert_eq!(
+            image
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .expect("a policy"),
+            files::PROJECT_FILE_POLICY
+        );
+        assert!(
+            image
+                .headers()
+                .get(header::CONTENT_DISPOSITION)
+                .expect("a disposition")
+                .to_str()
+                .expect("text")
+                .starts_with("inline")
+        );
+        // Anything that is not a plain image is a download, never a page.
+        let svg = call(
+            read_only(dir.path(), Assets::None),
+            Method::GET,
+            "/api/files/argument/figure.svg",
+        )
+        .await;
+        assert_eq!(svg.status(), StatusCode::OK);
+        assert_eq!(
+            svg.headers().get(header::CONTENT_TYPE).expect("a type"),
+            "application/octet-stream"
+        );
+        assert!(
+            svg.headers()
+                .get(header::CONTENT_DISPOSITION)
+                .expect("a disposition")
+                .to_str()
+                .expect("text")
+                .starts_with("attachment")
+        );
+        // Held to the digest the local view holds: served while the bytes
+        // have it, refused once they no longer do.
+        let digest = files::sha256_hex(PNG);
+        let held = call(
+            read_only(dir.path(), Assets::None),
+            Method::GET,
+            &format!("/api/files/argument/figure.png?sha256={digest}"),
+        )
+        .await;
+        assert_eq!(held.status(), StatusCode::OK);
+        std::fs::write(dir.path().join("argument/figure.png"), b"changed").expect("written");
+        let changed = call(
+            read_only(dir.path(), Assets::None),
+            Method::GET,
+            &format!("/api/files/argument/figure.png?sha256={digest}"),
+        )
+        .await;
+        assert_eq!(changed.status(), StatusCode::CONFLICT);
+        for path in [
+            "/api/files/.git/config",
+            "/api/files/argument/%2E%2E/%2E%2E/etc/passwd",
+            "/api/files/argument",
+            "/api/files/argument/missing.png",
+        ] {
+            let response = call(read_only(dir.path(), Assets::None), Method::GET, path).await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(
+                outside.path().join("secret"),
+                dir.path().join("argument/link"),
+            )
+            .expect("linked");
+            let response = call(
+                read_only(dir.path(), Assets::None),
+                Method::GET,
+                "/api/files/argument/link",
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        }
+    }
+
+    #[tokio::test]
+    async fn what_a_page_s_decision_wrote_is_written_as_review_writes_it() {
+        // Arrange
+        let dir = project();
+        let snapshot = snapshot_of(recording(dir.path())).await;
+        let decided = decided_on(&files_of_snapshot(&snapshot), "iwata", None);
+
+        // Act
+        let response = send(
+            recording(dir.path()),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot, &decided.writes)),
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::OK);
+        let written = records(dir.path());
+        assert_eq!(written.len(), 1);
+        assert_eq!(written[0]["target"], "fiat:leaf");
+        assert_eq!(written[0]["frontend"], "serve");
+    }
+
+    #[tokio::test]
+    async fn a_record_another_reviewer_added_since_the_page_read_makes_the_write_fail() {
+        // Arrange: sato has a record file the page reads, and appends to it
+        // after; the target's hash does not change.
+        let dir = project();
+        std::fs::create_dir(dir.path().join("records")).expect("made");
+        std::fs::write(dir.path().join("records/sato.jsonl"), "").expect("written");
+        let snapshot = snapshot_of(recording(dir.path())).await;
+        let decided = decided_on(&files_of_snapshot(&snapshot), "iwata", None);
+        let sato = decided_on(&files_of_snapshot(&snapshot), "sato", None);
+        std::fs::write(
+            dir.path().join("records/sato.jsonl"),
+            &sato.writes["records/sato.jsonl"],
+        )
+        .expect("sato records");
+
+        // Act
+        let response = send(
+            recording(dir.path()),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot, &decided.writes)),
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(records(dir.path()), Vec::<serde_json::Value>::new());
+    }
+
+    #[tokio::test]
+    async fn records_are_appended_after_a_last_record_that_ends_no_line() {
+        // Arrange: iwata's file holds one record and no final line ending.
+        let dir = project();
+        let snapshot = snapshot_of(recording(dir.path())).await;
+        let first = decided_on(&files_of_snapshot(&snapshot), "iwata", None);
+        let line = first.writes["records/iwata.jsonl"].clone();
+        let trimmed = line.strip_suffix(b"\n").expect("a line").to_vec();
+        std::fs::create_dir_all(dir.path().join("records")).expect("made");
+        std::fs::write(dir.path().join("records/iwata.jsonl"), &trimmed).expect("written");
+        let snapshot = snapshot_of(recording(dir.path())).await;
+        let body = serde_json::json!({
+            "state": snapshot["state"],
+            "files": {},
+            "append": [said_again(&line)],
+        });
+
+        // Act
+        let response = send(
+            recording(dir.path()),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&body.to_string()),
+        )
+        .await;
+
+        // Assert: two records, each on its own line.
+        assert_eq!(response.status(), StatusCode::OK);
+        let written = std::fs::read_to_string(dir.path().join("records/iwata.jsonl"))
+            .expect("the file reads");
+        assert_eq!(written.lines().count(), 2, "{written}");
+        assert!(written.ends_with('\n'));
+        assert_eq!(records(dir.path()).len(), 2);
+    }
+
+    /// The record of `line` said again with a comment: another record, one
+    /// line, as a page sends it.
+    fn said_again(line: &[u8]) -> String {
+        let record = inka_core::record::v2::Record::from_line(
+            std::str::from_utf8(line).expect("UTF-8").trim_end(),
+        )
+        .expect("a record");
+        let mut fields = record.fields();
+        fields.comment = Some("said again".to_owned());
+        serde_json::to_string(&inka_core::record::v2::Record::new(fields).expect("a record"))
+            .expect("a record serializes")
+    }
+
+    #[tokio::test]
+    async fn an_argument_file_takes_one_defeater_and_nothing_else() {
+        // Arrange
+        let dir = project();
+        let snapshot = snapshot_of(recording(dir.path())).await;
+        let files = files_of_snapshot(&snapshot);
+        let (name, before) = files
+            .iter()
+            .find(|(name, _)| name.starts_with("argument/"))
+            .map(|(name, content)| {
+                (
+                    name.clone(),
+                    String::from_utf8(content.clone()).expect("UTF-8"),
+                )
+            })
+            .expect("an argument file");
+        let mut sources = inka_core::source::SourceMap::new();
+        let file_id = sources.add_file(name.clone().into(), before.clone());
+        let raised = inka_core::format::with_defeater(
+            file_id,
+            &before,
+            "leaf",
+            &inka_core::format::NewDefeater {
+                id: "worry",
+                description: "it may not hold",
+                until: None,
+            },
+            &std::collections::HashMap::<String, String>::new(),
+        )
+        .expect("parses")
+        .expect("leaf is there");
+        let body = |after: &str| {
+            serde_json::json!({
+                "state": snapshot["state"],
+                "files": {name.clone(): Base64::encode_string(after.as_bytes())},
+            })
+            .to_string()
+        };
+
+        // Act & Assert: anything else is refused, and writes nothing.
+        for other in [
+            raised.replace("the claim", "another claim"),
+            before.replace("the claim", "x"),
+        ] {
+            let response = send(
+                recording(dir.path()),
+                Method::POST,
+                WRITE_PATH,
+                &OWN_PAGE,
+                Some(&body(&other)),
+            )
+            .await;
+            assert_eq!(
+                response.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{other}"
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(&name)).expect("reads"),
+            before
+        );
+        // One defeater, as the core writes it, without the reviewer's hold
+        // on it that a raise writes in the same step, is refused too.
+        let response = send(
+            recording(dir.path()),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&body(&raised)),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            body_of(response).await.contains("raised in review"),
+            "the refusal names the hold"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(&name)).expect("reads"),
+            before
+        );
+        // The raise, with its hold, is written.
+        let decided = raised_on(&files, "iwata");
+        let response = send(
+            recording(dir.path()),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot, &decided.writes)),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            std::fs::read(dir.path().join(&name)).expect("reads"),
+            decided.writes[&name]
+        );
+        assert!(
+            std::fs::read_to_string(dir.path().join("records/iwata.jsonl"))
+                .expect("the hold is written")
+                .contains("raised in review")
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn nothing_is_written_through_a_link() {
+        // Arrange: the record directory is a link to a directory outside.
+        let dir = project();
+        let outside = tempfile::tempdir().expect("a directory");
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("records")).expect("a link");
+        let snapshot = snapshot_of(recording(dir.path())).await;
+        let decided = decided_on(&files_of_snapshot(&snapshot), "iwata", None);
+
+        // Act
+        let response = send(
+            recording(dir.path()),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot, &decided.writes)),
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            std::fs::read_dir(outside.path()).expect("lists").count(),
+            0,
+            "nothing written outside"
+        );
+    }
+
+    /// Makes a pipe at `path`, with no writer.
+    #[cfg(unix)]
+    fn pipe_at(path: &Path) {
+        let made = std::process::Command::new("mkfifo")
+            .arg(path)
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_pipe_is_not_found_and_not_waited_on() {
+        // Arrange
+        let dir = project();
+        pipe_at(&dir.path().join("argument/figure.png"));
+
+        // Act: a pipe with no writer would hold a blocking open forever.
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            send(
+                recording(dir.path()),
+                Method::GET,
+                &format!("{FILES_PATH}/argument/figure.png"),
+                &[("host", HOST)],
+                None,
+            ),
+        )
+        .await
+        .expect("answered without waiting for a writer");
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_file_read_that_became_a_pipe_makes_the_write_a_change() {
+        // Arrange: a decision on the snapshot; then the reviewer's record
+        // file, or an argument file the page computed from, is a pipe.
+        for what in ["records/iwata.jsonl", "argument/a.inka"] {
+            let dir = project();
+            std::fs::create_dir(dir.path().join("records")).expect("made");
+            std::fs::write(dir.path().join("records/iwata.jsonl"), "").expect("written");
+            let snapshot = snapshot_of(recording(dir.path())).await;
+            let decided = decided_on(&files_of_snapshot(&snapshot), "iwata", None);
+            std::fs::remove_file(dir.path().join(what)).expect("removed");
+            pipe_at(&dir.path().join(what));
+
+            // Act
+            let response = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                send(
+                    recording(dir.path()),
+                    Method::POST,
+                    WRITE_PATH,
+                    &OWN_PAGE,
+                    Some(&write_body(&snapshot, &decided.writes)),
+                ),
+            )
+            .await
+            .expect("answered without waiting for a writer");
+
+            // Assert
+            assert_eq!(response.status(), StatusCode::CONFLICT, "{what}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_argument_file_gone_since_the_page_read_it_makes_the_write_a_change() {
+        // Arrange
+        let dir = project();
+        let snapshot = snapshot_of(recording(dir.path())).await;
+        let decided = raised_on(&files_of_snapshot(&snapshot), "iwata");
+        std::fs::remove_file(dir.path().join("argument/a.inka")).expect("removed");
+
+        // Act
+        let response = send(
+            recording(dir.path()),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot, &decided.writes)),
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert!(!dir.path().join("records").exists());
+    }
+
+    #[tokio::test]
+    async fn a_record_file_made_after_the_page_saw_it_missing_is_not_appended_to() {
+        // Arrange: the store is there, without the reviewer's file, which
+        // someone makes after the page read the project.
+        let dir = project();
+        std::fs::create_dir(dir.path().join("records")).expect("made");
+        let snapshot = snapshot_of(recording(dir.path())).await;
+        let decided = decided_on(&files_of_snapshot(&snapshot), "iwata", None);
+        std::fs::write(dir.path().join("records/iwata.jsonl"), "unseen\n").expect("written");
+
+        // Act
+        let response = send(
+            recording(dir.path()),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot, &decided.writes)),
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("records/iwata.jsonl")).expect("reads"),
+            "unseen\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stored_view_is_held_to_the_hash_its_name_is() {
+        // Arrange
+        let dir = project();
+        let snapshot = snapshot_of(recording(dir.path())).await;
+        let decided = decided_on(&files_of_snapshot(&snapshot), "iwata", None);
+        let (view_name, view) = decided
+            .writes
+            .iter()
+            .find(|(name, _)| name.starts_with("records/views/"))
+            .map(|(name, content)| (name.clone(), content.clone()))
+            .expect("the decision stores its view");
+        let other_name = format!("records/views/{}.json", "0".repeat(64));
+        let attempts = [
+            (view_name.clone(), b"null".to_vec()),
+            (view_name, b"{}".to_vec()),
+            (other_name, view),
+        ];
+
+        for (name, content) in attempts {
+            // Act
+            let body = serde_json::json!({
+                "state": snapshot["state"],
+                "files": {name.clone(): Base64::encode_string(&content)},
+            })
+            .to_string();
+            let response = send(
+                recording(dir.path()),
+                Method::POST,
+                WRITE_PATH,
+                &OWN_PAGE,
+                Some(&body),
+            )
+            .await;
+
+            // Assert
+            assert_eq!(
+                response.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{name}"
+            );
+        }
+        assert!(!dir.path().join("records").exists());
+    }
+
+    #[tokio::test]
+    async fn a_view_stored_after_the_page_read_the_project_is_a_change() {
+        // Arrange: the page read no stored view; the same view is stored
+        // after it read the project, by another writer.
+        let dir = project();
+        let snapshot = snapshot_of(recording(dir.path())).await;
+        let decided = decided_on(&files_of_snapshot(&snapshot), "iwata", None);
+        let (view_name, view) = decided
+            .writes
+            .iter()
+            .find(|(name, _)| name.starts_with("records/views/"))
+            .map(|(name, content)| (name.clone(), content.clone()))
+            .expect("the decision stores its view");
+        let stored = dir.path().join(&view_name);
+        std::fs::create_dir_all(stored.parent().expect("a directory")).expect("made");
+        std::fs::write(&stored, &view).expect("written");
+
+        // Act
+        let response = send(
+            recording(dir.path()),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot, &decided.writes)),
+        )
+        .await;
+
+        // Assert: nothing written; the page reads the project again.
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert!(!dir.path().join("records/iwata.jsonl").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_values_file_a_link_takes_elsewhere_after_the_page_read_is_a_change() {
+        // Arrange: the manifest names its values through a plain directory.
+        let dir = project();
+        std::fs::write(dir.path().join("values.toml"), "v = \"root\"\n").expect("written");
+        std::fs::create_dir_all(dir.path().join("nested/deeper")).expect("made");
+        std::fs::write(dir.path().join("nested/values.toml"), "v = \"nested\"\n").expect("written");
+        std::fs::create_dir(dir.path().join("alias")).expect("made");
+        let manifest = std::fs::read_to_string(dir.path().join("inka.toml")).expect("read");
+        std::fs::write(
+            dir.path().join("inka.toml"),
+            manifest.replace("files = []", "files = [\"alias/../values.toml\"]"),
+        )
+        .expect("written");
+        let snapshot = snapshot_of(recording(dir.path())).await;
+        let decided = decided_on(&files_of_snapshot(&snapshot), "iwata", None);
+        // The directory becomes a link: the core now reads the other values.
+        std::fs::remove_dir(dir.path().join("alias")).expect("removed");
+        std::os::unix::fs::symlink(dir.path().join("nested/deeper"), dir.path().join("alias"))
+            .expect("a link");
+
+        // Act
+        let response = send(
+            recording(dir.path()),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot, &decided.writes)),
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert!(!dir.path().join("records/iwata.jsonl").exists());
+    }
+
+    #[tokio::test]
+    async fn a_page_writes_only_its_reviewer_s_records_views_and_argument_files() {
+        // Arrange
+        let dir = project();
+        let snapshot = snapshot_of(recording(dir.path())).await;
+        let files = files_of_snapshot(&snapshot);
+        let sato = decided_on(&files, "sato", None);
+        let sato_file = sato.writes["records/sato.jsonl"].clone();
+        let sato_line = std::str::from_utf8(&sato_file)
+            .expect("UTF-8")
+            .lines()
+            .last()
+            .expect("a record")
+            .to_owned();
+        let body = |files: serde_json::Value, append: &[&str]| {
+            serde_json::json!({"state": snapshot["state"], "files": files, "append": append})
+                .to_string()
+        };
+        let attempts = [
+            (
+                "the manifest",
+                body(
+                    serde_json::json!({"inka.toml": Base64::encode_string(b"[project]")}),
+                    &[],
+                ),
+            ),
+            (
+                "another reviewer's file, sent whole",
+                body(
+                    serde_json::json!({"records/sato.jsonl": Base64::encode_string(&sato_file)}),
+                    &[],
+                ),
+            ),
+            (
+                "another reviewer's record, appended to the own file",
+                body(serde_json::json!({}), &[sato_line.as_str()]),
+            ),
+        ];
+
+        for (what, body) in attempts {
+            // Act
+            let response = send(
+                recording(dir.path()),
+                Method::POST,
+                WRITE_PATH,
+                &OWN_PAGE,
+                Some(&body),
+            )
+            .await;
+
+            // Assert
+            assert_eq!(
+                response.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{what}"
+            );
+        }
+        assert!(!dir.path().join("records").exists());
+    }
+
+    #[tokio::test]
+    async fn a_signing_server_signs_what_its_page_wrote_and_writes_only_signed_records() {
+        // Arrange
+        let dir = project();
+        let device = iwata_s_device();
+        let app = || recording_signed("iwata", Some(iwata_s_device()), dir.path());
+        let session: serde_json::Value = serde_json::from_str(
+            &body_of(send(app(), Method::GET, SESSION_PATH, &[("host", HOST)], None).await).await,
+        )
+        .expect("JSON");
+        let certificate = session["reviewer"]["certificate"]
+            .as_str()
+            .expect("a signing server hands its page the certificate");
+        let certified = Device::certified(
+            inka_core::identity::certificate_of(
+                certificate,
+                inka_core::identity::Issuers::shipped(),
+            )
+            .expect("the certificate holds"),
+            inka_core::identity::Issuers::shipped(),
+            u64::try_from(jiff::Timestamp::now().as_second()).expect("after 1970"),
+        )
+        .expect("valid");
+        let snapshot = snapshot_of(app()).await;
+        let decided = decided_on(&files_of_snapshot(&snapshot), "iwata", Some(&certified));
+        let addressed =
+            String::from_utf8(decided.writes["records/iwata.jsonl"].clone()).expect("UTF-8");
+
+        // An addressed record is not written as it is.
+        let unsigned = send(
+            app(),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot, &decided.writes)),
+        )
+        .await;
+        assert_eq!(unsigned.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        // Act: the page has it signed, then writes it.
+        let line = addressed.lines().last().expect("a line");
+        let signed = send(
+            app(),
+            Method::POST,
+            SIGN_PATH,
+            &OWN_PAGE,
+            Some(&serde_json::json!({"records": [line]}).to_string()),
+        )
+        .await;
+        assert_eq!(signed.status(), StatusCode::OK);
+        let signed: serde_json::Value = serde_json::from_str(&body_of(signed).await).expect("JSON");
+        let signed_line = signed["records"][0].as_str().expect("a signed line");
+        let mut writes = decided.writes.clone();
+        writes.insert(
+            "records/iwata.jsonl".to_owned(),
+            format!("{signed_line}\n").into_bytes(),
+        );
+        let response = send(
+            app(),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot, &writes)),
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::OK);
+        let record =
+            inka_core::record::v2::Record::from_line(records(dir.path())[0].to_string().as_str())
+                .expect("a record")
+                .verified(inka_core::identity::Issuers::shipped())
+                .expect("it verifies");
+        assert_eq!(record.signature().expect("signed").key_id, device.key_id());
+    }
+
+    #[tokio::test]
+    async fn what_is_signed_is_of_the_session_and_of_now() {
+        // Arrange
+        let dir = project();
+        let app = || recording_signed("iwata", Some(iwata_s_device()), dir.path());
+        let snapshot = snapshot_of(app()).await;
+        let files = files_of_snapshot(&snapshot);
+        let sato = decided_on(&files, "sato", None);
+        let sato_line = String::from_utf8(sato.writes["records/sato.jsonl"].clone())
+            .expect("UTF-8")
+            .trim_end()
+            .to_owned();
+        let iwata = decided_on(&files, "iwata", None);
+        let mut long_ago: serde_json::Value = serde_json::from_str(
+            String::from_utf8(iwata.writes["records/iwata.jsonl"].clone())
+                .expect("UTF-8")
+                .trim_end(),
+        )
+        .expect("JSON");
+        long_ago["timestamp"] = "2020-01-01T00:00:00Z".into();
+
+        for (what, line) in [
+            ("another reviewer's record", sato_line),
+            ("a record stamped long ago", long_ago.to_string()),
+            ("not a record", "{}".to_owned()),
+        ] {
+            // Act
+            let response = send(
+                app(),
+                Method::POST,
+                SIGN_PATH,
+                &OWN_PAGE,
+                Some(&serde_json::json!({"records": [line]}).to_string()),
+            )
+            .await;
+
+            // Assert
+            assert_eq!(
+                response.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{what}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn signing_and_writing_are_routed_only_where_they_may_be_and_only_from_the_own_page() {
+        let dir = project();
+        // A read-only server routes neither.
+        for path in [SIGN_PATH, WRITE_PATH] {
+            let response = send(
+                read_only(dir.path(), Assets::None),
+                Method::POST,
+                path,
+                &[("host", HOST)],
+                Some("{}"),
+            )
+            .await;
+            // Not routed: what answers is the fallback for the bundle.
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        }
+        // A server that records unsigned does not sign.
+        let unsigned = send(
+            recording(dir.path()),
+            Method::POST,
+            SIGN_PATH,
+            &OWN_PAGE,
+            Some(r#"{"records":[]}"#),
+        )
+        .await;
+        assert_eq!(unsigned.status(), StatusCode::SERVICE_UNAVAILABLE);
+        // A write that does not come from the server's own page is refused.
+        let foreign = send(
+            recording(dir.path()),
+            Method::POST,
+            WRITE_PATH,
+            &[("host", HOST), ("origin", "http://evil.example")],
+            Some(r#"{"state":{"files":{},"directories":{}},"files":{}}"#),
+        )
+        .await;
+        assert_eq!(foreign.status(), StatusCode::FORBIDDEN);
+        // A snapshot is read only under the server's own name.
+        let rebound = send(
+            recording(dir.path()),
+            Method::GET,
+            FILES_PATH,
+            &[("host", "evil.example:8080")],
+            None,
+        )
+        .await;
+        assert_eq!(rebound.status(), StatusCode::FORBIDDEN);
+    }
+
+    /// A request of a scripted session, made from the identifier of the hold
+    /// placed earlier in it.
+    type Asked = Box<dyn Fn(&str) -> String>;
+
+    #[tokio::test]
+    async fn a_session_through_the_page_writes_the_records_the_core_writes_on_the_disk() {
+        // Arrange: two copies of one project. On one, each operation is made
+        // as a page makes it — the core on the snapshot, the server writing
+        // what it wrote; on the other, by the core on the disk, as
+        // `inka review` makes it.
+        let through_page = project();
+        let on_disk = project();
+        let app = recording(through_page.path());
+        let leaf = hash_of(app.clone(), "leaf").await;
+        let root = hash_of(app.clone(), "root").await;
+        let operations: [(&str, Asked); 4] = [
+            ("accept", Box::new(move |_| acceptance("leaf", &leaf))),
+            (
+                "hold",
+                Box::new(move |_| {
+                    format!(
+                        r#"{{"target":"root","view_hash":"{root}","side":"pro","decision":{{"label":"hold","comment":"not yet"}}}}"#
+                    )
+                }),
+            ),
+            (
+                "abstain on the hold",
+                Box::new(|hold| {
+                    format!(
+                        r#"{{"target":null,"view_hash":null,"decision":{{"label":"abstain","comment":"not mine","hold":"{hold}"}}}}"#
+                    )
+                }),
+            ),
+            (
+                "release the hold",
+                Box::new(|hold| {
+                    format!(
+                        r#"{{"target":null,"view_hash":null,"decision":{{"label":"release","comment":"now it is","hold":"{hold}"}}}}"#
+                    )
+                }),
+            ),
+        ];
+
+        // Act
+        let mut holds = (String::new(), String::new());
+        for (what, request) in &operations {
+            let response = send(
+                app.clone(),
+                Method::POST,
+                DECISIONS_PATH,
+                &OWN_PAGE,
+                Some(&request(&holds.0)),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK, "{what}");
+            let answer: serde_json::Value =
+                serde_json::from_str(&body_of(response).await).expect("JSON");
+            let disk = inka_core::wire::decide(
+                on_disk.path(),
+                "iwata",
+                serde_json::from_str(&request(&holds.1)).expect("a request"),
+                crate::review::now(),
+                inka_core::identity::Issuers::shipped(),
+                None,
+            );
+            let disk = serde_json::to_value(&disk).expect("JSON");
+            assert_eq!(disk["outcome"], "recorded", "{what}: {disk}");
+            if *what == "hold" {
+                holds = (
+                    answer["records"][0].as_str().expect("an id").to_owned(),
+                    disk["records"][0].as_str().expect("an id").to_owned(),
+                );
+            }
+        }
+
+        // Assert: the same records, but for the instant each was made at
+        // and the identifiers that follow from it.
+        let without_instants = |dir: &Path| {
+            records(dir)
+                .into_iter()
+                .map(|mut record| {
+                    record["timestamp"] = serde_json::Value::Null;
+                    record["re"] = serde_json::Value::Null;
+                    record
+                })
+                .collect::<Vec<_>>()
+        };
+        let written = without_instants(through_page.path());
+        assert_eq!(written.len(), 4);
+        assert_eq!(written, without_instants(on_disk.path()));
     }
 }

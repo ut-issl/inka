@@ -34,7 +34,7 @@ export function App() {
   // one, which names the project the remembered choice is read for.
   const [inHand, setInHand] = useState<Snapshot | undefined>(undefined)
   const choosing = useChoiceState(inHand)
-  const { state, reload, readFailure, failedReads } = usePage(pageUrl(PAGE_URL, choosing.choice))
+  const { state, reload, readFailure, startFailure, failedReads } = usePage(pageUrl(PAGE_URL, choosing.choice))
   useEffect(() => {
     if (state.status === 'ready') setInHand(state.snapshot)
   }, [state])
@@ -71,6 +71,13 @@ export function App() {
             <p className="notice notice--stale" role="alert">
               The page could not be read again: {readFailure.replace(/\.$/, '')}. It is read again when the window comes
               back.
+            </p>
+          )}
+          {/* The page is fresh, but the session that records on it did not start. */}
+          {startFailure === null ? null : (
+            <p className="notice notice--stale" role="alert">
+              The review session did not start: {startFailure.replace(/\.$/, '')}. It is started again when the page is
+              read again.
             </p>
           )}
           {/* Another project at the same address starts from its own remembered state. */}

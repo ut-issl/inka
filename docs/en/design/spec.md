@@ -810,7 +810,10 @@ the key on the device, sign records with that key.
   provider's token is used for that one request and kept nowhere. The issuer
   is compiled into inka. `inka auth --display-name` chooses the display name,
   which the device remembers in the file `display-name` beside the key
-  (`cli.md`, Logging in).
+  (`cli.md`, Logging in). GitHub is the provider unless `--provider google`
+  names Google. Google's device flow needs a client secret to finish, so it
+  goes through the issuer, which holds the secret; inka still holds none
+  (`issuer.md`, Login with Google).
 - When renewal is tried. At the start of `inka review` and of a recording
   `inka serve`, once fewer than 7 days of the certificate are left, inka asks
   the issuer to renew it, with a timeout of a few seconds. Without a network it
@@ -914,15 +917,19 @@ the key on the device, sign records with that key.
   is written by the inka that wrote the record, so a program that controls the
   user's device can forge it; evidence that cannot be forged is left for later.
 - The check before a shared branch. eval is offline and a timestamp is
-  self-declared, so "now" is checked online, by a command meant for the checks
-  that guard a shared branch. For each signed record added, it confirms that
-  the certificate is valid now, that it is in the issuer's public log, and
-  that the key has not been stopped, and fails otherwise. A project that does
-  not run it, and eval on its own, do not stop such records.
+  self-declared, so "now" is checked online, by `inka eval --since <commit>
+  --online`, meant for the checks that guard a shared branch. For each signed
+  record added since the commit, it confirms that the certificate is valid
+  now, that it is in the issuer's public log, and that the key has not been
+  stopped, and fails otherwise (`cli.md`, Checking added records online). A
+  project that does not run it, and eval on its own, do not stop such
+  records.
 - Stopping a key. The owner of a lost or stolen device logs in to the
-  provider, sees the keys certified for the account, and stops one. The issuer
-  records the stop in its public log and certifies that key no more, and the
-  check above then stops its records. Records that key signed before are not
+  provider, sees the keys certified for the account, and stops one, with
+  `inka auth --stop` on any device. The issuer records the stop in its public
+  log and certifies that key no more, and the check above then stops its
+  records. A stop cannot be undone; a device whose key was stopped gets a new
+  key from `inka auth`. Records that key signed before are not
   invalidated automatically: `inka eval --signed-by <fingerprint>` lists the
   records signed by a given key, with target, label, time and the commit that
   added each, and people decide (`cli.md`, Records signed by a key).
@@ -960,6 +967,20 @@ record can be written.
   exposes for a review is one pair of functions — one that generates the data
   of a page, one that applies an operation — and every screen reads and
   records by calling those two and nothing else.
+  - The Wasm build is `crate/inka-core-wasm`. It is handed the project's
+    files, by their paths relative to the project, and returns the page, or
+    the answer to a decision with the files the decision created or changed;
+    it reads and writes no file, runs no `git` and reads no clock. A record
+    is written unsigned there: the key that signs it stays where it is kept.
+    A key kept in a browser signs raw bytes only, so the Wasm build hands
+    out what such a key signs for a record, or for the sshsig of a request
+    to the issuer, and wraps the 64 bytes of signature it gets back into the
+    signed record or the sshsig: what the browser's key makes is byte for
+    byte what a key the core holds makes.
+  - The two builds are compared on each change: the native build writes what
+    it computes from the fixtures, the Wasm build is handed the same files
+    and requests and must answer the same bytes, and the golden vectors of
+    the hash and of the record replay under it.
 - The storage interface. The core reads and writes the project's files, and
   reads the git history, through a storage interface: a definition of those
   operations whose implementation can be replaced. There are two

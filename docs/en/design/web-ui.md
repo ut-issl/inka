@@ -29,16 +29,67 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
 - The core runs in the browser. The bundle carries the core built as Wasm from the source the command line is
   built from, and the page computes with it; for the same input it returns what the native core returns
   (`spec.md`, Front ends). There is no second path in which a server computes the page.
-- Until the core is built into the bundle, the `inka serve` server computes the page and records the decisions
-  through the core's pair of functions (`spec.md`, Front ends): the same page and the same records, computed on
-  the device that serves them. The TypeScript code computes nothing either way.
 - One application, two places it is opened from. The bundle that `inka serve` serves and the one opened
   directly in a browser are the same. They differ in what the core reads and writes: the working tree, through
   the server, or a branch on GitHub, through its API (see [Opened directly in a browser](#opened-directly-in-a-browser)).
 - The `inka serve` server reads and writes the working tree and signs with the key on the device, and nothing
   else: it computes no page and decides nothing about what may be recorded. A write request from the page
   carries the state of the files the page computed from, and the server checks that this state is unchanged
-  and writes, atomically; it compares bytes and computes no hash of a view (`spec.md`, Front ends).
+  and writes, atomically; to decide that, it compares bytes and computes no hash of a view (`spec.md`,
+  Front ends). Apart from deciding, the write route validates what it is sent: a stored view is held to the
+  hash its file name is, which the server computes from the view's content.
+  Its routes for a page that computes:
+  - `GET /api/files`: the files the core reads — `inka.toml`, the policy files beside it, the `*.inka` files
+    under `argument/`, the values and evidence files the manifest names, and the records and stored views —
+    in one snapshot, with the state of that reading: the digest of every file read and the entries of every
+    directory listed. What a link takes outside the project or into `.git` is left out, a directory is
+    entered once however many links lead to it, a name the manifest gives through `..` is read where it
+    leads inside the project, and a file that is there and cannot be read, or is not a regular file, fails
+    the snapshot rather than leaving it short. A name the manifest gives fails the snapshot too when the page
+    could not read the file the core reads by it: an absolute path to a file inside the project, which is to
+    be named relative to the project instead; and a name with `..` after a link, which the disk resolves
+    after the link and the page by name, so that the two lead to different files — name that file without
+    `..`. A write checks the names again, and is answered as a change when one no longer leads where it did.
+    A reading that cannot be told to the page whole, such as a name that is not UTF-8, is marked so, and no
+    write is made from it.
+  - `GET /api/files/<path>`: one file inside the project, such as the image of a figure, and with
+    `?sha256=<digest>` only while its bytes have that digest. Nothing outside the project's directory, once
+    links are followed, and nothing in `.git` is served. A PNG, JPEG, GIF or WebP image, by its bytes, is
+    answered to be shown, under a policy that lets it load and run nothing (`default-src 'none'; sandbox`);
+    any other file is answered as a download, never as a page, a script or an SVG.
+  - `POST /api/sign`, on a server that signs: the records the page wrote for the session, signed with the key
+    on the device. A record is held to its form, not decided on: it is the session reviewer's, made in
+    `inka serve`, stamped within five minutes of the server's clock, and unsigned or addressed to this key —
+    written with its `key_id` and `cert` and `-` for `sig`, as the core in the page writes it for a session
+    that signs.
+  - `POST /api/write`, on a recording server: what a decision wrote, with the state of the snapshot it was
+    computed from, written in one step if that state still holds and with nothing written otherwise. Only
+    what a decision writes is written:
+    - records of the session appended to the reviewer's file — signed with the device's key on a server that
+      signs — sent as the lines appended, not as the file, so that a write stays small however long the
+      file grows; a last record with no line ending gets one before them;
+    - stored views, whole, each held to the hash its name is, as the core stores them; one that is there and
+      is that view is kept as it is, and one that is there and is not is replaced only when the snapshot
+      read its bytes;
+    - an argument file with one defeater written into it and nothing else changed: the server holds the new
+      text to the old one with the defeater written in as the core writes it — a `fiat` block added after
+      one block, and its id added to that block's `defeaters:` — and decides nothing about the argument. The
+      reviewer's hold on the new defeater, `raised in review`, is in the same write, as a raise writes the
+      two in one step; a defeater sent without it is refused.
+
+    Every file is written where its path leads inside the project, through no link and into no `.git`. A
+    file is read without waiting on it: a pipe in the place of a file is refused, and one the snapshot read
+    as a file has changed. A file the snapshot read that is gone, or is no longer a file, makes the write a
+    change, which the page reads the project again for; and a record file the snapshot saw only as missing
+    is appended to only while it is still missing.
+
+    "In one step" holds among inka's own writes, which take the project's lock: no other write of inka lands
+    between the check of the state and the write. An editor saving a file takes no lock, so a save that lands
+    after the check and before the write, to a file the write does not replace, is not seen: the record is
+    written against what the snapshot read. A save before the check is seen, as a change.
+
+  The routes that write sit behind the same checks as a decision: the server's own name, its own page, its
+  session token.
 - The data the core hands the TypeScript code has one definition, in Rust. The TypeScript types are generated
   from it; the bundle holds no hand-written copy that could drift.
 - Nothing keeps state of its own about the argument. Every page is derived from the project's files as they are
@@ -400,34 +451,412 @@ The Web UI opened directly in a browser does what `inka serve` does with a branc
 working tree. It needs neither git nor inka on the device, and it assumes a repository on GitHub and a login
 with GitHub.
 
-- **Login.** The user authorizes the app on GitHub's page and returns to the page they came from; the token is delivered
-  only to the origin registered for the GitHub App. A function on the page's own origin carries the exchange,
-  since GitHub's login endpoints accept no call from a page, and the same function is the issuer of
-  certificates. It stores and logs no token, name, address or content of an argument — only what the issuer
-  keeps (`spec.md`, Identity).
+- **Login.** The user authorizes the app on GitHub's page and returns to the page they came from; GitHub sends
+  the code only to the callback registered for the GitHub App, which is under the application's origin. GitHub's
+  login endpoints accept no call from a page, so the issuer of certificates, at its own origin, carries the
+  exchange: it holds the app's secret, and lets pages of the application's origin, and of no other, read its
+  answers (`issuer.md`, Login from the browser). It stores and logs no token, name, address or content of an
+  argument — only what the issuer keeps (`spec.md`, Identity).
 - **One token across tabs.** Tabs of the origin share the token, and one tab at a time renews it. A request the
   token is refused for is retried once with the latest token.
+- **Where it is served, and how it logs in.** The application is the bundle `inka serve` serves, built with an
+  absolute base (`npm run build:app`) and served from `app/public` at `https://app.inka-project.org`, its own
+  origin ([Deploying and operating the application](#deploying-and-operating-the-application)), under a content
+  security policy that lets it talk to that origin, to GitHub's API and to the issuer
+  only. It knows it is the application opened directly by the `app-config.json` served beside it (the issuer, the
+  review app's client id, the origin), which `inka serve` does not serve. The build puts that file and
+  `_headers`, which carries the policy, beside the bundle, and fails without either, so what is served from
+  `app/public` is whole. It logs in with inka's review app, a GitHub App the owner of a project installs on its
+  repository, by a redirect with PKCE: the code and, every 8 hours, the refresh token are exchanged through the
+  issuer.
+- **A key in the browser.** At a login the browser makes an ed25519 key with WebCrypto, whose private half
+  cannot be read out, and the issuer certifies it for the GitHub account, as for `inka auth`. The key signs raw
+  bytes, and the core builds what it signs and wraps the signature (`spec.md`, One core), so its records are those
+  a device's key signs. The certificate is renewed when a page opens with fewer than 7 days of it left, while the
+  login is fewer than 90 days old. Once the login is 90 days old or more, it is not renewed: it is used to its
+  end, and the user logs in again once it has ended. Every record the application writes is signed, with the
+  front end `in the browser`.
+- **Read-only until logged in, and a way out.** A visitor who has not logged in gets a read-only page. Logging out
+  deletes the login and what is held from the browser; on a device that is not the user's, the key is stopped at
+  the issuer first (`issuer.md`, Stopping a key). How the browser holds the login, and what holds of it whatever
+  its tabs do, is under [The login in the browser](#the-login-in-the-browser).
 - **Read live.** The page reads the repository and branch named in the URL as they are when it is opened, from
-  the API, with the user's own token. The content of the argument is sent neither to where the application is
-  served from nor to the login function.
+  the API, with the user's own token, or without one for a visitor, who can read public repositories. The content
+  of the argument is sent neither to where the application is served from nor to the login function.
+- **The URL names the branch as GitHub's does.** `https://app.inka-project.org/<owner>/<repo>/tree/<branch>` opens a
+  branch, with the project's directory after it when the project is not at the root of the repository, and
+  `…/<owner>/<repo>/pull/<number>` opens the branch of a pull request; so a link to a branch on GitHub becomes one
+  to its review by changing the host. A branch name may hold `/`: the longest branch the path begins with is the
+  branch, and what follows it is the directory. A pull request from a fork is read at its head commit in the
+  repository it is made to.
+- **One commit, the files the core reads.** A reading is of one commit, the tip of the branch: its tree is listed
+  once, and the files the core computes with are fetched blob by blob — the same files `GET /api/files` hands a page
+  for a checkout of that commit, chosen by the core from the listing and `inka.toml`. A link in the tree is not
+  followed, so a name of the manifest whose `..` comes after a link, or after a name that is not there, is refused
+  and is to be named without `..`, as for a checkout. The tip is the state of the reading. Once the page drops a
+  reading, it asks GitHub nothing more for it. What the page remembers of a project is kept per pull request, or
+  per branch and directory. A tip read once is not fetched again: each later reading asks for
+  the branch, and reads the files again only when it has moved. A branch or repository the account cannot read,
+  or that is not there, a directory without `inka.toml`, a tree too large for GitHub to list at once, and GitHub's
+  limit on requests are each said as such, in place of the page.
+- **The core of the version the project names.** A project that names a version of inka in `[project] inka-version`
+  is computed with the core of that version, as that inka computes it (`spec.md`, The version). Every release
+  attaches its core built as Wasm, `inka-core-<version>.tar.gz`, and the deploy of the application puts the core of
+  every released version at `https://app.inka-project.org/core/<version>/`, checked against the release's
+  `SHA256SUMS`; a release's core never changes once it is served. The page loads it from there, from its own
+  origin. When no core of the version is served and the bundle's own core is of it, the bundle's is used; otherwise
+  the page says that the core of that version is not served, and computes nothing. A project that names no version
+  is computed with the bundle's core. Releases made before the core was a release asset have none.
+- **The record lines checked against the parent commits.** Each new tip is checked as `inka eval` checks a checkout
+  (`cli.md`, Records against the history): the record lines and stored views each parent commit of the tip holds
+  must be in the tip, and what the tip holds must be in what the page computes with. The core makes the check, on
+  the store of records of the tip and of each parent read from GitHub; a blob read once is not read again. What is
+  missing is said above the page in the words of `inka eval`, and the page is shown all the same, as `inka serve`
+  shows a working tree whatever its history holds. A parent that cannot be read is said too.
 - **Held until sent.** Judgements made and defeaters written are held in the browser until they are sent, as
   signed records, the local views stored with them, and changes to the argument — what the lines not yet
   committed are locally. The page shows the state with them included, and what is not yet sent can be undone.
   The holds that register defeaters when a session starts are held with them.
+  - The core decides as under `inka serve`, on the branch with what is held put in; the records it drafts are
+    signed with the browser's key, and kept in the browser's storage, per branch, project directory and
+    account, until they are sent: a pull request and the branch it is from share what is held. Nothing is
+    written to GitHub before.
+  - Undoing a held judgement undoes the ones held after it too, which may rest on it: a judgement of a defeater
+    a raise wrote. What a session registered as it started is held as an item too, and can be undone: the
+    session then starts again at the next reading, and registers again what is missing.
+  - A page computed before another tab of the same browser held work decides nothing: it is read again.
+  - When the branch is at another commit than one a held item was decided on, the page names the held
+    judgements whose target's content, or side, is not what was judged, and those whose files — a stored view,
+    an argument file a raise wrote — the branch changed meanwhile. Each item keeps the commit it was decided on:
+    a branch that is back where the first was decided is still checked for the later ones.
+  - A record is signed and held only when the core that drafted it names the browser as where it was made. A
+    project that names a version of inka from before recording in the browser is read, and a judgement on it is
+    refused with that reason: its records would say they were made under `inka serve`.
+  - A pull request whose branch GitHub names no repository for (a fork that was deleted) is read, and nothing is
+    recorded on it, from the reading on that finds it so, though the tip is the one read before: there is no
+    branch to hold the work under, and it is not held under the repository the pull request is made to, where a
+    branch of the same name may be.
+  - Logging out with work held asks first, since it deletes it. What holds of the work held, whatever the tabs
+    of the browser do, is under [The work held in the browser](#the-work-held-in-the-browser).
 - **Sending is a commit.** Sending makes one commit of what is held, with the user's own token: onto the
-  branch, when a pull request's branch was open; onto a new branch with a pull request, when `main` was open.
-  The checks of the repository run as they would for a push.
-- **Not onto a branch that moved.** If the branch has advanced past the commit that was read, nothing is
+  branch read, when it heads an open pull request and is not the repository's default branch; otherwise — the
+  default branch, whatever is open from it, or a branch no pull request is open from — onto a branch of the
+  reviewer's made for it, with a pull request into the branch read. The checks of the repository run as they
+  would for a push. What a sending holds to, and what it does not prevent, is under
+  [Sending the work held](#sending-the-work-held).
+- **Not onto a branch that moved.** If the branch is no longer at the commit that was read, nothing is
   committed: the page reads the latest content and shows which held judgements are on targets whose content
   changed.
-- **One open pull request per reviewer.** Of the pull requests made by sending from `main`, at most one per
-  reviewer is open; a later sending adds a commit to it. Records are appended to one file per reviewer, so two
-  such pull requests would always conflict.
+- **One open pull request per reviewer.** While the pull request a sending opened for a branch is open, a later
+  sending from that branch adds a commit to it. Records are appended to one file per reviewer, so two such pull
+  requests would always conflict.
 - **Provided by the inka project.** The inka project provides one set of the application, the login function
   and the GitHub App, and a project uses that set. Running a set of one's own is not offered: the login
   function is the issuer of certificates, and eval trusts only the issuer keys that ship with inka, so the
   records of another issuer would not verify. It comes with a project naming an issuer of its own
   (`open-questions.md`).
+
+### The login in the browser
+
+What the application opened directly keeps of a login, what holds of it whatever the tabs of the browser do,
+and what is left to the user.
+
+It rests on these premises:
+
+- **P1. One person uses a browser profile.** Every tab of the origin is that person's. Two of their tabs acting
+  at once is a matter of the browser holding something consistent; no tab is defended against another.
+- **P2. One login at a time.** A browser holds at most one login.
+- **P3. The code served is trusted.** Whatever `app.inka-project.org` serves can use the tokens and have the key
+  sign.
+- **P4. A current browser.** The login needs WebCrypto with Ed25519 and Web Locks. Every browser that has the
+  first has the second. The page asks the browser for both as it opens, before any login is offered; a browser
+  without either gets a read-only page that says so, and that still offers to clear what the browser holds
+  of a login from before, which needs neither.
+- **P5. One fault at a time.** What is handled is one request that fails, is not answered within its deadline
+  (20 seconds for a request to the issuer) or is never answered, and a tab closed part way. Two faults together,
+  and what another device does, are not prevented; what then happens is said below.
+
+What holds:
+
+- **L1. No login, or one, written whole.** The login is one record in IndexedDB: the account, its GitHub tokens,
+  the key, the key's certificate, and the generation of the login. A login first gets every part, in memory: the
+  code is exchanged, GitHub is asked whose the login is, the key is made, and its certificate is given and read
+  by the core, which holds it to an issuer key inka ships, and to that account and that key. Then the record is
+  written in one transaction. A step that fails writes nothing, and the browser is as it was.
+- **L2. Nothing is written under another generation.** Every write of the login goes through one function of
+  the store, and every write of work not sent through its sibling (H1). Each
+  reads the generation and writes in the same transaction, and writes nothing when the generation is not the one
+  the writer saw. A login and a logout each start a generation. So a token or a certificate a tab receives after a
+  logout or another login is not kept, and a login begun before one writes nothing; its code is not even
+  exchanged when the change came before GitHub sent the user back. This rests on the transaction, not on a lock.
+- **L3. A tab shows the login it loaded.** A tab acts on that login and on no other; a login it starts is
+  started from that login too, and is not started when the browser already holds another. When the login changes in
+  another tab, which the tab is told, or finds when a write of its own is refused, it shows "The login changed in
+  another tab. Reload this page to go on." with a reload button and no other action. It neither follows the
+  change by itself nor reloads by itself. What a tab is told is the generation that started: one that is not
+  newer than the one it shows is late, and changes nothing. A tab starts one login at a time.
+- **L4. One tab at a time renews the tokens.** GitHub gives a new refresh token at each renewal and refuses the
+  old one, so the tab that renews holds a Web Lock, and a tab that waited for it uses the tokens the other got.
+  A request a token is refused for is made once more with the latest token, the request that stops a key
+  included. The lock is only for this; L1, L2 and L5 do not need it.
+- **L5. A logout is one write.** When the generation is the one the tab shows, it clears the application's
+  IndexedDB object store, which holds the record and the work not sent, and starts the next generation, in one
+  transaction. Nothing of a login is kept anywhere else: `localStorage` holds only the view state
+  ([What the browser remembers](#what-the-browser-remembers)), and `sessionStorage` holds only what a login on
+  its way to GitHub and back needs, in its tab, which the callback uses once: the PKCE verifier, the state, the
+  path to return to, which brings the user back to the page they were on, and the generation the login started
+  from, by which a login begun before a logout or another login is refused. A logout touches neither. While a
+  logout runs, the page offers nothing else, and no message from another tab replaces what it shows: it ends by
+  itself, and says how it went.
+- **L6. Another account, another record.** A login of another account replaces the record whole, with a key of
+  its own: the browser asks GitHub whose the login is before any key is certified, so a key is never certified
+  for two accounts. A login of the same account keeps its key. A key its owner stopped is replaced by a new one
+  at the next login.
+
+Logging out of a device that is not the user's first asks the issuer to stop the login's key, by its
+fingerprint, with the login's own token, and then logs out (L5). The browser is cleared even when the key could
+not be stopped (the issuer cannot be reached or refuses, or its answer does not name that key), and the page
+says so, and that `inka auth --stop` stops it from another device. The tab that asked goes on saying so: when
+another tab logs in afterwards, it shows the reload with that warning still.
+
+What the user sees when something fails:
+
+- A login that fails says why and offers the login again. A callback is used once: when it has finished or
+  failed, the address is the page the user came from, or the start, so a reload opens what the browser holds.
+- A login that is over as the page opens, because the certificate has ended and cannot be renewed, or because
+  the refresh token has ended by the browser's clock, asks for a login again. Nothing is deleted for that.
+  Wherever the page is not signed in but the browser may still hold a login, it offers to clear the browser,
+  which needs no login.
+- That GitHub no longer takes the login (the user revoked the app, or the refresh token was spent elsewhere) is
+  not asked as the page opens: the page shows the login until a token is needed, and what needs the token then
+  says the login is over. In this application so far only stopping the key needs one, and says so in its
+  warning.
+- A callback that is not this tab's login, by its `state`, says the login was not started from this tab,
+  whatever else the address says, and uses nothing up: a login the tab did start can still be finished. An
+  error from GitHub is shown only for the tab's own login.
+- A certificate that cannot be renewed, because the issuer cannot be reached or refuses, or because the renewed
+  one does not hold for the core, is used to its end, and replaced by nothing, while the login is still the one
+  the tab shows; when it changed meanwhile, the tab asks for a reload. A certificate is used up to its
+  `valid_before`, which it is not valid at.
+- A certificate under an issuer key newer than the page's core asks for a reload, and nothing is deleted
+  ([Deploying and operating the application](#deploying-and-operating-the-application)).
+- A certificate not valid yet by the browser's clock is kept, and the page says the clock seems behind instead
+  of signing in.
+
+What is not prevented:
+
+- A renewal of the tokens whose answer is lost after GitHub took the refresh token leaves a refresh token
+  GitHub refuses: the request timed out or its answer never came, the browser gave up the write of the new
+  tokens, or the tab was closed before it. The login is over, and the user logs in again.
+- A tab that was still opening when another tab changed the login can show the login it read a moment before.
+  Its first action is refused (L2), and it then asks for a reload (L3).
+- Logging out of a device that is not the user's in a tab whose login another tab has replaced meanwhile can
+  stop the key and then be refused the logout. Nothing is cleared, and the tab that asked says, beside the
+  reload, how the stop went: that the key was stopped, or why it could not be and that `inka auth --stop` stops
+  it. When the other tab's login is of the same account, it holds the stopped key: its certificate is not
+  renewed, and the user logs in again, which makes a new key.
+- Clearing the browser needs no core, so it works in a page that could not load it.
+- The tokens of a login that was exchanged and then not written, because the login changed meanwhile, are kept
+  nowhere and are not revoked: they end by themselves.
+
+### The work held in the browser
+
+What the application opened directly holds of work not sent, under the premises of
+[The login in the browser](#the-login-in-the-browser), and this one:
+
+- **P6. Every page that can clear the store counts what it clears.** The login, the work held and sending are
+  served together for the first time, so no page was ever served that clears the store without counting the work
+  held (H4). A later change to what the store holds must keep that true of the pages served before it: it raises
+  the version of the IndexedDB database, whose upgrade closes the older pages' connections, so that they can no
+  longer open the store. That is a rule for that change; nothing enforces it now.
+
+What holds:
+
+- **H1. Held under the login the tab shows.** Work is held, and undone, through one function of the store, the
+  sibling of the one that writes the login. It reads the generation and writes in the same transaction, and
+  writes nothing when the generation is not the one the tab shows. So a judgement made in a tab whose login
+  another tab ended or replaced is not held: the tab says so and asks for a reload (L3). This rests on the
+  transaction, not on a lock.
+- **H2. Held on what was read.** A judgement is held only if what is held is still what its page was computed
+  with, checked in the transaction that holds it. Of two tabs that decide on the same reading, one holds, and
+  the other is told the page changed and reads it again.
+- **H3. Kept per branch, directory and account.** What one account holds is kept under that account, as its
+  certificate names it (`github:<id>`), not under the name it records as, which an account can change and another
+  can take. A login of another account in the same browser, without a logout, leaves it as it is: the new
+  account neither sees it nor can send it, and it is there again when its account logs in. It stays in the
+  browser until then.
+- **H4. A logout deletes it, and no more than was said.** Logging out, and clearing the browser, delete all the
+  work held in the browser, for every branch and every account, in the write that ends the login (L5). The page
+  first says how many items that is — judgements, and what sessions registered as they started — and asks. The
+  count is read again before the issuer is asked to stop a key, and again inside the write that clears: when more
+  is held than the user was told, nothing is cleared, no key is stopped that had not been already, and the page
+  asks again with what is held now. The issuer is asked to stop a key once, however often the page asks. While a
+  logout runs the page shows no branch: nothing is judged or undone until it has ended. A user who answers no
+  keeps the login, when it is still the browser's; when it changed meanwhile, the page asks for a reload (L3).
+
+What is not prevented:
+
+- Work held in another tab while the issuer is being asked to stop the key stops the logout after the key was
+  stopped. Nothing is cleared, and the page asks again; when the user then keeps the work, the page shows the
+  login as before, and says that the key is stopped already, or that it could not be. It goes on saying so
+  while it shows that login: a later logout of it starts from how the stop went, does not ask the issuer again,
+  and says it still when it is given up, fails, goes through, or finds the login changed.
+- Undoing an item undoes every item held after it, those another tab of the same account held meanwhile
+  included.
+- Held work is named by the repository's owner and name, not by an identifier GitHub never gives again. When a
+  repository is deleted or renamed and another takes the same owner and name, with a branch and a project
+  directory of the same names, what this browser holds for the same account is shown over the new repository.
+  It stays in this browser until the user sends it or undoes it, and showing it writes nothing to GitHub.
+  Naming it otherwise later is a change to what the store holds (P6).
+- What an account holds stays in a shared browser while another account uses it (H3), readable by the code
+  served (P3), until someone logs out or clears the browser.
+
+### Sending the work held
+
+What sending the held work as one commit holds to, under the premises of
+[The login in the browser](#the-login-in-the-browser). A sending promises only what GitHub does in one step, or
+what the browser does in one: nothing ties the move of a branch to the state of a pull request, to the
+repository's settings, to the login or to what the browser stores, so nothing is promised across them.
+
+What holds:
+
+- **S1. The branch moves only from the tip read.** The commit is made on the tip the page read, as its one
+  parent, and the branch is moved to it only from that tip, in one step and never forced (GitHub's `updateRefs`
+  with the tip as the value before). A branch that is anywhere else by then — advanced, or moved back — is not
+  moved: nothing is committed, and the page reads the branch again and marks the held judgements whose target
+  changed. A reviewer's branch that is added to (S2) is not the branch the page read: the sending reads its tip
+  as it starts, makes the commit on that tip, and moves the branch only from it, in the same way.
+- **S2. A reviewer's branch is only made.** The branch a sending makes is `inka/<reviewer>` for the default
+  branch and `inka/<reviewer>-on-<branch>` for another, each name spelled so that two branches never share one.
+  It is made only where no branch has the name, which GitHub refuses otherwise. A branch that is there is never
+  replaced and never taken up: a name held by a branch with no open pull request into the branch read is
+  passed over for the next (`…-2`, `…-3`), whoever made it, up to twenty names; when all are taken the sending
+  says so, and the reviewer deletes those left without an open pull request. A branch that has such a pull
+  request open, from this repository and not from a fork, is added to, by S1.
+- **S3. No record line twice on a branch.** A record line the branch committed onto already holds is not added
+  again, and a file held whole that the branch already holds as it is held is left. A sending that would change
+  nothing makes no commit, and says so.
+- **S4. The default branch is not chosen.** The application commits onto the branch read only while it heads an
+  open pull request and is not the default branch, and never takes the default branch for a reviewer's branch,
+  whatever it is named. The default branch is the one the repository named when the sending began.
+- **S5. One thing at a time changes the work, in one browser.** A sending holds one Web Lock, named for the work
+  — the branch, the directory and the reviewer — from its start to its end. An undo, a judgement and a second
+  sending ask for the same lock without waiting, and do nothing when it is held: the page says the work is being
+  sent. The browser gives the lock up when the tab that holds it is closed. Every page that changes held work
+  asks for the lock: holding work, undoing it and sending it are served together for the first time (P6). A
+  sending sends the items its page
+  listed, and no others: holding the lock, it sends nothing when what is held is no longer that list — another
+  tab held or undid work meanwhile — and the page lists what is held now and asks again, as a judgement is held
+  only on what its page was computed with (H2).
+- **S6. Forgotten only once it is on the branch.** The browser forgets the work when GitHub answered that the
+  branch was moved or made, or, without an answer, when the branch read again holds the commit; and when the
+  sending found that the branch already holds all of it (S3), so that there was nothing to commit. Until then
+  the work stays held, whatever else went wrong.
+
+What is done as well as it can be, and how it shows:
+
+- **No answer to the move of the branch.** No answer, an answer that says neither that the branch moved nor why
+  not, and an answer that GitHub failed (a status of 500 or more) are the same: the branch is read again, once.
+  When it holds the commit, at its tip or under commits added since, the work was sent. Otherwise — the branch
+  is still where it was, or could not be read — the page says that it is not known: a branch still where it was
+  does not say that the write will not land. The work stays held. Sending it again is safe: by S3 nothing is
+  added twice to a branch, and a record line that two branches hold is one record wherever they are merged
+  (`spec.md`, Records: lines with the same identifier are one record). A line that was committed twice must
+  then stay twice: taking one copy out later is a record line removed, which the history check reports
+  (`cli.md`, Records against the history).
+- **The pull request could not be opened.** The commit is on the reviewer's branch, and the page names the
+  branch and links to GitHub's page for opening the pull request from it. The page never opens it later, and by
+  S2 a later sending does not add to that branch while it has no open pull request. When it was GitHub's answer
+  that was lost, GitHub's page shows the pull request that is already open.
+- **A logout, or another login, during a sending.** A sending is made with one token, taken as it starts. The
+  login is asked for once more, just before the branch is moved or made: when it is no longer the one the tab
+  shows, nothing is committed, and the page asks for a reload (L3). What was uploaded before — files, a tree, a
+  commit no branch holds — is not taken back. A logout after the branch moved leaves the commit on GitHub, as
+  any push would be.
+- **GitHub refuses the move.** When the branch is still at the tip read, the refusal is a rule of the
+  repository's, and the page gives GitHub's reason. The work stays held.
+- **The reviewer's pull request already changes the file.** A defeater raised on the branch read, while the
+  reviewer's open pull request for that branch already changes the same argument file, is not committed onto
+  that pull request: the item was made on a file that is not the one the pull request holds. Nothing is sent,
+  and the page links to the pull request opened in the application, where the item is made instead; or the pull
+  request is merged or closed first.
+
+What is not prevented:
+
+- A pull request closed, or the repository's default branch changed, between the moment a sending chose its
+  branch and the moment it moved it. The commit then goes where it was going. A repository that must not take
+  commits on a branch protects that branch with a ruleset, which GitHub applies to this application as to any
+  push.
+- A branch someone else rewrites, or replaces, within the seconds of a sending (P5): a branch rewritten between
+  the moment a sending read it and found all of the work on it, and the moment the work is forgotten; and a
+  reviewer's branch replaced between its making and the opening of its pull request, which then shows what
+  replaced it. The page names the branch and the commit, so that the reviewer can look.
+- Two devices of one reviewer sending for the same branch at the same moment can each make a reviewer's branch
+  and open a pull request. Both hold valid judgements: merge both, or close one.
+- A tab closed in the middle of a sending may leave the commit on GitHub and the work in the browser. Undoing
+  it then removes the browser's copy only; sending it again adds nothing to the branch that holds it.
+- The branch read moving while the commit for a new reviewer's branch is being made. The branch read is asked
+  for once, as the sending starts; the commit rests on the tip read all the same (S1), and its pull request
+  shows it against the branch as it is.
+
+### Deploying and operating the application
+
+How the application opened directly is deployed, what is accepted of that, and what is done when it goes wrong.
+This is about operating the hosted application; how it logs in is above.
+
+- **Deployed by hand, with a token of its own.** `app-deploy.yaml` builds the bundle from `main` and deploys it,
+  run by hand in the environment `site`, whose required reviewers approve each deploy. It uses the Cloudflare
+  token of the static Workers, which has no D1 permission (`issuer.md`, Setting up, step 11).
+- **Nothing refuses a deploy; what is served is checked after it.** A deploy of the application is never held
+  back, by the issuer's state or anything else, so a bundle that should not be served can always be replaced.
+  Once deployed, the run asks the origin itself and fails unless:
+  - `/` is answered with every header of `app/_headers`, the Content-Security-Policy among them, each with the
+    value of the file;
+  - `/app-config.json` is answered with the settings of `app/app-config.json`;
+  - `/issuer-keys` is answered with the issuer keys of the commit;
+  - those keys list the key the issuer signs with now, which the run asks the issuer for (`GET /issuer-key`). An
+    issuer that cannot be asked fails this too.
+
+  A run that fails there has deployed already, and takes nothing back: it says what is served is not right yet.
+  The maintainers deploy again or put it right before the application is used.
+- **The issuer keys it was built with are served, and only a promotion is refused for them.** The core in the
+  bundle trusts the issuer keys of the commit it was built from, and the deploy serves that file at
+  `/issuer-keys`. Before an issuer key is promoted, `issuer-keys.yaml` reads it and refuses while the
+  application does not serve the next key (`issuer.md`, Replacing the issuer key). A promotion and a deploy of
+  the application never run at once: the promotion waits in the deploy's concurrency group, so the keys it read
+  are those served when it makes the key current. An emergency replacement of the key checks nothing of the
+  application and takes no group of its deploy. The operations on the issuer's keys still run one at a time,
+  so an emergency started while a promotion waits for a deploy is behind that promotion: the maintainer cancels
+  the waiting promotion first (`issuer.md`, When the current key may be known to others).
+- **A page older than an issuer key says to reload.** A tab keeps the core it loaded. When it meets a certificate
+  under an issuer key that core does not trust — one given at a login, one a renewal gave once the certificate
+  held has ended, or one a newer tab wrote — it writes nothing, deletes nothing, and asks for a reload, which
+  loads the core the application serves now. Beside the reload it offers a login with GitHub and, as
+  elsewhere, to clear the browser: when a reload shows the notice again, because the certificate held is one
+  no core the application serves will trust, a login replaces it and keeps the key and the work not sent,
+  where clearing would delete them. Until the application is deployed with the issuer's key, a reload or a
+  login shows the same notice again. Only a certificate whose signer is none of the issuer keys the core
+  ships is treated so, which the core says apart: one that names a key the core ships and does not verify, as
+  one with an empty validity, asks for a login again, as any certificate that does not hold.
+
+Two things are accepted as they are:
+
+- **The static token can change any Worker of the account.** Cloudflare grants *Workers Scripts: Edit* for a
+  whole account, so the token could replace the issuer Worker's code and change its secrets, though it cannot
+  reach the D1 database through Cloudflare's API (`issuer.md`, Who can change the issuer).
+- **The code served is trusted (P3).** The origin holds the user's GitHub tokens of the review app and can have
+  the browser's key sign. Code served from it, by a deploy of a changed bundle or with the static token, could
+  do on GitHub whatever the review app's permissions (contents and pull requests, read and write) allow on the
+  repositories where the app is installed and the user has access, not only the one the page shows, and record
+  judgements in the user's name. What limits it is the Content-Security-Policy, which lets the page run only
+  its own scripts and talk only to its origin, GitHub's API and the issuer; the deploy by hand from `main` with
+  required reviewers; and the token of its own.
+
+If a bundle that was not reviewed was served, the maintainers put it right by hand. They start by revoking
+the static token, and have reviewed issuer code running again before any secret is written. The steps in
+detail are being written in [#750](https://github.com/ut-issl/inka/issues/750) and are not part of this
+document yet. Deploying a reviewed bundle again undoes nothing that was done with the tokens, and does not stop
+a page that is already open, which keeps running the bundle it loaded.
 
 ## Narrow screens
 
@@ -579,6 +1008,9 @@ What the viewer has open survives leaving the surface, opening another target, r
   is recorded, and, whenever a page is read, if its hash is no longer the current hash of its target.
 - **Nothing to clear.** No control clears what is remembered: Collapse all, clearing the search, and emptying
   the comment return each to its initial state. Two tabs on the same project share it; the last change wins.
+- **The application opened directly keeps more.** Besides the view state, it keeps in IndexedDB, on its own
+  origin, the login (the GitHub tokens, the key it signs with and the key's certificate) and the work not sent
+  ([The login in the browser](#the-login-in-the-browser)). Logging out deletes those.
 
 ## Not invariant
 

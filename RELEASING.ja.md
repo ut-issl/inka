@@ -6,7 +6,8 @@
 
 - リポジトリ内のすべてのパッケージは同じバージョンを持ちます。対象は Cargo ワークスペース(全クレート)，発行者の
   Cargo ワークスペース(`issuer/`。公開はしません)，Python プロジェクト(`pyproject.toml` と `crate/inka-evidence-py`)，
-  npm パッケージ(`web`，`editors/vscode`，`crate/inka-evidence-wasm`)です。基準は `Cargo.toml` の `[workspace.package]` の version です。
+  npm パッケージ(`web`，`editors/vscode`，`crate/inka-evidence-wasm`，公開しない `crate/inka-core-wasm`)です。
+  基準は `Cargo.toml` の `[workspace.package]` の version です。
   `[workspace.dependencies]` でワークスペースのメンバーを `path` で指す項目は，同じバージョンを version 要件として
   持ちます。`cargo publish` が path をその要件に置き換えるためです。
 - バージョンは [セマンティックバージョニング](https://semver.org/lang/ja/) に従う `MAJOR.MINOR.PATCH` で，プレリリースや
@@ -30,6 +31,7 @@
 | `inka-vscode-v<version>-<platform>.vsix` | `inka-lsp` を同梱した VS Code 拡張。プラットフォームごとに 1 つ |
 | `inka_evidence-<version>-*.whl`，`inka_evidence-<version>.tar.gz` | Python パッケージ `inka-evidence` とその sdist |
 | `inka-project-inka-evidence-<version>.tgz` | npm パッケージ `@inka-project/inka-evidence` |
+| `inka-core-<version>.tar.gz` | Wasm でビルドしたコア。`app-deploy.yaml` が `app.inka-project.org/core/<version>/` に置く |
 
 プラットフォームは x86_64 と aarch64 の Linux(musl の静的バイナリ)，x86_64 と aarch64 の macOS，x86_64 の Windows
 です。

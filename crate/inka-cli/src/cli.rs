@@ -20,6 +20,44 @@ pub struct Cli {
     pub command: Command,
 }
 
+/// The arguments of `inka auth`.
+#[derive(Debug, clap::Args)]
+pub struct AuthArgs {
+    /// The provider of the account to log in with: a GitHub account, whose
+    /// login is the reviewer name, or a Google account, whose verified email
+    /// address is.
+    #[arg(long, value_enum, default_value = "github")]
+    pub provider: LoginProvider,
+    /// The name shown beside the reviewer name in what this device signs;
+    /// remembered on this device. Without it, the one remembered is used, or
+    /// else the profile name of the GitHub account, or the email address of
+    /// the Google account.
+    #[arg(long, value_name = "NAME", conflicts_with = "stop")]
+    pub display_name: Option<String>,
+    /// Log in and stop a key certified for the account, such as that of a
+    /// lost device, so that the issuer certifies it no more; this cannot be
+    /// undone. Without a fingerprint, the keys of the account are listed to
+    /// choose from. Stopping the key of this device removes it and its
+    /// certificate. Nothing gets a certificate.
+    // Three cases: no --stop, --stop alone, and --stop with a fingerprint.
+    #[allow(clippy::option_option)]
+    #[arg(long, value_name = "FINGERPRINT", num_args = 0..=1)]
+    pub stop: Option<Option<String>>,
+    /// Stop the key without asking to confirm; needed when the input is not
+    /// a terminal.
+    #[arg(long, requires = "stop")]
+    pub yes: bool,
+}
+
+/// The provider of the account `inka auth` logs in with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum LoginProvider {
+    /// A GitHub account.
+    Github,
+    /// A Google account.
+    Google,
+}
+
 /// A top-level `inka` subcommand.
 #[derive(Debug, Subcommand)]
 pub enum Command {
@@ -37,16 +75,11 @@ pub enum Command {
         #[arg(long, value_delimiter = ',', num_args = 1.., default_value = "M0")]
         phases: Vec<String>,
     },
-    /// Log in with GitHub and receive a certificate for this device's key,
-    /// so that `inka review` and `inka serve` write signed records. The key
-    /// is made when the device has none.
-    Auth {
-        /// The name shown beside the reviewer name in what this device
-        /// signs; remembered on this device. Without it, the one remembered
-        /// is used, or else the profile name of the GitHub account.
-        #[arg(long, value_name = "NAME")]
-        display_name: Option<String>,
-    },
+    /// Log in with GitHub, or Google with --provider google, and receive a
+    /// certificate for this device's key, so that `inka review` and `inka
+    /// serve` write signed records. The key is made when the device has
+    /// none, or when its key was stopped.
+    Auth(AuthArgs),
     /// Load a project and report every structural problem in its argument.
     Check {
         /// Project directory holding `inka.toml`; defaults to the current
@@ -79,6 +112,13 @@ pub enum Command {
         /// commit that added it.
         #[arg(long, value_name = "FINGERPRINT", value_parser = fingerprint, conflicts_with_all = ["tags", "since"])]
         signed_by: Option<String>,
+        /// With --since, also ask the issuer about each signed record added
+        /// since that commit: its certificate must be in the issuer's public
+        /// log, its key must not be stopped, and it must be valid now. The
+        /// check before a shared branch; it needs the network only when a
+        /// signed record was added.
+        #[arg(long, requires = "since")]
+        online: bool,
     },
     /// Review the targets: list the queue, walk it interactively, record
     /// one decision on one target, or sign unsigned holds again.

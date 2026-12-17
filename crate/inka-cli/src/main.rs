@@ -9,6 +9,7 @@ mod export;
 mod fmt;
 mod init;
 mod load;
+mod online;
 mod policy;
 mod render;
 mod review;
@@ -48,7 +49,7 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             let color = color_choice.resolve(no_color, io::stderr().is_terminal());
             run_init(&path, &init::Options { name, phases }, color)
         }
-        Command::Auth { display_name } => run_auth(display_name.as_deref()),
+        Command::Auth(args) => run_auth(args),
         Command::Check { path } => {
             let color = color_choice.resolve(no_color, io::stderr().is_terminal());
             // ariadne emits a report as many small writes and stderr is
@@ -80,12 +81,14 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             tags,
             since,
             signed_by,
+            online,
         } => {
             let color = color_choice.resolve(no_color, io::stderr().is_terminal());
             let shown = eval::Shape {
                 json,
                 tags: &tags,
                 since: since.as_deref(),
+                online,
             };
             run_eval(&path, &shown, signed_by.as_deref(), color)
         }
@@ -183,7 +186,21 @@ fn run_serve(
 /// Runs `inka auth`: the code to enter and what is made go to standard
 /// error, unbuffered, so the user sees the code while inka waits; who the
 /// device records as goes to standard output.
-fn run_auth(display_name: Option<&str>) -> io::Result<Outcome> {
+///
+/// With `--stop`, `inka auth --stop` instead: it asks its questions on the
+/// terminal, and needs `--yes` when there is none.
+fn run_auth(args: cli::AuthArgs) -> io::Result<Outcome> {
+    let cli::AuthArgs {
+        provider,
+        display_name,
+        stop,
+        yes,
+    } = args;
+    let provider = match provider {
+        cli::LoginProvider::Github => auth::Provider::GitHub,
+        cli::LoginProvider::Google => auth::Provider::Google,
+    };
+    let display_name = display_name.as_deref();
     let mut err = io::stderr().lock();
     let endpoints = match auth::Endpoints::of_this_build() {
         Ok(endpoints) => endpoints,
@@ -193,7 +210,23 @@ fn run_auth(display_name: Option<&str>) -> io::Result<Outcome> {
         }
     };
     let mut out = io::stdout().lock();
+    if let Some(fingerprint) = stop {
+        let request = auth::StopRequest {
+            provider,
+            fingerprint: fingerprint.as_deref(),
+            yes,
+            endpoints: &endpoints,
+        };
+        return auth::stop(
+            device::config_dir().as_deref(),
+            &request,
+            &mut auth::Terminal,
+            &mut out,
+            &mut err,
+        );
+    }
     let request = auth::Request {
+        provider,
         display_name,
         endpoints: &endpoints,
     };

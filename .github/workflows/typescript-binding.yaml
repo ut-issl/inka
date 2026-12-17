@@ -22,6 +22,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       binding: ${{ steps.changed-files.outputs.binding_any_changed }}
+      core: ${{ steps.changed-files.outputs.core_any_changed }}
 
     steps:
       - name: Checkout the main repository
@@ -41,6 +42,17 @@ jobs:
               - 'crate/inka-evidence/**'
               - 'crate/inka-evidence-wasm/**'
               - schemas/test-evidence-v1.schema.json
+              - Cargo.toml
+              - Cargo.lock
+              - rust-toolchain.toml
+              - .github/workflows/typescript-binding.yaml
+            core:
+              - 'crate/inka-core/**'
+              - 'crate/inka-core-wasm/**'
+              - 'crate/inka-evidence/**'
+              - 'tests/fixtures/**'
+              - 'tests/golden/**'
+              - 'web/e2e/fixtures/**'
               - Cargo.toml
               - Cargo.lock
               - rust-toolchain.toml
@@ -81,9 +93,49 @@ jobs:
       - name: Run tsc over the tests and the generated types
         run: npx tsc --noEmit
 
+  test-core:
+    name: Test the core built as Wasm against the native build
+    needs: determine-changes
+    if: ${{ needs.determine-changes.outputs.core == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: crate/inka-core-wasm
+
+    steps:
+      - name: Checkout the main repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: crate/inka-core-wasm/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      # The native build writes what it computes from the fixtures, and the
+      # Wasm build must answer the same bytes; the golden vectors replay.
+      - name: Build the core as Wasm and run vitest
+        run: npm test
+
+      - name: Run tsc over the tests and the generated types
+        run: npx tsc --noEmit
+
+      - name: Build the package the Web UI will load
+        run: npm run build
+
   collect:
     name: Collect TypeScript binding CI results
-    needs: [determine-changes, test]
+    needs: [determine-changes, test, test-core]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10

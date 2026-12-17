@@ -15,8 +15,12 @@ previews are opened, closed and placed by Radix (`@radix-ui/react-hover-card`), 
 are resized by `react-resizable-panels`. All are
 vendored into the bundle, with the Inter typeface, so text measures the same on every machine.
 `inka serve` ([#43](https://github.com/ut-issl/inka/issues/43)) serves the built
-files and the page that describes the argument. Nothing here parses or mutates the argument; the one
-write the UI can reach is a decision — a record, or a defeater with its hold — on a server that records.
+files and the project's files; the page is computed in the browser by the inka core built as Wasm
+(`crate/inka-core-wasm`), and the server only reads, signs and writes. Nothing here parses or mutates the
+argument: on a server that records, the UI writes only what the core wrote. Opening a recording page starts the
+session: when the project has a defeater no reviewer registered, or a place no hold of the reviewer covers, the
+core writes the registrations and the covering holds before any decision. A decision then writes its record, or
+a defeater with its hold.
 
 ## Getting started
 
@@ -29,6 +33,7 @@ cargo run -p inka-cli -- serve tests/fixtures/aocs   # http://127.0.0.1:8080
 
 # In another, from web/ — as every npm command below:
 npm install
+npm run core                     # the core built as Wasm, which the page computes with (needs Rust)
 npm run dev                      # http://localhost:5173
 INKA_SERVE=http://127.0.0.1:9000 npm run dev   # when `inka serve` listens elsewhere
 npm test                         # unit and component tests
@@ -37,7 +42,7 @@ npm run e2e                      # browser tests (needs `npx playwright install 
 npm run build                    # static bundle in ../crate/inka-cli/web-dist/, embedded by `inka`
 ```
 
-Edit the project `inka serve` points at and reload the page: the server reads it again on every request.
+Edit the project `inka serve` points at and reload the page: the page reads it again on every load.
 `npm run e2e` starts its own servers, each on a port of its own, and never reuses one that is already running:
 a read-only `inka serve` on the aocs fixture, a recording one on a throwaway copy of it, a recording one on a
 throwaway copy of `e2e/fixtures/format-2`, and a dev server in front of each. A fourth `inka serve` has no dev
@@ -47,9 +52,10 @@ whose descriptions and comments try to run script and load outside resources.
 
 ## The interface with inka
 
-The viewer consumes one payload: the **page** `inka serve` answers `GET ./api/page` with. Its definition is in
-Rust — `crate/inka-core/src/wire.rs` — and nowhere else. A page is either the argument or, for a project that
-fails `inka check`, the findings that rejected it:
+The viewer consumes one payload: the **page**, which the core built as Wasm computes in the browser from the
+files `inka serve` answers `GET ./api/files` with (`src/model/project.ts`). Its definition is in Rust —
+`crate/inka-core/src/wire.rs` — and nowhere else. A page is either the argument or, for a project that fails
+`inka check`, the findings that rejected it:
 
 ```jsonc
 { "kind": "argument",
@@ -85,28 +91,33 @@ verdict of `inka eval`, each node's side and the judgements it takes, the holds 
 queue, and each node's local view. The bundle indexes
 and draws; it derives none of it. Descriptions arrive interpolated; no `{$var}` reaches the viewer.
 
-The page is fetched on load and never cached or embedded in the served HTML: it is a reading of the repository
-at the time of the request.
+The page is computed on load from files read then, never cached or embedded in the served HTML: it is a
+reading of the repository at the time of the request.
 
-The request may choose how the queue is narrowed and ordered, each value a list separated by commas:
-`./api/page?state=on-hold,blocked&tag=mass&namespace=power&order=roots-down`. The core arranges `queue` (and,
-under a filter by tag or namespace, `order`) and adds `listing`: what was chosen, whether a filter is active,
-and the size of the whole queue. A choice it cannot read is refused with `400`. The bundle holds the choice
-and nothing else: it filters and orders no target.
+The page may be asked for with how the queue is narrowed and ordered, each value a list separated by commas:
+`page?state=on-hold,blocked&tag=mass&namespace=power&order=roots-down`, which the core is handed as its queue
+choice. The core arranges `queue` (and, under a filter by tag or namespace, `order`) and adds `listing`: what
+was chosen, whether a filter is active, and the size of the whole queue. A choice it cannot read fails. The
+bundle holds the choice and nothing else: it filters and orders no target.
 
 ### Recording a decision
 
 `GET ./api/session` says who the server records as: `{ "reviewer": null }` on a read-only server, or the
-reviewer — in the field `approver`, the name the record keeps — and a session token on one started with
-`--as`. On such a server a decision is one request:
+reviewer — in the field `approver`, the name the record keeps — a session token, and, on a server that signs,
+the certificate it signs under. On such a server the core in the page makes the decision on the files it read:
 
 ```jsonc
-// POST ./api/decisions, with the token in `X-Inka-Session`
+// The decision, as the core takes it:
 { "target": "detumble_ok", "view_hash": "sha256:…", "side": "pro",
   "decision": { "label": "accept", "comment": null } }
 // → { "outcome": "recorded", "records": [ … ] } | { "outcome": "changed" }
 //   | { "outcome": "refused", "message": "…" } | { "outcome": "failed", "message": "…" }
 ```
+
+What it wrote is sent back, with the token in `X-Inka-Session`: on a server that signs, its new records to
+`POST ./api/sign` first, then every file to `POST ./api/write` with the state of the snapshot it was computed
+from. The server writes only if that state still holds; otherwise nothing is written and the outcome is
+`changed`.
 
 The label is one of `accept`, `resolved`, `hold`, `abstain`, `release`, `dismiss`, `reattach` and `raise`, the
 last of which writes a defeater. A release, and an abstain on a hold, name the hold and no node. `view_hash` is
@@ -140,8 +151,10 @@ src/
   model/      the page, independent of any rendering
     view      the page's nodes by id
     modes     the order the discharge modes are listed in
-    source    fetching the page
-    session   who the server records as, and posting a decision
+    core      the core built as Wasm, loaded once
+    project   the project's files, the page and a decision computed from them, signed and written
+    source    the page, as the surfaces ask for it
+    session   who the server records as, and recording a decision
     remembered what the viewer had open, kept in the browser per project
     queueChoice what the viewer chose for the queue, sent with the request for the page
     wording   how a status and a review state are spelled out

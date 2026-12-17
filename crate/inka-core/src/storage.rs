@@ -40,7 +40,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write as _};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -191,6 +191,28 @@ pub trait ReadText {
         let _ = (project, file);
         Err(Unread::NotKept)
     }
+
+    /// The files the commit `commit` holds under `dir`, a directory named by
+    /// its path inside the project at `project`: each by the path the core
+    /// forms for it, with its content. `commit` is named as git names a
+    /// commit. A commit that holds nothing under the directory holds no
+    /// file, which is not an error; a symbolic link is not a file.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason the files cannot be read ([`Unread`]):
+    /// [`Unread::Earlier`] when `commit` names no commit that can be read.
+    /// An implementation that keeps no history returns [`Unread::NotKept`],
+    /// which is what this default does.
+    fn files_at(
+        &self,
+        project: &Path,
+        dir: &Path,
+        commit: &str,
+    ) -> Result<BTreeMap<PathBuf, Vec<u8>>, Unread> {
+        let _ = (project, dir, commit);
+        Err(Unread::NotKept)
+    }
 }
 
 /// One line of a file as `HEAD` holds it, with the commit that added it
@@ -208,6 +230,10 @@ pub struct AddedLine {
 pub struct Ends {
     /// The short id of the commit the range starts after.
     pub since: String,
+    /// The full id of that commit, as it was resolved once: a later
+    /// reading of the history names it by this, not by the name it was
+    /// given, which a moving branch may no longer resolve to.
+    pub since_commit: String,
     /// The short id of the commit the range ends with: `HEAD`.
     pub head: String,
 }
@@ -505,6 +531,15 @@ impl<S: Storage> ReadText for Pinned<'_, S> {
     fn added_lines(&self, project: &Path, file: &Path) -> Result<Vec<AddedLine>, Unread> {
         self.storage.added_lines(project, file)
     }
+
+    fn files_at(
+        &self,
+        project: &Path,
+        dir: &Path,
+        commit: &str,
+    ) -> Result<BTreeMap<PathBuf, Vec<u8>>, Unread> {
+        self.storage.files_at(project, dir, commit)
+    }
 }
 
 impl<S: Storage> Storage for Pinned<'_, S> {
@@ -583,7 +618,8 @@ pub enum WriteError {
         #[source]
         source: io::Error,
         /// The files that hold what this write gave them and could not be
-        /// put back.
+        /// put back, and a staging file of the write that could not be
+        /// removed after it failed.
         left: Vec<PathBuf>,
         /// The files that were written, were then changed by something that
         /// is not this write, and were left as they were found.
@@ -693,6 +729,14 @@ impl ReadState {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.files.is_empty() && self.directories.is_empty()
+    }
+
+    /// The first path that was read twice with different results, or that a
+    /// write found changed by someone else; none while every path read gave
+    /// one result.
+    #[must_use]
+    pub fn changed(&self) -> Option<&Path> {
+        self.inconsistent.as_deref()
     }
 
     /// Notes the outcome of reading the file at `path`: the first reading
@@ -812,6 +856,294 @@ impl ReadState {
     }
 }
 
+/// A [`ReadState`] as it travels to a page and back: what a page that
+/// computes in a browser was handed, and what its write is conditional on.
+///
+/// Paths are relative to a root — the project's directory — and written with
+/// `/`; the root itself is `""`. A file is the lowercase hexadecimal SHA-256
+/// of what was read, or `null` when nothing was there; a directory is the
+/// entries it listed, by name and kind, or `null` when it was not there.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireState {
+    pub files: BTreeMap<String, Option<String>>,
+    pub directories: BTreeMap<String, Option<Vec<WireEntry>>>,
+    /// The first path read twice with different results, when there is one:
+    /// a state that matches nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inconsistent: Option<String>,
+    /// What of the reading cannot be written here — a path outside the
+    /// root, a name that is not UTF-8 — when there is something: such a
+    /// state makes no write, and says why ([`WireStateError::Unrepresentable`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unrepresentable: Option<String>,
+}
+
+/// One entry of a listed directory in a [`WireState`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireEntry {
+    pub name: String,
+    /// `file`, `directory`, `other`, or `uninspected` for an entry whose
+    /// kind could not be found out.
+    pub kind: String,
+}
+
+/// Why a [`WireState`] does not make a [`ReadState`] under a root.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum WireStateError {
+    #[error("`{0}` is not a path inside the project, written with `/`")]
+    Outside(String),
+    #[error("`{0}` is not the SHA-256 of a file in lowercase hexadecimal")]
+    Digest(String),
+    #[error("`{0}` is not a kind of directory entry")]
+    Kind(String),
+    #[error("`{0}` is not the name of one directory entry")]
+    Name(String),
+    #[error("the reading cannot be told to a page: {0}; nothing can be written from it")]
+    Unrepresentable(String),
+}
+
+/// `path` relative to `root`, written with `/`; `None` outside `root` or
+/// when a name is not UTF-8.
+fn wire_path(root: &Path, path: &Path) -> Option<String> {
+    let below = path.strip_prefix(root).ok()?;
+    let names: Option<Vec<&str>> = below
+        .components()
+        .map(|component| match component {
+            std::path::Component::Normal(name) => name.to_str(),
+            _ => None,
+        })
+        .collect();
+    Some(names?.join("/"))
+}
+
+/// The path under `root` that `wire`, relative and written with `/`, names;
+/// `""` is `root` itself.
+///
+/// # Errors
+///
+/// Returns [`WireStateError::Outside`] when `wire` is absolute, names `.`
+/// or `..`, or has an empty name.
+pub fn path_under(root: &Path, wire: &str) -> Result<PathBuf, WireStateError> {
+    let mut path = root.to_path_buf();
+    if wire.is_empty() {
+        return Ok(path);
+    }
+    for name in wire.split('/') {
+        let mut components = Path::new(name).components();
+        match (components.next(), components.next()) {
+            (Some(std::path::Component::Normal(part)), None) if part == name => path.push(part),
+            _ => return Err(WireStateError::Outside(wire.to_owned())),
+        }
+    }
+    Ok(path)
+}
+
+fn hex_of(digest: &ContentDigest) -> String {
+    digest
+        .iter()
+        .fold(String::with_capacity(64), |mut hex, byte| {
+            use std::fmt::Write as _;
+            // Writing to a `String` cannot fail.
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        })
+}
+
+fn digest_of(hex: &str) -> Option<ContentDigest> {
+    if hex.len() != 64
+        || !hex
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return None;
+    }
+    let mut digest = [0u8; 32];
+    for (index, pair) in hex.as_bytes().chunks(2).enumerate() {
+        let text = std::str::from_utf8(pair).ok()?;
+        digest[index] = u8::from_str_radix(text, 16).ok()?;
+    }
+    Some(digest)
+}
+
+const fn kind_name(kind: EntryKind) -> &'static str {
+    match kind {
+        EntryKind::File => "file",
+        EntryKind::Directory => "directory",
+        EntryKind::Other => "other",
+        EntryKind::Uninspected(_) => "uninspected",
+    }
+}
+
+impl ReadState {
+    /// This state as it travels to a page, with paths relative to `root`.
+    /// What cannot travel — a path outside `root`, a name that is not
+    /// UTF-8 — is not dropped: the state then says so in `unrepresentable`,
+    /// and makes no write ([`ReadState::from_wire`]), since one that left it
+    /// out would check less than was read.
+    #[must_use]
+    pub fn to_wire(&self, root: &Path) -> WireState {
+        let mut unrepresentable: Option<String> = None;
+        let mut note = |what: String| {
+            unrepresentable.get_or_insert(what);
+        };
+        let mut files = BTreeMap::new();
+        for (path, seen) in &self.files {
+            let digest = match seen {
+                Seen::Present(digest) => Some(hex_of(digest)),
+                Seen::Absent => None,
+            };
+            match wire_path(root, path) {
+                Some(name) => {
+                    files.insert(name, digest);
+                }
+                None => note(format!(
+                    "{} is not a UTF-8 path inside the project",
+                    path.display()
+                )),
+            }
+        }
+        let mut directories = BTreeMap::new();
+        for (dir, seen) in &self.directories {
+            let entries = match seen {
+                Seen::Present(entries) => {
+                    let mut listed = Vec::new();
+                    for entry in entries {
+                        match entry.path.file_name().and_then(|name| name.to_str()) {
+                            Some(name) => listed.push(WireEntry {
+                                name: name.to_owned(),
+                                kind: kind_name(entry.kind).to_owned(),
+                            }),
+                            None => {
+                                note(format!("the name of {} is not UTF-8", entry.path.display()));
+                            }
+                        }
+                    }
+                    Some(listed)
+                }
+                Seen::Absent => None,
+            };
+            match wire_path(root, dir) {
+                Some(name) => {
+                    directories.insert(name, entries);
+                }
+                None => note(format!(
+                    "{} is not a UTF-8 path inside the project",
+                    dir.display()
+                )),
+            }
+        }
+        let inconsistent = self.inconsistent.as_ref().map(|path| {
+            wire_path(root, path).unwrap_or_else(|| {
+                note(format!(
+                    "{} is not a UTF-8 path inside the project",
+                    path.display()
+                ));
+                String::new()
+            })
+        });
+        WireState {
+            files,
+            directories,
+            inconsistent,
+            unrepresentable,
+        }
+    }
+
+    /// The state `wire` describes, with its paths under `root`.
+    ///
+    /// An entry whose kind could not be found out comes back as one whose
+    /// kind is still not known, which no listing matches: a write on it
+    /// answers that the project changed, as a write that cannot tell does.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first [`WireStateError`] found.
+    pub fn from_wire(wire: &WireState, root: &Path) -> Result<Self, WireStateError> {
+        if let Some(what) = &wire.unrepresentable {
+            return Err(WireStateError::Unrepresentable(what.clone()));
+        }
+        let mut state = Self::default();
+        for (path, digest) in &wire.files {
+            let seen = match digest {
+                Some(hex) => Seen::Present(
+                    digest_of(hex).ok_or_else(|| WireStateError::Digest(hex.clone()))?,
+                ),
+                None => Seen::Absent,
+            };
+            state.files.insert(path_under(root, path)?, seen);
+        }
+        for (dir, entries) in &wire.directories {
+            let dir_path = path_under(root, dir)?;
+            let seen = match entries {
+                Some(entries) => {
+                    let mut set = BTreeSet::new();
+                    for entry in entries {
+                        let kind = match entry.kind.as_str() {
+                            "file" => EntryKind::File,
+                            "directory" => EntryKind::Directory,
+                            "other" => EntryKind::Other,
+                            "uninspected" => EntryKind::Uninspected(io::ErrorKind::Other),
+                            _ => return Err(WireStateError::Kind(entry.kind.clone())),
+                        };
+                        let named = path_under(&dir_path, &entry.name)?;
+                        if named.parent() != Some(dir_path.as_path()) {
+                            return Err(WireStateError::Name(entry.name.clone()));
+                        }
+                        set.insert(Entry { path: named, kind });
+                    }
+                    Seen::Present(set)
+                }
+                None => Seen::Absent,
+            };
+            state.directories.insert(dir_path, seen);
+        }
+        if let Some(path) = &wire.inconsistent {
+            state.inconsistent = Some(path_under(root, path)?);
+        }
+        Ok(state)
+    }
+
+    /// Whether the file at `path` still holds what this state saw of it,
+    /// `content` being what it holds now, or `None` when it is not there. A
+    /// file the state does not cover holds whatever it holds.
+    #[must_use]
+    pub fn still_holds(&self, path: &Path, content: Option<&[u8]>) -> bool {
+        self.still(path, content)
+    }
+
+    /// Whether this state saw the file at `path`, there or not.
+    #[must_use]
+    pub fn observed(&self, path: &Path) -> bool {
+        self.files.contains_key(path)
+    }
+
+    /// Whether a write of the file at `path` is conditional on this state:
+    /// the state says what the file held; or, for a file that was not read,
+    /// a directory above it was listed and the file was not there — a file
+    /// created there since makes that listing change. A file that was there
+    /// and whose bytes were not read is not covered: a listing does not
+    /// change when a file's bytes do, so a write would replace bytes the
+    /// reading never saw.
+    #[must_use]
+    pub fn covers(&self, path: &Path) -> bool {
+        if self.files.contains_key(path) {
+            return true;
+        }
+        path.ancestors()
+            .skip(1)
+            .any(|dir| match self.directories.get(dir) {
+                Some(Seen::Absent) => true,
+                // By name, whatever the entry was: a name listed as a pipe
+                // or as anything else is there, and the file is not absent.
+                Some(Seen::Present(entries)) => entry_towards(dir, path)
+                    .is_some_and(|towards| !entries.iter().any(|entry| entry.path == towards.path)),
+                None => false,
+            })
+    }
+}
+
 /// The entry that writing the file at `path` puts, or keeps, directly inside
 /// `dir`: the file itself, or the directory on the way down to it. `None`
 /// when the file is not under `dir`.
@@ -828,6 +1160,65 @@ fn entry_towards(dir: &Path, path: &Path) -> Option<Entry> {
     })
 }
 
+/// The bytes of the regular file at `path`, read from the file opened
+/// there: a pipe or a device is opened without waiting for a writer, and is
+/// refused as what it is, never read; a directory is refused as one. With
+/// `follow_last` false, a link at the last name is refused too.
+///
+/// # Errors
+///
+/// Returns the failure to open or read the file, an
+/// [`io::ErrorKind::IsADirectory`] error for a directory, and an
+/// [`io::ErrorKind::InvalidInput`] error for anything else that is not a
+/// regular file.
+pub fn read_regular(path: &Path, follow_last: bool) -> io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let nofollow = if follow_last { 0 } else { O_NOFOLLOW };
+        options.custom_flags(O_NONBLOCK | nofollow);
+    }
+    #[cfg(not(unix))]
+    let _ = follow_last;
+    let mut file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if metadata.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::IsADirectory,
+            "Is a directory",
+        ));
+    }
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// `O_NONBLOCK`, which the standard library does not name: opening a pipe
+/// for reading with it returns at once, whether or not a writer is there.
+#[cfg(unix)]
+const O_NONBLOCK: i32 = if cfg!(any(target_os = "linux", target_os = "android")) {
+    0o4000
+} else {
+    0x0004
+};
+
+/// `O_NOFOLLOW`, which the standard library does not name either.
+#[cfg(unix)]
+const O_NOFOLLOW: i32 = if cfg!(any(target_os = "linux", target_os = "android")) {
+    0o400_000
+} else {
+    0x0100
+};
+
 /// The working tree, read as it is and never written: what
 /// [`crate::project::load_project`] and the other read-only operations read
 /// through.
@@ -836,7 +1227,7 @@ pub struct DiskText;
 
 impl ReadText for DiskText {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        fs::read(path)
+        read_regular(path, true)
     }
 
     fn list(&self, dir: &Path) -> io::Result<Vec<Entry>> {
@@ -894,6 +1285,15 @@ impl ReadText for DiskText {
 
     fn added_lines(&self, project: &Path, file: &Path) -> Result<Vec<AddedLine>, Unread> {
         git::added_lines(project, file)
+    }
+
+    fn files_at(
+        &self,
+        project: &Path,
+        dir: &Path,
+        commit: &str,
+    ) -> Result<BTreeMap<PathBuf, Vec<u8>>, Unread> {
+        git::files_at(project, dir, commit)
     }
 }
 
@@ -1093,6 +1493,15 @@ impl ReadText for WorkingTree {
     fn added_lines(&self, project: &Path, file: &Path) -> Result<Vec<AddedLine>, Unread> {
         git::added_lines(project, file)
     }
+
+    fn files_at(
+        &self,
+        project: &Path,
+        dir: &Path,
+        commit: &str,
+    ) -> Result<BTreeMap<PathBuf, Vec<u8>>, Unread> {
+        git::files_at(project, dir, commit)
+    }
 }
 
 impl Storage for WorkingTree {
@@ -1196,7 +1605,9 @@ impl Replacing for Disk {
     }
 
     fn before(&self, _: &Path, destination: &Path) -> io::Result<Option<Vec<u8>>> {
-        match fs::read(destination) {
+        // Read without waiting: a destination swapped for a pipe since it
+        // was checked is refused, not waited on with the lock held.
+        match read_regular(destination, true) {
             Ok(content) => Ok(Some(content)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
@@ -1241,7 +1652,20 @@ impl Replacing for Disk {
 fn sync_directory(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
-        fs::File::open(path)?.sync_all()
+        use std::os::unix::fs::OpenOptionsExt as _;
+        // Opened without waiting, as every read of a write is: a directory
+        // swapped for a pipe is refused, not waited on with the lock held.
+        let directory = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(O_NONBLOCK)
+            .open(path)?;
+        if !directory.metadata()?.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                "not a directory",
+            ));
+        }
+        directory.sync_all()
     }
     #[cfg(not(unix))]
     {
@@ -1430,6 +1854,12 @@ fn put_one_back(written: &Replaced<'_, '_>, on: &dyn Replacing) -> PutBack {
 /// names what was not otherwise. The directories the write created are
 /// removed where they are empty, innermost first.
 fn put_back(replaced: &[Replaced<'_, '_>], error: WriteError, on: &dyn Replacing) -> WriteError {
+    // What the failing step left itself (a staging file it could not
+    // remove) is left all the same, after what is not put back here.
+    let own: Vec<PathBuf> = match &error {
+        WriteError::Left { left, .. } => left.clone(),
+        _ => Vec::new(),
+    };
     let mut left: Vec<PathBuf> = Vec::new();
     let mut changed: Vec<PathBuf> = Vec::new();
     let mut unread: Vec<PathBuf> = Vec::new();
@@ -1470,6 +1900,7 @@ fn put_back(replaced: &[Replaced<'_, '_>], error: WriteError, on: &dyn Replacing
         return error;
     }
     left.reverse();
+    left.extend(own);
     changed.reverse();
     unread.reverse();
     let (path, source) = match error {
@@ -1564,6 +1995,9 @@ fn replace(file: &FileWrite<'_>, destination: &Path) -> Result<Vec<PathBuf>, Wri
         }
     }
 
+    // A staging file that could not be removed after a failure holds what
+    // this write gave it, and is named as left.
+    let mut leftover: Option<PathBuf> = None;
     let written = stage(destination).and_then(|(temporary, mut out)| {
         let written = (|| {
             out.write_all(file.content)?;
@@ -1573,7 +2007,11 @@ fn replace(file: &FileWrite<'_>, destination: &Path) -> Result<Vec<PathBuf>, Wri
         })();
         if written.is_err() {
             // Created by this call, so nobody else's file is removed here.
-            let _ = fs::remove_file(&temporary);
+            match fs::remove_file(&temporary) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => leftover = Some(temporary),
+            }
         }
         written
     });
@@ -1581,7 +2019,16 @@ fn replace(file: &FileWrite<'_>, destination: &Path) -> Result<Vec<PathBuf>, Wri
         Ok(()) => Ok(created),
         Err(source) => {
             undo(&created);
-            Err(failed(file.path)(source))
+            match leftover {
+                None => Err(failed(file.path)(source)),
+                Some(temporary) => Err(WriteError::Left {
+                    path: file.path.to_owned(),
+                    source,
+                    left: vec![temporary],
+                    changed: Vec::new(),
+                    unread: Vec::new(),
+                }),
+            }
         }
     }
 }
@@ -1669,9 +2116,27 @@ fn stage(target: &Path) -> io::Result<(PathBuf, fs::File)> {
 
 /// [`stage`], with the group given by `give_group`.
 fn stage_with(target: &Path, give_group: &GiveGroup) -> io::Result<(PathBuf, fs::File)> {
-    let replaced = match fs::OpenOptions::new().append(true).open(target) {
+    let mut asking = fs::OpenOptions::new();
+    asking.append(true);
+    // Opened without waiting: a target swapped for a pipe since it was
+    // checked is refused, not waited on with the lock held.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        asking.custom_flags(O_NONBLOCK);
+    }
+    let replaced = match asking.open(target) {
         // Opened only to ask; nothing is written through this handle.
-        Ok(existing) => Some(existing.metadata()?),
+        Ok(existing) => {
+            let metadata = existing.metadata()?;
+            if !metadata.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "not a regular file",
+                ));
+            }
+            Some(metadata)
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
@@ -1813,12 +2278,20 @@ pub struct InMemory {
     /// The lines of each file with the commit that added them, as a test
     /// gave them, or the reason they cannot be read.
     added: Mutex<Option<Result<AddedLines, Unread>>>,
+    /// The files of each commit a test named, or the reason they cannot be
+    /// read.
+    at: Mutex<Option<Result<FilesAt, Unread>>>,
 }
 
 /// The lines of each file of `HEAD` with the commit that added them, a file
 /// by the path the core forms for it, as a test gives them to an
 /// [`InMemory`].
 pub type AddedLines = BTreeMap<PathBuf, Vec<AddedLine>>;
+
+/// The files of each commit, by the name a test gives the commit, each file
+/// by the path the core forms for it, as a test gives them to an
+/// [`InMemory`].
+pub type FilesAt = BTreeMap<String, BTreeMap<PathBuf, Vec<u8>>>;
 
 #[derive(Debug, Default)]
 struct Files(BTreeMap<PathBuf, Vec<u8>>);
@@ -1848,6 +2321,14 @@ impl InMemory {
         self.files().0.get(path).cloned()
     }
 
+    /// Every file held right now, with its content, by path, read without
+    /// becoming part of the state: what a caller that keeps the project
+    /// itself reads back after an operation wrote through this storage.
+    #[must_use]
+    pub fn all(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        self.files().0.clone()
+    }
+
     /// Gives the project a history: what [`ReadText::committed`] answers
     /// from then on, for every directory, or the reason it cannot be read.
     /// Until one is given, the storage keeps no history
@@ -1869,6 +2350,14 @@ impl InMemory {
     /// A file the map does not name has no lines.
     pub fn set_added_lines(&self, added: Result<AddedLines, Unread>) {
         *self.added.lock().unwrap_or_else(PoisonError::into_inner) = Some(added);
+    }
+
+    /// Gives commits their files: what [`ReadText::files_at`] answers from
+    /// then on, by the name of the commit, each file by the path the core
+    /// forms for it, or the reason they cannot be read. A commit the map
+    /// does not name cannot be read ([`Unread::Earlier`]).
+    pub fn set_files_at(&self, at: Result<FilesAt, Unread>) {
+        *self.at.lock().unwrap_or_else(PoisonError::into_inner) = Some(at);
     }
 
     fn files(&self) -> MutexGuard<'_, Files> {
@@ -1911,13 +2400,19 @@ impl ReadText for Files {
 }
 
 impl ReadText for InMemory {
+    /// The file at `path`, its `.` and `..` resolved by name first, as the
+    /// disk resolves them: a manifest may name `sub/../values.toml`. A path
+    /// that `..` takes above the files names none of them.
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        let path = &lexical(path);
         let outcome = self.files().read(path);
         self.seen().saw_file(path, &outcome);
         outcome
     }
 
+    /// The entries of `dir`, its `.` and `..` resolved by name first.
     fn list(&self, dir: &Path) -> io::Result<Vec<Entry>> {
+        let dir = &lexical(dir);
         let outcome = self.files().list(dir);
         self.seen().saw_directory(dir, &outcome);
         outcome
@@ -1959,6 +2454,7 @@ impl ReadText for InMemory {
             });
         }
         Ok(Ends {
+            since_commit: range.since.clone(),
             since: range.since,
             head: range.head,
         })
@@ -1974,6 +2470,49 @@ impl ReadText for InMemory {
             .unwrap_or(Err(Unread::NotKept))?;
         Ok(added.get(&project.join(file)).cloned().unwrap_or_default())
     }
+
+    /// The files given for `commit` that are under `dir` in `project`.
+    fn files_at(
+        &self,
+        project: &Path,
+        dir: &Path,
+        commit: &str,
+    ) -> Result<BTreeMap<PathBuf, Vec<u8>>, Unread> {
+        let dir = &project.join(dir);
+        let at = self
+            .at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .unwrap_or(Err(Unread::NotKept))?;
+        let files = at.get(commit).ok_or(Unread::Earlier)?;
+        Ok(files
+            .iter()
+            .filter(|(path, _)| path.starts_with(dir))
+            .map(|(path, content)| (path.clone(), content.clone()))
+            .collect())
+    }
+}
+
+/// `path` with its `.` components dropped and each `..` taking away the name
+/// before it, by name alone: an [`InMemory`] has no links that would make
+/// the result differ from what the disk resolves. A `..` with no name before
+/// it is kept, so such a path names none of the files.
+fn lexical(path: &Path) -> PathBuf {
+    let mut resolved: Vec<Component<'_>> = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match resolved.last() {
+                Some(Component::Normal(_)) => {
+                    resolved.pop();
+                }
+                _ => resolved.push(component),
+            },
+            _ => resolved.push(component),
+        }
+    }
+    resolved.iter().collect()
 }
 
 /// `committed`, with the files and the links that are at `dir` or under it
@@ -2061,6 +2600,38 @@ mod tests {
         dir
     }
 
+    #[test]
+    fn a_working_tree_says_which_path_it_read_twice_with_different_results() {
+        // Arrange: one reading of the record file and of its directory.
+        let dir = tree();
+        let tree = WorkingTree::new(dir.path());
+        let file = dir.path().join("approvals/iwata.jsonl");
+        tree.read(&file).expect("the file reads");
+        tree.list(&dir.path().join("approvals"))
+            .expect("the directory lists");
+        assert_eq!(tree.state().changed(), None);
+
+        // Act: another writer appends, and the file is read again.
+        fs::write(&file, "{}\n{}\n").expect("the file is written");
+        tree.read(&file).expect("the file reads");
+
+        // Assert: the state names the file, and a new file in the
+        // directory would be named by the directory.
+        assert_eq!(tree.state().changed(), Some(file.as_path()));
+        let other = WorkingTree::new(dir.path());
+        other
+            .list(&dir.path().join("approvals"))
+            .expect("the directory lists");
+        fs::write(dir.path().join("approvals/aoki.jsonl"), "{}\n").expect("the file is written");
+        other
+            .list(&dir.path().join("approvals"))
+            .expect("the directory lists");
+        assert_eq!(
+            other.state().changed(),
+            Some(dir.path().join("approvals").as_path())
+        );
+    }
+
     /// Everything in `dir`, by sorted path, with the content of the files.
     fn contents(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
         let mut found = Vec::new();
@@ -2115,6 +2686,61 @@ mod tests {
             "{written:?}"
         );
         assert_eq!(fs::read(&record).expect("the file reads"), b"{}\n");
+    }
+
+    #[test]
+    fn what_all_hands_back_is_not_part_of_the_state() {
+        // Arrange: one file read, another only handed back by `all`.
+        let storage = InMemory::new();
+        let read = Path::new("project/argument/a.inka");
+        let unread = Path::new("project/values.toml");
+        storage.put(read, "a");
+        storage.put(unread, "x = 1");
+        storage.read(read).expect("the file reads");
+        let snapshot = storage.all();
+
+        // Act: the file only `all` saw changes before a conditional write.
+        storage.put(unread, "x = 2");
+        let written = storage.write(&storage.state(), &write(read, "b"));
+
+        // Assert: the write goes through, and the snapshot kept what it held.
+        assert!(written.is_ok(), "{written:?}");
+        assert_eq!(storage.get(read).expect("held"), b"b");
+        assert_eq!(snapshot.get(unread).map(Vec::as_slice), Some(&b"x = 1"[..]));
+    }
+
+    #[test]
+    fn a_path_through_a_parent_reads_the_file_it_resolves_to_in_memory() {
+        // Arrange
+        let storage = InMemory::new();
+        storage.put("project/values.toml", "x = 1");
+        storage.put("project/sub/keep.txt", "");
+
+        // Act & Assert: `.` and `..` resolve by name; above the files is
+        // nothing.
+        assert_eq!(
+            storage
+                .read(Path::new("project/sub/../values.toml"))
+                .expect("the file reads"),
+            b"x = 1"
+        );
+        assert_eq!(
+            storage
+                .read(Path::new("project/./sub/./../values.toml"))
+                .expect("the file reads"),
+            b"x = 1"
+        );
+        assert_eq!(
+            storage
+                .read(Path::new("project/../values.toml"))
+                .map_err(|error| error.kind()),
+            Err(io::ErrorKind::NotFound)
+        );
+        assert_eq!(
+            lexical(Path::new("../../a")),
+            PathBuf::from("../../a"),
+            "a `..` with no name before it is kept"
+        );
     }
 
     #[test]
@@ -3162,6 +3788,41 @@ mod tests {
             .iter()
             .map(|path| FileWrite { path, content })
             .collect()
+    }
+
+    #[test]
+    fn a_staging_file_the_failing_step_left_is_named_as_left() {
+        let staged = PathBuf::from("records/.iwata.jsonl.inka-stage-0");
+        let failing = || WriteError::Left {
+            path: PathBuf::from("records/iwata.jsonl"),
+            source: io::Error::from(io::ErrorKind::PermissionDenied),
+            left: vec![staged.clone()],
+            changed: Vec::new(),
+            unread: Vec::new(),
+        };
+
+        // Nothing written before it: the step's own leftover is the answer.
+        let alone = put_back(&[], failing(), &Disk);
+
+        let WriteError::Left { left, .. } = &alone else {
+            panic!("a leftover staging file is no clean failure: {alone:?}");
+        };
+        assert_eq!(left, std::slice::from_ref(&staged));
+        assert!(alone.to_string().contains(&staged.display().to_string()));
+    }
+
+    #[test]
+    fn a_failure_with_nothing_left_stays_a_clean_failure() {
+        let error = put_back(
+            &[],
+            WriteError::Io {
+                path: PathBuf::from("records/iwata.jsonl"),
+                source: io::Error::from(io::ErrorKind::PermissionDenied),
+            },
+            &Disk,
+        );
+
+        assert!(matches!(error, WriteError::Io { .. }), "{error:?}");
     }
 
     /// The files of the disk, with a replacement that fails where it is
@@ -4271,6 +4932,7 @@ mod tests {
             ends,
             Ends {
                 since: "0000000".to_owned(),
+                since_commit: "0000000".to_owned(),
                 head: "bbbbbbb".to_owned(),
             }
         );
@@ -4358,5 +5020,91 @@ mod tests {
             Err(RangeError::Unread(Unread::NotKept))
         );
         assert_eq!(given, []);
+    }
+}
+
+#[cfg(test)]
+mod regular_files {
+    use super::*;
+
+    #[test]
+    fn a_listed_name_of_any_kind_is_not_an_absent_file() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let views = dir.path().join("views");
+        fs::create_dir(&views).expect("the directory is created");
+        fs::create_dir(views.join("a.json")).expect("the directory is created");
+        let tree = WorkingTree::new(dir.path());
+        // The listing holds `a.json`, as a directory: a file of that name is
+        // not absent there, so a write of it is not covered by the listing.
+        tree.list(&views).expect("listed");
+        let state = tree.state();
+        assert!(!state.covers(&views.join("a.json")));
+        assert!(state.covers(&views.join("b.json")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_is_refused_without_waiting_for_a_writer() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let pipe = dir.path().join("pipe.jsonl");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success());
+        let failure = read_regular(&pipe, true).expect_err("a pipe is not read");
+        assert_eq!(failure.kind(), io::ErrorKind::InvalidInput);
+        assert!(DiskText.read(&pipe).is_err());
+        let file = dir.path().join("file.jsonl");
+        fs::write(&file, "{}\n").expect("written");
+        assert_eq!(read_regular(&file, true).expect("read"), b"{}\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_read_that_became_a_pipe_has_changed() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let file = dir.path().join("a.inka");
+        fs::write(&file, "a").expect("written");
+        let tree = WorkingTree::new(dir.path());
+        tree.read(&file).expect("read");
+        let state = tree.state();
+        fs::remove_file(&file).expect("removed");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&file)
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success());
+        assert_eq!(state.first_change(&DiskText), Some(file));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacing_a_destination_that_became_a_pipe_fails_without_waiting() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let pipe = dir.path().join("a.jsonl");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success());
+        // What the old content was, read for a rollback: refused at once.
+        let before = Disk.before(&pipe, &pipe).expect_err("a pipe is not read");
+        assert_eq!(before.kind(), io::ErrorKind::InvalidInput);
+        // Staging a replacement of it: refused at once, and nothing staged.
+        assert!(stage(&pipe).is_err());
+        let left: Vec<_> = fs::read_dir(dir.path())
+            .expect("listed")
+            .map(|entry| entry.expect("an entry").file_name())
+            .collect();
+        assert_eq!(left, vec![std::ffi::OsString::from("a.jsonl")]);
+        // Syncing a directory that became a pipe: refused at once too.
+        assert!(sync_directory(&pipe).is_err());
+        // A file not there yet is still created.
+        assert_eq!(
+            Disk.before(&dir.path().join("new.jsonl"), &dir.path().join("new.jsonl"))
+                .expect("read"),
+            None
+        );
     }
 }

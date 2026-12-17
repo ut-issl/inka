@@ -81,7 +81,7 @@ mod single;
 mod walk;
 
 pub use single::Decision;
-pub use walk::{StartFailed, StartStep, Uncovered, register, uncovered, unregistered};
+pub use walk::{Uncovered, uncovered, unregistered};
 
 /// What one `inka review` invocation was asked to do.
 #[derive(Debug)]
@@ -6118,7 +6118,7 @@ fiat leaf {
                 return Err("the project does not check".to_owned());
             }
             covered = true;
-            Ok(Vec::new())
+            Ok(Vec::<String>::new())
         })
         .expect_err("the registration fails");
         assert!(!covered);

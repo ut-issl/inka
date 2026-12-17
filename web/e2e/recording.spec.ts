@@ -53,7 +53,7 @@ test('accepting records the decision: the target leaves the queue', async ({ pag
   await expect(page.locator('.local__header')).toContainText('Established')
 })
 
-test('a decision is one append: nothing else is ever sent that could change the project', async ({ page }) => {
+test('a decision is one write: nothing else is ever sent that could change the project', async ({ page }) => {
   const writes: string[] = []
   page.on('request', (request) => {
     if (request.method() !== 'GET') writes.push(`${request.method()} ${new URL(request.url()).pathname}`)
@@ -63,7 +63,9 @@ test('a decision is one append: nothing else is ever sent that could change the 
   await page.getByRole('group', { name: 'Decision' }).getByRole('button', { name: 'Accept' }).click()
   await expect(page.getByText('Recorded accept of fiat:rate_sensor_available.')).toBeVisible()
 
-  expect(writes).toEqual(['POST /api/decisions'])
+  // The page computes the decision; the server is asked once to write what
+  // it wrote. This server records unsigned, so nothing is signed.
+  expect(writes).toEqual(['POST /api/write'])
 })
 
 test('the local view beside the graph takes a judgement, and the node stays selected after it', async ({ page }) => {

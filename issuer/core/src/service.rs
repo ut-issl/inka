@@ -7,8 +7,9 @@ use ssh_key::HashAlg;
 use crate::body::{self, Chunks};
 use crate::certificate::{IssuerKeys, Slot};
 use crate::challenge::{self, Challenge, ChallengeResponse};
+use crate::keys::{KeysRequest, KeysResponse, StopRequest, StopResponse};
 use crate::log::{LogRow, utc_day};
-use crate::provider::{self, GitHubApp, Http};
+use crate::provider::{self, Apps, GitHubApp, GoogleApp, Http, WebApp};
 use crate::renewal::{self, RenewalKeys, RenewalRequest};
 use crate::request::{self, CertificateRequest};
 use crate::route::Route;
@@ -54,6 +55,16 @@ pub enum Limited {
     Certificate,
     /// `POST /renew`.
     Renewal,
+    /// `POST /keys`.
+    Keys,
+    /// `POST /stop`.
+    Stop,
+    /// `POST /google/device`.
+    GoogleDevice,
+    /// `POST /google/token`.
+    GoogleToken,
+    /// `POST /github/web/token` and `POST /github/web/refresh`.
+    GitHubWeb,
 }
 
 /// The rate limit of the address a request comes from: the Workers Rate
@@ -83,6 +94,18 @@ pub struct Secrets<'a> {
     pub github_client_id: &'a str,
     /// `GITHUB_CLIENT_SECRET`.
     pub github_client_secret: &'a str,
+    /// The variable `GOOGLE_CLIENT_ID`, when it is set and not empty.
+    pub google_client_id: Option<&'a str>,
+    /// `GOOGLE_CLIENT_SECRET`, when it is set.
+    pub google_client_secret: Option<&'a str>,
+    /// The variable `GITHUB_WEB_CLIENT_ID`, the review app of the
+    /// application opened directly, when it is set and not empty.
+    pub github_web_client_id: Option<&'a str>,
+    /// `GITHUB_WEB_CLIENT_SECRET`, when it is set.
+    pub github_web_client_secret: Option<&'a str>,
+    /// The variable `APP_ORIGIN`, the origin the application opened directly
+    /// is served from, when it is set and not empty.
+    pub app_origin: Option<&'a str>,
     /// `RENEWABLE_ISSUER_KEYS`, when it is set: the earlier issuer keys
     /// whose certificates are renewed.
     pub renewable_issuer_keys: Option<&'a str>,
@@ -103,12 +126,12 @@ impl std::fmt::Debug for Secrets<'_> {
 const APPEND_ATTEMPTS: usize = 8;
 
 /// The issuer's keys and settings: the keys it signs with, the key it
-/// transforms account numbers with, and inka's GitHub login app.
+/// transforms account numbers with, and inka's login apps.
 #[derive(Debug, Clone)]
 pub struct Issuer {
     keys: IssuerKeys,
     accounts: AccountKey,
-    app: GitHubApp,
+    apps: Apps,
     renewal_keys: RenewalKeys,
 }
 
@@ -162,15 +185,41 @@ pub struct SlotKey {
 
 impl Issuer {
     /// The issuer of the keys `keys`, the account key `accounts` and the
-    /// app `app`.
+    /// GitHub app `app`, with no Google client.
     #[must_use]
     pub fn new(keys: IssuerKeys, accounts: AccountKey, app: GitHubApp) -> Self {
         Self {
             keys,
             accounts,
-            app,
+            apps: Apps {
+                github: app,
+                google: None,
+                github_web: None,
+            },
             renewal_keys: RenewalKeys::default(),
         }
+    }
+
+    /// The issuer, with the Google client `google`.
+    #[must_use]
+    pub fn with_google(mut self, google: GoogleApp) -> Self {
+        self.apps.google = Some(google);
+        self
+    }
+
+    /// The issuer, with the review app of the application opened directly,
+    /// `web`.
+    #[must_use]
+    pub fn with_github_web(mut self, web: WebApp) -> Self {
+        self.apps.github_web = Some(web);
+        self
+    }
+
+    /// The origin of the application opened directly, when the issuer has
+    /// its review app: the one origin pages may call the issuer from.
+    #[must_use]
+    pub fn app_origin(&self) -> Option<&str> {
+        self.apps.github_web.as_ref().map(WebApp::origin)
     }
 
     /// The issuer, renewing the certificates of the earlier keys
@@ -183,7 +232,9 @@ impl Issuer {
 
     /// The issuer of the Worker's secrets and settings: the current key is
     /// that of the slot `ISSUER_KEY_SLOT` names, and the next is the other
-    /// slot's, when it is set.
+    /// slot's, when it is set. The Google client is there when its id and
+    /// secret are both set and can be read; otherwise a Google login is
+    /// refused as not set up, and the rest works as it does.
     ///
     /// # Errors
     ///
@@ -210,10 +261,32 @@ impl Issuer {
             secrets.unrenewable_issuer_keys,
         )
         .map_err(|_| Error::Internal("read the keys it renews for"))?;
-        Ok(
-            Self::new(IssuerKeys::new(slot, current, next), accounts, app)
-                .with_renewal_keys(renewal_keys),
-        )
+        let google = match (secrets.google_client_id, secrets.google_client_secret) {
+            (Some(id), Some(secret)) => GoogleApp::new(id, secret).ok(),
+            _ => None,
+        };
+        // The review app is there when its id, its secret and the origin of
+        // the application are all set and can be read; otherwise a login
+        // from the browser is refused as not set up.
+        let github_web = match (
+            secrets.github_web_client_id,
+            secrets.github_web_client_secret,
+            secrets.app_origin,
+        ) {
+            (Some(id), Some(secret), Some(origin)) => GitHubApp::new(id, secret)
+                .ok()
+                .and_then(|app| WebApp::new(app, origin).ok()),
+            _ => None,
+        };
+        let mut issuer = Self::new(IssuerKeys::new(slot, current, next), accounts, app)
+            .with_renewal_keys(renewal_keys);
+        if let Some(google) = google {
+            issuer = issuer.with_google(google);
+        }
+        if let Some(web) = github_web {
+            issuer = issuer.with_github_web(web);
+        }
+        Ok(issuer)
     }
 
     /// The issuer keys.
@@ -243,8 +316,9 @@ impl Issuer {
     /// as the certificate's nonce.
     ///
     /// In order: the body is read; the signature over the challenge is
-    /// checked against the device key; the challenge is taken, so that it is
-    /// used once, if it has not expired by `clock` now; the provider confirms
+    /// checked against the device key; the key must not be stopped; the
+    /// challenge is taken, so that it is used once, if it has not expired by
+    /// `clock` now; the provider confirms
     /// the login; the account name and the display name are checked; the
     /// certificate is issued at `clock`'s time then, logged under that
     /// time's UTC day with the transformed account number, and returned. A
@@ -265,6 +339,7 @@ impl Issuer {
         let device = request::device_key(&request.public_key)?;
         let challenge = Challenge::parse(&request.challenge).ok_or(Error::Challenge)?;
         request::check_proof(&device, &challenge, &request.signature)?;
+        not_stopped(store, &device).await?;
         let taken = store
             .take_challenge(challenge.as_str(), clock.now())
             .await
@@ -273,7 +348,7 @@ impl Issuer {
             return Err(Error::Challenge);
         }
 
-        let account = provider::confirm(http, &request.login, &self.app).await?;
+        let account = provider::confirm(http, &request.login, &self.apps).await?;
         request::reviewer_name(&account)?;
         let display_name = request::display_name(request.display_name.as_deref(), &account)?;
         let key_id = account.key_id();
@@ -345,14 +420,7 @@ impl Issuer {
                 "the certificate is not in the issuer's public log".to_owned(),
             ));
         }
-        let fingerprint = renewable.device.fingerprint(HashAlg::Sha256).to_string();
-        if store
-            .key_stopped(&fingerprint)
-            .await
-            .map_err(|_| Error::Internal("read the stopped keys"))?
-        {
-            return Err(Error::KeyStopped);
-        }
+        not_stopped(store, &renewable.device).await?;
         let taken = store
             .take_challenge(challenge.as_str(), now)
             .await
@@ -369,6 +437,169 @@ impl Issuer {
         };
         self.issue_and_log(store, &renewable.device, &holder, now, nonce)
             .await
+    }
+
+    /// Answers `POST /keys` with `body`, already read: the keys certified
+    /// for the account the provider confirms the login of, each with the
+    /// days of its first and last certificate and of its stop.
+    ///
+    /// # Errors
+    ///
+    /// The [`Error`] of the step that failed.
+    pub async fn account_keys(
+        &self,
+        store: &impl Store,
+        http: &impl Http,
+        body: &[u8],
+    ) -> Result<KeysResponse, Error> {
+        let request = KeysRequest::parse(body)?;
+        let account = provider::confirm(http, &request.login, &self.apps).await?;
+        let transformed = self.accounts.transform(&account.key_id());
+        let keys = store
+            .keys_of_account(&transformed)
+            .await
+            .map_err(|_| Error::Internal("read the keys of the account"))?;
+        Ok(KeysResponse { keys })
+    }
+
+    /// Answers `POST /stop` with `body`, already read, at `clock`'s time
+    /// once the provider has confirmed the login: the key must have been
+    /// certified for that account, and its stop is appended to the log,
+    /// unless the log has one already. The row of the stop.
+    ///
+    /// A key certified for another account, or for none, is answered alike:
+    /// the answer says nothing of the keys of others.
+    ///
+    /// # Errors
+    ///
+    /// The [`Error`] of the step that failed: [`Error::UnknownKey`] for a key
+    /// not certified for the account.
+    pub async fn stop(
+        &self,
+        store: &impl Store,
+        http: &impl Http,
+        body: &[u8],
+        clock: &dyn Clock,
+    ) -> Result<StopResponse, Error> {
+        let request = StopRequest::parse(body)?;
+        let account = provider::confirm(http, &request.login, &self.apps).await?;
+        let transformed = self.accounts.transform(&account.key_id());
+        if !store
+            .key_of_account(&transformed, &request.key_fingerprint)
+            .await
+            .map_err(|_| Error::Internal("read the keys of the account"))?
+        {
+            return Err(Error::UnknownKey);
+        }
+        for _ in 0..APPEND_ATTEMPTS {
+            // Stopped once is stopped: a second stop appends nothing, also
+            // when another request appended it since this one last looked.
+            if let Some(row) = store
+                .stop_of_key(&request.key_fingerprint)
+                .await
+                .map_err(|_| Error::Internal("read the log"))?
+            {
+                return Ok(StopResponse { row });
+            }
+            let last = store
+                .last_row()
+                .await
+                .map_err(|_| Error::Internal("read the log"))?;
+            let row = LogRow::stop(last.as_ref(), request.key_fingerprint.clone(), clock.now());
+            if store
+                .append_stop(&row)
+                .await
+                .map_err(|_| Error::Internal("append to the log"))?
+            {
+                return Ok(StopResponse { row });
+            }
+        }
+        Err(Error::Internal("append to the log"))
+    }
+
+    /// Answers `POST /google/device`: starts a device flow of inka's Google
+    /// client, whose code the user enters at Google.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unavailable`] when the issuer has no Google client, and the
+    /// [`Error`] of asking Google.
+    pub async fn google_device(&self, http: &impl Http) -> Result<provider::GoogleDevice, Error> {
+        provider::google_device(http, self.apps.google()?).await
+    }
+
+    /// Answers `POST /google/token` with `body`, already read: asks Google,
+    /// with the client secret, whether the device flow of its device code is
+    /// done, and passes on the access token when it is.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unavailable`] when the issuer has no Google client, and the
+    /// [`Error`] Google's answer is: [`Error::LoginPending`] until the code
+    /// is entered.
+    pub async fn google_token(
+        &self,
+        http: &impl Http,
+        body: &[u8],
+    ) -> Result<provider::GoogleToken, Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct GoogleTokenRequest {
+            device_code: String,
+        }
+        let google = self.apps.google()?;
+        let request: GoogleTokenRequest = request::parse_json(body, "a request for a token")?;
+        provider::google_token(http, google, &request.device_code).await
+    }
+
+    /// Answers `POST /github/web/token` with `body`, already read: exchanges
+    /// the code GitHub redirected the application opened directly with, and
+    /// the code verifier of its login, for the user's tokens of the review
+    /// app, and passes them on. Nothing of them is kept.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unavailable`] when the issuer has no review app, and the
+    /// [`Error`] of asking GitHub: [`Error::LoginRefused`] for a code it
+    /// does not take.
+    pub async fn github_web_token(
+        &self,
+        http: &impl Http,
+        body: &[u8],
+    ) -> Result<provider::WebTokens, Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct CodeRequest {
+            code: String,
+            code_verifier: String,
+        }
+        let web = self.apps.github_web()?;
+        let request: CodeRequest = request::parse_json(body, "a request for tokens")?;
+        provider::github_web_token(http, web, &request.code, &request.code_verifier).await
+    }
+
+    /// Answers `POST /github/web/refresh` with `body`, already read:
+    /// exchanges a refresh token of the review app for new tokens, and passes
+    /// them on. Nothing of them is kept.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unavailable`] when the issuer has no review app, and the
+    /// [`Error`] of asking GitHub: [`Error::LoginRefused`] for a refresh
+    /// token it does not take.
+    pub async fn github_web_refresh(
+        &self,
+        http: &impl Http,
+        body: &[u8],
+    ) -> Result<provider::WebTokens, Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct RefreshRequest {
+            refresh_token: String,
+        }
+        let web = self.apps.github_web()?;
+        let request: RefreshRequest = request::parse_json(body, "a request for tokens")?;
+        provider::github_web_refresh(http, web, &request.refresh_token).await
     }
 
     /// Issues the certificate of `device` for `holder` at `issued_at`, with
@@ -397,8 +628,23 @@ impl Issuer {
     }
 }
 
+/// Refuses `device` when its owner stopped it.
+async fn not_stopped(store: &impl Store, device: &ssh_key::PublicKey) -> Result<(), Error> {
+    let fingerprint = device.fingerprint(HashAlg::Sha256).to_string();
+    if store
+        .key_stopped(&fingerprint)
+        .await
+        .map_err(|_| Error::Internal("read the stopped keys"))?
+    {
+        return Err(Error::KeyStopped);
+    }
+    Ok(())
+}
+
 /// Appends the row of a certificate to the log, with the transformed
-/// account for its key, trying again when another row came in first.
+/// account for its key, trying again when another row came in first. A stop
+/// of the key that came in first, after the early check, refuses the key:
+/// the append itself never follows a stop.
 async fn append(
     store: &impl Store,
     hash: &str,
@@ -419,6 +665,13 @@ async fn append(
         {
             return Ok(());
         }
+        if store
+            .key_stopped(fingerprint)
+            .await
+            .map_err(|_| Error::Internal("read the stopped keys"))?
+        {
+            return Err(Error::KeyStopped);
+        }
     }
     Err(Error::Internal("append to the log"))
 }
@@ -427,10 +680,10 @@ async fn append(
 /// is 200, or the error.
 ///
 /// `issuer` gives the issuer's secrets, read only by the routes that need
-/// them. `POST /challenge`, `POST /certificate` and `POST /renew` are
-/// first held to the rate limit of the client's address, before anything of
-/// the body is read. Only `POST /certificate` and `POST /renew` read the
-/// body, and stop reading it once it is past [`crate::MAX_BODY_BYTES`].
+/// them. Every `POST` route is first held to the rate limit of the client's
+/// address, before anything of the body is read. Every one but
+/// `POST /challenge` reads the body, and stops reading it once it is past
+/// [`crate::MAX_BODY_BYTES`].
 ///
 /// # Errors
 ///
@@ -448,12 +701,7 @@ pub async fn handle<S: Store, H: Http, L: RateLimiter>(
         clock,
         random,
     } = *context;
-    let limited = match route {
-        Route::Challenge => Some(Limited::Challenge),
-        Route::Certificate => Some(Limited::Certificate),
-        Route::Renewal => Some(Limited::Renewal),
-        _ => None,
-    };
+    let limited = limited_of(&route);
     if let Some(limited) = limited
         && !limiter.allow(limited).await
     {
@@ -488,6 +736,32 @@ pub async fn handle<S: Store, H: Http, L: RateLimiter>(
             let issuer = issuer()?;
             json(&issuer.renew(store, &body, clock, random).await?)
         }
+        Route::Keys => {
+            let body = body::read_limited(body).await?;
+            let issuer = issuer()?;
+            json(&issuer.account_keys(store, http, &body).await?)
+        }
+        Route::Stop => {
+            let body = body::read_limited(body).await?;
+            let issuer = issuer()?;
+            json(&issuer.stop(store, http, &body, clock).await?)
+        }
+        Route::GoogleDevice => json(&issuer()?.google_device(http).await?),
+        Route::GoogleToken => {
+            let body = body::read_limited(body).await?;
+            let issuer = issuer()?;
+            json(&issuer.google_token(http, &body).await?)
+        }
+        Route::GitHubWebToken => {
+            let body = body::read_limited(body).await?;
+            let issuer = issuer()?;
+            json(&issuer.github_web_token(http, &body).await?)
+        }
+        Route::GitHubWebRefresh => {
+            let body = body::read_limited(body).await?;
+            let issuer = issuer()?;
+            json(&issuer.github_web_refresh(http, &body).await?)
+        }
         Route::IssuerKey => json(&issuer()?.key_response()),
         Route::Log { after, limit } => {
             let rows = store
@@ -513,6 +787,21 @@ pub async fn handle<S: Store, H: Http, L: RateLimiter>(
                 .map_err(|_| Error::Internal("read the log"))?;
             json(&KeyRows { rows })
         }
+    }
+}
+
+/// The rate limit `route` is held to, if any.
+fn limited_of(route: &Route) -> Option<Limited> {
+    match route {
+        Route::Challenge => Some(Limited::Challenge),
+        Route::Certificate => Some(Limited::Certificate),
+        Route::Renewal => Some(Limited::Renewal),
+        Route::Keys => Some(Limited::Keys),
+        Route::Stop => Some(Limited::Stop),
+        Route::GoogleDevice => Some(Limited::GoogleDevice),
+        Route::GoogleToken => Some(Limited::GoogleToken),
+        Route::GitHubWebToken | Route::GitHubWebRefresh => Some(Limited::GitHubWeb),
+        _ => None,
     }
 }
 

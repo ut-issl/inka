@@ -7,21 +7,31 @@
 //! is written there and nowhere else. The login is GitHub's device flow with
 //! the client id of inka's login app, which is public: the user enters a
 //! code on GitHub's page, and the binary holds no secret. The access token
-//! GitHub gives is used for one request to the issuer and dropped; the
-//! refresh token is never kept. The issuer (`docs/en/design/issuer.md`)
-//! answers with the certificate, written to `device_ed25519-cert.pub`.
+//! GitHub gives is used for the requests of the command to the issuer and
+//! dropped; the refresh token is never kept. The issuer
+//! (`docs/en/design/issuer.md`) answers with the certificate, written to
+//! `device_ed25519-cert.pub`. When it answers that the key was stopped, the
+//! key and its certificate are removed, and a new key is made and certified
+//! under the same login.
 //!
 //! A certificate is renewed at `POST /renew` with a signature by the device
 //! key alone ([`renew_if_due`]), when a session that records starts and
 //! fewer than [`RENEW_WITHIN_SECONDS`] of it are left.
+//!
+//! `inka auth --stop` ([`stop`]) logs in the same way and stops a key
+//! certified for the account, so that the issuer certifies it no more: the
+//! key of a device that was lost, or of this one. The access token is then
+//! held for the two requests of the command, listing the keys and stopping
+//! one, and dropped; it is never written.
 
-use std::io::{self, Write};
+use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use inka_core::identity::{Device, Issuers, TRUSTS_TEST_ISSUER};
 use inka_core::judge::person;
+use inka_core::public_log::LogRow;
 use serde::Deserialize;
 use ssh_key::encoding::Encode;
 use ssh_key::encoding::base64::{Base64, Encoding};
@@ -89,6 +99,15 @@ const MAX_DISPLAY_NAME_CHARS: usize = 100;
 
 /// The largest answer read from the issuer or GitHub, in bytes.
 const MAX_ANSWER_BYTES: u64 = 64 * 1024;
+
+/// The most read of the issuer's answer to `POST /keys`, which lists up to
+/// 1000 keys of under 200 bytes each (`MAX_KEYS_LISTED` in
+/// `issuer/core/src/keys.rs`); the two change together.
+const MAX_KEYS_ANSWER_BYTES: u64 = 256 * 1024;
+
+/// The most keys the issuer lists for an account, the first certified
+/// (`MAX_KEYS_LISTED` in `issuer/core/src/keys.rs`).
+const MAX_KEYS_LISTED: usize = 1000;
 
 /// Where the issuer and GitHub are.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,23 +211,26 @@ impl Client {
     /// The status and the body of the answer to `request`, sent.
     fn answer(
         sent: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+        limit: u64,
     ) -> Result<(u16, Zeroizing<String>), Failure> {
         let mut response = sent.map_err(|error| Failure::Unreachable(error.to_string()))?;
         let status = response.status().as_u16();
         let body = response
             .body_mut()
             .with_config()
-            .limit(MAX_ANSWER_BYTES)
+            .limit(limit)
             .read_to_string()
             .map_err(|error| Failure::Unreachable(error.to_string()))?;
         Ok((status, Zeroizing::new(body)))
     }
 
-    /// POSTs `body` as JSON to `url`.
+    /// POSTs `body` as JSON to `url`, reading up to `limit` bytes of the
+    /// answer.
     fn post_json(
         &self,
         url: &str,
         body: &serde_json::Value,
+        limit: u64,
     ) -> Result<(u16, Zeroizing<String>), Failure> {
         let body = Zeroizing::new(body.to_string());
         Self::answer(
@@ -217,6 +239,7 @@ impl Client {
                 .header("Accept", "application/json")
                 .content_type("application/json")
                 .send(body.as_bytes()),
+            limit,
         )
     }
 
@@ -231,6 +254,7 @@ impl Client {
                 .post(url)
                 .header("Accept", "application/json")
                 .send_form(form.iter().copied()),
+            MAX_ANSWER_BYTES,
         )
     }
 
@@ -247,7 +271,12 @@ impl Client {
             error: String,
             message: String,
         }
-        let (status, text) = self.post_json(&format!("{}{path}", endpoints.issuer), body)?;
+        let limit = if path == "/keys" {
+            MAX_KEYS_ANSWER_BYTES
+        } else {
+            MAX_ANSWER_BYTES
+        };
+        let (status, text) = self.post_json(&format!("{}{path}", endpoints.issuer), body, limit)?;
         if status == 200 {
             return serde_json::from_str(&text).map_err(|_| {
                 Failure::Unexpected(format!("the issuer's answer to {path} cannot be read"))
@@ -262,6 +291,17 @@ impl Client {
                 "the issuer answered {path} with the status {status}"
             ))),
         }
+    }
+
+    /// GETs `url`, asking for JSON.
+    fn get(&self, url: &str) -> Result<(u16, Zeroizing<String>), Failure> {
+        Self::answer(
+            self.agent
+                .get(url)
+                .header("Accept", "application/json")
+                .call(),
+            MAX_ANSWER_BYTES,
+        )
     }
 
     /// A new challenge from the issuer.
@@ -281,11 +321,82 @@ struct Issued {
     certificate: String,
 }
 
+/// Why the issuer gave no certificate.
+#[derive(Debug)]
+enum NoCertificate {
+    /// The key was stopped by the owner of its account.
+    KeyStopped,
+    /// Anything else, as said.
+    Other(String),
+}
+
+impl NoCertificate {
+    fn message(self) -> String {
+        match self {
+            NoCertificate::KeyStopped => {
+                "the issuer gave no certificate: the key was stopped".to_owned()
+            }
+            NoCertificate::Other(message) => message,
+        }
+    }
+}
+
+/// Clears the access token in the request `body` from memory.
+fn clear_token(body: &mut serde_json::Value) {
+    if let Some(serde_json::Value::String(token)) = body
+        .get_mut("login")
+        .and_then(|login| login.get_mut("access_token"))
+    {
+        token.zeroize();
+    }
+}
+
 /// The sshsig blob `sig`, in base64 on one line, as the issuer reads it.
 fn blob(sig: &ssh_key::SshSig) -> Result<String, String> {
     sig.encode_vec()
         .map(|bytes| Base64::encode_string(&bytes))
         .map_err(|error| format!("the signature cannot be written: {error}"))
+}
+
+/// How many rows of the public log are asked for in one page: few enough
+/// that a page stays well under [`MAX_ANSWER_BYTES`].
+const LOG_PAGE_ROWS: u64 = 100;
+
+/// Every row of the issuer's public log, from the first, read page by page
+/// as `GET /log` gives them.
+///
+/// # Errors
+///
+/// Says why the log could not be read: the issuer did not answer, answered
+/// with another status than 200, or with what is not a page of the log.
+pub fn public_log(endpoints: &Endpoints) -> Result<Vec<LogRow>, String> {
+    #[derive(Deserialize)]
+    struct Page {
+        rows: Vec<LogRow>,
+        next_after: Option<u64>,
+    }
+    let client = Client::new(AUTH_TIMEOUT);
+    let mut rows = Vec::new();
+    let mut after = 0;
+    loop {
+        let url = format!(
+            "{}/log?after={after}&limit={LOG_PAGE_ROWS}",
+            endpoints.issuer
+        );
+        let (status, text) = client.get(&url).map_err(|failure| failure.to_string())?;
+        if status != 200 {
+            return Err(format!("the issuer answered /log with the status {status}"));
+        }
+        let page: Page = serde_json::from_str(&text)
+            .map_err(|_| "the issuer's answer to /log cannot be read".to_owned())?;
+        rows.extend(page.rows);
+        match page.next_after {
+            // A page that does not move on would be asked for forever.
+            Some(next) if next > after => after = next,
+            Some(_) => return Err("the issuer's pages of /log do not move on".to_owned()),
+            None => return Ok(rows),
+        }
+    }
 }
 
 /// Unix seconds now.
@@ -311,9 +422,32 @@ fn display_name(given: &str) -> Option<&str> {
         .then_some(name)
 }
 
+/// The provider of the account `inka auth` logs in with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Provider {
+    /// GitHub: its device flow, from inka to GitHub.
+    GitHub,
+    /// Google: its device flow, through the issuer, which holds the client
+    /// secret Google requires.
+    Google,
+}
+
+impl Provider {
+    /// The provider's spelling in what the issuer is sent.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Provider::GitHub => "github",
+            Provider::Google => "google",
+        }
+    }
+}
+
 /// What `inka auth` was asked.
 #[derive(Debug, Clone)]
 pub struct Request<'a> {
+    /// `--provider`.
+    pub provider: Provider,
     /// `--display-name`.
     pub display_name: Option<&'a str>,
     /// Where the issuer and GitHub are.
@@ -385,13 +519,26 @@ fn authenticate(
 
     std::fs::create_dir_all(dir)
         .map_err(|error| format!("{} cannot be created: {error}", dir.display()))?;
-    let key = device_key(dir, err)?;
+    let mut key = device_key(dir, err)?;
 
     let client = Client::new(AUTH_TIMEOUT);
     let line = {
-        let token = github_login(&client, request.endpoints, err)?;
-        certificate(&client, request.endpoints, &key, &token, display_name)?
-        // The token is cleared from memory here, used once.
+        let login = Login {
+            provider: request.provider,
+            token: log_in(&client, request.endpoints, request.provider, err)?,
+        };
+        match certificate(&client, request.endpoints, &key, &login, display_name) {
+            Ok(line) => line,
+            // A stopped key is certified no more: it gives way to a new
+            // one, certified under the same login.
+            Err(NoCertificate::KeyStopped) => {
+                key = replace_stopped_key(dir, &key, err)?;
+                certificate(&client, request.endpoints, &key, &login, display_name)
+                    .map_err(NoCertificate::message)?
+            }
+            Err(NoCertificate::Other(message)) => return Err(message),
+        }
+        // The token is cleared from memory here.
     };
     let certificate = Certificate::from_openssh(line.trim())
         .map_err(|error| format!("the issuer's certificate cannot be read: {error}"))?;
@@ -416,6 +563,57 @@ fn authenticate(
         }
     }
     Ok(device)
+}
+
+/// Removes the stopped key `old` and its certificate from `dir`, says so on
+/// `err`, and makes a new key in its place.
+fn replace_stopped_key(
+    dir: &Path,
+    old: &PrivateKey,
+    err: &mut impl Write,
+) -> Result<PrivateKey, String> {
+    let fingerprint = old.fingerprint(ssh_key::HashAlg::Sha256);
+    if remove_device_of(dir, &fingerprint.to_string())? {
+        let _ = writeln!(
+            err,
+            "inka auth: the key {fingerprint} on this device was stopped; it is removed with its \
+             certificate"
+        );
+    } else {
+        let _ = writeln!(
+            err,
+            "inka auth: the key {fingerprint} was stopped; another `inka auth` has already put a \
+             new key in its place"
+        );
+    }
+    device_key(dir, err)
+}
+
+/// Removes the device key of the fingerprint `fingerprint` and its
+/// certificate from `dir`, under the [`lock`]: when the key there is another
+/// by then, made meanwhile by another `inka auth`, nothing is removed.
+/// Whether the key was removed.
+fn remove_device_of(dir: &Path, fingerprint: &str) -> Result<bool, String> {
+    let _lock = lock(dir)?;
+    if device_fingerprint(dir).is_some_and(|now| now == fingerprint) {
+        remove_device(dir)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Removes the device key and its certificate from `dir`, either of which
+/// may be missing. The caller holds the [`lock`].
+fn remove_device(dir: &Path) -> Result<(), String> {
+    for name in [CERTIFICATE_FILE, KEY_FILE] {
+        let path = dir.join(name);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{} cannot be removed: {error}", path.display())),
+        }
+    }
+    Ok(())
 }
 
 /// The display name remembered in `dir`, when there is one.
@@ -628,6 +826,108 @@ struct Polled {
     interval: Option<u64>,
 }
 
+/// A login: the provider and its access token, held in memory for as long
+/// as the command needs it, and cleared when it is dropped.
+struct Login {
+    provider: Provider,
+    token: Zeroizing<String>,
+}
+
+impl Login {
+    /// The `login` of a request to the issuer.
+    fn json(&self) -> serde_json::Value {
+        serde_json::json!({"provider": self.provider.name(), "access_token": self.token.as_str()})
+    }
+}
+
+/// Logs in with `provider`'s device flow: shows the code and the page on
+/// `err`, and polls until the user has entered it. The access token.
+fn log_in(
+    client: &Client,
+    endpoints: &Endpoints,
+    provider: Provider,
+    err: &mut impl Write,
+) -> Result<Zeroizing<String>, String> {
+    match provider {
+        Provider::GitHub => github_login(client, endpoints, err),
+        Provider::Google => google_login(client, endpoints, err),
+    }
+}
+
+/// The start of Google's device flow, as the issuer passes it on.
+#[derive(Deserialize)]
+struct GoogleDevice {
+    #[serde(deserialize_with = "secret")]
+    device_code: Zeroizing<String>,
+    user_code: String,
+    verification_url: String,
+    expires_in: u64,
+    #[serde(default = "five")]
+    interval: u64,
+}
+
+/// The access token of Google's device flow, as the issuer passes it on.
+#[derive(Deserialize)]
+struct GoogleToken {
+    #[serde(deserialize_with = "secret")]
+    access_token: Zeroizing<String>,
+}
+
+/// Logs in with Google's device flow, through the issuer: shows the code and
+/// the page on `err`, and polls the issuer until the user has entered it.
+/// The access token.
+fn google_login(
+    client: &Client,
+    endpoints: &Endpoints,
+    err: &mut impl Write,
+) -> Result<Zeroizing<String>, String> {
+    let issuer = |failure: Failure| match failure {
+        Failure::Refused { code, .. } if code == "unavailable" => {
+            "the issuer does not offer login with Google yet; log in with GitHub".to_owned()
+        }
+        other => format!("the issuer: {other}"),
+    };
+    let code: GoogleDevice = client
+        .issuer(endpoints, "/google/device", &serde_json::json!({}))
+        .map_err(issuer)?;
+    writeln!(
+        err,
+        "inka auth: open {} and enter the code {}",
+        code.verification_url, code.user_code
+    )
+    .and_then(|()| writeln!(err, "inka auth: waiting for the login on Google…"))
+    .and_then(|()| err.flush())
+    .map_err(|error| format!("the code to enter cannot be shown: {error}"))?;
+
+    let deadline = Instant::now() + Duration::from_secs(code.expires_in);
+    let mut interval = code.interval;
+    loop {
+        std::thread::sleep(Duration::from_secs(interval));
+        if Instant::now() >= deadline {
+            return Err(
+                "the code expired before the login; run `inka auth --provider google` again"
+                    .to_owned(),
+            );
+        }
+        let body = serde_json::json!({"device_code": code.device_code.as_str()});
+        match client.issuer::<GoogleToken>(endpoints, "/google/token", &body) {
+            Ok(token) => return Ok(token.access_token),
+            Err(Failure::Refused { code, message }) => match code.as_str() {
+                "authorization_pending" => {}
+                "slow_down" => interval += 5,
+                "expired_token" => {
+                    return Err("the code expired before the login; run \
+                                `inka auth --provider google` again"
+                        .to_owned());
+                }
+                "access_denied" => return Err("the login was cancelled on Google".to_owned()),
+                _ => return Err(issuer(Failure::Refused { code, message })),
+            },
+            Err(other) => return Err(issuer(other)),
+        }
+    }
+}
+
 /// Logs in with GitHub's device flow: shows the code and the page on `err`,
 /// and polls until the user has entered it. The access token.
 fn github_login(
@@ -698,16 +998,19 @@ fn github_login(
     }
 }
 
-/// Asks the issuer for a certificate of `key`, with the GitHub access token
-/// `token` and the display name `display_name`. The certificate line.
+/// Asks the issuer for a certificate of `key`, with `login` and the display
+/// name `display_name`. The certificate line.
 fn certificate(
     client: &Client,
     endpoints: &Endpoints,
     key: &PrivateKey,
-    token: &str,
+    login: &Login,
     display_name: Option<&str>,
-) -> Result<String, String> {
-    let refused = |failure: Failure| format!("the issuer gave no certificate: {failure}");
+) -> Result<String, NoCertificate> {
+    let refused = |failure: Failure| match failure {
+        Failure::Refused { code, .. } if code == "key_stopped" => NoCertificate::KeyStopped,
+        other => NoCertificate::Other(format!("the issuer gave no certificate: {other}")),
+    };
     let challenge = client.challenge(endpoints).map_err(refused)?;
     let sig = key
         .sign(
@@ -715,29 +1018,337 @@ fn certificate(
             ssh_key::HashAlg::Sha512,
             challenge.as_bytes(),
         )
-        .map_err(|error| format!("the device key cannot sign: {error}"))?;
-    let public_key = key
-        .public_key()
-        .to_openssh()
-        .map_err(|error| format!("the device key cannot be written: {error}"))?;
+        .map_err(|error| NoCertificate::Other(format!("the device key cannot sign: {error}")))?;
+    let public_key = key.public_key().to_openssh().map_err(|error| {
+        NoCertificate::Other(format!("the device key cannot be written: {error}"))
+    })?;
     let mut body = serde_json::json!({
         "public_key": public_key,
         "challenge": challenge,
-        "signature": blob(&sig)?,
-        "login": {"provider": "github", "access_token": token},
+        "signature": blob(&sig).map_err(NoCertificate::Other)?,
+        "login": login.json(),
     });
     if let Some(display_name) = display_name {
         body["display_name"] = serde_json::Value::from(display_name);
     }
     let issued: Result<Issued, Failure> = client.issuer(endpoints, "/certificate", &body);
     // The body holds the token: it is cleared before anything else.
-    if let Some(serde_json::Value::String(token)) = body
-        .get_mut("login")
-        .and_then(|login| login.get_mut("access_token"))
-    {
-        token.zeroize();
-    }
+    clear_token(&mut body);
     Ok(issued.map_err(refused)?.certificate)
+}
+
+/// Where `inka auth --stop` asks its questions and reads the answers.
+pub trait Prompt {
+    /// Whether questions can be asked: the input is a terminal.
+    fn interactive(&self) -> bool;
+
+    /// Asks `question` and reads one line of answer, without its line end;
+    /// `None` at the end of the input.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of writing the question or reading the answer.
+    fn ask(&mut self, question: &str) -> io::Result<Option<String>>;
+}
+
+/// The terminal of the process: questions on standard error, answers from
+/// standard input.
+pub struct Terminal;
+
+impl Prompt for Terminal {
+    fn interactive(&self) -> bool {
+        io::stdin().is_terminal()
+    }
+
+    fn ask(&mut self, question: &str) -> io::Result<Option<String>> {
+        let mut err = io::stderr();
+        write!(err, "{question}")?;
+        err.flush()?;
+        let mut line = String::new();
+        if io::stdin().lock().read_line(&mut line)? == 0 {
+            return Ok(None);
+        }
+        Ok(Some(line.trim_end_matches(['\r', '\n']).to_owned()))
+    }
+}
+
+/// What `inka auth --stop` was asked.
+#[derive(Debug, Clone)]
+pub struct StopRequest<'a> {
+    /// `--provider`: the provider of the account whose key is stopped.
+    pub provider: Provider,
+    /// The fingerprint given to `--stop`, or `None` to choose from the list.
+    pub fingerprint: Option<&'a str>,
+    /// `--yes`: stop without asking to confirm.
+    pub yes: bool,
+    /// Where the issuer and GitHub are.
+    pub endpoints: &'a Endpoints,
+}
+
+/// A key certified for the account, as the issuer lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct CertifiedKey {
+    key_fingerprint: String,
+    first_certified: String,
+    last_certified: String,
+    stopped: Option<String>,
+}
+
+/// The issuer's answer to `POST /keys`.
+#[derive(Deserialize)]
+struct Keys {
+    keys: Vec<CertifiedKey>,
+}
+
+/// The issuer's answer to `POST /stop`.
+#[derive(Deserialize)]
+struct Stopped {
+    row: StopRow,
+}
+
+/// The row of the public log that stopped the key.
+#[derive(Deserialize)]
+struct StopRow {
+    seq: u64,
+    date: String,
+}
+
+/// Whether `text` is an OpenSSH SHA-256 fingerprint: `SHA256:` and 43
+/// characters of base64 without padding.
+fn is_fingerprint(text: &str) -> bool {
+    text.strip_prefix("SHA256:").is_some_and(|digest| {
+        digest.len() == 43
+            && digest
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/')
+    })
+}
+
+/// Runs `inka auth --stop` in the configuration directory `dir`: logs in
+/// with GitHub, and stops the key `request` names, or the one chosen from
+/// the keys of the account, once it is confirmed on `prompt`. The list and
+/// what was stopped go to `out`; the code to enter, the questions and what
+/// was removed, to `err`.
+///
+/// A key stopped is certified no more, and that cannot be undone. When it is
+/// the key of this device, the key and its certificate are removed from
+/// `dir`, so that the device signs nothing until `inka auth` makes a new
+/// key.
+///
+/// # Errors
+///
+/// Returns an I/O error only when `out` or `err` cannot be written; every
+/// other failure is said on `err`, and the outcome is [`Outcome::Failed`].
+pub fn stop(
+    dir: Option<&Path>,
+    request: &StopRequest<'_>,
+    prompt: &mut impl Prompt,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> io::Result<Outcome> {
+    match stop_key(dir, request, prompt, out, err) {
+        Ok(()) => Ok(Outcome::Ok),
+        Err(message) => {
+            writeln!(err, "error: {message}")?;
+            Ok(Outcome::Failed)
+        }
+    }
+}
+
+fn stop_key(
+    dir: Option<&Path>,
+    request: &StopRequest<'_>,
+    prompt: &mut impl Prompt,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> Result<(), String> {
+    let written = |error: io::Error| format!("the output cannot be written: {error}");
+    if let Some(fingerprint) = request.fingerprint
+        && !is_fingerprint(fingerprint)
+    {
+        return Err(format!(
+            "`{fingerprint}` is not a key fingerprint: `SHA256:` and 43 characters of base64, as \
+             `inka auth --stop` lists them"
+        ));
+    }
+    // Nothing is asked of GitHub or the issuer that could not be finished.
+    if !prompt.interactive() {
+        if request.fingerprint.is_none() {
+            return Err(
+                "--stop without a fingerprint asks which key to stop, and the input is not a \
+                 terminal; give the fingerprint, as `--stop SHA256:…`, with --yes"
+                    .to_owned(),
+            );
+        }
+        if !request.yes {
+            return Err(
+                "stopping a key asks to confirm it, and the input is not a terminal; add --yes"
+                    .to_owned(),
+            );
+        }
+    }
+    let this_device = dir.and_then(device_fingerprint);
+
+    let client = Client::new(AUTH_TIMEOUT);
+    let login = Login {
+        provider: request.provider,
+        token: log_in(&client, request.endpoints, request.provider, err)?,
+    };
+    let issuer = |failure: Failure| format!("the issuer: {failure}");
+    let fingerprint = if let Some(fingerprint) = request.fingerprint {
+        fingerprint.to_owned()
+    } else {
+        let mut body = serde_json::json!({"login": login.json()});
+        let listed: Result<Keys, Failure> = client.issuer(request.endpoints, "/keys", &body);
+        clear_token(&mut body);
+        let keys = listed.map_err(issuer)?.keys;
+        let Some(chosen) = choose(&keys, this_device.as_deref(), prompt, out)? else {
+            return writeln!(out, "nothing was stopped").map_err(written);
+        };
+        chosen
+    };
+    if !request.yes && !confirmed(&fingerprint, this_device.as_deref(), prompt)? {
+        return writeln!(out, "nothing was stopped").map_err(written);
+    }
+
+    let mut body = serde_json::json!({
+        "login": login.json(),
+        "key_fingerprint": fingerprint,
+    });
+    let stopped: Result<Stopped, Failure> = client.issuer(request.endpoints, "/stop", &body);
+    clear_token(&mut body);
+    drop(login);
+    let stopped = stopped.map_err(|failure| match failure {
+        Failure::Refused { code, .. } if code == "unknown_key" => format!(
+            "no key {fingerprint} was certified for the account you logged in with; \
+             `inka auth --stop` lists those that were"
+        ),
+        other => issuer(other),
+    })?;
+    // The key of this device is removed before anything is said, so that a
+    // stop the issuer has made leaves no key here that still signs.
+    let removed = if let (Some(dir), Some(this)) = (dir, this_device.as_deref())
+        && this == fingerprint
+    {
+        remove_device_of(dir, this)?
+    } else {
+        false
+    };
+    writeln!(
+        out,
+        "stopped the key {fingerprint} on {}: the issuer certifies it no more, and its stop is \
+         row {} of the public log",
+        stopped.row.date, stopped.row.seq
+    )
+    .map_err(written)?;
+
+    if removed {
+        writeln!(
+            err,
+            "inka auth: the key of this device and its certificate are removed; it signs nothing \
+             until `inka auth` makes a new key"
+        )
+        .map_err(written)?;
+    }
+    Ok(())
+}
+
+/// The fingerprint of the device key in `dir`, when there is one that reads.
+fn device_fingerprint(dir: &Path) -> Option<String> {
+    let text = Zeroizing::new(std::fs::read_to_string(dir.join(KEY_FILE)).ok()?);
+    let key = PrivateKey::from_openssh(text.as_str()).ok()?;
+    Some(key.fingerprint(ssh_key::HashAlg::Sha256).to_string())
+}
+
+/// Lists `keys` on `out`, numbered, and asks on `prompt` which to stop: one
+/// not stopped yet. `None` when there is none, or none is chosen.
+fn choose(
+    keys: &[CertifiedKey],
+    this_device: Option<&str>,
+    prompt: &mut impl Prompt,
+    out: &mut impl Write,
+) -> Result<Option<String>, String> {
+    let written = |error: io::Error| format!("the output cannot be written: {error}");
+    if keys.is_empty() {
+        writeln!(out, "no key is certified for this account").map_err(written)?;
+        return Ok(None);
+    }
+    writeln!(out, "the keys certified for this account:").map_err(written)?;
+    for (index, key) in keys.iter().enumerate() {
+        let mut line = format!(
+            "  {}. {}  certified {} to {}",
+            index + 1,
+            key.key_fingerprint,
+            key.first_certified,
+            key.last_certified
+        );
+        if this_device == Some(key.key_fingerprint.as_str()) {
+            line.push_str(", this device");
+        }
+        if let Some(stopped) = &key.stopped {
+            line = format!("{line}, stopped {stopped}");
+        }
+        writeln!(out, "{line}").map_err(written)?;
+    }
+    if keys.len() >= MAX_KEYS_LISTED {
+        writeln!(
+            out,
+            "only the first {MAX_KEYS_LISTED} keys certified are listed; stop another with \
+             `inka auth --stop SHA256:…`"
+        )
+        .map_err(written)?;
+    }
+    out.flush().map_err(written)?;
+    if keys.iter().all(|key| key.stopped.is_some()) {
+        writeln!(out, "every key of this account is stopped already").map_err(written)?;
+        return Ok(None);
+    }
+    loop {
+        let answer = prompt
+            .ask("the number of the key to stop (nothing to stop none): ")
+            .map_err(|error| format!("the answer cannot be read: {error}"))?;
+        let Some(answer) = answer else {
+            return Ok(None);
+        };
+        let answer = answer.trim();
+        if answer.is_empty() {
+            return Ok(None);
+        }
+        let chosen = answer
+            .parse::<usize>()
+            .ok()
+            .and_then(|number| number.checked_sub(1))
+            .and_then(|index| keys.get(index));
+        match chosen {
+            Some(key) if key.stopped.is_none() => return Ok(Some(key.key_fingerprint.clone())),
+            Some(_) => {
+                writeln!(out, "that key is stopped already").map_err(written)?;
+            }
+            None => {
+                writeln!(out, "give a number from 1 to {}", keys.len()).map_err(written)?;
+            }
+        }
+    }
+}
+
+/// Asks on `prompt` to confirm the stop of `fingerprint`: `y` stops it.
+fn confirmed(
+    fingerprint: &str,
+    this_device: Option<&str>,
+    prompt: &mut impl Prompt,
+) -> Result<bool, String> {
+    let which = if this_device == Some(fingerprint) {
+        "the key of this device"
+    } else {
+        "the key"
+    };
+    let answer = prompt
+        .ask(&format!(
+            "stop {which} {fingerprint}? It is certified no more, and this cannot be undone. \
+             Type y to stop it: "
+        ))
+        .map_err(|error| format!("the answer cannot be read: {error}"))?;
+    Ok(answer.is_some_and(|answer| answer.trim().eq_ignore_ascii_case("y")))
 }
 
 /// What became of a renewal.
@@ -753,6 +1364,8 @@ enum Renewal {
     /// Another inka replaced the certificate meanwhile: the one on the
     /// device is read again.
     Superseded,
+    /// The owner of the account stopped the key: it signs no more.
+    KeyStopped,
     /// It failed, as said.
     Failed(String),
 }
@@ -789,6 +1402,7 @@ pub fn renew_if_due(
         return found;
     }
     let expires = instant(valid_before);
+    let again = auth_command(device);
     let renewal = match device.logged_in().and_then(day_start) {
         None => Renewal::NoLoginDay,
         Some(start) if now >= start.saturating_add(LOGIN_DAYS * 86_400) => Renewal::LoginTooOld,
@@ -802,19 +1416,24 @@ pub fn renew_if_due(
         Renewal::LoginTooOld => {
             warnings.push(format!(
                 "warning: the login of the certificate on this device is {LOGIN_DAYS} days old \
-                 or more, so it is not renewed, and it expires at {expires}; run `inka auth` to \
-                 log in again"
+                 or more, so it is not renewed, and it expires at {expires}; run {again} to log \
+                 in again"
             ));
             found
         }
         Renewal::NoLoginDay => {
             warnings.push(format!(
                 "warning: the certificate on this device does not say when you logged in, so it \
-                 is not renewed, and it expires at {expires}; run `inka auth` to log in again"
+                 is not renewed, and it expires at {expires}; run {again} to log in again"
             ));
             found
         }
         Renewal::Superseded => device::find(dir, Issuers::shipped(), clock()),
+        // The certificate is still valid offline, but what the key signs
+        // now would fail the online check of a shared branch: it is not used.
+        Renewal::KeyStopped => Found::Unusable(
+            "its key was stopped by the owner of the account, and is certified no more".to_owned(),
+        ),
         Renewal::Failed(why) => {
             // The certificate is used only if it is still valid after the
             // wait; otherwise the session says why, as for any expired one.
@@ -828,11 +1447,20 @@ pub fn renew_if_due(
             if valid_before.saturating_sub(after) < WARN_WITHIN_SECONDS {
                 warnings.push(format!(
                     "warning: the certificate on this device expires at {expires}, and it could \
-                     not be renewed: {why}; `inka auth` gets a new one"
+                     not be renewed: {why}; {again} gets a new one"
                 ));
             }
             found
         }
+    }
+}
+
+/// The command that logs in again with the provider of `device`'s
+/// certificate, so that the device goes on recording as the same reviewer.
+fn auth_command(device: &Device) -> &'static str {
+    match device.signer().provider() {
+        inka_core::identity::Provider::GitHub => "`inka auth`",
+        inka_core::identity::Provider::Google => "`inka auth --provider google`",
     }
 }
 
@@ -850,6 +1478,7 @@ fn renew(dir: &Path, device: &Device, endpoints: &Endpoints, now: u64) -> Renewa
     let client = Client::new(RENEWAL_TIMEOUT);
     let refused = |failure: Failure| match failure {
         Failure::Refused { code, .. } if code == "login_expired" => Renewal::LoginTooOld,
+        Failure::Refused { code, .. } if code == "key_stopped" => Renewal::KeyStopped,
         other => Renewal::Failed(format!("the issuer: {other}")),
     };
     let challenge = match client.challenge(endpoints) {
@@ -1093,6 +1722,385 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    /// Answers given in turn, with the questions asked kept.
+    struct Scripted {
+        answers: std::collections::VecDeque<&'static str>,
+        asked: Vec<String>,
+        interactive: bool,
+    }
+
+    impl Scripted {
+        fn new(answers: &[&'static str]) -> Self {
+            Self {
+                answers: answers.iter().copied().collect(),
+                asked: Vec::new(),
+                interactive: true,
+            }
+        }
+    }
+
+    impl Prompt for Scripted {
+        fn interactive(&self) -> bool {
+            self.interactive
+        }
+
+        fn ask(&mut self, question: &str) -> io::Result<Option<String>> {
+            self.asked.push(question.to_owned());
+            Ok(self.answers.pop_front().map(str::to_owned))
+        }
+    }
+
+    const ONE: &str = "SHA256:111111111111111111111111111111111111111111a";
+    const TWO: &str = "SHA256:222222222222222222222222222222222222222222b";
+    const THREE: &str = "SHA256:333333333333333333333333333333333333333333c";
+
+    fn keys() -> Vec<CertifiedKey> {
+        let key = |fingerprint: &str, stopped: Option<&str>| CertifiedKey {
+            key_fingerprint: fingerprint.to_owned(),
+            first_certified: "2026-11-01".to_owned(),
+            last_certified: "2026-12-01".to_owned(),
+            stopped: stopped.map(str::to_owned),
+        };
+        vec![
+            key(ONE, None),
+            key(TWO, Some("2026-12-02")),
+            key(THREE, None),
+        ]
+    }
+
+    #[test]
+    fn the_keys_are_listed_and_one_not_stopped_is_chosen_by_its_number() {
+        let mut prompt = Scripted::new(&["7", "2", "x", " 3 "]);
+        let mut out = Vec::new();
+        let chosen = choose(&keys(), Some(THREE), &mut prompt, &mut out).expect("chosen");
+        assert_eq!(chosen.as_deref(), Some(THREE));
+        assert_eq!(
+            String::from_utf8(out).expect("UTF-8"),
+            format!(
+                "the keys certified for this account:\n\
+                 \x20 1. {ONE}  certified 2026-11-01 to 2026-12-01\n\
+                 \x20 2. {TWO}  certified 2026-11-01 to 2026-12-01, stopped 2026-12-02\n\
+                 \x20 3. {THREE}  certified 2026-11-01 to 2026-12-01, this device\n\
+                 give a number from 1 to 3\n\
+                 that key is stopped already\n\
+                 give a number from 1 to 3\n"
+            )
+        );
+        assert_eq!(prompt.asked.len(), 4);
+    }
+
+    #[test]
+    fn nothing_is_chosen_for_an_empty_answer_the_end_of_input_or_no_key_left() {
+        for answers in [&[""][..], &[][..]] {
+            let mut prompt = Scripted::new(answers);
+            let chosen = choose(&keys(), None, &mut prompt, &mut Vec::new()).expect("asked");
+            assert_eq!(chosen, None);
+        }
+        let mut prompt = Scripted::new(&["1"]);
+        let mut out = Vec::new();
+        let none = choose(&[], None, &mut prompt, &mut out).expect("nothing to choose");
+        assert_eq!(none, None);
+        assert_eq!(out, b"no key is certified for this account\n");
+        let stopped: Vec<_> = keys().into_iter().skip(1).take(1).collect();
+        let mut out = Vec::new();
+        let none = choose(&stopped, None, &mut prompt, &mut out).expect("nothing to choose");
+        assert_eq!(none, None);
+        assert!(
+            String::from_utf8(out)
+                .expect("UTF-8")
+                .ends_with("every key of this account is stopped already\n")
+        );
+        assert_eq!(prompt.asked.len(), 0);
+    }
+
+    #[test]
+    fn a_list_at_the_cap_says_that_others_are_stopped_by_name() {
+        let full: Vec<_> = (0..MAX_KEYS_LISTED)
+            .map(|index| CertifiedKey {
+                key_fingerprint: format!("SHA256:{index}"),
+                first_certified: "2026-12-01".to_owned(),
+                last_certified: "2026-12-01".to_owned(),
+                stopped: None,
+            })
+            .collect();
+        let mut prompt = Scripted::new(&[""]);
+        let mut out = Vec::new();
+        choose(&full, None, &mut prompt, &mut out).expect("asked");
+        let listed = String::from_utf8(out).expect("UTF-8");
+        assert!(listed.contains("only the first 1000 keys certified are listed"));
+        let mut out = Vec::new();
+        choose(&full[..2], None, &mut Scripted::new(&[""]), &mut out).expect("asked");
+        assert!(
+            !String::from_utf8(out)
+                .expect("UTF-8")
+                .contains("only the first")
+        );
+    }
+
+    #[test]
+    fn only_y_confirms_a_stop_and_the_question_names_this_device() {
+        for (answer, stops) in [("y", true), ("Y", true), ("yes", false), ("", false)] {
+            let mut prompt = Scripted::new(&[answer]);
+            assert_eq!(
+                confirmed(ONE, Some(ONE), &mut prompt).expect("asked"),
+                stops,
+                "{answer:?}"
+            );
+            assert_eq!(
+                prompt.asked,
+                [format!(
+                    "stop the key of this device {ONE}? It is certified no more, and this cannot \
+                     be undone. Type y to stop it: "
+                )]
+            );
+        }
+        let mut prompt = Scripted::new(&[]);
+        assert!(!confirmed(ONE, None, &mut prompt).expect("asked"));
+        assert!(prompt.asked[0].starts_with(&format!("stop the key {ONE}?")));
+    }
+
+    #[test]
+    fn without_a_terminal_a_stop_needs_the_fingerprint_and_yes_and_asks_nothing() {
+        let endpoints = Endpoints {
+            issuer: "http://127.0.0.1:1".to_owned(),
+            github: "http://127.0.0.1:1".to_owned(),
+        };
+        for (fingerprint, yes, said) in [
+            (None, true, "--stop without a fingerprint"),
+            (Some(ONE), false, "add --yes"),
+            (Some("SHA256:short"), true, "is not a key fingerprint"),
+        ] {
+            let mut prompt = Scripted::new(&[]);
+            prompt.interactive = false;
+            let mut err = Vec::new();
+            let outcome = stop(
+                None,
+                &StopRequest {
+                    provider: Provider::GitHub,
+                    fingerprint,
+                    yes,
+                    endpoints: &endpoints,
+                },
+                &mut prompt,
+                &mut Vec::new(),
+                &mut err,
+            )
+            .expect("written");
+            assert!(matches!(outcome, Outcome::Failed));
+            let err = String::from_utf8(err).expect("UTF-8");
+            assert!(err.contains(said), "{err}");
+            assert_eq!(prompt.asked.len(), 0);
+        }
+    }
+
+    /// Serves `answers` in turn on a port of this machine, one request each,
+    /// as the login provider and the issuer: each answer for the path it
+    /// names. The requests, path and body, come back through the handle.
+    fn serve(
+        answers: Vec<(&'static str, String)>,
+    ) -> (String, std::thread::JoinHandle<Vec<(String, String)>>) {
+        serve_with_status(
+            answers
+                .into_iter()
+                .map(|(path, answer)| (path, 200, answer))
+                .collect(),
+        )
+    }
+
+    /// As [`serve`], each answer with its HTTP status.
+    fn serve_with_status(
+        answers: Vec<(&'static str, u16, String)>,
+    ) -> (String, std::thread::JoinHandle<Vec<(String, String)>>) {
+        use std::io::{BufRead, BufReader, Read};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let url = format!("http://{}", listener.local_addr().expect("an address"));
+        let handle = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            for (path, status, answer) in answers {
+                let (stream, _) = listener.accept().expect("a request");
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).expect("a request line");
+                let mut length = 0;
+                loop {
+                    let mut header = String::new();
+                    reader.read_line(&mut header).expect("a header");
+                    if header.trim().is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = header.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        length = value.trim().parse().expect("a length");
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).expect("the body");
+                let requested = line
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_owned();
+                assert_eq!(requested, path, "the requests come in this order");
+                asked.push((requested, String::from_utf8(body).expect("UTF-8")));
+                let mut stream = reader.into_inner();
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} Answer\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                )
+                .expect("the answer");
+            }
+            asked
+        });
+        (url, handle)
+    }
+
+    #[test]
+    fn a_public_log_that_cannot_be_read_whole_is_an_error() {
+        let first = "/issuer/log?after=0&limit=100";
+        let cases = [
+            (
+                vec![(first, 503, "{}".to_owned())],
+                "the issuer answered /log with the status 503",
+            ),
+            (
+                vec![(first, 200, r#"{"rows": 3}"#.to_owned())],
+                "the issuer's answer to /log cannot be read",
+            ),
+            // A page that does not move on is not asked for again: the
+            // stand-in answers one request only.
+            (
+                vec![(first, 200, r#"{"rows":[],"next_after":0}"#.to_owned())],
+                "the issuer's pages of /log do not move on",
+            ),
+        ];
+        for (answers, said) in cases {
+            let (url, server) = serve_with_status(answers);
+            let endpoints = Endpoints {
+                issuer: format!("{url}/issuer"),
+                github: format!("{url}/github"),
+            };
+
+            let read = public_log(&endpoints);
+
+            assert_eq!(read.err().as_deref(), Some(said));
+            assert_eq!(server.join().expect("the server").len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_key_chosen_from_the_list_and_confirmed_is_stopped_and_removed_from_here() {
+        use inka_core::identity::test_issuer;
+        let dir = tempfile::tempdir().expect("a temp dir creates");
+        let key = test_issuer::device_key(9);
+        let mine = key.fingerprint(ssh_key::HashAlg::Sha256).to_string();
+        std::fs::write(
+            dir.path().join(KEY_FILE),
+            key.to_openssh(ssh_key::LineEnding::LF)
+                .expect("a key")
+                .as_bytes(),
+        )
+        .expect("the key writes");
+        std::fs::write(dir.path().join(CERTIFICATE_FILE), "a certificate\n")
+            .expect("the certificate writes");
+        let token = "ghu_TheTokenOfThisLogin0001";
+        let listed = serde_json::json!({"keys": [
+            {"key_fingerprint": ONE, "first_certified": "2026-11-01",
+             "last_certified": "2026-12-01", "stopped": null},
+            {"key_fingerprint": mine, "first_certified": "2026-11-02",
+             "last_certified": "2026-12-02", "stopped": null},
+        ]});
+        let (url, server) = serve(vec![
+            (
+                "/github/login/device/code",
+                serde_json::json!({"device_code": "dc", "user_code": "WDJB-MJHT",
+                    "verification_uri": "https://github.com/login/device",
+                    "expires_in": 900, "interval": 0})
+                .to_string(),
+            ),
+            (
+                "/github/login/oauth/access_token",
+                serde_json::json!({"access_token": token, "token_type": "bearer"}).to_string(),
+            ),
+            ("/issuer/keys", listed.to_string()),
+            (
+                "/issuer/stop",
+                serde_json::json!({"row": {"seq": 9, "kind": "stop", "certificate_hash": null,
+                    "key_fingerprint": mine, "date": "2026-12-14", "previous_hash": "00"}})
+                .to_string(),
+            ),
+        ]);
+        let endpoints = Endpoints {
+            issuer: format!("{url}/issuer"),
+            github: format!("{url}/github"),
+        };
+        let mut prompt = Scripted::new(&["2", "y"]);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+
+        let outcome = stop(
+            Some(dir.path()),
+            &StopRequest {
+                provider: Provider::GitHub,
+                fingerprint: None,
+                yes: false,
+                endpoints: &endpoints,
+            },
+            &mut prompt,
+            &mut out,
+            &mut err,
+        )
+        .expect("written");
+
+        assert!(
+            matches!(outcome, Outcome::Ok),
+            "{}",
+            String::from_utf8_lossy(&err)
+        );
+        let asked = server.join().expect("the server");
+        let body = |index: usize| -> serde_json::Value {
+            serde_json::from_str(&asked[index].1).expect("JSON")
+        };
+        // The list and the stop each carry the token of the one login.
+        assert_eq!(body(2)["login"]["access_token"], token);
+        assert_eq!(body(3)["login"]["access_token"], token);
+        assert_eq!(body(3)["key_fingerprint"], mine.as_str());
+        assert_eq!(prompt.asked.len(), 2);
+        assert!(prompt.asked[1].contains("the key of this device"));
+        assert!(!dir.path().join(KEY_FILE).exists());
+        assert!(!dir.path().join(CERTIFICATE_FILE).exists());
+        let out = String::from_utf8(out).expect("UTF-8");
+        assert!(out.ends_with(&format!(
+            "stopped the key {mine} on 2026-12-14: the issuer certifies it no more, and its stop \
+             is row 9 of the public log\n"
+        )));
+    }
+
+    #[test]
+    fn a_key_made_meanwhile_is_not_removed_for_the_one_stopped() {
+        use inka_core::identity::test_issuer;
+        let dir = tempfile::tempdir().expect("a temp dir creates");
+        let newer = test_issuer::device_key(10);
+        std::fs::write(
+            dir.path().join(KEY_FILE),
+            newer
+                .to_openssh(ssh_key::LineEnding::LF)
+                .expect("a key")
+                .as_bytes(),
+        )
+        .expect("the key writes");
+        let stopped = test_issuer::device_key(9)
+            .fingerprint(ssh_key::HashAlg::Sha256)
+            .to_string();
+        let removed = remove_device_of(dir.path(), &stopped).expect("removed or kept");
+        assert!(!removed);
+        assert!(dir.path().join(KEY_FILE).exists());
+        let newer = newer.fingerprint(ssh_key::HashAlg::Sha256).to_string();
+        assert!(remove_device_of(dir.path(), &newer).expect("removed"));
+        assert!(!dir.path().join(KEY_FILE).exists());
     }
 
     #[test]

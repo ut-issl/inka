@@ -96,7 +96,7 @@ export function ReviewSurface({
   const shownKey = showingHold ? `hold:${requestedHold}` : `node:${currentId ?? ''}`
   const { left, waiting } = useLeftJudgement(shownKey)
 
-  const record = useRecord(snapshot.project, reviewer)
+  const record = useRecord(snapshot, reviewer)
 
   /** The walk as it was when the target was shown: the next one is found in it. */
   const walkAtShow = useRef(walk)
