@@ -485,7 +485,7 @@ fn atom_met(
             });
             at_least(holding, count.unwrap_or(1))
         }
-        (Atom::Including(member), _) => set.iter().any(|record| is_member(member, record)),
+        (Atom::Including(member), _) => set.iter().any(|record| is_member(&member.value, record)),
         (Atom::Owner(Owner::Node), Subject::Node(node)) => {
             owner(&|tag| node.tags.iter().any(|carried| carried == tag))
         }

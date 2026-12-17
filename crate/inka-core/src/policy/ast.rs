@@ -183,8 +183,8 @@ pub enum Atom {
         name: String,
         count: Option<u32>,
     },
-    /// `including(a)`.
-    Including(Member),
+    /// `including(a)`, with the span of `a`.
+    Including(Spanned<Member>),
     /// `owner(node)` or `owner(hold)`.
     Owner(Owner),
     Holder,
