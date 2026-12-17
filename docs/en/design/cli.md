@@ -587,7 +587,8 @@ with the reason.
 - `inka review --list` says the same after the holds: without `--verbose` the line above, and with it a section
   of its own, `Records left out by the policy (N)`, with each record as `inka eval --verbose` lists it.
 - The interactive walk says the line, or with `--verbose` the list, when it starts, before the first target,
-  and again when it ends, after `decisions recorded: …`.
+  and again when it ends, after `decisions recorded: …`. The walk does not run on a project of format 3 yet
+  (#752), and only such a project has a policy, so these lines of the walk cannot be reached yet.
 - `--verbose` goes with `inka eval` and with a list or a walk of `inka review`. With the flag of a decision,
   with `--sign-holds`, or with `--signed-by`, it is a usage error.
 - `inka eval --json` gives every record left out as `left_out`, with `--verbose` or without it; the key is left
