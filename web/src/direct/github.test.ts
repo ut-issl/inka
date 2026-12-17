@@ -12,7 +12,7 @@ import dogfoodPage from '../../fixtures/dogfood.page.json'
 import type { Core } from '../model/core'
 import { ReadError } from '../model/project'
 import { BranchSource, type Checked } from './branchSource'
-import { checkHistory, GITHUB_API, openedBy, projectId, readBranch, type Requesting } from './github'
+import { branchId, checkHistory, GITHUB_API, openedBy, projectId, readBranch, type Requesting } from './github'
 
 function repositoryRoot(): string {
   let dir = process.cwd()
@@ -273,6 +273,18 @@ describe('a branch read through the API', () => {
     )
     expect(projectId({ ...base, branch: 'a/b' })).not.toBe(projectId({ ...base, branch: 'a', dir: 'b' }))
     expect(projectId({ ...base, branch: 'main', dir: 'projects/a' })).toBe('github.com/base/repo/tree/main/projects/a')
+  })
+
+  test('names the held work of a pull request and of its branch alike', () => {
+    const base = { owner: 'base', repo: 'repo', dir: '' }
+    // A pull request from a branch of the same repository, and that branch.
+    expect(branchId({ ...base, branch: 'feature', pull: 7 })).toBe(branchId({ ...base, branch: 'feature' }))
+    expect(branchId({ ...base, branch: 'feature', pull: 7 })).toBe('github.com/base/repo/tree/feature')
+    // A pull request from a fork is the fork's branch, not the base's.
+    expect(branchId({ ...base, branch: 'feature', pull: 8, headRepo: 'forkA/repo' })).toBe(
+      'github.com/forka/repo/tree/feature',
+    )
+    expect(branchId({ ...base, branch: 'a/b' })).not.toBe(branchId({ ...base, branch: 'a', dir: 'b' }))
   })
 
   test('asks nothing but GitHub, and records nothing', async () => {

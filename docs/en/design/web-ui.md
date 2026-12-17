@@ -513,12 +513,31 @@ with GitHub.
   the store of records of the tip and of each parent read from GitHub; a blob read once is not read again. What is
   missing is said above the page in the words of `inka eval`, and the page is shown all the same, as `inka serve`
   shows a working tree whatever its history holds. A parent that cannot be read is said too.
-- **Read-only until recording comes.** Until sending (below) is built, the application opened directly records
-  nothing, logged in or not: the session of the page is one that does not record.
 - **Held until sent.** Judgements made and defeaters written are held in the browser until they are sent, as
   signed records, the local views stored with them, and changes to the argument — what the lines not yet
   committed are locally. The page shows the state with them included, and what is not yet sent can be undone.
   The holds that register defeaters when a session starts are held with them.
+  - The core decides as under `inka serve`, on the branch with what is held put in; the records it drafts are
+    signed with the browser's key, and kept in the browser's storage, per branch, project directory and
+    account, until they are sent: a pull request and the branch it is from share what is held. Nothing is
+    written to GitHub before.
+  - Undoing a held judgement undoes the ones held after it too, which may rest on it: a judgement of a defeater
+    a raise wrote. What a session registered as it started is held as an item too, and can be undone: the
+    session then starts again at the next reading, and registers again what is missing.
+  - A page computed before another tab of the same browser held work decides nothing: it is read again.
+  - When the branch is at another commit than one a held item was decided on, the page names the held
+    judgements whose target's content, or side, is not what was judged, and those whose files — a stored view,
+    an argument file a raise wrote — the branch changed meanwhile. Each item keeps the commit it was decided on:
+    a branch that is back where the first was decided is still checked for the later ones.
+  - A record is signed and held only when the core that drafted it names the browser as where it was made. A
+    project that names a version of inka from before recording in the browser is read, and a judgement on it is
+    refused with that reason: its records would say they were made under `inka serve`.
+  - A pull request whose branch GitHub names no repository for (a fork that was deleted) is read, and nothing is
+    recorded on it, from the reading on that finds it so, though the tip is the one read before: there is no
+    branch to hold the work under, and it is not held under the repository the pull request is made to, where a
+    branch of the same name may be.
+  - Logging out with work held asks first, since it deletes it. What holds of the work held, whatever the tabs
+    of the browser do, is under [The work held in the browser](#the-work-held-in-the-browser).
 - **Sending is a commit.** Sending makes one commit of what is held, with the user's own token: onto the
   branch, when a pull request's branch was open; onto a new branch with a pull request, when `main` was open.
   The checks of the repository run as they would for a push.
@@ -561,7 +580,8 @@ What holds:
   code is exchanged, GitHub is asked whose the login is, the key is made, and its certificate is given and read
   by the core, which holds it to an issuer key inka ships, and to that account and that key. Then the record is
   written in one transaction. A step that fails writes nothing, and the browser is as it was.
-- **L2. Nothing is written under another generation.** Every write goes through one function of the store. It
+- **L2. Nothing is written under another generation.** Every write of the login goes through one function of
+  the store, and every write of work not sent through its sibling (H1). Each
   reads the generation and writes in the same transaction, and writes nothing when the generation is not the one
   the writer saw. A login and a logout each start a generation. So a token or a certificate a tab receives after a
   logout or another login is not kept, and a login begun before one writes nothing; its code is not even
@@ -635,6 +655,58 @@ What is not prevented:
 - Clearing the browser needs no core, so it works in a page that could not load it.
 - The tokens of a login that was exchanged and then not written, because the login changed meanwhile, are kept
   nowhere and are not revoked: they end by themselves.
+
+### The work held in the browser
+
+What the application opened directly holds of work not sent, under the premises of
+[The login in the browser](#the-login-in-the-browser), and this one:
+
+- **P6. Every page that can clear the store counts what it clears.** The login, the work held and sending are
+  served together for the first time, so no page was ever served that clears the store without counting the work
+  held (H4). A later change to what the store holds must keep that true of the pages served before it: it raises
+  the version of the IndexedDB database, whose upgrade closes the older pages' connections, so that they can no
+  longer open the store. That is a rule for that change; nothing enforces it now.
+
+What holds:
+
+- **H1. Held under the login the tab shows.** Work is held, and undone, through one function of the store, the
+  sibling of the one that writes the login. It reads the generation and writes in the same transaction, and
+  writes nothing when the generation is not the one the tab shows. So a judgement made in a tab whose login
+  another tab ended or replaced is not held: the tab says so and asks for a reload (L3). This rests on the
+  transaction, not on a lock.
+- **H2. Held on what was read.** A judgement is held only if what is held is still what its page was computed
+  with, checked in the transaction that holds it. Of two tabs that decide on the same reading, one holds, and
+  the other is told the page changed and reads it again.
+- **H3. Kept per branch, directory and account.** What one account holds is kept under that account, as its
+  certificate names it (`github:<id>`), not under the name it records as, which an account can change and another
+  can take. A login of another account in the same browser, without a logout, leaves it as it is: the new
+  account neither sees it nor can send it, and it is there again when its account logs in. It stays in the
+  browser until then.
+- **H4. A logout deletes it, and no more than was said.** Logging out, and clearing the browser, delete all the
+  work held in the browser, for every branch and every account, in the write that ends the login (L5). The page
+  first says how many items that is — judgements, and what sessions registered as they started — and asks. The
+  count is read again before the issuer is asked to stop a key, and again inside the write that clears: when more
+  is held than the user was told, nothing is cleared, no key is stopped that had not been already, and the page
+  asks again with what is held now. The issuer is asked to stop a key once, however often the page asks. While a
+  logout runs the page shows no branch: nothing is judged or undone until it has ended. A user who answers no
+  keeps the login, when it is still the browser's; when it changed meanwhile, the page asks for a reload (L3).
+
+What is not prevented:
+
+- Work held in another tab while the issuer is being asked to stop the key stops the logout after the key was
+  stopped. Nothing is cleared, and the page asks again; when the user then keeps the work, the page shows the
+  login as before, and says that the key is stopped already, or that it could not be. It goes on saying so
+  while it shows that login: a later logout of it starts from how the stop went, does not ask the issuer again,
+  and says it still when it is given up, fails, goes through, or finds the login changed.
+- Undoing an item undoes every item held after it, those another tab of the same account held meanwhile
+  included.
+- Held work is named by the repository's owner and name, not by an identifier GitHub never gives again. When a
+  repository is deleted or renamed and another takes the same owner and name, with a branch and a project
+  directory of the same names, what this browser holds for the same account is shown over the new repository.
+  It stays in this browser until the user sends it or undoes it, and showing it writes nothing to GitHub.
+  Naming it otherwise later is a change to what the store holds (P6).
+- What an account holds stays in a shared browser while another account uses it (H3), readable by the code
+  served (P3), until someone logs out or clears the browser.
 
 ### Deploying and operating the application
 

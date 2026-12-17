@@ -55,11 +55,15 @@ export function openedBy(pathname: string): Opened | null {
   return null
 }
 
-/** Makes a request of GitHub's API: with the review app's token when someone is logged in. */
-export type Requesting = (url: string) => Promise<Response>
+/**
+ * Makes a request of GitHub's API: with the review app's token when someone
+ * is logged in. A read is a GET of `url`; a write gives `init`, its method
+ * and its JSON body.
+ */
+export type Requesting = (url: string, init?: RequestInit) => Promise<Response>
 
 /** A request of GitHub's API without a token: what a visitor can read, a public repository. */
-export const anonymous: Requesting = (url) => fetch(url, { headers: HEADERS })
+export const anonymous: Requesting = (url, init) => fetch(url, { ...init, headers: HEADERS })
 
 /** The headers every request of GitHub's API carries. */
 export const HEADERS = { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' }
@@ -76,6 +80,12 @@ export interface Branch {
   pull?: number
   /** For a pull request from a fork, the repository its branch is in. */
   headRepo?: string
+  /**
+   * For a pull request, that GitHub does not say which repository its branch
+   * is in (a fork that was deleted): the branch is then named by nothing
+   * work could be held under.
+   */
+  headUnknown?: true
 }
 
 /** One entry of the tree of a commit. */
@@ -100,6 +110,19 @@ export interface Tip {
 export interface BranchRead extends ProjectRead {
   readonly branch: Branch
   readonly tip: Tip
+}
+
+/** Whether `a` and `b` name the same branch, the same way. */
+function sameBranch(a: Branch, b: Branch): boolean {
+  return (
+    a.owner === b.owner &&
+    a.repo === b.repo &&
+    a.branch === b.branch &&
+    a.dir === b.dir &&
+    a.pull === b.pull &&
+    a.headRepo === b.headRepo &&
+    a.headUnknown === b.headUnknown
+  )
 }
 
 /** How many blobs are fetched at once. */
@@ -128,9 +151,11 @@ export async function readBranch(
   const api = new Api(opened.owner, opened.repo, request)
   signal?.throwIfAborted()
   const located = await locate(opened, api)
-  // A commit does not change: the tip read last time is handed back.
+  // A commit does not change: what was read of the tip last time is handed
+  // back. What names the branch can change meanwhile, though — the repository
+  // a pull request is from can go — so the branch is the one located now.
   if (previous !== null && previous.tip.commit === located.commit && previous.branch.dir === located.branch.dir) {
-    return previous
+    return sameBranch(previous.branch, located.branch) ? previous : { ...previous, branch: located.branch }
   }
   signal?.throwIfAborted()
   const tip = await api.tip(located.commit)
@@ -185,6 +210,18 @@ export function projectId(branch: Branch): string {
   return `${repository}/tree/${encodeURIComponent(branch.branch)}${dir}`
 }
 
+/**
+ * What names the branch a reading is of, for the work held on it: the
+ * repository the branch is in, the branch and the directory of the project.
+ * A pull request and the branch it is from name the same, so that what is
+ * held through one URL is held through the other.
+ */
+export function branchId(branch: Branch): string {
+  const repository = `github.com/${(branch.headRepo ?? `${branch.owner}/${branch.repo}`).toLowerCase()}`
+  const dir = branch.dir === '' ? '' : `/${branch.dir}`
+  return `${repository}/tree/${encodeURIComponent(branch.branch)}${dir}`
+}
+
 /** The mode of a symbolic link in a git tree. */
 export const LINK = '120000'
 
@@ -208,6 +245,7 @@ async function locate(opened: Opened, api: Api): Promise<{ commit: string; branc
         dir: '',
         pull: opened.number,
         ...(fromFork ? { headRepo } : {}),
+        ...(headRepo === undefined ? { headUnknown: true as const } : {}),
       },
     }
   }

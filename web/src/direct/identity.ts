@@ -17,6 +17,7 @@
 
 import type { Core } from '../model/core'
 import type { DirectConfig } from './config'
+import { countHeld } from './held'
 import { ISSUER_TIMEOUT_MS, IssuerError, post } from './issuer'
 import { type BrowserKey, browserKey, fingerprintOf } from './key'
 import { LoginChanged, type SessionAt } from './store'
@@ -283,6 +284,22 @@ export class LogoutRefused extends LoginChanged {
 }
 
 /**
+ * More work is held in the browser, and not sent, than the user was told the
+ * logout deletes: nothing was cleared. `held` is how much is held now, and
+ * `stop` how the stop went, when the issuer had been asked to stop the key
+ * by then.
+ */
+export class MoreHeld extends Error {
+  constructor(
+    readonly held: number,
+    readonly stop?: Stop,
+  ) {
+    super(`${held} judgements are held in this browser and not sent`)
+    this.name = 'MoreHeld'
+  }
+}
+
+/**
  * Asks the issuer to stop the key of `fingerprint` with the login of
  * `session`. As any request made with the token, it is made once more with
  * the latest token when the issuer refuses the first (401). `asked` is told
@@ -322,12 +339,25 @@ async function stopKey(of: Network, session: SessionAt, fingerprint: string, ask
  * is given to it again; the issuer's answer must name that key. The browser
  * is cleared even when the stop fails, and why is returned.
  *
+ * `confirmed` is how many judgements held and not sent, for every branch and
+ * user, the user was told the logout deletes. It deletes no more: the count
+ * is read before the issuer is asked anything, and again in the write that
+ * clears.
+ *
  * @throws `LoginChanged` when the login is no longer the one `session`
  * shows: nothing is cleared. It is a `LogoutRefused`, which says how the stop
  * went, when the issuer had been asked to stop the key by then.
+ * @throws `MoreHeld` when more is held than `confirmed`: nothing is cleared.
  */
-export async function logOut(of: Network, session: SessionAt, stop: boolean): Promise<LogOutResult> {
+export async function logOut(
+  of: Network,
+  session: SessionAt,
+  stop: boolean,
+  confirmed = 0,
+): Promise<LogOutResult> {
   const login = await session.login()
+  const before = countHeld(await session.store.kept())
+  if (before > confirmed) throw new MoreHeld(before)
   // How the stop went, once it is known.
   let stopped: Stop | undefined
   let asked = false
@@ -350,7 +380,16 @@ export async function logOut(of: Network, session: SessionAt, stop: boolean): Pr
   }
   let generation: number
   try {
-    generation = (await session.commit(() => null, { advance: true, clear: true })).generation
+    generation = (
+      await session.commit(() => null, {
+        advance: true,
+        clear: true,
+        refuse: (kept) => {
+          const held = countHeld(kept)
+          return held > confirmed ? new MoreHeld(held, asked ? stopped : undefined) : undefined
+        },
+      })
+    ).generation
   } catch (error) {
     if (error instanceof LoginChanged && asked && stopped !== undefined) throw new LogoutRefused(stopped)
     throw error

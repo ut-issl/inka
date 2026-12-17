@@ -10,6 +10,12 @@
 
 import init, * as wasm from '../../../crate/inka-core-wasm/pkg/inka_core_wasm.js'
 
+/**
+ * The front end a page records in, as the core names it: the Web UI opened
+ * directly in a browser, or that of `inka serve` (the default).
+ */
+export type Frontend = 'browser' | 'serve'
+
 /** The functions of the core the page calls. */
 export interface Core {
   page(files: Map<string, Uint8Array>, reviewer?: string, certificate?: string, choice?: string): string
@@ -19,6 +25,7 @@ export interface Core {
     request: string,
     timestamp: string,
     certificate?: string,
+    frontend?: Frontend,
   ): { response: string; writes: Map<string, Uint8Array> }
   preview(files: Map<string, Uint8Array>, text: string): string
   start(
@@ -26,6 +33,7 @@ export interface Core {
     approver: string,
     timestamp: string,
     certificate?: string,
+    frontend?: Frontend,
   ): { started: string; writes: Map<string, Uint8Array> }
   /** The OpenSSH line of the ed25519 public key of 32 bytes. */
   publicKeyLine(raw: Uint8Array): string

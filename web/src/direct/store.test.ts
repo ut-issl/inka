@@ -65,6 +65,72 @@ describe.each(stores)('the store %s', (_name, make) => {
     expect(await store.session()).toEqual(before)
   })
 
+  test('work kept beside the session is read back by name, and the session is not among it', async () => {
+    const { store } = make()
+    await store.commit(0, () => login('github:1001'), { advance: true })
+    expect(await store.keep<string[]>(1, 'held:a', () => ['one'])).toEqual(['one'])
+    expect(await store.kept()).toEqual(new Map([['held:a', ['one']]]))
+  })
+
+  test('L2: work is kept only under the generation its writer saw, and nothing is written otherwise', async () => {
+    const { store } = make()
+    await store.commit(0, () => login('github:1001'), { advance: true })
+    await store.keep<string[]>(1, 'held:a', () => ['one'])
+    await store.commit(1, () => login('github:2002'), { advance: true })
+    await expect(store.keep<string[]>(1, 'held:a', (held) => [...(held ?? []), 'two'])).rejects.toBeInstanceOf(
+      LoginChanged,
+    )
+    await expect(store.keep<string[]>(1, 'held:a', () => undefined)).rejects.toBeInstanceOf(LoginChanged)
+    expect(await store.kept()).toEqual(new Map([['held:a', ['one']]]))
+  })
+
+  test('work kept is made of what is held when it is written: two writers both add', async () => {
+    const { store } = make()
+    await Promise.all([
+      store.keep<string[]>(0, 'held:a', (held) => [...(held ?? []), 'one']),
+      store.keep<string[]>(0, 'held:a', (held) => [...(held ?? []), 'two']),
+    ])
+    expect(((await store.kept()).get('held:a') as string[]).sort()).toEqual(['one', 'two'])
+  })
+
+  test('keeping nothing under a name deletes it, and keeping what is there writes nothing', async () => {
+    const { store, names } = make()
+    await store.keep<string[]>(0, 'held:a', () => ['one'])
+    expect(await store.keep<string[]>(0, 'held:a', (held) => held)).toEqual(['one'])
+    expect(await store.keep<string[]>(0, 'held:a', () => undefined)).toBeUndefined()
+    expect(names()).toEqual([])
+  })
+
+  test("a login leaves the work kept as it is, and a logout deletes it in the write that starts the generation", async () => {
+    const { store, names } = make()
+    await store.keep<string[]>(0, 'held:a', () => ['one'])
+    await store.commit(0, () => login('github:1001'), { advance: true })
+    expect(await store.kept()).toEqual(new Map([['held:a', ['one']]]))
+    await store.commit(1, () => null, { advance: true, clear: true })
+    expect(names()).toEqual([SESSION])
+  })
+
+  test('a commit refused for what is kept writes nothing, and is asked with what is kept as it writes', async () => {
+    const { store } = make()
+    await store.commit(0, () => login('github:1001'), { advance: true })
+    await store.keep<string[]>(1, 'held:a', () => ['one'])
+    const before = await store.session()
+    const seen: unknown[] = []
+    await expect(
+      store.commit(1, () => null, {
+        advance: true,
+        clear: true,
+        refuse: (kept) => {
+          seen.push([...kept])
+          return new Error('more is held')
+        },
+      }),
+    ).rejects.toThrow('more is held')
+    expect(seen).toEqual([[['held:a', ['one']]]])
+    expect(await store.session()).toEqual(before)
+    expect(await store.kept()).toEqual(new Map([['held:a', ['one']]]))
+  })
+
   test('L2: a change is made of the login held when it is written, not of one read before', async () => {
     const { store } = make()
     await store.commit(0, () => login('github:1001'), { advance: true })

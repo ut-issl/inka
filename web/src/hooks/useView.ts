@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { Finding } from '../generated/Finding'
 import type { Snapshot } from '../generated/Snapshot'
+import { PROJECT_CHANGED } from '../model/project'
 import { loadPage, startFailure } from '../model/source'
 import { viewOf, type ArgumentView } from '../model/view'
 
@@ -99,6 +100,13 @@ export function usePage(url: string): PageHandle {
     window.addEventListener('focus', reload)
     return () => window.removeEventListener('focus', reload)
   }, [ready, reload])
+  // So is what the page's own source changed — work held in the browser
+  // undone, or sent (#450) — also while the page could not be read: the
+  // work held is still shown, and what was done to it is read then.
+  useEffect(() => {
+    window.addEventListener(PROJECT_CHANGED, reload)
+    return () => window.removeEventListener(PROJECT_CHANGED, reload)
+  }, [reload])
 
   return { state, reload, readFailure: failure.message, startFailure: notStarted, failedReads: failure.count }
 }
