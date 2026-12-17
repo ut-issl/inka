@@ -15,6 +15,17 @@ pub enum Route {
     Challenge,
     /// `POST /certificate`.
     Certificate,
+    /// `POST /renew`.
+    Renewal,
+    /// `POST /keys`: the keys certified for the account that logs in.
+    Keys,
+    /// `POST /stop`: stop a key certified for the account that logs in.
+    Stop,
+    /// `POST /google/device`: start a device flow of inka's Google client.
+    GoogleDevice,
+    /// `POST /google/token`: the access token of a Google device flow, once
+    /// the user has entered the code.
+    GoogleToken,
     /// `GET /log?after=<seq>&limit=<n>`: up to `limit` rows after `after`.
     Log { after: u64, limit: u32 },
     /// `GET /log/certificate/<hash>`.
@@ -40,6 +51,16 @@ impl Route {
             ("POST", Route::Challenge)
         } else if path == "/certificate" {
             ("POST", Route::Certificate)
+        } else if path == "/renew" {
+            ("POST", Route::Renewal)
+        } else if path == "/keys" {
+            ("POST", Route::Keys)
+        } else if path == "/stop" {
+            ("POST", Route::Stop)
+        } else if path == "/google/device" {
+            ("POST", Route::GoogleDevice)
+        } else if path == "/google/token" {
+            ("POST", Route::GoogleToken)
         } else if path == "/issuer-key" {
             ("GET", Route::IssuerKey)
         } else if path == "/log" {
@@ -150,6 +171,29 @@ mod tests {
         assert_eq!(
             Route::parse("POST", "/certificate", ""),
             Ok(Route::Certificate)
+        );
+        assert_eq!(Route::parse("POST", "/renew", ""), Ok(Route::Renewal));
+        assert_eq!(Route::parse("POST", "/keys", ""), Ok(Route::Keys));
+        assert_eq!(Route::parse("POST", "/stop", ""), Ok(Route::Stop));
+        assert_eq!(
+            Route::parse("POST", "/google/device", ""),
+            Ok(Route::GoogleDevice)
+        );
+        assert_eq!(
+            Route::parse("POST", "/google/token", ""),
+            Ok(Route::GoogleToken)
+        );
+        assert_eq!(
+            Route::parse("GET", "/google/token", ""),
+            Err(Error::MethodNotAllowed)
+        );
+        assert_eq!(
+            Route::parse("GET", "/stop", ""),
+            Err(Error::MethodNotAllowed)
+        );
+        assert_eq!(
+            Route::parse("GET", "/renew", ""),
+            Err(Error::MethodNotAllowed)
         );
         assert_eq!(Route::parse("GET", "/issuer-key", ""), Ok(Route::IssuerKey));
         assert_eq!(

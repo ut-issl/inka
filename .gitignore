@@ -155,5 +155,5 @@ crate/inka-evidence-rust/tests/fixtures/*/target/
 # The lock file a write to a working tree leaves in the project root
 .inka.lock
 
-# Left by wrangler login and other wrangler commands run at the root.
-/.wrangler/
+# Left by wrangler login and other wrangler commands, wherever they are run.
+.wrangler/

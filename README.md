@@ -73,12 +73,14 @@ what only `check` looks at, such as a defeater not registered, does not stop it.
 
 ### 3. Build the Web UI
 
-The Web UI is a static front-end bundle under [`web/`](web/README.md) that `inka` embeds at compile time. Build it
-once, then build `inka` again so it picks the bundle up:
+The Web UI is a static front-end bundle under [`web/`](web/README.md) that `inka` embeds at compile time, with
+the core built as Wasm (`npm run core`, which needs Rust and wasm-pack). Build it once, then build `inka` again
+so it picks the bundle up:
 
 ```console
 cd web
 npm install
+npm run core
 npm run build
 cd ..
 cargo build -p inka-cli
@@ -92,9 +94,9 @@ release binary already carries it.
 
 `serve` hosts the Web UI and feeds it the argument. Started like this it is read-only: nothing it serves
 can change the argument, the records, or any other state. (On a device that holds a valid certificate from
-`inka auth`, it instead records as the certificate's reviewer, signed, and says so as it starts. Neither
-`inka auth` nor the issuer that gives the certificate exists yet (#437, #438), so until they do, every record
-is unsigned and a server started like this is read-only.) Every page load reads the project again, so an
+`inka auth`, it instead records as the certificate's reviewer, signed, and says so as it starts. `inka auth`
+logs in with GitHub, by a code shown in the terminal, and stores the certificate on the device; inka renews
+it without asking while the login is less than 90 days old.) Every page load reads the project again, so an
 edit or a new record shows on reload without restarting the server; a project that fails `check` is shown as
 its findings until it is fixed.
 
@@ -126,9 +128,9 @@ Place hold, Abstain, Raise defeater on the pro side; Mark resolved, Not resolved
 side — then each hold in force on it, with Release hold, Abstain and Turn into defeater. A decision appends the
 same record `inka review --as iwata` would, to `records/iwata.jsonl`, and a defeater raised there is written
 into the argument with a hold on it. Those are the only things the server can change. Who decisions are
-recorded as is fixed when the server starts; a recording server registers the defeaters no hold registers yet
-as it starts, listens on a loopback address only and accepts a decision only from its own pages; and a
-decision is recorded only if the target still has the content that was on screen.
+recorded as is fixed when the server starts; the page of a recording server registers the defeaters no hold
+registers yet when it is opened, the server listens on a loopback address only and accepts a decision only from
+its own pages; and a decision is recorded only if the target still has the content that was on screen.
 
 Useful flags: `--port` (default 8080), `--host` (loopback by default, so an argument under review is
 not published to the network), and `--assets <DIR>` to serve a bundle from disk instead of the
@@ -287,7 +289,9 @@ reviewers, and its README shows what `inka eval` says of it.
 The other decisions: `--abstain` records that no judgement is made, on a node or, with `--on <hold>`, on a
 hold; `--reattach <hold> --to <node>` places a hold whose node is gone on another node; and `--dismiss` sets
 aside a bind of the con side whose evidence cannot be gathered. `--all` walks every target, those already
-judged among them, and `--tag` narrows the list and the walk to the targets that carry a tag.
+judged among them. `--tag`, `--state` and `--namespace` narrow the list and the walk to the targets that
+carry a tag, are in a review state, or are in a namespace, and `--order` lists and walks them `leaves-up`,
+`roots-down`, by `file` or by `id`.
 
 `eval` also holds the records against the git history: a record line that
 a commit has and that is gone stops it. That covers the last commit. `--since <commit>` makes the

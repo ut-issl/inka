@@ -1,0 +1,326 @@
+//! What the native build of the core computes from the fixtures, written
+//! where the vitest suites compare the Wasm build with it.
+//!
+//! `cargo run -p inka-core-wasm --example native -- <out>` writes, under
+//! `<out>`, for each fixture of [`FIXTURES`]:
+//!
+//! - `<fixture>/fixture`: the path of the fixture from the root of the
+//!   repository, or its absolute path when it is outside the repository;
+//! - `<fixture>/page-<reviewer>.json`: the page for no reviewer (`-`) and
+//!   for `e2e`, as [`inka_core::files::page`] gives it;
+//! - `<fixture>/decide-<case>/request.json`, `response.json` and
+//!   `writes/<path>`: a decision of `e2e` on the first target of the walk
+//!   that takes an acceptance (`accepted`), and the same decision on a hash
+//!   that is not current (`outdated`), at [`TIMESTAMP`], as
+//!   [`inka_core::files::decide`] gives it. A fixture with no such target
+//!   has no decision.
+//!
+//! - `<fixture>/page-iwata-signed.json`: the page of the session that signs
+//!   under [`certificate`], whose line is in `certificate`;
+//! - `<fixture>/page-chosen.json`: the page of `e2e` with the queue as
+//!   [`CHOICE`] arranges it, the choice being in `choice.json`;
+//! - `<fixture>/preview.json`: [`PREVIEW`] as a new block would read;
+//! - `<fixture>/decide-signed/…`: the decision of `accepted`, made by the
+//!   session under [`certificate`], whose records carry the key id and the
+//!   certificate and `-` for `sig`.
+//!
+//! - `<fixture>/start-e2e/started.json` and `writes/<path>`: the start of a
+//!   session of `e2e` at [`TIMESTAMP`], as [`inka_core::files::start`]
+//!   gives it, and `<fixture>/start-signed/…` the start of the session
+//!   under [`certificate`].
+//!
+//! Besides the fixtures of the repository, [`NEW_DEFEATER`] is written
+//! under `<out>/files/` and computed as the others: `format-2` with a
+//! defeater no record registers, so that a start places a hold.
+//!
+//! The Wasm build is handed the same files and the same requests, and must
+//! answer the same bytes. Nothing is checked in: both sides are computed
+//! from the fixtures on each run, so neither can drift from them unseen.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use inka_core::counting::Reviewing;
+use inka_core::files::{self, Files};
+use inka_core::identity::test_issuer::{self, Grant};
+use inka_core::identity::{Device, Issuers, Provider};
+use inka_core::queue::{QueueChoice, QueueOrder, StateFilter};
+use serde_json::{Value, json};
+
+/// The fixtures, by their path from the root of the repository.
+const FIXTURES: [&str; 5] = [
+    "tests/fixtures/aocs",
+    "tests/fixtures/dogfood",
+    "tests/fixtures/review-loop",
+    "web/e2e/fixtures/format-2",
+    "web/e2e/fixtures/hostile",
+];
+
+/// The fixture made here: `format-2` with a defeater no record registers,
+/// written under `<out>/files/` by this name.
+const NEW_DEFEATER: &str = "format-2-new-defeater";
+
+/// The time every decision is recorded at.
+const TIMESTAMP: &str = "2026-12-15T09:00:00Z";
+
+/// The reviewer of the pages and the approver of the decisions.
+const REVIEWER: &str = "e2e";
+
+/// The reviewer of the session that signs.
+const SIGNER: &str = "iwata";
+
+/// The queue choice of `page-chosen.json`, as a page sends it.
+const CHOICE: &str = r#"{"state":["not-accepted","on-hold"],"tag":[],"namespace":[],"order":"id"}"#;
+
+/// The text of `preview.json`.
+const PREVIEW: &str = "A defeater of {$no_such_value}, written in the browser";
+
+/// The certificate of [`SIGNER`]'s device, given by a test issuer key and
+/// valid at any time, as one OpenSSH line.
+fn certificate() -> String {
+    let key = test_issuer::device_key(3);
+    let mut certificate = Grant {
+        reviewer: SIGNER,
+        provider: Provider::GitHub,
+        account: "1001",
+        display_name: "Iwata Satoru",
+        valid_after: 0,
+        valid_before: u64::MAX,
+    }
+    .issue(key.public_key(), &test_issuer::current());
+    certificate.set_comment("");
+    certificate.to_openssh().expect("a certificate line")
+}
+
+/// The device of [`SIGNER`] that holds the certificate alone, held valid
+/// at [`TIMESTAMP`].
+fn certified() -> Device {
+    Device::certified(
+        inka_core::identity::certificate_of(&certificate(), Issuers::shipped())
+            .expect("the certificate holds"),
+        Issuers::shipped(),
+        // 2026-12-15T09:00:00Z.
+        1_797_325_200,
+    )
+    .expect("valid")
+}
+
+fn repository() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// Every file under `dir`, by its path relative to `dir` written with `/`.
+fn files_of(dir: &Path) -> Files {
+    fn walk(root: &Path, dir: &Path, files: &mut Files) {
+        let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+            .expect("the directory reads")
+            .map(|entry| entry.expect("an entry").path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                walk(root, &path, files);
+            } else {
+                let relative = path
+                    .strip_prefix(root)
+                    .expect("under the root")
+                    .components()
+                    .map(|part| part.as_os_str().to_str().expect("a UTF-8 name"))
+                    .collect::<Vec<_>>()
+                    .join("/");
+                files.insert(relative, fs::read(&path).expect("the file reads"));
+            }
+        }
+    }
+    let mut files = Files::new();
+    walk(dir, dir, &mut files);
+    files
+}
+
+/// The request to accept or resolve the first target of the walk of `page`
+/// that takes one, as a page sends it; `None` when no target does.
+fn acceptance_of(page: &Value) -> Option<Value> {
+    let nodes = page["nodes"].as_array()?;
+    let node = page["queue"]["walk"]
+        .as_array()?
+        .iter()
+        .filter_map(|id| nodes.iter().find(|node| node["id"] == *id))
+        .find(|node| {
+            node["view_hash"].is_string()
+                && node["side"].is_string()
+                && node.get("situation").is_some()
+                && node.get("without_evidence").is_none()
+        })?;
+    let side = node["side"].as_str()?;
+    let label = if side == "con" { "resolved" } else { "accept" };
+    Some(json!({
+        "target": node["id"],
+        "view_hash": node["view_hash"],
+        "side": side,
+        "decision": {"label": label, "comment": "made by the native build"},
+    }))
+}
+
+fn write(path: &Path, content: &[u8]) {
+    fs::create_dir_all(path.parent().expect("a parent")).expect("the directory is made");
+    fs::write(path, content).expect("the file is written");
+}
+
+fn decide(files: &Files, request: &str, out: &Path, device: Option<&Device>) {
+    let approver = if device.is_some() { SIGNER } else { REVIEWER };
+    let decided = files::decide(
+        files,
+        approver,
+        serde_json::from_str(request).expect("a request"),
+        TIMESTAMP.parse().expect("a timestamp"),
+        Issuers::shipped(),
+        device,
+    )
+    .expect("paths inside the project");
+    write(&out.join("request.json"), request.as_bytes());
+    let response = serde_json::to_string(&decided.response).expect("a response serializes");
+    write(&out.join("response.json"), response.as_bytes());
+    for (path, content) in &decided.writes {
+        write(&out.join("writes").join(path), content);
+    }
+}
+
+fn start(files: &Files, out: &Path, device: Option<&Device>) {
+    let approver = if device.is_some() { SIGNER } else { REVIEWER };
+    let started = files::start(
+        files,
+        approver,
+        &TIMESTAMP.parse().expect("a timestamp"),
+        Issuers::shipped(),
+        device,
+    )
+    .expect("paths inside the project");
+    let said = json!({"holds": started.holds, "failed": started.failed, "more": started.more});
+    write(&out.join("started.json"), said.to_string().as_bytes());
+    for (path, content) in &started.writes {
+        write(&out.join("writes").join(path), content);
+    }
+}
+
+/// Writes [`NEW_DEFEATER`] under `out`, and returns its path from the root
+/// of the repository, or its absolute path when `out` is outside the
+/// repository: where the output goes is the caller's choice.
+fn new_defeater(out: &Path) -> String {
+    let dir = out.join("files").join(NEW_DEFEATER);
+    let mut files = files_of(&repository().join("web/e2e/fixtures/format-2"));
+    let argument = files
+        .get_mut("argument/review.inka")
+        .expect("the argument of format-2");
+    let text = String::from_utf8(argument.clone()).expect("UTF-8");
+    let more = text.replace("defeaters: doubt\n", "defeaters: doubt, worry\n")
+        + "\nfiat worry {\n    ```\n    The ground may not last.\n    ```\n}\n";
+    assert_ne!(more, text, "the root of format-2 has one defeater");
+    *argument = more.into_bytes();
+    for (path, content) in &files {
+        write(&dir.join(path), content);
+    }
+    let repository = fs::canonicalize(repository()).expect("the repository");
+    let dir = fs::canonicalize(&dir).expect("written");
+    match dir.strip_prefix(&repository) {
+        Ok(relative) => relative
+            .components()
+            .map(|part| part.as_os_str().to_str().expect("a UTF-8 name"))
+            .collect::<Vec<_>>()
+            .join("/"),
+        Err(_) => dir.to_str().expect("a UTF-8 path").to_owned(),
+    }
+}
+
+fn main() {
+    let out = PathBuf::from(std::env::args().nth(1).expect("the directory to write to"));
+    let made = new_defeater(&out);
+    let fixtures = FIXTURES
+        .iter()
+        .map(|fixture| (*fixture).to_owned())
+        .chain([made]);
+    for fixture in fixtures {
+        let files = files_of(&repository().join(&fixture));
+        let name = Path::new(&fixture)
+            .file_name()
+            .expect("a name")
+            .to_str()
+            .expect("UTF-8");
+        let dir = out.join(name);
+        write(&dir.join("fixture"), fixture.as_bytes());
+        let certified = certified();
+        let chosen = QueueChoice::new(
+            vec![StateFilter::NotAccepted, StateFilter::OnHold],
+            &[],
+            &[],
+            QueueOrder::ById,
+        );
+        let default = QueueChoice::default();
+        for (reviewer, choice, file) in [
+            (None, &default, "page--.json"),
+            (
+                Some(Reviewing::unsigned(REVIEWER)),
+                &default,
+                "page-e2e.json",
+            ),
+            (
+                Some(Reviewing::signed(certified.signer())),
+                &default,
+                "page-iwata-signed.json",
+            ),
+            (
+                Some(Reviewing::unsigned(REVIEWER)),
+                &chosen,
+                "page-chosen.json",
+            ),
+        ] {
+            let page = files::page(&files, reviewer, Issuers::shipped(), choice)
+                .expect("paths inside the project");
+            let text = serde_json::to_string(&page).expect("a page serializes");
+            write(&dir.join(file), text.as_bytes());
+        }
+        write(&dir.join("certificate"), certificate().as_bytes());
+        write(&dir.join("choice.json"), CHOICE.as_bytes());
+        let preview = files::preview(
+            &files,
+            &inka_core::wire::PreviewRequest {
+                text: PREVIEW.to_owned(),
+            },
+        )
+        .expect("paths inside the project");
+        write(
+            &dir.join("preview.json"),
+            serde_json::to_string(&preview)
+                .expect("a preview serializes")
+                .as_bytes(),
+        );
+        write(&dir.join("preview.txt"), PREVIEW.as_bytes());
+        let page: Value = serde_json::from_slice(
+            &fs::read(dir.join("page-e2e.json")).expect("the page was written"),
+        )
+        .expect("JSON");
+        start(&files, &dir.join("start-e2e"), None);
+        start(&files, &dir.join("start-signed"), Some(&certified));
+        if let Some(request) = acceptance_of(&page) {
+            decide(
+                &files,
+                &request.to_string(),
+                &dir.join("decide-accepted"),
+                None,
+            );
+            decide(
+                &files,
+                &request.to_string(),
+                &dir.join("decide-signed"),
+                Some(&certified),
+            );
+            let mut outdated = request;
+            outdated["view_hash"] = json!(format!("sha256:{}", "0".repeat(64)));
+            decide(
+                &files,
+                &outdated.to_string(),
+                &dir.join("decide-outdated"),
+                None,
+            );
+        }
+    }
+}

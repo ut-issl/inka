@@ -5,6 +5,71 @@ inka のリリースノートです([English](CHANGELOG.md))。
 GitHub Release では改行がそのまま残るので，1 文ごとに改行してください。
 リリースの手順は [RELEASING.ja.md](RELEASING.ja.md) を参照してください。
 
+## v0.0.12
+
+署名付きのレコードに備え，`argument/` の下のディレクトリから名前空間を作るようにしたリリースです。
+inka は，`issuer.inka-project.org` の issuer が発行した証明書で署名されたレコードを検証し，端末にそのような証明書があれば，記録するものに署名します。
+`inka auth` ができるまでは，inka 自身で証明書を得る手段がないので，既存のプロジェクトの動作は変わりません。
+プロジェクトは，論証ファイルを `argument/` のサブディレクトリに置けるようになり，それが名前空間になります。
+このリリースでは，誰がどのフロントエンドで判断したかを示し，Web UI が開いていたものを覚えるようにし，ポリシー言語の構文解析，整形，エディタの支援を始めました。
+
+### 互換性のない変更
+
+- `inka eval --json` と `inka serve` のページでは，判断した人は名前ではなくオブジェクト `{"reviewer", "display_name", "frontend"}` になりました。
+  blame の原因 `changed_since_accepted` と `on_hold` の `by`，
+  レビューの状態 `changed_since_accepted`，`accepted_by_others`，`on_hold` の `by`，`blocked` の `held_by` が該当します。
+  hold は `approver` の代わりに `by` を持ちます。
+  名前を読んでいたプログラムは `by.reviewer` を読みます。
+- ビュー，ページ，`inka export` の `namespace` は，論証ファイルの stem ではなく，`argument/` の下のディレクトリによる名前空間になりました。ルートのノードでは空です。
+  論証ファイルは新しいフィールド `file` にあります。
+- 検証できない署名付きのレコードがあるストアは読み込まれません。`inka eval`，`inka review`，`inka serve`，言語サーバーが，ファイルと行を示します。
+- VS Code 拡張には VS Code 1.150 以降が必要です。
+- `inka-core`: 読み込みの関数，`review::page`，`review::check_store`，`wire::page`，`wire::decide` は `&Issuers` を取ります。
+  `Reviewer` はフィールド `issuers` と `device` を持ち，`Record::signature` は `Option<&Signature>` を返します。
+  `recording::Operation` に `SignAgain` が，`Refusal` に 2 つのバリアントが加わりました。
+
+### 名前空間
+
+- 論証ファイルを `argument/` のサブディレクトリに置けます。
+  `argument/power/eps/wheels.inka` のブロックは名前空間 `power::eps` にあり，id はそれで修飾されます。
+- `::` のない参照は，同じ名前空間のブロックを指します。
+  名前空間の中からルートのブロックを指すときは `::x` と書きます。
+- サブディレクトリのないプロジェクトでは，id も結果も変わらず，レコードも失われません。レコードは種類とハッシュで照合します。
+- 言語サーバーは，id に `::` を含むブロックの名前の変更にはまだ対応していません。
+
+### 署名付きのレコード
+
+- 端末に有効な証明書があれば，`inka review` と `inka serve --as` は書くレコードすべてに署名し，`--as` で別のレビューする人を指定することはできません。
+  `--as` のない `inka review` と，ループバックのアドレスでの `--as` のない `inka serve` は，まず端末を読みます。
+- inka は，同梱する issuer の鍵で，読み込むときに署名付きのレコードを検証します。
+  1 つのアカウントの 2 つの鍵は 1 人のレビューする人で，2 つのアカウントの同じ名前は 2 人です。
+- `inka review --sign-holds` は，署名のない hold を 1 つずつ示し，端末の証明書で署名し直せるようにします。
+- `inka eval --signed-by <fingerprint>` は，ある鍵が署名したレコードを，それを加えたコミットとともに一覧します。
+- `issuer/` の下の Cloudflare Worker である issuer が，端末の鍵に証明書を発行します。
+  issuer はリリースとは別にデプロイします。
+
+### 誰が判断したか
+
+- `inka eval`，`inka review`，コードレンズ，Web UI は，判断した人を，レコードが作られたフロントエンドとともに示します。
+  たとえば `? sato on the command line` や `✓ Iwata Taro <iwata> in inka serve` です。
+  レビューする人はフロントエンドごとに 1 回ずつ示され，同じ名前の署名付きのレコードと署名のないレコードは分けて示されます。
+
+### Web UI
+
+- Web UI は，グラフで展開したノード，キャンバスのパンとズーム，サイドバーの検索文字列，書きかけの判断のコメントを，プロジェクトごとに覚えます。
+  `inka serve` のページは，これらを保存するときの識別子 `project` を持ちます。
+- 2 つの面は検索文字列を共有します。
+
+### ポリシー言語
+
+- プロジェクトのルートの `*.inkapolicy` ファイルを構文解析し，正規形を与え，`inka fmt` で整形します。
+  まだポリシーを読むプロジェクトはありません。
+- 言語サーバーはポリシーファイルの診断と補完を行い，VS Code はそれを色分けします。
+
+### 設計
+
+- 設計文書に，ポリシー言語と形式 3，形式 3 の用語・図・表，グラフの横の局所ビューから判断を記録する方法を書きました。
+
 ## v0.0.11
 
 形式 2 だけを読むようにしたリリースです。

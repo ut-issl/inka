@@ -33,6 +33,11 @@ migrations_dir = "migrations"
 # inka-project with no permissions (docs/en/design/issuer.md, "Setting up").
 # It is public.
 GITHUB_CLIENT_ID = "Iv23lirQJG9e0Es6oCQU"
+# The client id of inka's Google login client, an OAuth client of the type
+# "TVs and Limited Input devices" (docs/en/design/issuer.md, "Login with
+# Google"). It is public. Left empty, a Google login is refused as not set up,
+# and nothing else changes.
+GOOGLE_CLIENT_ID = "549600884389-c9a7ncrrn2k8h68lt9tfn1dophld2dh8.apps.googleusercontent.com"
 
 # The rate limits per client address, over 60 seconds. The address is the
 # key of the count, held in memory by Cloudflare's rate limiter for the
@@ -48,10 +53,42 @@ name = "CERTIFICATE_LIMIT"
 namespace_id = "4372"
 simple = { limit = 10, period = 60 }
 
+[[ratelimits]]
+name = "RENEWAL_LIMIT"
+namespace_id = "4373"
+simple = { limit = 10, period = 60 }
+
+[[ratelimits]]
+name = "KEYS_LIMIT"
+namespace_id = "4374"
+simple = { limit = 10, period = 60 }
+
+[[ratelimits]]
+name = "STOP_LIMIT"
+namespace_id = "4375"
+simple = { limit = 10, period = 60 }
+
+[[ratelimits]]
+name = "GOOGLE_DEVICE_LIMIT"
+namespace_id = "4376"
+simple = { limit = 20, period = 60 }
+
+# A client polls while its user enters the code, every 5 seconds or more:
+# 12 a minute for one login, so 120 leaves room for ten at once.
+[[ratelimits]]
+name = "GOOGLE_TOKEN_LIMIT"
+namespace_id = "4377"
+simple = { limit = 120, period = 60 }
+
 # Secrets, set by .github/workflows/issuer-keys.yaml and never written here:
 # - ISSUER_KEY_A, ISSUER_KEY_B: the two slots of ed25519 private keys
 #   certificates are signed with.
 # - ISSUER_KEY_SLOT: `a` or `b`, the slot of the current key; the other slot
 #   holds the next key, if any.
 # - ACCOUNT_HMAC_KEY: the key account numbers are transformed with.
-# - GITHUB_CLIENT_SECRET: the client secret of inka's GitHub OAuth App.
+# - GITHUB_CLIENT_SECRET: the client secret of inka's GitHub login app.
+# - GOOGLE_CLIENT_SECRET: the client secret of inka's Google login client,
+#   optional; without it a Google login is refused as not set up.
+# - RENEWABLE_ISSUER_KEYS, UNRENEWABLE_ISSUER_KEYS: the earlier issuer keys
+#   whose certificates POST /renew renews, set by `promote`, and those it
+#   never renews, set by `emergency`. Public keys, optional.

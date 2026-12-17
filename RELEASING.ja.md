@@ -6,7 +6,8 @@
 
 - リポジトリ内のすべてのパッケージは同じバージョンを持ちます。対象は Cargo ワークスペース(全クレート)，発行者の
   Cargo ワークスペース(`issuer/`。公開はしません)，Python プロジェクト(`pyproject.toml` と `crate/inka-evidence-py`)，
-  npm パッケージ(`web`，`editors/vscode`，`crate/inka-evidence-wasm`)です。基準は `Cargo.toml` の `[workspace.package]` の version です。
+  npm パッケージ(`web`，`editors/vscode`，`crate/inka-evidence-wasm`，公開しない `crate/inka-core-wasm`)です。
+  基準は `Cargo.toml` の `[workspace.package]` の version です。
   `[workspace.dependencies]` でワークスペースのメンバーを `path` で指す項目は，同じバージョンを version 要件として
   持ちます。`cargo publish` が path をその要件に置き換えるためです。
 - バージョンは [セマンティックバージョニング](https://semver.org/lang/ja/) に従う `MAJOR.MINOR.PATCH` で，プレリリースや

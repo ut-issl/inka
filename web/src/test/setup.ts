@@ -1,5 +1,11 @@
 import '@testing-library/jest-dom/vitest'
-import { afterEach } from 'vitest'
+import { afterEach, vi } from 'vitest'
+
+// The surfaces are tested on what the page holds and what they send: the
+// data layer is played by a stand-in that asks a stubbed `fetch` for what the
+// core in the browser computes (see `server.ts`).
+vi.mock('../model/source', () => import('./server'))
+vi.mock('../model/session', () => import('./server'))
 
 // What the viewer remembers in the browser is not carried from one test to the next.
 afterEach(() => {

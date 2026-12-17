@@ -23,7 +23,6 @@ import { Link, useNavigate, useParams } from 'react-router'
 import { LocalView } from '../components/LocalView'
 import { NodeReference } from '../components/NodeReference'
 import { Sidebar } from '../components/Sidebar'
-import { DECISIONS_URL } from '../config'
 import type { DecisionData } from '../generated/DecisionData'
 import type { FailingHold } from '../generated/FailingHold'
 import type { NodeData } from '../generated/NodeData'
@@ -134,8 +133,10 @@ export function ReviewSurface({
 
   const record = async (on: { id: string; hash: string; side: Side } | null, decision: DecisionData) => {
     if (!reviewer) return { outcome: 'refused' as const, message: 'this server records nothing' }
-    if (on === null) return recordAboutHold(DECISIONS_URL, reviewer, decision)
-    const response = await recordDecision(DECISIONS_URL, reviewer, on.id, on.hash, decision, on.side)
+    // Decided on the page on screen, which the reviewer acted on: a page read
+    // meanwhile and not shown yet is never decided on in its place.
+    if (on === null) return recordAboutHold(reviewer, snapshot, decision)
+    const response = await recordDecision(reviewer, snapshot, on.id, on.hash, decision, on.side)
     // The draft of a comment on this content has become a record.
     if (response.outcome === 'recorded') forgetDraft(snapshot.project, on.id, on.hash)
     return response
@@ -256,7 +257,12 @@ export function ReviewSurface({
           )
         ) : current ? (
           <>
-            <Progress walk={walk} currentId={current.id} moveOn={reviewer === null || !current.situation} />
+            <Progress
+              walk={walk}
+              currentId={current.id}
+              moveOn={reviewer === null || !current.situation}
+              whole={snapshot.listing?.filters ? snapshot.listing.whole_walk : undefined}
+            />
             <Folded
               when={folded}
               open={unfolded}
@@ -340,7 +346,18 @@ function Folded({
 }
 
 /** Where the target sits in the walk, what remains, and the way on. */
-function Progress({ walk, currentId, moveOn }: { walk: readonly string[]; currentId: string; moveOn: boolean }) {
+function Progress({
+  walk,
+  currentId,
+  moveOn,
+  whole,
+}: {
+  walk: readonly string[]
+  currentId: string
+  moveOn: boolean
+  /** Under a filter, how many targets a walk of the whole queue visits. */
+  whole?: number | undefined
+}) {
   const index = walk.indexOf(currentId)
   const previous = index > 0 ? walk[index - 1] : undefined
   // Where the steps are taken, Skip target moves on; elsewhere a link does.
@@ -351,6 +368,7 @@ function Progress({ walk, currentId, moveOn }: { walk: readonly string[]; curren
         {index >= 0
           ? `Target ${index + 1} of ${walk.length} · ${walk.length - index - 1} after this one`
           : `Not in the walk · ${walk.length} target${walk.length === 1 ? '' : 's'} can take a decision`}
+        {whole === undefined ? '' : ` · the walk is narrowed by a filter; the whole queue has ${whole}`}
       </p>
       <div className="progress__moves">
         {previous !== undefined ? (

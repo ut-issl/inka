@@ -22,6 +22,9 @@ export default defineConfig({
       // the real server and names that server as where the request comes from.
       '/api': { target: INKA_SERVE, changeOrigin: true, headers: { Origin: INKA_SERVE } },
     },
+    // The core is built as Wasm next to its crate (`npm run core`), outside
+    // this directory; the dev server may read it there.
+    fs: { allow: ['.', '../crate/inka-core-wasm/pkg'] },
   },
   // Relative asset URLs: `inka serve` may mount the bundle under a sub-path.
   base: './',
