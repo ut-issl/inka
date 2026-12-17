@@ -39,9 +39,17 @@ jobs:
           files_yaml: |
             web:
               - 'web/**'
-              # The end-to-end tests run against `inka serve`.
+              # The settings and the headers the application opened directly
+              # is built with (`npm run build:app`).
+              - 'app/**'
+              # The page computes with the core built as Wasm, and the
+              # end-to-end tests run against `inka serve`.
+              - 'crate/inka-core/**'
+              - 'crate/inka-core-wasm/**'
               - crate/inka-cli/src/serve.rs
-              - crate/inka-core/src/wire.rs
+              - 'crate/inka-cli/src/serve/**'
+              - Cargo.lock
+              - rust-toolchain.toml
               - .github/workflows/web.yaml
 
   check:
@@ -69,6 +77,13 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      # The page computes with the core built as Wasm (crate/inka-core-wasm).
+      - name: Set up Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+
+      - name: Build the core as Wasm
+        run: npm run core
 
       - name: Run tsc
         run: npm run typecheck
@@ -99,6 +114,13 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # The page computes with the core built as Wasm (crate/inka-core-wasm).
+      - name: Set up Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+
+      - name: Build the core as Wasm
+        run: npm run core
+
       - name: Run unit and component tests
         run: npm run coverage
 
@@ -128,9 +150,13 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Playwright starts `inka serve` for the tests to run against.
+      # Playwright starts `inka serve` for the tests to run against, and the
+      # page computes with the core built as Wasm.
       - name: Set up Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+
+      - name: Build the core as Wasm
+        run: npm run core
 
       - name: Build inka
         run: cargo build --locked -p inka-cli
@@ -167,8 +193,24 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # The page computes with the core built as Wasm (crate/inka-core-wasm).
+      - name: Set up Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+
+      - name: Build the core as Wasm
+        run: npm run core
+
       - name: Build the bundle
         run: npm run build
+
+      # The application opened directly is served from app/public alone: its
+      # settings and the headers of its answers must be in what is built.
+      - name: Build the application opened directly, with its settings and headers
+        run: |
+          npm run build:app
+          test -s ../app/public/index.html
+          test -s ../app/public/app-config.json
+          test -s ../app/public/_headers
 
   collect:
     name: Collect Web CI results

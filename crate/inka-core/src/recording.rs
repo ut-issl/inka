@@ -37,7 +37,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use crate::argument::Argument;
-use crate::counting::{HoldRuling, LeftOut, held_nodes, same_approver};
+use crate::counting::{HoldRuling, LeftOut, Reviewing, held_nodes};
 use crate::eval::EvalError;
 use crate::evidence::EvidenceSet;
 use crate::graph::Side;
@@ -1084,7 +1084,18 @@ impl<S> State<'_, S> {
         // written.
         let record = match self.reviewer.device {
             None => Record::new(fields)?,
-            Some(device) => device.sign(fields)?.verified(self.reviewer.issuers)?,
+            Some(device) if device.signs() => {
+                device.sign(fields)?.verified(self.reviewer.issuers)?
+            }
+            // A device that holds the certificate alone: the record carries
+            // the key id and the certificate, and the key that holds them
+            // signs it where it is kept, checking it then. The certificate
+            // is held to the issuers the record will be read under now, as
+            // the signed record is above; its signature cannot be.
+            Some(device) => {
+                device.issued_under(self.reviewer.issuers)?;
+                device.sign(fields)?
+            }
         };
         let id = record.id();
         if self.existing.iter().any(|earlier| earlier.id() == id) {
@@ -1099,9 +1110,17 @@ impl<S> State<'_, S> {
 
     /// Holds `record` to the rule that a further record of its approver on
     /// its target must say why.
+    ///
+    /// The earlier records are held against the session, not against the
+    /// record: a record drafted under a certificate alone is not verified
+    /// until its key signs it, and so would be no one's own.
     fn says_why(&self, record: &Record) -> Result<(), Refusal> {
+        let session = match self.reviewer.device {
+            Some(device) => Reviewing::signed(device.signer()),
+            None => Reviewing::unsigned(self.reviewer.approver),
+        };
         let again = self.existing.iter().any(|earlier| {
-            same_approver(earlier, record)
+            session.owns(earlier)
                 && earlier.target().kind() == record.target().kind()
                 && earlier.view_hash() == record.view_hash()
         });
@@ -1336,7 +1355,15 @@ impl<S> State<'_, S> {
                 Expected::default(),
             )?;
             let node = self.node(&id)?;
-            let left_out = self.ruling.left_out_by(&record, node);
+            // A draft under a certificate alone is held to the rules as the
+            // record its key will sign: unverified, it would pass no filter
+            // on who signed.
+            let left_out = match self.reviewer.device {
+                Some(device) if !device.signs() => self
+                    .ruling
+                    .left_out_by(&record.as_signed_by(device.signer()), node),
+                _ => self.ruling.left_out_by(&record, node),
+            };
             if !left_out.is_empty() {
                 skipped.push(Unregistrable {
                     target: record.target().to_string(),

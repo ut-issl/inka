@@ -1247,6 +1247,7 @@ mod tests {
             }],
             roots: Vec::new(),
             format: crate::manifest::Format::V2,
+            declared_at: std::collections::BTreeMap::new(),
         }
     }
 

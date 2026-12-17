@@ -94,6 +94,7 @@ fn bind_view() -> ArgumentView {
         edges: Vec::new(),
         roots: Vec::new(),
         format: inka_core::manifest::Format::V2,
+        declared_at: std::collections::BTreeMap::new(),
     }
 }
 

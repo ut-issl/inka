@@ -5,6 +5,162 @@ Each `## v<version>` section becomes the body of its GitHub Release, and `CHANGE
 GitHub Releases keep line breaks, so write one sentence per line.
 See [RELEASING.md](RELEASING.md) for how a release is cut.
 
+## v0.0.13
+
+This release moves the computing of the Web UI into the browser and adds what a reviewer needs around a signed record.
+The core is now also built as Wasm, and the page `inka serve` serves computes with it: the server reads, writes and
+signs, and computes nothing.
+`inka auth` logs in with Google as well as GitHub and stops a lost key, and `inka eval --since <commit> --online`
+checks the certificates of added records against the issuer's public log.
+`inka auth` itself was already in v0.0.12, whose notes said it did not exist yet.
+The review queue can be filtered by state and namespace and listed in another order.
+The release also contains the application opened directly in a browser, which reads a branch on GitHub and records
+on it.
+It is not served yet: nothing is deployed at `app.inka-project.org`, and it has not been tried against GitHub.
+
+### Breaking changes
+
+- `inka serve` no longer answers `GET /api/page`, `POST /api/decisions` and `POST /api/preview`.
+  The page computes them in the browser with the core, from `GET /api/files`, and has the server sign and write with
+  `POST /api/sign` and `POST /api/write`.
+  A program that read the page from the server has to compute it with the core.
+- Building the Web UI from source needs Rust with the target `wasm32-unknown-unknown`, since the bundle carries the
+  core (`npm run core` in `web/`, which runs wasm-pack).
+  The released `inka` has the bundle built in, as before.
+- `inka-core`: `ArgumentView` has the field `declared_at`, and `ReviewerSession` the field `certificate`.
+
+### The review queue
+
+- `inka review` takes `--state`, `--namespace` and `--order` beside `--tag`, for `--list` and for the walk.
+  `--state` is `not-accepted`, `changed`, `accepted-by-others`, `on-hold` or `blocked`; `--namespace` takes a
+  namespace and those under it; `--order` is `leaves-up` (the default), `roots-down`, `file` or `id`.
+  With none of them, the output is unchanged.
+- The sidebar of the Web UI offers the same filters and orders, and remembers the choice per project.
+  While a filter is active it says so, with the size of the whole queue.
+  The verdict is not narrowed: it is that of the whole argument.
+- `inka review --as <name> --list` lists the queue of another reviewer than the certificate on the device.
+  With a valid certificate on the device, everything that records still refuses another name.
+
+### Signed records
+
+- `inka auth --provider google` logs in with a Google account, for a person without a GitHub account.
+  The reviewer name is the verified email address.
+  Without `--provider`, `inka auth` logs in with GitHub as before.
+- `inka auth --stop [FINGERPRINT]` stops a key certified for the account, such as that of a lost device, from any
+  device.
+  The issuer certifies a stopped key no more, and a stop cannot be undone.
+  A device whose key was stopped gets a new key from `inka auth`.
+  For a Google account, both the stop and the new key take `--provider google`.
+- `inka eval --since <commit> --online` checks each signed record added since the commit: its certificate is in the
+  issuer's public log, its key has not been stopped, and the certificate is valid now.
+  It is meant for the checks that guard a shared branch, and uses the network only when a signed record was added.
+- The issuer is deployed on its own, not by a release.
+  Its public log has rows of the kind `stop` beside the certificates.
+- This release ships no new issuer key.
+
+### The core in the browser
+
+- The core is built as Wasm (`crate/inka-core-wasm`, not published) and compared with the native build on every
+  change: both must answer the same bytes for the same files and requests.
+- The Web UI of `inka serve` looks and records as before.
+  The server hands the page the files of the project, signs the records the page wrote when the device holds the
+  key, and writes only while the files are as the page read them.
+  An editor's save that lands between the check and the write, to a file the write does not replace, is not seen.
+- A key kept outside the core, as a browser keeps one, can sign a record: the core hands out the bytes to sign and
+  wraps the signature it gets back.
+- Each release now has the asset `inka-core-<version>.tar.gz`, the core as Wasm.
+
+### The application opened directly in a browser
+
+The same bundle is an application of its own when it is served without `inka serve`.
+It is in this release as code and design, and is not served yet.
+
+- It logs in with GitHub by a redirect, keeps the key in the browser, and gets its certificate from the issuer.
+- It reads the branch or the pull request its URL names, in the form of GitHub's own URLs, and shows it as
+  `inka serve` shows a checkout.
+  It checks the record lines of the branch against the parent commits, as `inka eval` does.
+- It computes a project with the core of the version the project names in `inka-version`.
+- What a reviewer records is held in the browser, and sent as one commit with the reviewer's own token.
+- `docs/en/design/web-ui.md` (Opened directly in a browser) says what holds of the login, of the work held and of
+  sending, and what is not prevented.
+- The application and the site `inka-project.org`, with its privacy policy and terms of service, are deployed by
+  hand, each on its own, not by a release.
+
+## v0.0.12
+
+This release prepares signed records and brings namespaces from the directories under `argument/`.
+inka now verifies the records signed under a certificate of the issuer at `issuer.inka-project.org`, and signs what it
+records when the device has such a certificate.
+Until `inka auth` exists, nobody can obtain a certificate from inka itself, so existing projects behave as before.
+A project may now put argument files in subdirectories of `argument/`, which become namespaces.
+The release also names who made each judgement and in which front end, remembers what the Web UI had open, and starts
+the policy language with its parser, its formatter and editor support.
+
+### Breaking changes
+
+- In `inka eval --json` and the page of `inka serve`, a judge is an object `{"reviewer", "display_name", "frontend"}`
+  where it was a name.
+  This is so for `by` of the blame causes `changed_since_accepted` and `on_hold`, `by` of the review states
+  `changed_since_accepted`, `accepted_by_others` and `on_hold`, and `held_by` of `blocked`.
+  A hold has `by` in place of `approver`.
+  A program that read the name reads `by.reviewer`.
+- In the view, the page and `inka export`, `namespace` is the namespace from the directories under `argument/`, empty
+  for a node at the root, where it was the stem of the argument file.
+  The argument file is in the new field `file`.
+- A store with a signed record that does not verify no longer loads: `inka eval`, `inka review`, `inka serve` and the
+  language server report the file and the line.
+- The VS Code extension needs VS Code 1.150 or later.
+- `inka-core`: the loading functions, `review::page`, `review::check_store`, `wire::page` and `wire::decide` take
+  `&Issuers`; `Reviewer` has the fields `issuers` and `device`; `Record::signature` returns `Option<&Signature>`;
+  `recording::Operation` has `SignAgain`, and `Refusal` two more variants.
+
+### Namespaces
+
+- Argument files may sit in subdirectories of `argument/`.
+  A block in `argument/power/eps/wheels.inka` is in the namespace `power::eps`, and its id is qualified with it.
+- A reference without `::` names a block of the same namespace.
+  A block at the root is written `::x` from inside a namespace.
+- A project without subdirectories sees the same ids and the same results, and no record is lost: records are matched
+  by kind and hash.
+- The language server does not rename a block whose id has `::` yet.
+
+### Signed records
+
+- With a valid certificate on the device, `inka review` and `inka serve --as` sign every record they write, and `--as`
+  cannot name another reviewer.
+  `inka review` without `--as`, and `inka serve` without it on a loopback address, read the device first.
+- inka verifies a signed record on load against the keys of the issuer it ships.
+  Two keys of one account are one reviewer; one name under two accounts is two.
+- `inka review --sign-holds` offers each unsigned hold, one at a time, to be signed again under the certificate on the
+  device.
+- `inka eval --signed-by <fingerprint>` lists the records a key signed, each with the commit that added it.
+- The issuer, a Cloudflare Worker under `issuer/`, issues certificates for device keys.
+  It is deployed on its own, not by a release.
+
+### Who made a judgement
+
+- `inka eval`, `inka review`, the code lens and the Web UI name each judge with the front end the record was made in,
+  such as `? sato on the command line` or `✓ Iwata Taro <iwata> in inka serve`.
+  A reviewer is listed once for each front end, and a signed and an unsigned record under one name are listed apart.
+
+### Web UI
+
+- The Web UI remembers, per project, the nodes expanded on the graph, the pan and zoom of its canvas, the sidebar's
+  search, and the comment of a decision being written.
+  The page of `inka serve` carries `project`, the identifier they are kept under.
+- The two surfaces share one search.
+
+### The policy language
+
+- `*.inkapolicy` files in a project root are parsed, given a canonical form, and laid out by `inka fmt`.
+  No project reads a policy yet.
+- The language server diagnoses and completes policy files, and VS Code highlights them.
+
+### Design
+
+- The design documents describe the policy language and format 3, terms, figures and tables in format 3, and how a
+  decision is to be recorded from the local view beside the graph.
+
 ## v0.0.11
 
 This release makes format 2 the only format.

@@ -162,9 +162,10 @@ test('a card records nothing: the graph offers no decision and sends no write', 
   await settled(page)
 
   await expect(page.getByRole('button', { name: /accept|hold|abstain|defeater/i })).toHaveCount(0)
-  // The only field anywhere is the sidebar's search.
+  // The only fields anywhere are the sidebar's search and the choice of the
+  // queue's filters and order, which records nothing.
   await expect(page.locator('textarea, form')).toHaveCount(0)
-  await expect(page.locator('input:not([type=search])')).toHaveCount(0)
+  await expect(page.locator('input:not([type=search]):not(.queue-controls input)')).toHaveCount(0)
   expect(writes).toEqual([])
 })
 
