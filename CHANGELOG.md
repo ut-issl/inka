@@ -39,7 +39,7 @@ It is not served yet: nothing is deployed at `app.inka-project.org`, and it has 
   While a filter is active it says so, with the size of the whole queue.
   The verdict is not narrowed: it is that of the whole argument.
 - `inka review --as <name> --list` lists the queue of another reviewer than the certificate on the device.
-  Everything that records still refuses another name.
+  With a valid certificate on the device, everything that records still refuses another name.
 
 ### Signed records
 
@@ -50,6 +50,7 @@ It is not served yet: nothing is deployed at `app.inka-project.org`, and it has 
   device.
   The issuer certifies a stopped key no more, and a stop cannot be undone.
   A device whose key was stopped gets a new key from `inka auth`.
+  For a Google account, both the stop and the new key take `--provider google`.
 - `inka eval --since <commit> --online` checks each signed record added since the commit: its certificate is in the
   issuer's public log, its key has not been stopped, and the certificate is valid now.
   It is meant for the checks that guard a shared branch, and uses the network only when a signed record was added.
@@ -64,6 +65,7 @@ It is not served yet: nothing is deployed at `app.inka-project.org`, and it has 
 - The Web UI of `inka serve` looks and records as before.
   The server hands the page the files of the project, signs the records the page wrote when the device holds the
   key, and writes only while the files are as the page read them.
+  An editor's save that lands between the check and the write, to a file the write does not replace, is not seen.
 - A key kept outside the core, as a browser keeps one, can sign a record: the core hands out the bytes to sign and
   wraps the signature it gets back.
 - Each release now has the asset `inka-core-<version>.tar.gz`, the core as Wasm.
