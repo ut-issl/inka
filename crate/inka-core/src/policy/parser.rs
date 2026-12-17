@@ -674,9 +674,9 @@ impl Parser {
             }
             "including" => {
                 self.expect(&TokenKind::LeftParen, "`(` after `including`")?;
-                let (_, member) = self.member()?;
+                let (span, value) = self.member()?;
                 self.expect(&TokenKind::RightParen, "`)` to close `including(...)`")?;
-                Atom::Including(member)
+                Atom::Including(Spanned { span, value })
             }
             "owner" => {
                 self.expect(&TokenKind::LeftParen, "`(` after `owner`")?;

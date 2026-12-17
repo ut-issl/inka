@@ -46,6 +46,17 @@ fn atom(value: Atom) -> impl Fn(&Expr) -> bool {
     move |expr| matches!(expr, Expr::Atom(atom) if atom.value == value)
 }
 
+/// Whether an expression is `including(...)` of `member`, wherever it is
+/// written.
+fn including(member: Member) -> impl Fn(&Expr) -> bool {
+    move |expr| {
+        matches!(
+            expr,
+            Expr::Atom(atom) if matches!(&atom.value, Atom::Including(named) if named.value == member)
+        )
+    }
+}
+
 const EVERY_FORM: &str = r#"
 role power-lead for #power #eps { alice, bob, }
 role safety { "carol@example.com", id(github:583231) }
@@ -244,13 +255,11 @@ fn reads_role_counts_and_members_in_predicates() {
         name: "lead".into(),
         count: Some(2)
     })(&conjuncts[1]));
-    assert!(atom(Atom::Including(Member::Name("a@b.c".into())))(
-        &conjuncts[2]
-    ));
-    assert!(atom(Atom::Including(Member::Account {
+    assert!(including(Member::Name("a@b.c".into()))(&conjuncts[2]));
+    assert!(including(Member::Account {
         provider: "github".into(),
         number: "7".into()
-    }))(&conjuncts[3]));
+    })(&conjuncts[3]));
 }
 
 #[test]

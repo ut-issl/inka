@@ -159,6 +159,7 @@ mod tests {
     use crate::lexer::Lexer;
     use crate::parser::parse as parse_argument;
     use crate::policy::ast::{DeclarationKind, Target};
+    use crate::policy::canonical;
     use crate::policy::parse as parse_policy;
     use crate::source::SourceMap;
 
@@ -220,6 +221,63 @@ fiat cell #power {
             .filter(|block| selects(&selector, block))
             .map(|block| block.common().id.value.clone())
             .collect()
+    }
+
+    /// The headings of the declarations of `policy` that the part of its
+    /// last rule, an `accept policy <part>` rule, selects, in file order.
+    fn parts_selected(policy: &str) -> Vec<String> {
+        let mut map = SourceMap::new();
+        let file_id = map.add_file("p.inkapolicy".into(), policy.to_owned());
+        let parse = parse_policy(file_id, policy);
+        assert!(parse.errors.is_empty(), "{:?}", parse.errors);
+        let declarations = &parse.policy.declarations;
+        let part = match declarations.last().map(|declaration| &declaration.kind) {
+            Some(DeclarationKind::Rule(rule)) => match &rule.target.value {
+                Target::Policy(Some(part)) => part,
+                other => panic!("expected a rule on a part of the policy, got {other:?}"),
+            },
+            other => panic!("expected a rule, got {other:?}"),
+        };
+        assert!(!selects_part(Some(part), PolicyPart::List));
+        declarations
+            .iter()
+            .filter(|declaration| selects_part(Some(part), PolicyPart::Declaration(declaration)))
+            .map(canonical::heading)
+            .collect()
+    }
+
+    /// Rules on a node, on every node and on the policy, before the rule
+    /// under test.
+    const RULES: &str = "\
+accept cell { require: any(1) }
+accept * { require: any(1) }
+accept other { require: any(1) }
+accept policy { require: any(1) }
+accept policy role * { require: any(1) }
+";
+
+    #[test]
+    fn a_part_with_an_id_selects_the_rules_on_that_node_only() {
+        // Arrange, Act: `*` does not lie within `cell`, and `other` is
+        // another node.
+        let selected = parts_selected(&format!(
+            "{RULES}accept policy rule cell {{ require: any(1) }}\n"
+        ));
+
+        // Assert
+        assert_eq!(selected, ["accept cell"]);
+    }
+
+    #[test]
+    fn a_part_with_a_star_selects_the_rules_on_nodes_and_none_on_the_policy() {
+        // Arrange, Act
+        let selected = parts_selected(&format!(
+            "{RULES}accept policy rule * {{ require: any(1) }}\n"
+        ));
+
+        // Assert: a rule on the policy has no pattern, the rule under test
+        // included.
+        assert_eq!(selected, ["accept cell", "accept *", "accept other"]);
     }
 
     #[test]

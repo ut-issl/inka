@@ -17,8 +17,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::Block;
 use crate::deadline::listing;
+use crate::graph::Side;
 use crate::manifest::PhasesSection;
-use crate::record::v2::{Frontend, same_name};
+use crate::record::v2::{Frontend, approver_name, same_name};
 use crate::source::{Diagnostics, Error, Span, Spanned, Warning};
 
 use super::ast::{
@@ -40,6 +41,10 @@ const FRONTENDS: [Frontend; 4] = [
 /// The errors and warnings of `policy` against the argument's `blocks` and
 /// the project's `phases`, each at its place in the policy file.
 ///
+/// `side_of` answers the side of the block with a full id, or `None` when
+/// the argument leaves it on no single side: no objective reaches it, paths
+/// leave it on both sides, or its id is defined more than once.
+///
 /// `single_points` (`inka check --single-points`) adds the warnings of
 /// parts that hang on one person and of rules on nodes and holds that no
 /// set of reviewers can meet (→ Whether the policy can still be changed).
@@ -47,12 +52,14 @@ const FRONTENDS: [Frontend; 4] = [
 pub fn check<D>(
     policy: &Policy,
     blocks: &[Block<D>],
+    side_of: &dyn Fn(&str) -> Option<Side>,
     phases: &PhasesSection,
     single_points: bool,
 ) -> Diagnostics {
     let mut checker = Checker {
         roles: HashMap::new(),
         blocks,
+        side_of,
         phases,
         asked: HashSet::new(),
         selector_tags: policy
@@ -100,6 +107,8 @@ struct Checker<'a, D> {
     /// Each role by name, the first declaration of a name.
     roles: HashMap<&'a str, &'a Role>,
     blocks: &'a [Block<D>],
+    /// The side of the block with a full id, when it is on one side only.
+    side_of: &'a dyn Fn(&str) -> Option<Side>,
     phases: &'a PhasesSection,
     /// The roles some `role(...)` asks for.
     asked: HashSet<&'a str>,
@@ -120,9 +129,30 @@ impl<'a, D> Checker<'a, D> {
         self.found.warnings.push(Warning::new(span, message));
     }
 
+    /// The error of a member named by a name that no record can carry as
+    /// its reviewer, by the rules a record holds its reviewer name to
+    /// ([`approver_name`]): no record matches such a member, so it names no
+    /// one.
+    fn member(&mut self, member: &Member, span: Span) {
+        if let Member::Name(name) = member
+            && let Err(reason) = approver_name(name)
+        {
+            self.error(
+                span,
+                format!(
+                    "no record can carry the name `{}` as its reviewer: {reason}",
+                    print::member(member)
+                ),
+            );
+        }
+    }
+
     fn declare(&mut self, role: &'a Role) {
         for tag in &role.tags {
             self.tag(tag);
+        }
+        for member in &role.members {
+            self.member(&member.value, member.span);
         }
         let name = role.name.value.as_str();
         if self.roles.contains_key(name) {
@@ -324,7 +354,8 @@ impl<'a, D> Checker<'a, D> {
                     );
                 }
             }
-            Atom::Any(_) | Atom::Including(_) | Atom::Holder | Atom::Forbidden => {}
+            Atom::Including(member) => self.member(&member.value, member.span),
+            Atom::Any(_) | Atom::Holder | Atom::Forbidden => {}
         }
     }
 
@@ -548,8 +579,15 @@ impl<'a, D> Checker<'a, D> {
     /// With `single_points`, warns of each rule on nodes or holds that no
     /// set of reviewers can meet at the `current` phase other than by
     /// `forbidden`, which says on purpose that a target cannot be accepted.
-    /// A rule whose selector selects no node is warned of as such already,
-    /// and is not read here.
+    ///
+    /// The nodes a rule selects are those the counting applies it to: an
+    /// `accept` rule those on the pro side, a `resolved` rule those on the
+    /// con side. A `release` rule selects holds, which are placed on nodes
+    /// of either side. A node on no single side — no objective reaches it,
+    /// paths leave it on both sides, or its id is defined more than once —
+    /// is reported as such by the checks of the graph, and is taken here as
+    /// selected by neither an `accept` nor a `resolved` rule. A rule that
+    /// selects no node applies to nothing, and is not read here.
     fn requirements_no_one_could_meet(&mut self, policy: &'a Policy) {
         for declaration in &policy.declarations {
             let DeclarationKind::Rule(rule) = &declaration.kind else {
@@ -558,13 +596,24 @@ impl<'a, D> Checker<'a, D> {
             let Target::Nodes(selector) = &rule.target.value else {
                 continue;
             };
-            if rule.label.value == Label::Hold || !self.applies_now(rule) {
+            let side = match rule.label.value {
+                Label::Accept => Some(Side::Pro),
+                Label::Resolved => Some(Side::Con),
+                Label::Release => None,
+                Label::Hold => continue,
+            };
+            if !self.applies_now(rule) {
                 continue;
             }
             let selected: Vec<&Block<D>> = self
                 .blocks
                 .iter()
-                .filter(|block| select::selects(selector, block))
+                .filter(|block| {
+                    select::selects(selector, block)
+                        && side.is_none_or(|side| {
+                            (self.side_of)(&block.common().id.value) == Some(side)
+                        })
+                })
                 .collect();
             if selected.is_empty() {
                 continue;
@@ -729,15 +778,17 @@ impl<'a, D> Checker<'a, D> {
     /// is read only for rules on nodes and holds. A predicate that is an
     /// error or a warning where it is written (an unknown role, `owner(...)`
     /// on the policy or with no role in charge of a tag) is not read again
-    /// here.
+    /// here. Neither is a name no record can carry: it is an error where it
+    /// is written, so it is read here as the name it was meant to be, and
+    /// is never the member left out ([`named_members`]).
     fn atom_never_met(&self, atom: &Atom, reading: &Reading<'_>) -> Option<String> {
         let written = print::atom(atom);
         match atom {
             Atom::Forbidden if reading.forbidden_met => None,
             Atom::Forbidden => Some("`forbidden` is never met".to_owned()),
             Atom::Including(member) => reading
-                .is_absent(member)
-                .then(|| format!("`{written}` asks for `{}`", print::member(member))),
+                .is_absent(&member.value)
+                .then(|| format!("`{written}` asks for `{}`", print::member(&member.value))),
             Atom::Role { name, count } => {
                 let role = self.roles.get(name.as_str())?;
                 let wanted = usize::try_from(count.unwrap_or(1)).unwrap_or(usize::MAX);
@@ -832,6 +883,15 @@ impl Reading<'_> {
     }
 }
 
+/// Whether some record can carry `member` as its reviewer: an account can,
+/// and a name can when a record accepts it as its reviewer name.
+fn can_be_carried(member: &Member) -> bool {
+    match member {
+        Member::Name(name) => approver_name(name).is_ok(),
+        Member::Account { .. } => true,
+    }
+}
+
 fn same_member(one: &Member, other: &Member) -> bool {
     match (one, other) {
         (Member::Name(one), Member::Name(other)) => same_name(one, other),
@@ -841,7 +901,9 @@ fn same_member(one: &Member, other: &Member) -> bool {
 }
 
 /// Every member `policy` names, once each and in the order of the file: the
-/// members of its roles and the reviewers `including(...)` names.
+/// members of its roles and the reviewers `including(...)` names. A name no
+/// record can carry is left out: it is an error where it is written, and no
+/// rule is said to hang on a name that names no one.
 fn named_members(policy: &Policy) -> Vec<Member> {
     fn including(expr: &Expr, out: &mut Vec<Member>) {
         match expr {
@@ -852,7 +914,7 @@ fn named_members(policy: &Policy) -> Vec<Member> {
             }
             Expr::Atom(atom) => {
                 if let Atom::Including(member) = &atom.value {
-                    out.push(member.clone());
+                    out.push(member.value.clone());
                 }
             }
         }
@@ -873,7 +935,7 @@ fn named_members(policy: &Policy) -> Vec<Member> {
     }
     let mut named: Vec<Member> = Vec::new();
     for member in all {
-        if !named.iter().any(|known| same_member(known, &member)) {
+        if can_be_carried(&member) && !named.iter().any(|known| same_member(known, &member)) {
             named.push(member);
         }
     }
@@ -973,19 +1035,29 @@ fn member_count(role: &Role) -> usize {
 mod tests {
     use super::*;
 
+    use crate::graph::Graph;
+    use crate::interpolate::{RenderedDescription, interpolate};
     use crate::lexer::Lexer;
     use crate::parser::parse as parse_argument;
     use crate::policy::{parse, phases};
     use crate::source::SourceMap;
 
     /// A node of every mode, tagged `#power` or `#thermal`; `bus` is put
-    /// under the namespace `power`.
+    /// under the namespace `power`. `doubt`, tagged `#risk`, is the one node on
+    /// the con side.
     const ARGUMENT: &str = "\
 objective root #power {
   ```
   r
   ```
   supporters: power::bus, heritage
+  defeaters: doubt
+}
+
+fiat doubt #risk {
+  ```
+  d
+  ```
 }
 
 structure heritage #thermal {
@@ -1047,12 +1119,31 @@ accept * { require: role(power-lead, 2) }
                 block.qualify("power");
             }
         }
+        // The sides are those `graph::check` gives the check.
+        let values = HashMap::new();
+        let blocks: Vec<Block<RenderedDescription>> = parsed
+            .blocks
+            .into_iter()
+            .map(|block| {
+                let rendered =
+                    interpolate(&block.common().description, &values).expect("interpolates");
+                block.with_description(rendered)
+            })
+            .collect();
+        let usable = Graph::build_usable(&blocks);
+        assert!(usable.errors().is_empty(), "{:?}", usable.errors());
         let policy_id = map.add_file("p.inkapolicy".into(), policy.to_owned());
         let parse = parse(policy_id, policy);
         assert!(parse.errors.is_empty(), "{:?}", parse.errors);
         let phases = phases(&parse.policy).expect("the phases are declared well");
 
-        let found = check(&parse.policy, &parsed.blocks, &phases, single_points);
+        let found = check(
+            &parse.policy,
+            &blocks,
+            &|id| usable.side(id),
+            &phases,
+            single_points,
+        );
 
         let at = |span: Option<Span>| {
             let span = span.expect("every finding has a place");
@@ -1378,6 +1469,99 @@ release * when phase >= cdr { require: holder }
                 "frontend(serve, web)"
             )]
         );
+    }
+
+    /// The error of a member named by `name`, as written, for `reason`.
+    fn no_record_carries(name: &str, reason: &str) -> Finding {
+        error(
+            &format!("no record can carry the name `{name}` as its reviewer: {reason}"),
+            name,
+        )
+    }
+
+    #[test]
+    fn a_member_of_a_role_no_record_can_carry_is_an_error_at_the_name() {
+        // Arrange, Act: a record refuses a reviewer name with a space, and
+        // one that is a device on Windows, quoted or not.
+        let found = check_policy(
+            "\
+role chief { dave, \"Alice Smith\", con }
+accept * { require: role(chief) }
+accept policy { require: role(chief) }
+",
+        );
+
+        // Assert: in the words of the record's own refusal.
+        assert_eq!(
+            found,
+            [
+                no_record_carries(
+                    "\"Alice Smith\"",
+                    "it contains ` `; a name is ASCII letters and digits and `.`, `_`, `-`, `+`, \
+                     `@`"
+                ),
+                no_record_carries(
+                    "con",
+                    "it is the name of a device on Windows, with or without what follows the \
+                     first `.`"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_name_in_including_no_record_can_carry_is_an_error_at_the_name() {
+        // Arrange, Act
+        let found = check_policy(
+            "accept * { require: any(1) or including(\"Alice Smith\") }\n\
+             accept policy { require: including(id(github:1)) }\n",
+        );
+
+        // Assert: `id(...)` is no name.
+        assert_eq!(
+            found,
+            [no_record_carries(
+                "\"Alice Smith\"",
+                "it contains ` `; a name is ASCII letters and digits and `.`, `_`, `-`, `+`, `@`"
+            )]
+        );
+    }
+
+    #[test]
+    fn a_quoted_name_a_record_can_carry_is_no_error() {
+        // Arrange, Act
+        let found = check_policy_with(
+            "\
+role chief { \"alice@example.com\", \"bob+inka@example.com\" }
+accept * { require: role(chief) }
+accept policy { require: role(chief) or including(\"carol@example.com\") }
+",
+            true,
+        );
+
+        // Assert
+        assert_eq!(found, []);
+    }
+
+    #[test]
+    fn a_name_no_record_can_carry_is_one_finding_and_no_rule_hangs_on_it() {
+        // Arrange
+        let space =
+            "it contains ` `; a name is ASCII letters and digits and `.`, `_`, `-`, `+`, `@`";
+        let in_role = "role chief { \"Alice Smith\" }\naccept * { require: role(chief) }\n\
+                       accept policy { require: role(chief) }\n";
+        let in_including = "accept policy { require: including(\"Alice Smith\") }\n";
+
+        // Act
+        let found = [in_role, in_including]
+            .map(|policy| (check_policy(policy), check_policy_with(policy, true)));
+
+        // Assert: neither the lock check nor `--single-points` says more of
+        // the rule that reads the name.
+        for (without, with) in found {
+            assert_eq!(without, [no_record_carries("\"Alice Smith\"", space)]);
+            assert_eq!(with, [no_record_carries("\"Alice Smith\"", space)]);
+        }
     }
 
     #[test]
@@ -1973,6 +2157,68 @@ accept structure * { require: owner(node) }
             [unmeetable(
                 "release *",
                 "`owner(hold)` asks for a member of a role in charge of a tag, and there is none"
+            )]
+        );
+    }
+
+    #[test]
+    fn a_rule_on_nodes_is_read_for_the_nodes_of_its_side_only() {
+        // Arrange, Act: `doubt`, a fiat node, is the one node on the con
+        // side, so `resolved bind *` and `accept doubt` apply to no node.
+        let found = check_policy_with(
+            "\
+role board { }
+resolved bind * { require: role(board) }
+accept doubt { require: role(board) }
+resolved fiat * { require: role(board) }
+",
+            true,
+        );
+
+        // Assert: the count is warned of where it is written; only the rule
+        // that applies to a node is read.
+        let count = || {
+            warning(
+                "`role(board)` asks for 1 reviewer of role `board`, which has no member",
+                "role(board)",
+            )
+        };
+        assert_eq!(
+            found,
+            [
+                count(),
+                count(),
+                count(),
+                unmeetable(
+                    "resolved fiat *",
+                    "`role(board)` asks for role `board`, which has no member"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn owner_node_reads_the_tags_of_the_nodes_of_the_side_of_the_rule() {
+        // Arrange, Act: of the fiat nodes, `power::bus` on the pro side
+        // carries `#power` and `doubt` on the con side `#risk`; `risk-lead`
+        // has no member.
+        let found = check_policy_with(
+            "\
+role power-lead for #power { alice }
+role risk-lead for #risk { }
+accept fiat * { require: owner(node) }
+resolved fiat * { require: owner(node) }
+",
+            true,
+        );
+
+        // Assert: the tag of `power::bus` does not answer for `doubt`.
+        assert_eq!(
+            found,
+            [unmeetable(
+                "resolved fiat *",
+                "`owner(node)` asks for a member of a role in charge of a tag of a node the rule \
+                 selects, and there is none"
             )]
         );
     }

@@ -390,7 +390,7 @@ pub fn atom(atom: &Atom) -> String {
             name,
             count: Some(count),
         } => format!("role({name}, {count})"),
-        Atom::Including(member) => format!("including({})", self::member(member)),
+        Atom::Including(member) => format!("including({})", self::member(&member.value)),
         Atom::Owner(Owner::Node) => "owner(node)".to_owned(),
         Atom::Owner(Owner::Hold) => "owner(hold)".to_owned(),
         Atom::Holder => "holder".to_owned(),
