@@ -1,6 +1,6 @@
 {
   "name": "@inka-project/inka-core-wasm",
-  "version": "0.0.12",
+  "version": "0.0.13",
   "private": true,
   "description": "The inka core built as Wasm, for the Web UI's bundle",
   "license": "MIT OR Apache-2.0",
