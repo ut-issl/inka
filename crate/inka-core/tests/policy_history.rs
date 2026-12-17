@@ -133,28 +133,74 @@ fn commit_as_in(branch: &Project, project: &Project) -> Files {
         .collect()
 }
 
-fn parent(id: &str, files: &Files) -> Parent {
+/// One commit as the history gives it: its files, and the paths it holds
+/// as symbolic links.
+#[derive(Clone, Default)]
+struct Snapshot {
+    files: Files,
+    links: BTreeSet<PathBuf>,
+}
+
+impl Snapshot {
+    /// A commit that holds `files` and no symbolic link.
+    fn of(files: &Files) -> Self {
+        Self {
+            files: files.clone(),
+            links: BTreeSet::new(),
+        }
+    }
+
+    /// The commit without the file at `path`.
+    fn and_without(mut self, path: &Path) -> Self {
+        self.files.remove(path);
+        self
+    }
+
+    /// The commit with a manifest that names `file` as the policy file:
+    /// the first file of it named `inka.toml` is its manifest.
+    fn and_naming(mut self, file: &str) -> Self {
+        let manifest = (self.files.keys())
+            .find(|path| path.ends_with("inka.toml"))
+            .expect("a manifest")
+            .clone();
+        self.files
+            .insert(manifest, manifest_naming(file).into_bytes());
+        self
+    }
+}
+
+fn parent(id: &str, commit: &Snapshot) -> Parent {
     Parent {
         id: id.to_owned(),
-        files: files.clone(),
-        links: BTreeSet::new(),
+        files: commit.files.clone(),
+        links: commit.links.clone(),
     }
 }
 
 /// What `inka eval` reports of the commit `head`, whose parents are
 /// `parents`, with a working tree that holds what `head` holds.
 fn one_step(project: &Project, head: &Files, parents: &[(&str, &Files)]) -> Vec<String> {
+    let parents: Vec<(&str, Snapshot)> = parents
+        .iter()
+        .map(|(id, files)| (*id, Snapshot::of(files)))
+        .collect();
+    let parents: Vec<(&str, &Snapshot)> = parents.iter().map(|(id, held)| (*id, held)).collect();
+    one_step_of(project, &Snapshot::of(head), &parents)
+}
+
+/// [`one_step`] for commits that hold symbolic links as well.
+fn one_step_of(project: &Project, head: &Snapshot, parents: &[(&str, &Snapshot)]) -> Vec<String> {
     let storage = InMemory::new();
-    for (path, content) in head {
+    for (path, content) in &head.files {
         storage.put(path.clone(), content.clone());
     }
     storage.set_history(Ok(Committed {
         id: String::new(),
-        head: head.clone(),
-        links: BTreeSet::new(),
+        head: head.files.clone(),
+        links: head.links.clone(),
         parents: parents
             .iter()
-            .map(|(id, files)| parent(id, files))
+            .map(|(id, commit)| parent(id, commit))
             .collect(),
     }));
     check(project.dir.path(), &storage, Issuers::shipped())
@@ -167,7 +213,21 @@ fn one_step(project: &Project, head: &Files, parents: &[(&str, &Files)]) -> Vec<
 /// What `inka eval --since` reports of the commits `steps`, each with its
 /// id and the ids of its parents, among `commits`.
 fn over(project: &Project, commits: &[(&str, &Files)], steps: &[(&str, &[&str])]) -> Vec<String> {
-    let files = |id: &str| {
+    let commits: Vec<(&str, Snapshot)> = commits
+        .iter()
+        .map(|(id, files)| (*id, Snapshot::of(files)))
+        .collect();
+    let commits: Vec<(&str, &Snapshot)> = commits.iter().map(|(id, held)| (*id, held)).collect();
+    over_of(project, &commits, steps)
+}
+
+/// [`over`] for commits that hold symbolic links as well.
+fn over_of(
+    project: &Project,
+    commits: &[(&str, &Snapshot)],
+    steps: &[(&str, &[&str])],
+) -> Vec<String> {
+    let held = |id: &str| {
         commits
             .iter()
             .find(|(other, _)| *other == id)
@@ -178,7 +238,8 @@ fn over(project: &Project, commits: &[(&str, &Files)], steps: &[(&str, &[&str])]
     let storage = InMemory::new();
     storage.set_history(Ok(Committed {
         id: (*last).to_owned(),
-        head: files(last).clone(),
+        head: held(last).files.clone(),
+        links: held(last).links.clone(),
         ..Committed::default()
     }));
     storage.set_range(Ok(Range {
@@ -190,9 +251,9 @@ fn over(project: &Project, commits: &[(&str, &Files)], steps: &[(&str, &[&str])]
                 id: (*id).to_owned(),
                 committed: Committed {
                     id: (*id).to_owned(),
-                    head: files(id).clone(),
-                    links: BTreeSet::new(),
-                    parents: parents.iter().map(|id| parent(id, files(id))).collect(),
+                    head: held(id).files.clone(),
+                    links: held(id).links.clone(),
+                    parents: parents.iter().map(|id| parent(id, held(id))).collect(),
                 },
             })
             .collect(),
@@ -1082,6 +1143,338 @@ fn a_policy_file_a_commit_names_and_cannot_supply_is_said_not_to_be_checked() {
              not checked against the history",
         ]
     );
+}
+
+/// What the check of the versions makes of one state of a step.
+#[derive(Clone, Copy, Debug)]
+enum Is {
+    /// Everything is read, and the state has its policy.
+    Read,
+    /// The state names no policy, a fact the commit gives whole: the step
+    /// is checked.
+    NoPolicy,
+    /// The manifest of the state is not read.
+    ManifestNotRead,
+    /// The policy file the manifest names is not read.
+    PolicyNotRead,
+    /// The records or the stored versions of the state are not read.
+    RecordsNotRead,
+}
+
+/// What is said of a step of the commit `commit` whose state that `is` so
+/// is the commit itself, or a parent of it named `parents`: the lines of
+/// the check of the versions, in a check of one step (`by_eval`) or of a
+/// range.
+fn expected(is: Is, of_a_parent: bool, by_eval: bool) -> Vec<String> {
+    let (commit, parents) = if by_eval {
+        ("HEAD", "a parent commit of HEAD")
+    } else {
+        ("commit bbbbbbb", "its parent commit aaaaaaa")
+    };
+    let not_checked = "not checked against the history";
+    let line = match (is, of_a_parent) {
+        (Is::Read, _) | (Is::NoPolicy, true) => return Vec::new(),
+        (Is::NoPolicy, false) => format!(
+            "inka.toml: {commit} has no policy, and a version of the policy was formal in \
+             {parents}: the policy is removed, which fails the check of the step that does it"
+        ),
+        (Is::ManifestNotRead, false) => format!(
+            "inka.toml: the manifest of {commit} cannot be read from that commit, so the \
+             versions of the policy were {not_checked}"
+        ),
+        (Is::ManifestNotRead, true) => format!(
+            "inka.toml: the manifest of {parents} cannot be read from that commit, so the \
+             versions of the policy of {commit} were {not_checked}"
+        ),
+        (Is::PolicyNotRead, false) => format!(
+            "inka.toml: the policy file the manifest of {commit} names cannot be read from \
+             that commit, so the versions of the policy were {not_checked}"
+        ),
+        (Is::PolicyNotRead, true) => format!(
+            "inka.toml: the policy file the manifest of {parents} names cannot be read from \
+             that commit, so the versions of the policy of {commit} were {not_checked}"
+        ),
+        // Of `HEAD`, the evaluation that follows names the line.
+        (Is::RecordsNotRead, false) if by_eval => return Vec::new(),
+        (Is::RecordsNotRead, false) => format!(
+            "records: the records of {commit} cannot be read, so the versions of the policy \
+             they name were {not_checked}"
+        ),
+        (Is::RecordsNotRead, true) => format!(
+            "records: the records of {parents} cannot be read, so the versions of the policy \
+             of {commit} were {not_checked}"
+        ),
+    };
+    vec![line]
+}
+
+/// The lines of `found` that the check of the versions says: that a step
+/// was not checked, or that it breaks a rule. A line of a file that is
+/// missing or changed, or of a symbolic link, is of the other check.
+fn of_the_versions(found: Vec<String>) -> Vec<String> {
+    let said = [
+        "not checked against the history",
+        "the policy is removed",
+        "restart of the policy",
+        "it is put back",
+        "has been replaced",
+    ];
+    found
+        .into_iter()
+        .filter(|line| said.iter().any(|said| line.contains(said)))
+        .collect()
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn a_state_the_check_cannot_read_is_never_taken_for_one_without_a_policy() {
+    // Arrange: a commit with a formal policy, and one state for each thing
+    // the check of the versions reads of a commit and how it can be there
+    // (`docs/en/design/spec.md` → Evaluation semantics, What is read of a
+    // commit).
+    let project = founded();
+    let root = project.dir.path().to_owned();
+    let store = project.store();
+    let founded = Snapshot::of(&commit(&project));
+    let manifest = root.join("inka.toml");
+    let policy = root.join("project.inkapolicy");
+    let stored = (founded.files.keys())
+        .find(|path| path.starts_with(store.join("policies")))
+        .expect("a stored version")
+        .clone();
+    let with = |path: &Path, content: &[u8]| {
+        let mut state = founded.clone();
+        state.files.insert(path.to_owned(), content.to_vec());
+        state
+    };
+    let without = |path: &Path| {
+        let mut state = founded.clone();
+        state.files.remove(path);
+        state
+    };
+    let linked = |mut state: Snapshot, path: PathBuf| {
+        state.links.insert(path);
+        state
+    };
+    let naming = |file: &str| with(&manifest, manifest_naming(file).as_bytes());
+    let founded_manifest = manifest_naming("project.inkapolicy");
+    // A text that is no policy, stored under the name it hashes to.
+    let no_policy = "role {\n";
+    let hash = inka_core::policy::canonical::version_hash(no_policy).to_string();
+    let hex = hash.rsplit(':').next().expect("a digest");
+    let stored_no_policy = store.join("policies").join(format!("{hex}.inkapolicy"));
+
+    let states: Vec<(&str, Is, Snapshot)> = vec![
+        // The manifest.
+        ("no manifest", Is::NoPolicy, without(&manifest)),
+        (
+            "a manifest that is a symbolic link",
+            Is::ManifestNotRead,
+            linked(without(&manifest), manifest.clone()),
+        ),
+        (
+            "a directory where the manifest goes",
+            Is::ManifestNotRead,
+            with(&manifest.join("inka.toml"), founded_manifest.as_bytes()).and_without(&manifest),
+        ),
+        (
+            "a manifest that is not UTF-8",
+            Is::ManifestNotRead,
+            with(&manifest, b"\xff\xfe"),
+        ),
+        (
+            "a manifest that is not TOML",
+            Is::ManifestNotRead,
+            with(&manifest, b"[project\n"),
+        ),
+        (
+            "a manifest with a key this inka does not know",
+            Is::ManifestNotRead,
+            with(
+                &manifest,
+                format!("{founded_manifest}\n[later]\nkey = 1\n").as_bytes(),
+            ),
+        ),
+        (
+            "a manifest of a format this inka does not know",
+            Is::ManifestNotRead,
+            with(
+                &manifest,
+                founded_manifest
+                    .replace("format = 3", "format = 9")
+                    .as_bytes(),
+            ),
+        ),
+        (
+            "a manifest that names another version of inka",
+            Is::Read,
+            with(
+                &manifest,
+                founded_manifest
+                    .replace("format = 3", "format = 3\ninka-version = \"0.0.0\"")
+                    .as_bytes(),
+            ),
+        ),
+        // The format it names.
+        (
+            "a manifest of format 2",
+            Is::NoPolicy,
+            with(
+                &manifest,
+                b"[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\n\
+                  current = \"M1\"\n\n[values]\nfiles = []\n",
+            ),
+        ),
+        // The policy file it names.
+        (
+            "a manifest of format 3 without `[policy]`",
+            Is::NoPolicy,
+            with(
+                &manifest,
+                b"[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n",
+            ),
+        ),
+        (
+            "a path that leaves the project",
+            Is::PolicyNotRead,
+            naming("../project.inkapolicy"),
+        ),
+        (
+            "a path that leaves the project and comes back",
+            Is::PolicyNotRead,
+            naming("../here/project.inkapolicy"),
+        ),
+        ("the project directory", Is::PolicyNotRead, naming("sub/..")),
+        (
+            "a `..` over a directory of the commit",
+            Is::Read,
+            with(&root.join("sub/kept"), b"").and_naming("sub/../project.inkapolicy"),
+        ),
+        (
+            "a `..` over a symbolic link of the commit",
+            Is::PolicyNotRead,
+            linked(naming("sub/../project.inkapolicy"), root.join("sub")),
+        ),
+        (
+            "a `..` over a symbolic link below a directory",
+            Is::PolicyNotRead,
+            linked(
+                naming("sub/deep/../../project.inkapolicy"),
+                root.join("sub/deep"),
+            ),
+        ),
+        (
+            "a policy file that is a symbolic link",
+            Is::PolicyNotRead,
+            linked(without(&policy), policy.clone()),
+        ),
+        ("no file at the path", Is::PolicyNotRead, without(&policy)),
+        (
+            "a directory at the path",
+            Is::PolicyNotRead,
+            with(&policy.join("project.inkapolicy"), FIRST.as_bytes()).and_without(&policy),
+        ),
+        // The policy file itself.
+        (
+            "a policy file that is not UTF-8",
+            Is::PolicyNotRead,
+            with(&policy, b"\xff\xfe"),
+        ),
+        (
+            "a policy file that does not parse",
+            Is::PolicyNotRead,
+            with(&policy, no_policy.as_bytes()),
+        ),
+        (
+            "a policy file whose phases do not read",
+            Is::PolicyNotRead,
+            with(
+                &policy,
+                FIRST.replace("current draft", "current cdr").as_bytes(),
+            ),
+        ),
+        // The stored versions and the records.
+        (
+            "a stored version that is not UTF-8",
+            Is::RecordsNotRead,
+            with(&stored, b"\xff\xfe"),
+        ),
+        (
+            "a stored version that does not hash to its name",
+            Is::RecordsNotRead,
+            with(&stored, second().as_bytes()),
+        ),
+        (
+            "a stored version that hashes to its name and does not parse",
+            Is::Read,
+            with(&stored_no_policy, no_policy.as_bytes()),
+        ),
+        (
+            "a line of a record file that is no record",
+            Is::RecordsNotRead,
+            with(&store.join("mallory.jsonl"), b"{}\n"),
+        ),
+        (
+            "a line of a record file that is not UTF-8",
+            Is::RecordsNotRead,
+            with(&store.join("mallory.jsonl"), b"\xff\n"),
+        ),
+        (
+            "a record file that is a symbolic link",
+            Is::RecordsNotRead,
+            linked(founded.clone(), store.join("mallory.jsonl")),
+        ),
+        (
+            "a directory of the stored versions that is a symbolic link",
+            Is::RecordsNotRead,
+            linked(without(&stored), store.join("policies")),
+        ),
+    ];
+
+    for (name, is, state) in &states {
+        // Act: the state as the commit of a step whose parent has the
+        // formal policy, and as the parent of a step whose commit has it;
+        // by `inka eval` and by `inka eval --since`.
+        let as_the_commit = |by_eval: bool| {
+            of_the_versions(if by_eval {
+                one_step_of(&project, state, &[("aaaaaaa", &founded)])
+            } else {
+                over_of(
+                    &project,
+                    &[("aaaaaaa", &founded), ("bbbbbbb", state)],
+                    &[("bbbbbbb", &["aaaaaaa"])],
+                )
+            })
+        };
+        let as_a_parent = |by_eval: bool| {
+            of_the_versions(if by_eval {
+                one_step_of(&project, &founded, &[("aaaaaaa", state)])
+            } else {
+                over_of(
+                    &project,
+                    &[("aaaaaaa", state), ("bbbbbbb", &founded)],
+                    &[("bbbbbbb", &["aaaaaaa"])],
+                )
+            })
+        };
+
+        // Assert: a state that is not read is said so, with what of it is
+        // not read; one without a policy is checked, and fails the step
+        // that takes the policy away; and nothing else is said.
+        for by_eval in [true, false] {
+            let how = if by_eval { "eval" } else { "eval --since" };
+            assert_eq!(
+                as_the_commit(by_eval),
+                expected(*is, false, by_eval),
+                "{name}, as the commit, by {how}"
+            );
+            assert_eq!(
+                as_a_parent(by_eval),
+                expected(*is, true, by_eval),
+                "{name}, as a parent, by {how}"
+            );
+        }
+    }
 }
 
 #[test]

@@ -292,17 +292,30 @@ pub struct Standing {
 
 impl Standing {
     /// How the versions stand with `policy`, the text of the policy file,
-    /// and `records`. A text that does not read as a policy is no version,
-    /// as no file is: what is formal is then read from the stored versions
-    /// alone.
+    /// and `records`; with no text, what is formal is read from the stored
+    /// versions alone.
+    ///
+    /// `None` when there is a text and it does not read as the policy of a
+    /// project: it does not parse, or its phases do not read. The
+    /// evaluation does not load such a file, and no version stands in its
+    /// place: how the versions stand in the state is then not known, which
+    /// is another thing than a state without a policy file. A stored
+    /// version is read as the evaluation reads it, which passes over one
+    /// that does not parse.
     #[must_use]
-    pub fn of(policy: Option<&str>, records: &Records) -> Self {
-        let file = policy.and_then(|text| {
-            let mut map = SourceMap::new();
-            let file = map.add_file("policy.inkapolicy".into(), text.to_owned());
-            let parse = super::parse(file, text);
-            parse.errors.is_empty().then(|| Version::of(&parse.policy))
-        });
+    pub fn of(policy: Option<&str>, records: &Records) -> Option<Self> {
+        let file = match policy {
+            Some(text) => {
+                let mut map = SourceMap::new();
+                let file = map.add_file("policy.inkapolicy".into(), text.to_owned());
+                let parse = super::parse(file, text);
+                if !parse.errors.is_empty() || super::phases(&parse.policy).is_err() {
+                    return None;
+                }
+                Some(Version::of(&parse.policy))
+            }
+            None => None,
+        };
         let has_file = file.is_some();
         let parts = records.on_parts();
         let versions = versions_of(file, records);
@@ -348,16 +361,16 @@ impl Standing {
                     .collect::<Vec<_>>()
             })
             .collect();
-        Self {
+        Some(Self {
             file: has_file.then(|| versions[0].name.clone()),
             formal: names(&formal),
             accepted: names(&without_holds),
             rests_on,
-        }
+        })
     }
 
     /// The version of the policy in the file, by its hash as a record
-    /// spells it; `None` without a policy that reads.
+    /// spells it; `None` without a policy file.
     #[must_use]
     pub fn file(&self) -> Option<&str> {
         self.file.as_deref()

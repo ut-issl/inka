@@ -2747,3 +2747,182 @@ fn a_policy_file_outside_the_project_is_said_not_to_be_checked_and_the_evaluatio
     );
     assert_eq!((since.stdout.as_str(), since.code), ("", Some(1)));
 }
+
+#[test]
+fn since_head_in_a_clone_that_ends_at_head_reads_no_parent_for_the_empty_range() {
+    // Arrange: two commits, and a clone of depth 1: HEAD names a parent
+    // the clone does not have.
+    let sandbox = committed();
+    sandbox.accept(&sandbox.project(), "alice", "root");
+    sandbox.commit("one more record");
+    let base = sandbox.git(&sandbox.repo(), &["rev-parse", "HEAD~1"]);
+    let template = format!("--template={}", sandbox.root().join("template").display());
+    sandbox.git(
+        &sandbox.root(),
+        &[
+            "clone",
+            "--quiet",
+            "--no-local",
+            &template,
+            "--depth",
+            "1",
+            "repo",
+            "shallow",
+        ],
+    );
+    let shallow = sandbox.root().join("shallow").join("argued");
+
+    // Act: the range after HEAD, which has no commit; and a range that
+    // has one.
+    let empty = sandbox.evaluated_with(&shallow, &["--since", "HEAD"]);
+    let without = sandbox.evaluated_with(&shallow, &[]);
+
+    // Assert: the empty range is read, and the ordinary check that follows
+    // says of the parent what it says without `--since`. A range with a
+    // commit is still an error.
+    assert_eq!(
+        empty.stderr,
+        format!("{NOT_CHECKED}: a parent commit of HEAD cannot be read\n")
+    );
+    assert_eq!(empty, without);
+    assert!(empty.completed(), "{empty:?}");
+    sandbox.refused_since(
+        &shallow,
+        &base,
+        &format!(
+            "the records cannot be checked since `{base}`: it names no commit in the repository"
+        ),
+    );
+}
+
+#[test]
+fn a_policy_that_does_not_parse_in_an_earlier_commit_is_not_passed_over_by_a_range() {
+    // Arrange: a formal policy; a commit whose policy file does not parse;
+    // and a commit that puts the policy back, so that the working tree
+    // loads.
+    let sandbox = committed_with_a_policy();
+    let project = sandbox.project();
+    let base = sandbox.head();
+    write_policy(&project, "role {\n");
+    let broken = sandbox.commit("a policy that does not parse");
+    write_policy(&project, FIRST_POLICY);
+    let mended = sandbox.commit("the policy again");
+
+    // Act
+    let by_eval = sandbox.evaluated();
+    let since = sandbox.evaluated_with(&project, &["--since", &base]);
+
+    // Assert: the step from the commit that cannot supply its policy is
+    // said not to be checked, and the evaluation goes on; over the range
+    // both steps the commit is part of are errors.
+    assert_eq!(
+        by_eval.stderr,
+        with_native_separators(
+            "warning: ./inka.toml: the policy file the manifest of a parent commit of HEAD \
+             names cannot be read from that commit, so the versions of the policy of HEAD were \
+             not checked against the history\n"
+        )
+    );
+    assert!(by_eval.completed(), "{by_eval:?}");
+    assert_eq!(
+        since.stderr,
+        with_native_separators(&format!(
+            "error: ./inka.toml: the policy file the manifest of commit {broken} names cannot \
+             be read from that commit, so the versions of the policy were not checked against \
+             the history\n\
+             error: ./inka.toml: the policy file the manifest of its parent commit {broken} \
+             names cannot be read from that commit, so the versions of the policy of commit \
+             {mended} were not checked against the history\n"
+        ))
+    );
+    assert_eq!((since.stdout.as_str(), since.code), ("", Some(1)));
+}
+
+#[test]
+fn a_manifest_that_does_not_parse_in_an_earlier_commit_is_not_passed_over_by_a_range() {
+    // Arrange: a formal policy; a commit whose manifest is no TOML; and a
+    // commit that puts the manifest back.
+    let sandbox = committed_with_a_policy();
+    let project = sandbox.project();
+    let base = sandbox.head();
+    let manifest = fs::read_to_string(project.join("inka.toml")).expect("the manifest reads");
+    fs::write(project.join("inka.toml"), "[project\n").expect("the manifest writes");
+    let broken = sandbox.commit("a manifest that does not parse");
+    fs::write(project.join("inka.toml"), manifest).expect("the manifest writes");
+    let mended = sandbox.commit("the manifest again");
+
+    // Act
+    let by_eval = sandbox.evaluated();
+    let since = sandbox.evaluated_with(&project, &["--since", &base]);
+
+    // Assert
+    assert_eq!(
+        by_eval.stderr,
+        with_native_separators(
+            "warning: ./inka.toml: the manifest of a parent commit of HEAD cannot be read from \
+             that commit, so the versions of the policy of HEAD were not checked against the \
+             history\n"
+        )
+    );
+    assert!(by_eval.completed(), "{by_eval:?}");
+    assert_eq!(
+        since.stderr,
+        with_native_separators(&format!(
+            "error: ./inka.toml: the manifest of commit {broken} cannot be read from that \
+             commit, so the versions of the policy were not checked against the history\n\
+             error: ./inka.toml: the manifest of its parent commit {broken} cannot be read \
+             from that commit, so the versions of the policy of commit {mended} were not \
+             checked against the history\n"
+        ))
+    );
+    assert_eq!((since.stdout.as_str(), since.code), ("", Some(1)));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_policy_path_that_steps_back_over_a_committed_link_is_said_not_to_be_checked() {
+    // Arrange: `sub` is a symbolic link to `nested/child`, and the manifest
+    // names `sub/../project.inkapolicy`: the evaluation follows the link
+    // and reads `nested/project.inkapolicy`, and the commit holds another
+    // file at `project.inkapolicy`.
+    let sandbox = committed_with_a_policy();
+    let project = sandbox.project();
+    let base = sandbox.head();
+    fs::create_dir_all(project.join("nested/child")).expect("the directories create");
+    fs::write(project.join("nested/child/kept"), "").expect("the file writes");
+    fs::copy(
+        project.join("project.inkapolicy"),
+        project.join("nested/project.inkapolicy"),
+    )
+    .expect("the policy copies");
+    std::os::unix::fs::symlink("nested/child", project.join("sub")).expect("the link creates");
+    let manifest = fs::read_to_string(project.join("inka.toml")).expect("the manifest reads");
+    fs::write(
+        project.join("inka.toml"),
+        manifest.replace("project.inkapolicy", "sub/../project.inkapolicy"),
+    )
+    .expect("the manifest writes");
+    let linked = sandbox.commit("the policy, named through a link");
+
+    // Act
+    let by_eval = sandbox.evaluated();
+    let since = sandbox.evaluated_with(&project, &["--since", &base]);
+
+    // Assert: the file the commit holds at the path taken name by name is
+    // not read in the place of the one the evaluation reads.
+    assert_eq!(
+        by_eval.stderr,
+        "warning: ./inka.toml: the policy file the manifest of HEAD names cannot be read from \
+         that commit, so the versions of the policy were not checked against the history\n"
+    );
+    assert!(by_eval.completed(), "{by_eval:?}");
+    assert_eq!(
+        since.stderr,
+        format!(
+            "error: ./inka.toml: the policy file the manifest of commit {linked} names cannot \
+             be read from that commit, so the versions of the policy were not checked against \
+             the history\n"
+        )
+    );
+    assert_eq!((since.stdout.as_str(), since.code), ("", Some(1)));
+}

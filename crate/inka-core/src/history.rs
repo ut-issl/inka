@@ -71,9 +71,16 @@
 //! that has not been replaced passes, whichever it is: a formal version
 //! beside the one in the file, or a hash the commit does not know.
 //!
-//! A commit whose manifest names a policy file the commit cannot supply
-//! is not one without a policy: its step is said not to be checked
-//! ([`What::PolicyUnread`]), and the working tree is not read in its place.
+//! For each state of a step, the commit or a parent of it, the check has
+//! everything it reads of that state, or the step is said not to be
+//! checked ([`What::is_not_checked`]): "no policy" is never put in the
+//! place of "the policy could not be read". A state without a manifest, of
+//! format 2, or whose manifest names no policy has no policy, and that is
+//! a fact it gives whole. A state whose manifest does not read, whose
+//! manifest names a policy file the state cannot supply as a policy that
+//! reads, or whose records or stored versions do not read is not read, and
+//! the working tree is not read in its place. One function says which
+//! ([`held_of`]).
 //!
 //! The history is read through the storage interface
 //! ([`ReadText::committed`], [`ReadText::committed_since`]); this module only
@@ -94,7 +101,7 @@ use crate::records::{
     POLICIES_DIR, POLICY_EXTENSION, RECORDS_DIR, Records, VIEWS_DIR, version_file,
     without_carriage_returns,
 };
-use crate::storage::{Committed, Ends, RangeError, ReadText, Step, Unread};
+use crate::storage::{Committed, Ends, Parent, RangeError, ReadText, Step, Unread};
 
 /// The manifest of a project, by its path inside the project.
 const MANIFEST: &str = "inka.toml";
@@ -176,9 +183,9 @@ pub enum What {
     /// The policy file of the commit, whose version is formal and has been
     /// replaced in a parent of the commit: a replaced version put back.
     PutBack,
-    /// The manifest of the commit, which names no policy, or is of format
-    /// 2, where a parent of the commit had a policy with a formal version:
-    /// the policy is taken away.
+    /// The manifest of the commit, which names no policy, is of format 2
+    /// or is not there, where a parent of the commit had a policy with a
+    /// formal version: the policy is taken away.
     PolicyRemoved,
     /// The directory of the records of the commit, whose record lines or
     /// stored versions do not read: the versions they name were not
@@ -187,14 +194,43 @@ pub enum What {
     Unreadable,
     /// The manifest of the commit, which names a policy file the commit
     /// cannot supply: one outside the project, or one the commit does not
-    /// hold as a file that reads. The versions of the policy were not
-    /// checked for the step, and nothing else is read in its place.
+    /// hold as a file that reads as a policy. The versions of the policy
+    /// were not checked for the step, and nothing else is read in its
+    /// place.
     PolicyUnread,
     /// The same for the manifest of a parent of the commit.
     ParentPolicyUnread,
+    /// The manifest of the commit, which the commit holds and which does
+    /// not read: whether the commit has a policy is not known, and the
+    /// versions of the policy were not checked for the step.
+    ManifestUnread,
+    /// The same for the manifest of a parent of the commit.
+    ParentManifestUnread,
+    /// The directory of the records of a parent of the commit, whose
+    /// record lines or stored versions do not read: how the versions stand
+    /// in the parent is not known, and the versions of the policy were not
+    /// checked for the step.
+    ParentUnreadable,
 }
 
 impl What {
+    /// Whether this says that a step was not held to the versions of the
+    /// policy, since something the check reads of the commit or of a
+    /// parent of it cannot be read: nothing is known to be wrong, and the
+    /// check asked for was not made for the step.
+    #[must_use]
+    pub const fn is_not_checked(self) -> bool {
+        matches!(
+            self,
+            What::Unreadable
+                | What::ParentUnreadable
+                | What::PolicyUnread
+                | What::ParentPolicyUnread
+                | What::ManifestUnread
+                | What::ParentManifestUnread
+        )
+    }
+
     /// What is said of a commit that is not held to the versions of the
     /// policy, `commit` being how it is named and `parents` how its parents
     /// are; `None` for what is said of a file that is missing or changed.
@@ -238,6 +274,18 @@ impl What {
                 "{path}: the policy file the manifest of {parents} names cannot be read from \
                  that commit, so the versions of the policy of {commit} were not checked against \
                  the history"
+            ),
+            What::ManifestUnread => format!(
+                "{path}: the manifest of {commit} cannot be read from that commit, so the \
+                 versions of the policy were not checked against the history"
+            ),
+            What::ParentManifestUnread => format!(
+                "{path}: the manifest of {parents} cannot be read from that commit, so the \
+                 versions of the policy of {commit} were not checked against the history"
+            ),
+            What::ParentUnreadable => format!(
+                "{path}: the records of {parents} cannot be read, so the versions of the policy \
+                 of {commit} were not checked against the history"
             ),
             _ => return None,
         })
@@ -286,7 +334,10 @@ impl fmt::Display for Missing {
             | What::PolicyRemoved
             | What::Unreadable
             | What::PolicyUnread
-            | What::ParentPolicyUnread => {
+            | What::ParentPolicyUnread
+            | What::ManifestUnread
+            | What::ParentManifestUnread
+            | What::ParentUnreadable => {
                 return Ok(());
             }
             What::LinkedDirectory => {
@@ -426,12 +477,8 @@ pub fn check(
             )
         }));
     }
-    let parents: Vec<&Files> = committed
-        .parents
-        .iter()
-        .map(|parent| &parent.files)
-        .collect();
-    let of_versions = versions_held(project_dir, &committed.head, &parents, issuers)
+    let parents: Vec<State> = committed.parents.iter().map(State::of_parent).collect();
+    let of_versions = versions_held(project_dir, State::of(&committed), &parents, issuers)
         .into_iter()
         // Records of `HEAD` that do not read are in the working tree as
         // well, or are reported as missing from it: the evaluation that
@@ -490,7 +537,8 @@ fn links_held(project_dir: &Path, committed: &Committed) -> Vec<(usize, Missing)
 
 /// What `HEAD` and each of its parents hold of what the check reads in the
 /// project at `project_dir`: everything under the records directory, the
-/// manifest, and the policy file the manifest of each names.
+/// manifest, and the policy file the manifest of each names, with what is
+/// at the names a `..` of its path steps over.
 fn committed_with_policies(project_dir: &Path, reader: &dyn ReadText) -> Result<Committed, Unread> {
     let mut committed =
         reader.committed(project_dir, &[Path::new(RECORDS_DIR), Path::new(MANIFEST)])?;
@@ -517,8 +565,10 @@ fn committed_with_policies(project_dir: &Path, reader: &dyn ReadText) -> Result<
             return Err(Unread::Moved);
         }
         committed.head.extend(read.head);
+        committed.links.extend(read.links);
         for (parent, same) in committed.parents.iter_mut().zip(read.parents) {
             parent.files.extend(same.files);
+            parent.links.extend(same.links);
         }
     }
     Ok(committed)
@@ -669,7 +719,10 @@ impl fmt::Display for Removed {
             | What::PolicyRemoved
             | What::Unreadable
             | What::PolicyUnread
-            | What::ParentPolicyUnread => Ok(()),
+            | What::ParentPolicyUnread
+            | What::ManifestUnread
+            | What::ParentManifestUnread
+            | What::ParentUnreadable => Ok(()),
             What::Link => write!(
                 f,
                 "{path}: a symbolic link in commit {commit}: a record file committed as a \
@@ -708,8 +761,8 @@ pub struct Checked {
 ///
 /// The commits that are read are those that change something under the
 /// records directory, the manifest, or a policy file a manifest of the
-/// range names: no other can have removed a record, added one, or changed
-/// the policy.
+/// range names, with the names a `..` of its path steps over: no other can
+/// have removed a record, added one, or changed the policy.
 ///
 /// # Errors
 ///
@@ -784,11 +837,11 @@ pub fn check_since(
                 }));
             }
         }
-        let parents: Vec<&Files> = step
+        let parents: Vec<State> = step
             .committed
             .parents
             .iter()
-            .map(|parent| &parent.files)
+            .map(State::of_parent)
             .collect();
         let ids: Vec<&str> = step
             .committed
@@ -796,7 +849,7 @@ pub fn check_since(
             .iter()
             .map(|parent| parent.id.as_str())
             .collect();
-        let of_versions = versions_held(project_dir, &step.committed.head, &parents, issuers);
+        let of_versions = versions_held(project_dir, State::of(&step.committed), &parents, issuers);
         of_step.extend(of_versions.into_iter().map(|(path, what)| {
             (
                 step.committed.parents.len(),
@@ -847,6 +900,13 @@ fn policies_of_range(
         reader.committed_since(project_dir, &[Path::new(MANIFEST)], since, &mut |step| {
             policies_named(project_dir, &step.committed, &mut policies);
         })?;
+    // A range without a commit has no manifest to learn a policy file
+    // from, and `HEAD` is not read for one: its parents may not be there,
+    // in a clone that ends at it, and no commit of the range needs them.
+    // The ends are still held against those of the second reading.
+    if named.since == named.head {
+        return Ok((policies, named));
+    }
     let at_head = reader.committed(project_dir, &[Path::new(MANIFEST)])?;
     // `HEAD` is named anew here: the manifest read is that of the end of
     // the range only when it is the same commit.
@@ -860,93 +920,191 @@ fn policies_of_range(
 /// The files of one commit, each by the path the core forms for it.
 type Files = BTreeMap<PathBuf, Vec<u8>>;
 
-/// The policy file a manifest names, as the history can give it.
+/// One state of a step, the commit or a parent of it, as the readings gave
+/// it: its files and what it holds as symbolic links, at the paths that
+/// were asked for and under them.
+#[derive(Clone, Copy)]
+struct State<'a> {
+    files: &'a Files,
+    links: &'a BTreeSet<PathBuf>,
+}
+
+impl<'a> State<'a> {
+    /// The commit `committed` is the reading of.
+    const fn of(committed: &'a Committed) -> Self {
+        Self {
+            files: &committed.head,
+            links: &committed.links,
+        }
+    }
+
+    const fn of_parent(parent: &'a Parent) -> Self {
+        Self {
+            files: &parent.files,
+            links: &parent.links,
+        }
+    }
+}
+
+/// What the manifest of a state names as the policy of the project.
 enum Named {
-    /// A file inside the project, by its path from the project directory:
-    /// the one path the commit is asked for.
-    Inside(PathBuf),
+    /// Nothing, in a state that is not of format 3: it has no manifest, or
+    /// its manifest is of format 2.
+    Before,
+    /// Nothing, in a state of format 3: its manifest has no `[policy]`.
+    Nothing,
+    /// A file inside the project.
+    Inside {
+        /// Its path from the project directory, each `..` taken with the
+        /// name before it: the one path the commit is asked for.
+        file: PathBuf,
+        /// The paths a `..` stepped back over, from the project directory:
+        /// `sub` of `sub/../project.inkapolicy`.
+        stepped_over: Vec<PathBuf>,
+    },
     /// A path that does not stay inside the project directory, or names
     /// the directory itself: the history of the project does not hold it.
     Elsewhere,
 }
 
-/// The policy file the manifest among `files` names, in the project at
-/// `project_dir`; `None` when the manifest names none or does not read.
+/// What the manifest of `state` names as the policy, in the project at
+/// `project_dir`.
 ///
-/// The path is taken as the loader takes it ([`crate::project`]), from the
-/// project directory, and a `..` in it steps back over the name before it:
-/// `sub/../project.inkapolicy` is `project.inkapolicy`. Only the names are
-/// read, since a commit is asked for one path and follows no link.
-fn policy_named(project_dir: &Path, files: &Files) -> Option<Named> {
-    let manifest = std::str::from_utf8(files.get(&project_dir.join(MANIFEST))?).ok()?;
-    let manifest = parse_manifest(manifest).ok()?;
-    let mut inside = PathBuf::new();
-    for name in manifest.policy?.file.components() {
+/// A state without a manifest holds no project, and names no policy: that
+/// is a fact the commit gives whole. A manifest the state holds and that
+/// does not read is another thing ([`NotRead::Manifest`]): a symbolic link,
+/// a directory, bytes that are not UTF-8, or a text this inka does not
+/// parse as a manifest. The version of inka a manifest names is not held
+/// against the one that runs: a commit is read by the inka that runs.
+///
+/// The path is taken from the project directory, and a `..` in it steps
+/// back over the name before it: `sub/../project.inkapolicy` is
+/// `project.inkapolicy`. That is the file the loader reads
+/// ([`crate::project`]) where the name stepped over is a directory. Where
+/// the commit holds a symbolic link there, the loader follows the link
+/// before it steps back, and reads another file: the names stepped over
+/// are given, and [`held_of`] holds them against the links of the state.
+/// Only the names are read here, since a commit is asked for one path and
+/// follows no link.
+fn policy_named(project_dir: &Path, state: State) -> Result<Named, NotRead> {
+    let at = project_dir.join(MANIFEST);
+    let Some(manifest) = state.files.get(&at) else {
+        // Something else than a file where the manifest goes.
+        let below =
+            (state.files.range(at.clone()..).next()).is_some_and(|(path, _)| path.starts_with(&at));
+        return if below || state.links.contains(&at) {
+            Err(NotRead::Manifest)
+        } else {
+            Ok(Named::Before)
+        };
+    };
+    let manifest = std::str::from_utf8(manifest)
+        .ok()
+        .and_then(|manifest| parse_manifest(manifest).ok())
+        .ok_or(NotRead::Manifest)?;
+    if manifest.project.format != Format::V3 {
+        return Ok(Named::Before);
+    }
+    let Some(policy) = manifest.policy else {
+        return Ok(Named::Nothing);
+    };
+    let mut file = PathBuf::new();
+    let mut stepped_over = Vec::new();
+    for name in policy.file.components() {
         match name {
-            Component::Normal(name) => inside.push(name),
+            Component::Normal(name) => file.push(name),
             Component::CurDir => {}
-            Component::ParentDir if inside.pop() => {}
-            _ => return Some(Named::Elsewhere),
+            Component::ParentDir if !file.as_os_str().is_empty() => {
+                stepped_over.push(file.clone());
+                file.pop();
+            }
+            _ => return Ok(Named::Elsewhere),
         }
     }
-    Some(if inside.as_os_str().is_empty() {
+    Ok(if file.as_os_str().is_empty() {
         Named::Elsewhere
     } else {
-        Named::Inside(inside)
+        Named::Inside { file, stepped_over }
     })
 }
 
-/// Adds to `policies` the policy files the manifests of `committed` name:
-/// that of the commit and those of its parents.
+/// Adds to `policies` what is asked of the history for the policy files
+/// the manifests of `committed` name, that of the commit and those of its
+/// parents: each file, and each name a `..` of its path steps over, which
+/// is asked so that a symbolic link the commit holds there is seen.
 fn policies_named(project_dir: &Path, committed: &Committed, policies: &mut BTreeSet<PathBuf>) {
-    let commits = committed
+    let states = committed
         .parents
         .iter()
-        .map(|parent| &parent.files)
-        .chain([&committed.head]);
-    policies.extend(
-        commits.filter_map(|files| match policy_named(project_dir, files)? {
-            Named::Inside(inside) => Some(inside),
-            Named::Elsewhere => None,
-        }),
-    );
+        .map(State::of_parent)
+        .chain([State::of(committed)]);
+    for state in states {
+        if let Ok(Named::Inside { file, stepped_over }) = policy_named(project_dir, state) {
+            policies.insert(file);
+            policies.extend(stepped_over);
+        }
+    }
 }
 
-/// What a commit is to the check of the versions of the policy.
+/// What a state is to the check of the versions of the policy: the one
+/// place that says so ([`held_of`]). Either everything the check reads of
+/// the state is read, or the state is not read, and a step it is part of
+/// is said not to be checked. "No policy" is never put in the place of
+/// "the policy could not be read".
 enum Held {
-    /// Its manifest is not there or does not read: nothing is said of it.
-    Unknown,
-    /// It is of format 2, which has no policy.
-    Before,
-    /// It is of format 3: how the versions stand in it, or what of it does
-    /// not read; and whether its manifest names a policy.
-    Format3 {
-        standing: Result<Standing, NotRead>,
+    /// Everything the check reads of the state is read.
+    Read {
+        /// How the versions stand in it; `None` in a state that is not of
+        /// format 3, which has none.
+        standing: Option<Standing>,
+        /// Whether its manifest names a policy. One that names none is a
+        /// state without a policy, of whatever format.
         names_a_policy: bool,
     },
+    /// Something the check reads of the state cannot be read.
+    NotRead(NotRead),
 }
 
-/// What of a commit of format 3 does not read, so that how the versions
-/// stand in it is not known.
+/// What of a state does not read, so that how the versions stand in it is
+/// not known.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NotRead {
-    /// Its record lines or its stored versions.
-    Records,
-    /// The policy file its manifest names: the commit cannot supply it. A
-    /// manifest that names none is another thing, a commit without a
+    /// Its manifest, which it holds: whether it has a policy is not known.
+    Manifest,
+    /// The policy file its manifest names: the state cannot supply it. A
+    /// manifest that names none is another thing, a state without a
     /// policy.
     Policy,
+    /// Its record lines or its stored versions.
+    Records,
+}
+
+impl NotRead {
+    /// Every one, in the order they are said of the parents of a step.
+    const ALL: [Self; 3] = [Self::Manifest, Self::Policy, Self::Records];
+
+    /// What is said of a step for it, with the file it is said with, in
+    /// the project at `project_dir`: of the commit of the step, or of a
+    /// parent of it (`of_a_parent`).
+    fn said(self, project_dir: &Path, of_a_parent: bool) -> (PathBuf, What) {
+        match (self, of_a_parent) {
+            (Self::Manifest, false) => (project_dir.join(MANIFEST), What::ManifestUnread),
+            (Self::Manifest, true) => (project_dir.join(MANIFEST), What::ParentManifestUnread),
+            (Self::Policy, false) => (project_dir.join(MANIFEST), What::PolicyUnread),
+            (Self::Policy, true) => (project_dir.join(MANIFEST), What::ParentPolicyUnread),
+            (Self::Records, false) => (project_dir.join(RECORDS_DIR), What::Unreadable),
+            (Self::Records, true) => (project_dir.join(RECORDS_DIR), What::ParentUnreadable),
+        }
+    }
 }
 
 impl Held {
-    /// How the versions stand in the commit, when that is read.
+    /// How the versions stand in the state, when it is of format 3 and
+    /// read.
     fn standing(&self) -> Option<&Standing> {
         match self {
-            Held::Format3 {
-                standing: Ok(standing),
-                ..
-            } => Some(standing),
-            _ => None,
+            Held::Read { standing, .. } => standing.as_ref(),
+            Held::NotRead(_) => None,
         }
     }
 
@@ -961,79 +1119,87 @@ impl Held {
                 .any(|parent| parent.file().is_some() && !parent.formal().is_empty())
     }
 
-    /// Whether the manifest of the commit names a policy file the commit
-    /// cannot supply.
-    fn cannot_supply_its_policy(&self) -> bool {
+    /// Whether the state has no policy: it has no manifest, it is of format
+    /// 2, or its manifest names none. Never a state that is not read.
+    fn has_no_policy(&self) -> bool {
         matches!(
             self,
-            Held::Format3 {
-                standing: Err(NotRead::Policy),
+            Held::Read {
+                names_a_policy: false,
                 ..
             }
         )
     }
-
-    /// Whether the commit has no policy: it is of format 2, or its manifest
-    /// names none.
-    fn has_no_policy(&self) -> bool {
-        matches!(
-            self,
-            Held::Before
-                | Held::Format3 {
-                    names_a_policy: false,
-                    ..
-                }
-        )
-    }
 }
 
-/// What the commit that holds `files` is to the check of the versions, in
-/// the project at `project_dir`.
+/// What `state` is to the check of the versions, in the project at
+/// `project_dir`: the one classification of a state, for a commit and for
+/// a parent alike (`docs/en/design/spec.md` → Evaluation semantics, What
+/// is read of a commit).
 ///
-/// Only the records on parts are read, and verified under `issuers`: which
-/// version is formal is read from them and from the stored versions.
-fn held_of(project_dir: &Path, files: &Files, issuers: &Issuers) -> Held {
-    let manifest = files
-        .get(&project_dir.join(MANIFEST))
-        .and_then(|manifest| std::str::from_utf8(manifest).ok())
-        .and_then(|manifest| parse_manifest(manifest).ok());
-    let Some(manifest) = manifest else {
-        return Held::Unknown;
+/// What is read, in this order, and each from the state or not at all,
+/// never from the working tree: the manifest and the format it names; the
+/// path of the policy file it names; the policy file; the records on parts,
+/// verified under `issuers`, and the stored versions. Which version is
+/// formal is read from the last three.
+fn held_of(project_dir: &Path, state: State, issuers: &Issuers) -> Held {
+    let policy = match policy_named(project_dir, state) {
+        Err(not_read) => return Held::NotRead(not_read),
+        Ok(Named::Before) => {
+            return Held::Read {
+                standing: None,
+                names_a_policy: false,
+            };
+        }
+        Ok(Named::Nothing) => None,
+        Ok(Named::Elsewhere) => return Held::NotRead(NotRead::Policy),
+        Ok(Named::Inside { file, stepped_over }) => {
+            // A link the state holds at a name a `..` steps over leads the
+            // loader to another file than the one asked for here.
+            let through_a_link = stepped_over
+                .iter()
+                .any(|name| state.links.contains(&project_dir.join(name)));
+            // A file the state holds as a symbolic link is not among its
+            // files, and neither is one it does not hold.
+            let text = (state.files.get(&project_dir.join(file)))
+                .filter(|_| !through_a_link)
+                .and_then(|text| std::str::from_utf8(text).ok());
+            match text {
+                Some(text) => Some(text),
+                None => return Held::NotRead(NotRead::Policy),
+            }
+        }
     };
-    if manifest.project.format != Format::V3 {
-        return Held::Before;
-    }
-    // The policy the manifest names is read from the commit or not at all:
-    // never from the working tree, which is not what the commit held. A
-    // file the commit holds as a symbolic link is not among its files.
-    let policy = match policy_named(project_dir, files) {
-        None => Ok(None),
-        Some(Named::Inside(inside)) => files
-            .get(&project_dir.join(inside))
-            .and_then(|text| std::str::from_utf8(text).ok())
-            .map(Some)
-            .ok_or(NotRead::Policy),
-        Some(Named::Elsewhere) => Err(NotRead::Policy),
+    let Ok(records) = read_store(project_dir, state, issuers) else {
+        return Held::NotRead(NotRead::Records);
     };
-    Held::Format3 {
-        standing: policy.and_then(|policy| {
-            read_store(project_dir, files, issuers)
-                .map(|records| Standing::of(policy, &records))
-                .map_err(|()| NotRead::Records)
-        }),
-        names_a_policy: manifest.policy.is_some(),
+    // A text that does not read as a policy is no version, and is not
+    // passed over as a state without a policy file is.
+    match Standing::of(policy, &records) {
+        Some(standing) => Held::Read {
+            standing: Some(standing),
+            names_a_policy: policy.is_some(),
+        },
+        None => Held::NotRead(NotRead::Policy),
     }
 }
 
-/// The records on parts and the stored versions among `files`, as the store
+/// The records on parts and the stored versions of `state`, as the store
 /// of a project of format 3 is read: each record once, in the order of the
-/// files and of their lines.
-fn read_store(project_dir: &Path, files: &Files, issuers: &Issuers) -> Result<Records, ()> {
+/// files and of their lines. An error when one of them does not read: a
+/// line that is no record, a record on a part that does not verify under
+/// `issuers`, a stored version that is not UTF-8 or does not hash to its
+/// name, or a symbolic link where one of them goes.
+fn read_store(project_dir: &Path, state: State, issuers: &Issuers) -> Result<Records, ()> {
     let records_dir = project_dir.join(RECORDS_DIR);
+    let covered = |path: &PathBuf| link_of(&records_dir, path, true).is_some();
+    if state.links.iter().any(covered) {
+        return Err(());
+    }
     let mut seen = HashSet::new();
     let mut parts = Vec::new();
     let mut versions = Vec::new();
-    for (path, content) in files {
+    for (path, content) in state.files {
         match kind_of(&records_dir, path) {
             Some(Kind::Records) => {
                 for line in lines(content) {
@@ -1068,67 +1234,53 @@ fn read_store(project_dir: &Path, files: &Files, issuers: &Issuers) -> Result<Re
     })
 }
 
-/// What the commit that holds `head` adds or changes that the versions of
-/// the policy do not allow, held against `parents`, what each of its parent
-/// commits holds: each with the file it is in. Nothing when the commit is
-/// not of format 3.
+/// What the commit `head` adds or changes that the versions of the policy
+/// do not allow, held against `parents`, its parent commits: each with the
+/// file it is in. Nothing when the commit is not of format 3.
+///
+/// A step one of whose states is not read ([`Held::NotRead`]) is said not
+/// to be checked, once for each thing that is not read: of the commit
+/// itself, and then nothing else is said of the step; or of its parents,
+/// and the step is still held to the parents that read.
 fn versions_held(
     project_dir: &Path,
-    head: &Files,
-    parents: &[&Files],
+    head: State,
+    parents: &[State],
     issuers: &Issuers,
 ) -> Vec<(PathBuf, What)> {
-    let records_dir = project_dir.join(RECORDS_DIR);
     let commit = held_of(project_dir, head, issuers);
-    // A parent that is not of format 3, or does not read, has no version
-    // that is formal.
+    if let Held::NotRead(not_read) = commit {
+        return vec![not_read.said(project_dir, false)];
+    }
     let before: Vec<Held> = parents
         .iter()
-        .map(|files| held_of(project_dir, files, issuers))
+        .map(|state| held_of(project_dir, *state, issuers))
         .collect();
-    let mut found = Vec::new();
-    // A parent that names a policy it cannot supply is not one without a
-    // policy: what was formal in it is not known, and the step is said not
-    // to be checked against it. Said once for the step: of the commit
-    // itself when it cannot supply its own, below. Of a commit whose
-    // manifest does not read nothing is said, as everywhere.
-    if !matches!(commit, Held::Unknown)
-        && !commit.cannot_supply_its_policy()
-        && before.iter().any(Held::cannot_supply_its_policy)
-    {
-        found.push((project_dir.join(MANIFEST), What::ParentPolicyUnread));
-    }
+    // A parent that is not read is not one without a policy: what was
+    // formal in it is not known.
+    let mut found: Vec<(PathBuf, What)> = NotRead::ALL
+        .into_iter()
+        .filter(|not_read| {
+            before
+                .iter()
+                .any(|held| matches!(held, Held::NotRead(parent) if parent == not_read))
+        })
+        .map(|not_read| not_read.said(project_dir, true))
+        .collect();
     let before: Vec<Option<Standing>> =
         before.iter().map(|held| held.standing().cloned()).collect();
     if commit.takes_the_policy_from(&before) {
         found.push((project_dir.join(MANIFEST), What::PolicyRemoved));
     }
-    let standing = match commit {
-        Held::Unknown | Held::Before => return found,
-        Held::Format3 {
-            standing: Err(NotRead::Policy),
-            ..
-        } => {
-            found.push((project_dir.join(MANIFEST), What::PolicyUnread));
-            return found;
-        }
-        Held::Format3 {
-            standing: Err(NotRead::Records),
-            ..
-        } => {
-            found.push((records_dir, What::Unreadable));
-            return found;
-        }
-        Held::Format3 {
-            standing: Ok(standing),
-            ..
-        } => standing,
+    let Some(standing) = commit.standing() else {
+        return found;
     };
+    let parents: Vec<&Files> = parents.iter().map(|state| state.files).collect();
     found.extend(versions_of_step(
         project_dir,
         head,
-        parents,
-        &standing,
+        &parents,
+        standing,
         &before,
     ));
     found
@@ -1139,7 +1291,7 @@ fn versions_held(
 /// parents, `None` for one in which that is not read.
 fn versions_of_step(
     project_dir: &Path,
-    head: &Files,
+    head: State,
     parents: &[&Files],
     standing: &Standing,
     before: &[Option<Standing>],
@@ -1161,7 +1313,7 @@ fn versions_of_step(
             .any(|parent| replaced_in(named, parent))
     };
 
-    for (path, content) in head {
+    for (path, content) in head.files {
         if !matches!(kind_of(&records_dir, path), Some(Kind::Records)) {
             continue;
         }
@@ -1210,7 +1362,7 @@ fn versions_of_step(
         .collect();
     if let Some(version) = standing.formal_file() {
         let policy = || match policy_named(project_dir, head) {
-            Some(Named::Inside(inside)) => project_dir.join(inside),
+            Ok(Named::Inside { file, .. }) => project_dir.join(file),
             _ => project_dir.join(MANIFEST),
         };
         // It is formal by acceptances that reach back to nothing that is
