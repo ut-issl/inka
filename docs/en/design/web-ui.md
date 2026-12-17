@@ -223,11 +223,13 @@ The local view is the unit both surfaces present a node in. It is what an accept
 
 A hold that fails the overall result — in force on no node, or with a lost branch — is not dealt with in any
 one target's local view, so a session starts with them: every reading of the page puts those the reviewer
-has not abstained on at the head of the walk, one to a screen. One whose own node is gone is named Hold
+has neither abstained on nor released at the head of the walk, one to a screen. One whose own node is gone is named Hold
 without a target; one that is still in force somewhere and lost a branch is named Hold that fails the overall
 result. Each is shown with who placed it, its comment and the text as it was, and offers three operations.
 
-- Release hold ends it.
+- Release hold ends it. Where the releases do not meet a `release` rule of the policy on it, it stays in force:
+  the session goes on to the queue, and the reviewer is not asked about that hold again; it stays in the list,
+  marked as released by them.
 - Reattach hold places it on a node the reviewer chooses, among the nodes of the hold's side: a new hold that
   quotes the old one, and a release of the old one that names the new (`spec.md`, Recording). For a hold with a
   lost branch, the node it is still in force on is among the choices; choosing it keeps the hold where it is
