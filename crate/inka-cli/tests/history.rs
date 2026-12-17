@@ -2684,3 +2684,51 @@ fn outside_a_repository_the_versions_are_reported_as_not_checked_and_the_evaluat
     );
     assert!(evaluated.completed(), "{evaluated:?}");
 }
+
+#[test]
+fn a_policy_file_outside_the_project_is_said_not_to_be_checked_and_the_evaluation_completes() {
+    // Arrange: the policy file is moved out of the project, into the
+    // directory above it, and the manifest names it there. The evaluation
+    // reads it; the history of the project does not hold it.
+    let sandbox = committed_with_a_policy();
+    let project = sandbox.project();
+    let base = sandbox.head();
+    fs::rename(
+        project.join("project.inkapolicy"),
+        sandbox.repo().join("outside.inkapolicy"),
+    )
+    .expect("the policy moves");
+    let manifest = fs::read_to_string(project.join("inka.toml")).expect("the manifest reads");
+    fs::write(
+        project.join("inka.toml"),
+        manifest.replace("project.inkapolicy", "../outside.inkapolicy"),
+    )
+    .expect("the manifest writes");
+    let moved = sandbox.commit("the policy, outside the project");
+
+    // Act
+    let by_eval = sandbox.evaluated();
+    let since = sandbox.evaluated_with(&project, &["--since", &base]);
+
+    // Assert: `eval` says that the versions were not checked and goes on,
+    // as when the history cannot be read; over a range it is an error, as
+    // a commit whose records cannot be read is.
+    assert_eq!(
+        by_eval.stderr,
+        with_native_separators(
+            "warning: ./inka.toml: the policy file the manifest of HEAD names cannot be read \
+             from that commit, so the versions of the policy were not checked against the \
+             history\n"
+        )
+    );
+    assert!(by_eval.completed(), "{by_eval:?}");
+    assert_eq!(
+        since.stderr,
+        with_native_separators(&format!(
+            "error: ./inka.toml: the policy file the manifest of commit {moved} names cannot \
+             be read from that commit, so the versions of the policy were not checked against \
+             the history\n"
+        ))
+    );
+    assert_eq!((since.stdout.as_str(), since.code), ("", Some(1)));
+}

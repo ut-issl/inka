@@ -1180,7 +1180,13 @@ record can be written.
     holds must be there with the same bytes. One that is removed or changed
     stops the evaluation as a missing line does. In format 3 the same holds
     for the stored versions of the policy under `records/policies/`, since
-    the roles of a record are read from them.
+    the roles of a record are read from them. The format is that of the
+    commit that holds the file or the link: what a commit of format 2 has
+    under `records/policies/` is no part of its records and is not held,
+    and a stored version of a commit of format 3 is held in the commit
+    after it, whatever the format of that one. A commit whose manifest is
+    not there or does not read does not say that it is of another format,
+    and is held as one of format 3.
   - Versions of the policy. In format 3 a commit is also held to the
     versions of the policy against its parents (see
     [Policy language](policy-language.md), Reviewing the policy): HEAD
@@ -1210,12 +1216,22 @@ record can be written.
       or field of a record marks a restart. While the policy in the file is
       not formal, the commit does not say which of the versions it could
       replace came after a restart, and a record that names the last version
-      that was formal before the restart is not failed.
+      that was formal before the restart is not failed. The version a
+      record names is compared as the digest it is: the case its hex digits
+      are written in changes nothing.
     - Formal. Which version is formal in a commit is read from its policy
       file, its stored versions and its records on parts, as the evaluation
       reads it from the working tree; while the policy in the file is not
       formal, it is the versions that policy could replace. A record that
       names no version is held to none.
+    - Holds. Whether the policy in the file is formal is read with the
+      holds in force counted, in the commit and in its parents alike. A
+      restart that a hold on a part keeps from being formal is not made by
+      the step that completes its acceptances: it is made by the step in
+      which the policy becomes formal, the one that releases the hold, and
+      fails that step and no other. Which version is older than which is
+      read without the holds: a hold does not make an older version a newer
+      one.
     - A merge. A line a merge adds fails when the version it names is older
       than the policy of the merge and of any one parent, or, on a part,
       than the version that was formal in any one parent. The policy of a
@@ -1225,6 +1241,19 @@ record can be written.
     - Not read. A commit of a range whose record lines or stored versions
       cannot be read is reported with its `records/`, and its versions are
       not checked; of HEAD, the evaluation that follows names the line.
+    - The policy file. The file the manifest of a commit names is read
+      from that commit, by the path the evaluation reads it by from the
+      project directory; a `..` in the path steps back over the name before
+      it, so `sub/../project.inkapolicy` is `project.inkapolicy`. A commit
+      whose manifest names a policy the commit cannot supply — the path
+      leaves the project directory, or the commit does not hold a file
+      there, holds a symbolic link, or holds a file that is not UTF-8 — is
+      not a commit without a policy. The versions of the policy are then
+      not checked for the step, of that commit or of one that has it as a
+      parent, and this is reported with `inka.toml` and the commit: by
+      `inka eval` as a warning, after which the evaluation goes on, and
+      under `--since` as an error. The file of the working tree is never
+      read in its place.
   - What is reported. Everything that is missing, in the order of the files
     and of the lines: the path, the number of the line in the file of the
     commit that has it, and that commit — HEAD for what is missing from the
@@ -1268,7 +1297,9 @@ record can be written.
     device — is not opened, and counts as gone.
   - Symbolic links. A commit that holds a symbolic link where the check
     looks — at a record file, at a stored view, at `records/` or at
-    `records/views/` — holds where the link leads and not the records, so
+    `records/views/`, and in a commit of format 3 at a stored version of
+    the policy or at `records/policies/` — holds where the link leads and
+    not the records, so
     there is nothing to compare. It stops the evaluation, naming the path
     and the commit: the file itself is to be committed. A link that is in
     the working tree alone is compared by what it leads to.
@@ -1276,7 +1307,12 @@ record can be written.
     repository, when the commit at HEAD or a parent of it cannot be read,
     and when `git` cannot be run. A shallow clone that holds the parents of
     HEAD is checked like any other. A HEAD that names a commit that cannot
-    be read is not a repository without commits.
+    be read is not a repository without commits. In format 3 the history is
+    read twice, for the manifests and then for the policy files they name,
+    and HEAD is named anew each time. When the second reading gives other
+    parents of HEAD than the first, the history moved while it was read:
+    the two are not put together, the check is not made, and it is not
+    tried again.
 - The check in eval covers one step, from the parents of HEAD to HEAD and the
   working tree. A line removed in an earlier commit is not seen by it.
   `inka eval --since <commit>` makes the same check for every commit from the
@@ -1302,7 +1338,9 @@ record can be written.
     warning, since a check asked for and not made would pass unseen in CI: a
     commit that is not in the repository, one that is no ancestor of HEAD, a
     shallow clone that lacks a commit of the range or a parent of one, no
-    repository, no `git`.
+    repository, no `git`; and a range whose ends are other commits when its
+    files are read than when its manifests were, the history having moved
+    meanwhile.
   - What it does not see. The check compares the commits that are there. A
     branch rewritten by a rebase or a force push no longer has the commits
     that were there before, and nothing is compared with them: keeping a

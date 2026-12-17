@@ -888,3 +888,361 @@ fn a_commit_whose_records_do_not_read_says_that_its_versions_were_not_checked() 
     );
     assert_eq!(by_eval, [] as [&str; 0]);
 }
+
+/// `hash`, a version as a record spells it, with its hex digits in
+/// uppercase: another spelling of the same digest.
+fn in_uppercase(hash: &str) -> String {
+    let hex = hash.strip_prefix("sha256:").expect("a sha256 digest");
+    format!("sha256:{}", hex.to_uppercase())
+}
+
+#[test]
+fn a_version_is_the_same_older_version_whichever_case_its_hex_digits_are_written_in() {
+    // Arrange: the second version is formal. One step adds a record on a
+    // node and one on a part that name the first version, each spelled
+    // once in lowercase and once in uppercase.
+    let mut project = founded();
+    replace_the_first(&mut project);
+    let replaced = commit(&project);
+    let first = first_version(&project);
+    let upper = in_uppercase(&first);
+    assert_ne!(first, upper);
+    accept_under(&mut project, FIRST);
+    judge_naming(&project, "erin", Label::Accept, &first);
+    let lower = commit(&project);
+    let spelled_in_uppercase: Files = lower
+        .iter()
+        .map(|(path, content)| {
+            let is_added = ["alice.jsonl", "erin.jsonl"]
+                .iter()
+                .any(|name| path.ends_with(name));
+            let content = if is_added {
+                let text = String::from_utf8(content.clone()).expect("a record file");
+                assert!(text.contains(&first), "{text}");
+                text.replace(&first, &upper).into_bytes()
+            } else {
+                content.clone()
+            };
+            (path.clone(), content)
+        })
+        .collect();
+
+    // Act
+    let of_lower = one_step(&project, &lower, &[("bbbbbbb", &replaced)]);
+    let of_upper = one_step(&project, &spelled_in_uppercase, &[("bbbbbbb", &replaced)]);
+
+    // Assert: both lines, under either spelling.
+    let found = [
+        "records/alice.jsonl: line 1, which HEAD adds, names an older version of the policy \
+         than the policy in the file of HEAD and of a parent commit of HEAD: a record names \
+         the version it is written under",
+        "records/erin.jsonl: line 1, which HEAD adds, is on a part of the policy and names an \
+         older version than the one that was formal in a parent commit of HEAD",
+    ];
+    assert_eq!(of_lower, found);
+    assert_eq!(of_upper, found);
+}
+
+/// The manifest of `founded`, with `file` as the policy file it names.
+fn manifest_naming(file: &str) -> String {
+    format!(
+        "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"{file}\"\n"
+    )
+}
+
+#[test]
+fn a_policy_named_through_a_parent_directory_inside_the_project_is_checked_as_any_other() {
+    // Arrange: the manifest names the policy file by a path that steps
+    // into a directory and back, which the evaluation reads as the file
+    // itself. The policy is then restarted.
+    let mut project = founded();
+    fs::create_dir(project.dir.path().join("sub")).expect("the directory is made");
+    fs::write(
+        project.dir.path().join("inka.toml"),
+        manifest_naming("sub/../project.inkapolicy"),
+    )
+    .expect("the manifest writes");
+    assert_eq!(project.evaluate().policy_not_formal, None);
+    let first = commit(&project);
+    write(
+        &project,
+        &FIRST
+            .replace("{ carol }", "{ dave }")
+            .replace("{ alice }", "{ bob }"),
+    );
+    accept_again(&mut project, "role:chief");
+    accept_again(&mut project, "role:lead");
+    assert_eq!(project.evaluate().policy_not_formal, None);
+    let restarted = commit(&project);
+
+    // Act
+    let by_eval = one_step(&project, &restarted, &[("aaaaaaa", &first)]);
+    let since = over(
+        &project,
+        &[("aaaaaaa", &first), ("bbbbbbb", &restarted)],
+        &[("bbbbbbb", &["aaaaaaa"])],
+    );
+
+    // Assert: the restart is found, and named with the file.
+    assert_eq!(
+        by_eval,
+        [
+            "project.inkapolicy: the policy of HEAD cannot be reached from the version that was \
+             formal in a parent commit of HEAD: it is a restart of the policy, which fails the \
+             check of the step that makes it"
+        ]
+    );
+    assert_eq!(
+        since,
+        [
+            "project.inkapolicy: the policy of commit bbbbbbb cannot be reached from the version \
+             that was formal in its parent commit aaaaaaa: it is a restart of the policy, which \
+             fails the check of the step that makes it"
+        ]
+    );
+}
+
+#[test]
+fn a_policy_file_a_commit_names_and_cannot_supply_is_said_not_to_be_checked() {
+    // Arrange: a formal policy; then a commit whose manifest names a
+    // policy file outside the project, and one whose manifest names a file
+    // the commit does not hold. Neither is a commit without a policy.
+    let project = founded();
+    let founded = commit(&project);
+    let naming = |file: &str| {
+        let mut files = founded.clone();
+        files.insert(
+            project.dir.path().join("inka.toml"),
+            manifest_naming(file).into_bytes(),
+        );
+        files
+    };
+    let outside = naming("../outside.inkapolicy");
+    let not_held = naming("gone.inkapolicy");
+
+    // Act
+    let of_outside = one_step(&project, &outside, &[("aaaaaaa", &founded)]);
+    let of_not_held = one_step(&project, &not_held, &[("aaaaaaa", &founded)]);
+    let after = one_step(&project, &founded, &[("bbbbbbb", &outside)]);
+    let both = one_step(&project, &outside, &[("bbbbbbb", &outside)]);
+    let since = over(
+        &project,
+        &[
+            ("aaaaaaa", &founded),
+            ("bbbbbbb", &outside),
+            ("ccccccc", &founded),
+        ],
+        &[("bbbbbbb", &["aaaaaaa"]), ("ccccccc", &["bbbbbbb"])],
+    );
+
+    // Assert: the step is said not to be checked, once, with the commit
+    // that cannot supply its policy; it is not passed over as a commit
+    // without a policy is, and nothing is read in the place of the file.
+    let of_head = "inka.toml: the policy file the manifest of HEAD names cannot be read from \
+                   that commit, so the versions of the policy were not checked against the \
+                   history";
+    assert_eq!(of_outside, [of_head]);
+    assert_eq!(of_not_held, [of_head]);
+    assert_eq!(both, [of_head]);
+    assert_eq!(
+        after,
+        [
+            "inka.toml: the policy file the manifest of a parent commit of HEAD names cannot be \
+             read from that commit, so the versions of the policy of HEAD were not checked \
+             against the history"
+        ]
+    );
+    assert_eq!(
+        since,
+        [
+            "inka.toml: the policy file the manifest of commit bbbbbbb names cannot be read \
+             from that commit, so the versions of the policy were not checked against the \
+             history",
+            "inka.toml: the policy file the manifest of its parent commit bbbbbbb names cannot \
+             be read from that commit, so the versions of the policy of commit ccccccc were \
+             not checked against the history",
+        ]
+    );
+}
+
+#[test]
+fn a_restart_a_hold_keeps_from_being_formal_fails_the_step_that_releases_the_hold_and_no_other() {
+    // Arrange: the chief holds a changed part of the policy in the file,
+    // under the first version. The changed parts are then accepted under
+    // no policy, as a restart, which the hold keeps from being formal;
+    // and the hold is released.
+    let mut project = founded();
+    let first = commit(&project);
+    write(
+        &project,
+        &FIRST
+            .replace("{ carol }", "{ dave }")
+            .replace("{ alice }", "{ bob }"),
+    );
+    let hold = project
+        .apply_on_part(
+            "carol",
+            PartOperation::Hold {
+                part: "role:lead".to_owned(),
+                comment: Some("not this lead".to_owned()),
+            },
+            Replaced::AsRecorded,
+        )
+        .expect("the hold is recorded");
+    let with_the_hold = commit(&project);
+    accept_again(&mut project, "role:chief");
+    accept_again(&mut project, "role:lead");
+    assert!(project.evaluate().policy_not_formal.is_some());
+    let accepted = commit(&project);
+    project
+        .apply_on_part(
+            "carol",
+            PartOperation::Release {
+                hold: hold.id(),
+                comment: Some("so be it".to_owned()),
+            },
+            Replaced::AsRecorded,
+        )
+        .expect("the release is recorded");
+    assert_eq!(project.evaluate().policy_not_formal, None);
+    let released = commit(&project);
+    project.accept("bob", "cell");
+    let after = commit(&project);
+
+    // Act
+    let since = over(
+        &project,
+        &[
+            ("aaaaaaa", &first),
+            ("bbbbbbb", &with_the_hold),
+            ("ccccccc", &accepted),
+            ("ddddddd", &released),
+            ("eeeeeee", &after),
+        ],
+        &[
+            ("bbbbbbb", &["aaaaaaa"]),
+            ("ccccccc", &["bbbbbbb"]),
+            ("ddddddd", &["ccccccc"]),
+            ("eeeeeee", &["ddddddd"]),
+        ],
+    );
+    let while_held = one_step(&project, &accepted, &[("bbbbbbb", &with_the_hold)]);
+    let at_the_release = one_step(&project, &released, &[("ccccccc", &accepted)]);
+    let after_it = one_step(&project, &after, &[("ddddddd", &released)]);
+
+    // Assert: the restart is made by the step in which it is formal, the
+    // holds counted, and is reported for that step alone.
+    assert_eq!(
+        since,
+        [
+            "project.inkapolicy: the policy of commit ddddddd cannot be reached from the version \
+             that was formal in its parent commit ccccccc: it is a restart of the policy, which \
+             fails the check of the step that makes it"
+        ]
+    );
+    assert_eq!(while_held, [] as [&str; 0]);
+    assert_eq!(at_the_release.len(), 1, "{at_the_release:?}");
+    assert!(
+        at_the_release[0].starts_with("project.inkapolicy: the policy of HEAD cannot be reached"),
+        "{at_the_release:?}"
+    );
+    assert_eq!(after_it, [] as [&str; 0]);
+}
+
+/// A manifest of format 2.
+const FORMAT_2: &str = "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\n\
+                        current = \"M1\"\n\n[values]\nfiles = []\n";
+
+#[test]
+fn what_a_commit_of_format_2_has_under_the_directory_of_the_versions_is_not_held() {
+    // Arrange: a project of format 2 with a file and a link under
+    // `records/policies/`, which its store does not read; a commit that
+    // removes the file; and a working tree without it.
+    let project = founded();
+    let root = project.dir.path();
+    let notes = root.join("records/policies/notes.txt");
+    let with: Files = [
+        (root.join("inka.toml"), FORMAT_2.as_bytes().to_vec()),
+        (root.join("records/alice.jsonl"), b"one\n".to_vec()),
+        (notes.clone(), b"notes\n".to_vec()),
+    ]
+    .into();
+    let mut without = with.clone();
+    without.remove(&notes);
+    let links: BTreeSet<PathBuf> = [
+        root.join("records/policies"),
+        root.join("records/policies/linked.inkapolicy"),
+    ]
+    .into();
+
+    // Act
+    let since = over(
+        &project,
+        &[("aaaaaaa", &with), ("bbbbbbb", &without)],
+        &[("bbbbbbb", &["aaaaaaa"])],
+    );
+    let by_eval = one_step(&project, &without, &[("aaaaaaa", &with)]);
+    let storage = InMemory::new();
+    storage.put(root.join("records/alice.jsonl"), "one\n");
+    storage.set_history(Ok(Committed {
+        head: with.clone(),
+        links: links.clone(),
+        parents: vec![Parent {
+            id: "aaaaaaa".to_owned(),
+            files: with.clone(),
+            links,
+        }],
+    }));
+    let in_the_tree = check(root, &storage, Issuers::shipped()).expect("the history is read");
+
+    // Assert: nothing of it is a stored version of the policy.
+    assert_eq!(since, [] as [&str; 0]);
+    assert_eq!(by_eval, [] as [&str; 0]);
+    assert_eq!(in_the_tree, []);
+}
+
+#[test]
+fn a_stored_version_of_a_parent_of_format_3_is_held_in_a_commit_that_goes_back_to_format_2() {
+    // Arrange: a commit that goes back to format 2 and removes a stored
+    // version its parent, of format 3, holds.
+    let project = founded();
+    let founded = commit(&project);
+    let stored = founded
+        .keys()
+        .find(|path| {
+            path.extension().is_some_and(|ext| ext == "inkapolicy")
+                && path.starts_with(project.store())
+        })
+        .expect("a stored version")
+        .clone();
+    let mut back = founded.clone();
+    back.insert(
+        project.dir.path().join("inka.toml"),
+        FORMAT_2.as_bytes().to_vec(),
+    );
+    back.remove(&stored);
+    let name = said(&project, &stored.display().to_string());
+
+    // Act
+    let since = over(
+        &project,
+        &[("aaaaaaa", &founded), ("bbbbbbb", &back)],
+        &[("bbbbbbb", &["aaaaaaa"])],
+    );
+
+    // Assert: the stored version is named, with the removal of the policy.
+    assert_eq!(
+        since,
+        [
+            "inka.toml: commit bbbbbbb has no policy, and a version of the policy was formal in \
+             its parent commit aaaaaaa: the policy is removed, which fails the check of the \
+             step that does it"
+                .to_owned(),
+            format!(
+                "{name}: the stored version of the policy of parent commit aaaaaaa is removed \
+                 or changed in commit bbbbbbb"
+            ),
+        ]
+    );
+}

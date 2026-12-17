@@ -368,7 +368,8 @@ acceptance of the whole file would invite accepting without reading.
   A step whose policy cannot be reached from the version that was formal in the parent commit is a restart, and
   fails it. So does a step that takes the policy away where a version was formal in the parent commit: its manifest
   names no policy, or it goes back to format 2. So only the pull request that contains a restart or a removal fails
-  its checks, and whether it is merged is decided by the repository.
+  its checks, and whether it is merged is decided by the repository. A restart that a hold keeps from being formal
+  is made by the step that releases the hold, in which it becomes formal, and fails that step alone.
   - *After a restart.* Every version that was formal before a restart is older than the restarted version, so a
     record added later that names one of them fails; the records that were there already keep the roles of their
     versions. No mark says which versions those are. They are read from the commit: the formal versions that have

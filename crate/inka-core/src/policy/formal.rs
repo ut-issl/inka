@@ -292,7 +292,7 @@ impl Standing {
             .collect();
         Self {
             file: has_file.then(|| versions[0].name.clone()),
-            file_is_formal: has_file && without_holds[0],
+            file_is_formal: has_file && formal[0],
             formal: now
                 .into_iter()
                 .map(|index| versions[index].name.clone())
@@ -312,9 +312,12 @@ impl Standing {
         self.file.as_deref()
     }
 
-    /// Whether the version in the file is formal by its acceptances,
-    /// whatever hold is in force on a part of it: a hold does not make a
-    /// restart less of one.
+    /// Whether the version in the file is formal, the holds in force
+    /// counted, as [`Standing::formal`] counts them: a version a hold keeps
+    /// from being formal becomes formal in the commit that releases the
+    /// hold. The check against the history reads both sides of a step by
+    /// this one rule, so a restart fails one step: the one in which it is
+    /// formal.
     #[must_use]
     pub fn file_is_formal(&self) -> bool {
         self.file_is_formal

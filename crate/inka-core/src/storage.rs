@@ -313,6 +313,11 @@ pub enum Unread {
     /// The storage is one that keeps no history.
     #[error("this storage keeps no history")]
     NotKept,
+    /// The history was read more than once, and `HEAD`, or the commit a
+    /// range starts after, named another commit the second time: what was
+    /// read is of two states of the history, and is not compared as one.
+    #[error("the history moved while it was read")]
+    Moved,
 }
 
 /// One entry of a listed directory.
@@ -1954,7 +1959,14 @@ impl ReadText for InMemory {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
             .unwrap_or(Err(Unread::NotKept.into()))?;
-        for step in range.steps {
+        // With no path nothing is held, and no commit changes anything
+        // there: as the history of a working tree, no commit is handed on.
+        let steps = if paths.is_empty() {
+            Vec::new()
+        } else {
+            range.steps
+        };
+        for step in steps {
             each(Step {
                 id: step.id,
                 committed: under(&paths, step.committed),
@@ -4317,6 +4329,42 @@ mod tests {
                 mark.as_bytes()
             );
         }
+    }
+
+    #[test]
+    fn the_range_in_memory_gives_no_commit_when_no_path_is_asked_for() {
+        // Arrange: a range of one commit, and one that cannot be read.
+        let storage = InMemory::new();
+        storage.set_range(Ok(Range {
+            since: "0000000".to_owned(),
+            head: "aaaaaaa".to_owned(),
+            steps: vec![Step {
+                id: "aaaaaaa".to_owned(),
+                committed: commit_with_a_parent("first"),
+            }],
+        }));
+
+        // Act
+        let mut given = Vec::new();
+        let ends = storage.committed_since(Path::new("one"), &[], "base", &mut |step| {
+            given.push(step);
+        });
+        storage.set_range(Err(RangeError::NotAnAncestor));
+        let unread = storage.committed_since(Path::new("one"), &[], "base", &mut |step| {
+            given.push(step);
+        });
+
+        // Assert: no commit changes anything at no path, as in the history
+        // of a working tree; the ends and the error are as they were given.
+        assert_eq!(given, []);
+        assert_eq!(
+            ends,
+            Ok(Ends {
+                since: "0000000".to_owned(),
+                head: "aaaaaaa".to_owned(),
+            })
+        );
+        assert_eq!(unread, Err(RangeError::NotAnAncestor));
     }
 
     #[test]

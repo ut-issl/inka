@@ -258,7 +258,9 @@ help: some of these files have CRLF line endings in the working tree where HEAD 
 ///
 /// Everything a commit holds that is missing after it is an error on `err`,
 /// and the evaluation stops: the outcome to return is the `Err`. A history
-/// that cannot be read is one warning, and the evaluation goes on.
+/// that cannot be read is one warning, and the evaluation goes on; so is a
+/// policy file a commit names and cannot supply, whose versions were not
+/// checked.
 fn against_the_history(
     project_dir: &Path,
     err: &mut impl Write,
@@ -270,7 +272,20 @@ fn against_the_history(
     };
     let mut help = None;
     let check = match history::check(project_dir, &DiskText, Issuers::shipped()) {
-        Ok(missing) => {
+        Ok(found) => {
+            // What was not checked is said, and the evaluation goes on, as
+            // when the history cannot be read: nothing is known to be
+            // missing.
+            let (not_checked, missing): (Vec<_>, Vec<_>) = found.into_iter().partition(|found| {
+                matches!(
+                    found.what,
+                    history::What::PolicyUnread | history::What::ParentPolicyUnread
+                )
+            });
+            diagnostics.warnings = not_checked
+                .iter()
+                .map(|found| Warning::unanchored(found.to_string()))
+                .collect();
             let of_line_endings =
                 |missing: &history::Missing| missing.what == history::What::LineEndings;
             if missing.iter().any(of_line_endings) {
