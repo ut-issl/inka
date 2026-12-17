@@ -90,6 +90,12 @@ describe('the words of a review', () => {
     expect(
       remainingAfter(defeaterStanding([leaving, ...abes]), leaving, new Set(['sha256:b'])),
     ).toBe('released, 1 hold would remain on fiat:doubt')
+    // One of them that the page read since says was released, and stays in
+    // force, remains.
+    const stays = { ...hold('sha256:b', 'abe'), released: true, unmet: ['release *'] }
+    expect(remainingAfter(defeaterStanding([leaving, stays]), leaving, new Set(['sha256:b']))).toBe(
+      'released, 1 hold would remain on fiat:doubt: by ? abe in inka serve',
+    )
     expect(remainingHolds(defeaterStanding([]))).toBe('no hold remains on fiat:doubt: it can be removed')
     expect(remainingHolds(defeaterStanding([one]))).toBe('1 hold remains on fiat:doubt: by ? sato in inka serve')
 

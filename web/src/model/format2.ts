@@ -153,7 +153,9 @@ export function remainingHolds(node: NodeData): string | null {
 
 /**
  * The same, said before the release of `hold`: what it would leave, without
- * the holds `releasedHere` names, which the page in hand may still list.
+ * the holds `releasedHere` names, which the page in hand may still list. One
+ * of those that the page says the reviewer released (`released`) is on a
+ * page read after the release, and the release did not end it: it remains.
  *
  * Whose they are is the core's to say (`remaining_holders`), which tells
  * people apart as records are; the page does not group them itself. While
@@ -168,7 +170,7 @@ export function remainingAfter(
 ): string | null {
   if (node.status.state !== 'defeater_standing') return null
   const others = stoppingHolds(node).filter((other) => other.id !== hold.id)
-  const left = others.filter((other) => !releasedHere.has(other.id))
+  const left = others.filter((other) => other.released || !releasedHere.has(other.id))
   const target = targetOf(node)
   const whose = left.length === others.length ? `: by ${judges(hold.remaining_holders)}` : ''
   switch (left.length) {
