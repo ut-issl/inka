@@ -1692,6 +1692,7 @@
   "unregistered": [],
   "uncovered": [],
   "failing_holds": [],
+  "left_out": [],
   "warnings": [],
   "deadlines": {
     "offered": [

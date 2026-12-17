@@ -127,7 +127,7 @@ fn apply_on(
         records_dir: &store,
         approver,
         phase: &argument.manifest.phases.current,
-        policy: argument.policy.as_ref(),
+        policy_canonical: argument.policy_canonical.as_ref(),
         frontend: Frontend::ReviewArgs,
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,
@@ -579,6 +579,7 @@ fn evaluation(storage: &InMemory) -> Evaluation {
     evaluate(
         &argument.view,
         &argument.manifest.phases,
+        argument.policy.as_ref(),
         &records,
         &argument.evidence,
     )

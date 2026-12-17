@@ -103,7 +103,7 @@ fn on_node(
         records_dir: &store,
         approver,
         phase: &argument.manifest.phases.current,
-        policy: argument.policy.as_ref(),
+        policy_canonical: argument.policy_canonical.as_ref(),
         frontend: Frontend::Review,
         issuers: Issuers::shipped(),
         device,
@@ -151,7 +151,7 @@ fn on_part_through<S: Storage>(
         records_dir: &store,
         approver,
         phase: &argument.manifest.phases.current,
-        policy: argument.policy.as_ref(),
+        policy_canonical: argument.policy_canonical.as_ref(),
         frontend: Frontend::Browser,
         issuers: Issuers::shipped(),
         device,
@@ -175,7 +175,9 @@ fn records_on_nodes_and_on_every_kind_of_part_are_written_and_read_back_unchange
     // Arrange
     let project = format_3(Some(POLICY));
     let device = iwata();
-    let policy = argument(&project).policy.expect("the project has a policy");
+    let policy = argument(&project)
+        .policy_canonical
+        .expect("the project has a policy");
     let parts: Vec<String> = policy.parts.iter().map(|part| part.name.clone()).collect();
     assert_eq!(
         parts,
@@ -281,7 +283,10 @@ fn records_on_nodes_and_on_every_kind_of_part_are_written_and_read_back_unchange
 fn a_record_on_a_node_names_the_version_in_the_file_and_its_current_phase() {
     // Arrange
     let project = format_3(Some(POLICY));
-    let version = argument(&project).policy.expect("a policy").version;
+    let version = argument(&project)
+        .policy_canonical
+        .expect("a policy")
+        .version;
 
     // Act
     let written = on_node(
@@ -333,7 +338,7 @@ fn a_record_on_a_node_without_a_policy_names_no_version_and_no_phase() {
 fn a_record_on_a_part_carries_the_hash_of_the_part_and_the_version_it_replaces() {
     // Arrange
     let project = format_3(Some(POLICY));
-    let policy = argument(&project).policy.expect("a policy");
+    let policy = argument(&project).policy_canonical.expect("a policy");
     let replaced: inka_core::hash::ViewHash =
         "sha256:626a0dacfaf157471fa9c64306e7eb94068ef9f185c46568addd917bd888d2c8"
             .parse()
@@ -378,7 +383,7 @@ fn a_record_on_a_part_carries_the_hash_of_the_part_and_the_version_it_replaces()
 fn writing_on_a_part_stores_the_version_whose_hash_recomputed_from_the_text_is_its_name() {
     // Arrange
     let project = format_3(Some(POLICY));
-    let policy = argument(&project).policy.expect("a policy");
+    let policy = argument(&project).policy_canonical.expect("a policy");
 
     // Act: two records under one version, then one under the next.
     on_part(&project, "sato", None, accept_part("list"), None, 1).expect("recorded");
@@ -388,7 +393,7 @@ fn writing_on_a_part_stores_the_version_whose_hash_recomputed_from_the_text_is_i
         POLICY.replace("current pdr", "current cdr"),
     )
     .expect("the policy writes");
-    let next = argument(&project).policy.expect("a policy");
+    let next = argument(&project).policy_canonical.expect("a policy");
     on_part(
         &project,
         "sato",
@@ -435,7 +440,7 @@ fn writing_on_a_part_stores_the_version_whose_hash_recomputed_from_the_text_is_i
 fn a_stored_version_that_is_not_its_name_stops_the_write_and_check_reports_it() {
     // Arrange: the file under the name of the version holds another text.
     let project = format_3(Some(POLICY));
-    let policy = argument(&project).policy.expect("a policy");
+    let policy = argument(&project).policy_canonical.expect("a policy");
     let hex = policy.version.to_string()["sha256:".len()..].to_owned();
     let dir = project.store().join(POLICIES_DIR);
     fs::create_dir_all(&dir).expect("the directory");
@@ -723,7 +728,7 @@ fn the_records_on_parts_count_for_no_node() {
     // Arrange: every part accepted, and nothing on the nodes.
     let project = format_3(Some(POLICY));
     let parts: Vec<String> = argument(&project)
-        .policy
+        .policy_canonical
         .expect("a policy")
         .parts
         .iter()
@@ -776,7 +781,7 @@ fn a_hold_and_an_abstain_on_a_part_store_the_version_in_the_file_as_an_accept_do
     ] {
         // Arrange
         let project = format_3(Some(POLICY));
-        let policy = argument(&project).policy.expect("a policy");
+        let policy = argument(&project).policy_canonical.expect("a policy");
 
         // Act
         on_part(&project, "sato", None, operation.clone(), None, 1).expect("recorded");
@@ -795,7 +800,7 @@ fn a_release_of_a_hold_on_a_part_names_the_version_replaced_when_it_is_written()
     // Arrange: a hold under a first version, which replaces none, and the
     // policy moved on to a second version after it.
     let project = format_3(Some(POLICY));
-    let first = argument(&project).policy.expect("a policy");
+    let first = argument(&project).policy_canonical.expect("a policy");
     let hold = on_part(
         &project,
         "sato",
@@ -809,7 +814,7 @@ fn a_release_of_a_hold_on_a_part_names_the_version_replaced_when_it_is_written()
     )
     .expect("the hold");
     move_on_to_cdr(&project);
-    let second = argument(&project).policy.expect("a policy");
+    let second = argument(&project).policy_canonical.expect("a policy");
     assert_eq!(stored_version(&project, second.version), None);
 
     // Act: the release is written while the second version replaces the
@@ -849,7 +854,7 @@ fn a_release_of_a_hold_on_a_part_names_the_version_replaced_when_it_is_written()
 fn an_abstain_of_a_hold_on_a_part_names_the_hold_and_leaves_it_to_be_released() {
     // Arrange: a hold under a first version, and the policy moved on.
     let project = format_3(Some(POLICY));
-    let first = argument(&project).policy.expect("a policy");
+    let first = argument(&project).policy_canonical.expect("a policy");
     let hold = on_part(
         &project,
         "sato",
@@ -863,7 +868,7 @@ fn an_abstain_of_a_hold_on_a_part_names_the_hold_and_leaves_it_to_be_released() 
     )
     .expect("the hold");
     move_on_to_cdr(&project);
-    let second = argument(&project).policy.expect("a policy");
+    let second = argument(&project).policy_canonical.expect("a policy");
     let unknown = hold.view_hash().to_string().parse().expect("an identifier");
 
     // Act
@@ -997,7 +1002,7 @@ fn a_second_record_of_a_reviewer_on_a_part_as_it_reads_now_says_why() {
 fn a_part_that_reads_otherwise_now_is_not_one_the_reviewer_has_a_record_on() {
     // Arrange: an accept of `current`, and then the policy moved on.
     let project = format_3(Some(POLICY));
-    let first = argument(&project).policy.expect("a policy");
+    let first = argument(&project).policy_canonical.expect("a policy");
     on_part(&project, "sato", None, accept_part("current"), None, 1).expect("recorded");
     move_on_to_cdr(&project);
 
@@ -1020,7 +1025,7 @@ fn a_version_that_does_not_hash_to_the_name_it_is_handed_over_under_is_not_store
     // Arrange: a record on a part, and the text of the policy under the
     // hash of another text.
     let project = format_3(Some(POLICY));
-    let policy = argument(&project).policy.expect("a policy");
+    let policy = argument(&project).policy_canonical.expect("a policy");
     let other = version_hash("role chief { mallory }\n");
     let record = PartRecord::new(PartFields {
         part: Part::List,
@@ -1116,7 +1121,7 @@ fn what_stands_under_the_name_of_a_version_and_is_no_regular_file_is_refused_and
     // It is no regular file, as a pipe is not, and one a test can make
     // anywhere.
     let project = format_3(Some(POLICY));
-    let policy = argument(&project).policy.expect("a policy");
+    let policy = argument(&project).policy_canonical.expect("a policy");
     let hex = policy.version.to_string()["sha256:".len()..].to_owned();
     let path = project
         .store()

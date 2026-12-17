@@ -123,7 +123,7 @@ fn raise_signed(
         records_dir: &store,
         approver,
         phase: &argument.manifest.phases.current,
-        policy: argument.policy.as_ref(),
+        policy_canonical: argument.policy_canonical.as_ref(),
         frontend: Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
         device,
@@ -150,7 +150,7 @@ fn hold(storage: &InMemory, approver: &str, target: &str, comment: &str, second:
         records_dir: &store,
         approver,
         phase: &argument.manifest.phases.current,
-        policy: argument.policy.as_ref(),
+        policy_canonical: argument.policy_canonical.as_ref(),
         frontend: Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,
@@ -297,10 +297,8 @@ fn a_defeater_is_written_after_the_block_it_argues_against_with_the_reviewers_ho
         panic!("the records read");
     };
     let recorded = recorded.into_nodes();
-    assert_eq!(
-        review::unregistered(&argument.view, &argument.evidence, &recorded),
-        ["doubt"]
-    );
+    let ruling = inka_core::counting::HoldRuling::of(&argument).expect("the holds read");
+    assert_eq!(review::unregistered(&ruling, &recorded), ["doubt"]);
 }
 
 #[test]
@@ -528,7 +526,7 @@ fn a_source_edited_after_it_was_read_stops_the_write_of_the_defeater_and_its_hol
         records_dir: &store,
         approver: "alice",
         phase: &argument.manifest.phases.current,
-        policy: argument.policy.as_ref(),
+        policy_canonical: argument.policy_canonical.as_ref(),
         frontend: Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,
@@ -570,7 +568,7 @@ fn a_defeater_handed_to_the_rules_without_the_project_is_refused_and_writes_noth
         records_dir: &store,
         approver: "alice",
         phase: &argument.manifest.phases.current,
-        policy: argument.policy.as_ref(),
+        policy_canonical: argument.policy_canonical.as_ref(),
         frontend: Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,
@@ -609,7 +607,7 @@ fn a_defeater_is_not_written_on_a_node_that_is_not_on_the_side_it_was_shown_on()
         records_dir: &store,
         approver: "alice",
         phase: &argument.manifest.phases.current,
-        policy: argument.policy.as_ref(),
+        policy_canonical: argument.policy_canonical.as_ref(),
         frontend: Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,

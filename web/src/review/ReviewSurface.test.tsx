@@ -63,6 +63,7 @@ function hold(id: string, approver: string, comment: string, overrides: Partial<
     target: 'fiat:leaf',
     text: stored('the leaf as it was'),
     abstained: false,
+    released: false,
     tags: [],
     without_target: false,
     same_as_now: false,
@@ -667,6 +668,27 @@ describe('the review of a project of format 2', () => {
     await user.type(screen.getByLabelText('Comment'), ' after all')
     await user.click(screen.getByRole('button', { name: 'Back' }))
     expect(screen.getByLabelText('Comment')).toHaveValue('it belongs on the leaf after all')
+  })
+
+  test('says under a hold that fails the overall result each release of it the policy leaves out', () => {
+    const page = format2()
+    page.failing_holds = [failing('sha256:ff')]
+    page.left_out = [
+      {
+        id: 'sha256:01',
+        label: 'release',
+        by: unsigned('dave'),
+        target: 'objective:gone',
+        hold: 'sha256:ff',
+        rules: [{ rule: 'release *', filters: ['signed'] }],
+      },
+    ]
+    renderAt('/review/hold/sha256%3Aff', page)
+
+    const listed = screen.getByRole('alert', { name: 'Holds that fail the overall result' })
+    expect(listed).toHaveTextContent(
+      'release by ? dave in inka serve of hold sha256:ff: left out by the rule `release *` of the policy: not signed',
+    )
   })
 
   test('a hold the reviewer abstained on, opened, still takes its operations and says so', () => {

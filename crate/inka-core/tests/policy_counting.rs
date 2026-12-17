@@ -1,0 +1,655 @@
+//! Counting by the rules of a policy (`docs/en/design/policy-language.md` →
+//! Rules, Requirements, Filters, How rules combine): in a project of format
+//! 3 with a policy, the acceptances that count for a node must meet every
+//! `accept` or `resolved` rule that applies to it, and blame names each rule
+//! that is not met.
+
+use std::fs;
+
+use inka_core::eval::{BlameReason, EvalError, Evaluation, evaluate};
+use inka_core::identity::{Device, Issuers, Provider, test_issuer};
+use inka_core::record::v2::{Frontend, Record, RecordFields};
+use inka_core::records;
+use inka_core::review::{Operation, QueueState, ReviewQueue, derive_queue};
+
+mod common;
+use common::format2::{Project, good, reasons};
+
+/// `root` rests on `bus`, which rests on `cell`; `refuted` and `doubt` argue
+/// against `root`. `refuted` is a bind whose test fails, so a `resolved`
+/// defeats it; `doubt` is a bind whose test is not imported, so only a
+/// dismissal does.
+const ARGUMENT: &str = "\
+objective root {
+    ```
+    the claim
+    ```
+    supporters: bus
+    defeaters: refuted, doubt
+}
+
+structure bus #power {
+    ```
+    the bus
+    ```
+    supporters: cell
+}
+
+fiat cell #power {
+    ```
+    the cell
+    ```
+}
+
+bind refuted {
+    ```
+    a test shows the contrary
+    ```
+    test: \"t::fails\"
+}
+
+bind doubt {
+    ```
+    a test may show the contrary
+    ```
+    test: \"t::absent\"
+}
+";
+
+/// The roles and phases every policy here declares: `alice` leads the
+/// `#power` nodes, and `carol` is the chief.
+const DECLARATIONS: &str = "\
+role lead for #power { alice }
+role chief { carol }
+phases { draft, pdr, cdr }
+";
+
+/// A project of format 3 with `ARGUMENT` and the policy of `DECLARATIONS`,
+/// `current pdr` and `rules`, its counterclaims registered and their
+/// registration holds released.
+fn project(rules: &str) -> Project {
+    let mut project = Project::new(&[ARGUMENT.to_owned()]);
+    fs::write(
+        project.dir.path().join("inka.toml"),
+        "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n[evidence]\n\
+         files = [\"evidence.json\"]\n\n[policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("the manifest writes");
+    policy(&project, "pdr", rules);
+    for hold in project
+        .apply("erin", Operation::Register)
+        .expect("the counterclaims register")
+    {
+        project.release("erin", &hold);
+    }
+    project
+}
+
+/// Writes the policy of `project`: `DECLARATIONS`, `current`, and `rules`.
+fn policy(project: &Project, current: &str, rules: &str) {
+    fs::write(
+        project.dir.path().join("project.inkapolicy"),
+        format!("{DECLARATIONS}current {current}\n\n{rules}"),
+    )
+    .expect("the policy writes");
+}
+
+/// What blame says of `id`, as rules not met.
+fn unmet(evaluation: &Evaluation, id: &str) -> Vec<String> {
+    reasons(evaluation, id)
+        .into_iter()
+        .filter_map(|reason| match reason {
+            BlameReason::RuleNotMet { rule } => Some(rule),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether `id` is in a good state.
+fn is_good(evaluation: &Evaluation, id: &str) -> bool {
+    good(evaluation).contains(&id)
+}
+
+/// `record` as `approver` gives it in `frontend` and `phase`, written past
+/// the rules.
+fn like(record: &Record, approver: &str, frontend: Frontend, phase: &str) -> RecordFields {
+    RecordFields {
+        target: record.target().clone(),
+        view_hash: record.view_hash(),
+        side: record.side(),
+        label: record.label(),
+        comment: record.comment().map(str::to_owned),
+        re: record.re(),
+        ancestors: record.ancestors().to_vec(),
+        tags: record.tags().to_vec(),
+        approver: approver.to_owned(),
+        timestamp: record.timestamp().clone(),
+        phase: phase.to_owned(),
+        until: record.until().map(str::to_owned),
+        policy_hash: record.policy_hash().map(str::to_owned),
+        frontend,
+        signature: None,
+    }
+}
+
+/// The review queue of `reviewer`, read under the policy of `project`.
+fn queue(project: &Project, reviewer: Option<&str>) -> ReviewQueue {
+    let argument = project.argument();
+    let records = records::load(&project.store(), argument.view.format, Issuers::shipped())
+        .expect("the store loads");
+    derive_queue(
+        &argument.view,
+        &argument.manifest.phases,
+        argument.policy.as_ref(),
+        &records,
+        &argument.evidence,
+        reviewer,
+    )
+    .expect("the queue derives")
+}
+
+fn iwata() -> Device {
+    let key = test_issuer::device_key(4);
+    let certificate = test_issuer::Grant {
+        reviewer: "iwata",
+        provider: Provider::GitHub,
+        account: "1001",
+        display_name: "Iwata",
+        valid_after: 0,
+        valid_before: u64::MAX,
+    }
+    .issue(key.public_key(), &test_issuer::current());
+    Device::new(key, certificate, Issuers::shipped(), 0).expect("the device signs")
+}
+
+#[test]
+fn any_n_is_met_by_n_reviewers_and_not_by_fewer() {
+    // Arrange
+    let mut project = project("accept * #power {\n    require: any(2)\n}\n");
+    project.accept("bob", "cell");
+    let one = project.evaluate();
+
+    // Act
+    project.accept("dave", "cell");
+    let two = project.evaluate();
+
+    // Assert: blame names the rule by its heading.
+    assert!(!is_good(&one, "cell"));
+    assert_eq!(unmet(&one, "cell"), ["accept * #power"]);
+    assert!(is_good(&two, "cell"));
+    assert_eq!(reasons(&two, "cell"), []);
+}
+
+#[test]
+fn the_same_reviewer_twice_is_one_reviewer() {
+    // Arrange: `bob` accepts, then accepts again under another spelling of
+    // the same name, with a comment as a second record asks.
+    let mut project = project("accept * #power {\n    require: any(2)\n}\n");
+    project.accept("bob", "cell");
+    project.record(
+        "BOB",
+        Operation::Accept {
+            target: "cell".to_owned(),
+            comment: Some("again".to_owned()),
+        },
+    );
+
+    // Act
+    let evaluation = project.evaluate();
+
+    // Assert
+    assert_eq!(unmet(&evaluation, "cell"), ["accept * #power"]);
+}
+
+#[test]
+fn role_is_met_by_a_member_and_not_by_anyone_else() {
+    // Arrange
+    let mut project = project("accept fiat * {\n    require: role(lead)\n}\n");
+    project.accept("bob", "cell");
+    let by_bob = project.evaluate();
+
+    // Act
+    project.accept("alice", "cell");
+    let by_alice = project.evaluate();
+
+    // Assert
+    assert_eq!(unmet(&by_bob, "cell"), ["accept fiat *"]);
+    assert!(is_good(&by_alice, "cell"));
+}
+
+#[test]
+fn role_with_a_count_asks_for_that_many_members() {
+    // Arrange: the chief alone is one member of `chief`.
+    let mut project = project("accept fiat * {\n    require: role(chief, 2)\n}\n");
+    project.accept("carol", "cell");
+
+    // Act
+    let evaluation = project.evaluate();
+
+    // Assert
+    assert_eq!(unmet(&evaluation, "cell"), ["accept fiat *"]);
+}
+
+#[test]
+fn including_is_met_when_the_member_is_among_the_reviewers() {
+    // Arrange
+    let mut project = project("accept fiat * {\n    require: including(carol)\n}\n");
+    project.accept("bob", "cell");
+    let without = project.evaluate();
+
+    // Act
+    project.accept("carol", "cell");
+    let with = project.evaluate();
+
+    // Assert
+    assert_eq!(unmet(&without, "cell"), ["accept fiat *"]);
+    assert!(is_good(&with, "cell"));
+}
+
+#[test]
+fn owner_of_a_node_is_met_by_a_role_in_charge_of_a_tag_it_carries() {
+    // Arrange: `lead` is in charge of `#power`, which `cell` carries and
+    // `refuted`'s resolved has nothing to do with.
+    let mut project = project("accept fiat * {\n    require: owner(node)\n}\n");
+    project.accept("carol", "cell");
+    let by_the_chief = project.evaluate();
+
+    // Act
+    project.accept("alice", "cell");
+    let by_the_lead = project.evaluate();
+
+    // Assert
+    assert_eq!(unmet(&by_the_chief, "cell"), ["accept fiat *"]);
+    assert!(is_good(&by_the_lead, "cell"));
+}
+
+#[test]
+fn owner_of_a_node_is_not_met_on_a_node_whose_tags_no_role_is_in_charge_of() {
+    // Arrange: `root` carries no tag.
+    let mut project = project("accept objective * {\n    require: owner(node)\n}\n");
+    for id in ["cell", "bus", "root"] {
+        project.accept("alice", id);
+    }
+
+    // Act
+    let evaluation = project.evaluate();
+
+    // Assert
+    assert_eq!(unmet(&evaluation, "root"), ["accept objective *"]);
+}
+
+#[test]
+fn forbidden_is_never_met() {
+    // Arrange
+    let mut project = project("accept fiat * {\n    require: forbidden\n}\n");
+    for reviewer in ["alice", "bob", "carol"] {
+        project.accept(reviewer, "cell");
+    }
+
+    // Act
+    let evaluation = project.evaluate();
+
+    // Assert
+    assert_eq!(unmet(&evaluation, "cell"), ["accept fiat *"]);
+}
+
+#[test]
+fn and_and_or_combine_and_one_reviewer_may_meet_several_predicates() {
+    // Arrange: `alice` is a lead and one of the two reviewers; `carol`
+    // meets the other side of the `or` on her own.
+    let mut project = project(
+        "accept fiat * {\n    require: any(2) and role(lead)\n}\n\n\
+         accept structure * {\n    require: role(lead) or role(chief)\n}\n",
+    );
+    project.accept("alice", "cell");
+    project.accept("bob", "cell");
+    project.accept("carol", "bus");
+
+    // Act
+    let evaluation = project.evaluate();
+
+    // Assert
+    assert_eq!(reasons(&evaluation, "cell"), []);
+    assert_eq!(reasons(&evaluation, "bus"), []);
+}
+
+#[test]
+fn every_rule_that_matches_a_node_applies_and_blame_names_each_one_not_met() {
+    // Arrange: `cell` is a `#power` fiat; three rules select it, and one
+    // of them is met.
+    let mut project = project(
+        "accept * #power {\n    require: any(1)\n}\n\n\
+         accept fiat * {\n    require: role(chief)\n}\n\n\
+         accept * {\n    require: any(2)\n}\n",
+    );
+    project.accept("alice", "cell");
+    let by_one = project.evaluate();
+
+    // Act
+    project.accept("carol", "cell");
+    let by_two = project.evaluate();
+
+    // Assert: in the order of the file; once both are given, every rule is
+    // met.
+    assert_eq!(unmet(&by_one, "cell"), ["accept fiat *", "accept *"]);
+    assert!(is_good(&by_two, "cell"));
+}
+
+#[test]
+fn a_node_no_rule_matches_needs_one_acceptance_of_anyone() {
+    // Arrange: the rule selects `#power` nodes only.
+    let mut project = project("accept * #power {\n    require: forbidden\n}\n");
+    project.accept("bob", "refuted");
+
+    // Act
+    let evaluation = project.evaluate();
+
+    // Assert: `refuted` is on the con side and no `resolved` rule selects
+    // it, so one resolved defeats it.
+    assert!(is_good(&evaluation, "refuted"));
+}
+
+#[test]
+fn an_id_after_except_is_outside_the_rule() {
+    // Arrange
+    let mut project = project("accept * #power except cell {\n    require: forbidden\n}\n");
+    project.accept("bob", "cell");
+    project.accept("bob", "bus");
+
+    // Act
+    let evaluation = project.evaluate();
+
+    // Assert
+    assert!(is_good(&evaluation, "cell"));
+    assert_eq!(unmet(&evaluation, "bus"), ["accept * #power except cell"]);
+}
+
+#[test]
+fn a_rule_applies_only_while_its_when_holds() {
+    // Arrange: from CDR on, no fiat is accepted.
+    let rules = "accept fiat * when phase >= cdr {\n    require: forbidden\n}\n";
+    let mut project = project(rules);
+    project.accept("bob", "cell");
+    let before = project.evaluate();
+
+    // Act
+    policy(&project, "cdr", rules);
+    let from_cdr = project.evaluate();
+
+    // Assert
+    assert!(is_good(&before, "cell"));
+    assert_eq!(
+        unmet(&from_cdr, "cell"),
+        ["accept fiat * when phase >= cdr"]
+    );
+}
+
+#[test]
+fn a_resolved_rule_applies_to_the_con_side_and_an_accept_rule_does_not() {
+    // Arrange
+    let mut project = project(
+        "accept * {\n    require: forbidden\n}\n\n\
+         resolved * {\n    require: role(chief)\n}\n",
+    );
+    project.accept("bob", "refuted");
+    let by_bob = project.evaluate();
+
+    // Act
+    project.accept("carol", "refuted");
+    let by_the_chief = project.evaluate();
+
+    // Assert: `accept *` never speaks of `refuted`.
+    assert_eq!(unmet(&by_bob, "refuted"), ["resolved *"]);
+    assert!(is_good(&by_the_chief, "refuted"));
+}
+
+#[test]
+fn a_dismissal_counts_under_a_resolved_rule_as_a_resolved_does() {
+    // Arrange
+    let mut project = project("resolved * {\n    require: any(2)\n}\n");
+    let dismiss = |project: &mut Project, reviewer: &str| {
+        project.record(
+            reviewer,
+            Operation::Dismiss {
+                target: "doubt".to_owned(),
+                comment: Some("the test cannot be run".to_owned()),
+            },
+        );
+    };
+    dismiss(&mut project, "bob");
+    let one = project.evaluate();
+
+    // Act
+    dismiss(&mut project, "dave");
+    let two = project.evaluate();
+
+    // Assert: the rule is named before the evidence that is not there.
+    assert_eq!(
+        reasons(&one, "doubt"),
+        [
+            BlameReason::RuleNotMet {
+                rule: "resolved *".to_owned()
+            },
+            BlameReason::MissingEvidence {
+                target: "t::absent".to_owned()
+            },
+        ]
+    );
+    assert!(is_good(&two, "doubt"));
+}
+
+#[test]
+fn fresh_keeps_the_records_made_in_the_current_phase() {
+    // Arrange
+    let rules = "accept fiat * {\n    require: any(1)\n    only: fresh\n}\n";
+    let mut project = project(rules);
+    project.accept("bob", "cell");
+    let in_the_phase = project.evaluate();
+
+    // Act: the phase advances.
+    policy(&project, "cdr", rules);
+    let after = project.evaluate();
+
+    // Assert
+    assert!(is_good(&in_the_phase, "cell"));
+    assert_eq!(unmet(&after, "cell"), ["accept fiat *"]);
+}
+
+#[test]
+fn fresh_of_a_phase_keeps_the_records_made_in_it_or_later() {
+    // Arrange: accepted at PDR; the project is at CDR.
+    let mut project = project("");
+    project.accept("bob", "cell");
+    let keeps_pdr = "accept fiat * {\n    require: any(1)\n    only: fresh(pdr)\n}\n";
+    let keeps_only_cdr = "accept fiat * {\n    require: any(1)\n    only: fresh(cdr)\n}\n";
+
+    // Act
+    policy(&project, "cdr", keeps_pdr);
+    let kept = project.evaluate();
+    policy(&project, "cdr", keeps_only_cdr);
+    let left_out = project.evaluate();
+
+    // Assert
+    assert!(is_good(&kept, "cell"));
+    assert_eq!(unmet(&left_out, "cell"), ["accept fiat *"]);
+}
+
+#[test]
+fn frontend_keeps_the_records_made_in_a_front_end_it_lists() {
+    // Arrange: `bob` accepts in `inka review`.
+    let mut project =
+        project("accept fiat * {\n    require: any(1)\n    only: frontend(browser, serve)\n}\n");
+    let in_review = project.accept("bob", "cell");
+    let left_out = project.evaluate();
+
+    // Act: `dave` accepts in the browser.
+    project.append(like(&in_review, "dave", Frontend::Browser, "pdr"));
+    let kept = project.evaluate();
+
+    // Assert
+    assert_eq!(unmet(&left_out, "cell"), ["accept fiat *"]);
+    assert!(is_good(&kept, "cell"));
+}
+
+#[test]
+fn signed_keeps_the_records_whose_signature_is_verified() {
+    // Arrange
+    let mut project = project("accept fiat * {\n    require: any(1)\n    only: signed\n}\n");
+    project.accept("bob", "cell");
+    let unsigned = project.evaluate();
+
+    // Act
+    let device = iwata();
+    project
+        .apply_signed(
+            "iwata",
+            Some(&device),
+            Operation::Accept {
+                target: "cell".to_owned(),
+                comment: None,
+            },
+            "2026-12-07T09:00:00Z".parse().expect("a valid timestamp"),
+        )
+        .expect("a signed acceptance");
+    let signed = project.evaluate();
+
+    // Assert
+    assert_eq!(unmet(&unsigned, "cell"), ["accept fiat *"]);
+    assert!(is_good(&signed, "cell"));
+}
+
+#[test]
+fn the_requirement_is_asked_of_the_reviewers_the_filters_keep() {
+    // Arrange: the lead accepts in `inka review`, which the rule leaves
+    // out; someone else accepts in the browser.
+    let mut project =
+        project("accept fiat * {\n    require: role(lead)\n    only: frontend(browser)\n}\n");
+    let by_alice = project.accept("alice", "cell");
+    project.append(like(&by_alice, "bob", Frontend::Browser, "pdr"));
+
+    // Act
+    let evaluation = project.evaluate();
+
+    // Assert
+    assert_eq!(unmet(&evaluation, "cell"), ["accept fiat *"]);
+}
+
+#[test]
+fn holds_until_and_evidence_are_the_same_with_and_without_a_policy() {
+    // Arrange: a hold on `bus`, the evidence of `doubt` not imported and
+    // that of `refuted` failing, `cell` due by PDR at CDR, and every node
+    // accepted. The rules ask for what is given.
+    let argument = ARGUMENT.replace(
+        "    the cell\n    ```\n",
+        "    the cell\n    ```\n    until: pdr\n",
+    );
+    let mut project = project("accept * {\n    require: any(1)\n}\n");
+    project.write(&[argument]);
+    for id in ["cell", "bus", "root", "refuted"] {
+        let _ = project.apply(
+            "bob",
+            Operation::Accept {
+                target: id.to_owned(),
+                comment: None,
+            },
+        );
+    }
+    project.hold("dave", "bus", "the bus is not sized");
+    policy(&project, "cdr", "accept * {\n    require: any(1)\n}\n");
+    let with_a_policy = project.evaluate();
+
+    // Act: the same project, its policy without rules.
+    policy(&project, "cdr", "");
+    let without_rules = project.evaluate();
+
+    // Assert
+    assert_eq!(with_a_policy, without_rules);
+    assert!(
+        reasons(&with_a_policy, "cell").contains(&BlameReason::UntilExpired {
+            until: "pdr".to_owned()
+        })
+    );
+    assert!(
+        reasons(&with_a_policy, "bus")
+            .iter()
+            .any(|reason| matches!(reason, BlameReason::OnHold { .. }))
+    );
+}
+
+#[test]
+fn a_target_whose_rules_are_not_met_waits_for_the_others_in_the_queue() {
+    // Arrange
+    let mut project = project("accept fiat * {\n    require: any(2)\n}\n");
+    project.accept("bob", "cell");
+
+    // Act
+    let for_bob = queue(&project, Some("bob"));
+    let for_dave = queue(&project, Some("dave"));
+    let for_no_one = queue(&project, None);
+
+    // Assert: it stays with whoever has not accepted it, and leaves the
+    // queue of the one who has.
+    let state = |queue: &ReviewQueue| {
+        queue
+            .items
+            .iter()
+            .find(|item| item.id == "cell")
+            .map(|item| item.state.clone())
+    };
+    assert_eq!(state(&for_bob), None);
+    assert!(matches!(
+        state(&for_dave),
+        Some(QueueState::AcceptedByOthers { .. })
+    ));
+    assert!(matches!(
+        state(&for_no_one),
+        Some(QueueState::AcceptedByOthers { .. })
+    ));
+}
+
+#[test]
+fn a_reviewer_whose_acceptance_a_rule_leaves_out_is_still_asked() {
+    // Arrange: `bob` accepted at PDR; the rule keeps what is given at CDR.
+    let rules = "accept fiat * {\n    require: any(1)\n    only: fresh\n}\n";
+    let mut project = project(rules);
+    project.accept("bob", "cell");
+    policy(&project, "cdr", rules);
+
+    // Act
+    let for_bob = queue(&project, Some("bob"));
+
+    // Assert
+    assert!(for_bob.items.iter().any(|item| item.id == "cell"));
+}
+
+#[test]
+fn a_rule_that_names_a_phase_the_policy_does_not_list_stops_the_evaluation() {
+    // Arrange: the rule is written once the counterclaims are registered,
+    // which a policy that does not read would refuse too.
+    let project = project("");
+    policy(
+        &project,
+        "pdr",
+        "accept * {\n    require: any(1)\n    only: fresh(flight)\n}\n",
+    );
+    let argument = project.argument();
+    let records = records::load(&project.store(), argument.view.format, Issuers::shipped())
+        .expect("the store loads");
+
+    // Act
+    let result = evaluate(
+        &argument.view,
+        &argument.manifest.phases,
+        argument.policy.as_ref(),
+        &records,
+        &argument.evidence,
+    );
+
+    // Assert
+    assert_eq!(
+        result.expect_err("the phase is unknown"),
+        EvalError::UnknownPolicyPhase {
+            phase: "flight".to_owned()
+        }
+    );
+}

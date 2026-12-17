@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::argument::{Argument, Rejected, load_argument, load_argument_with};
 use crate::counting::Reviewing;
-use crate::eval::{BlameReason, Evaluation};
+use crate::eval::{BlameReason, Evaluation, LeftOutRecord};
 use crate::graph::Side;
 use crate::hash::{StoredEntry, StoredView, ViewHash};
 use crate::identity::{Device, Issuers};
@@ -95,6 +95,12 @@ pub struct Snapshot {
     /// `inka eval` fails for them, and no target in the queue shows them, so
     /// a review is told of them here.
     pub failing_holds: Vec<FailingHold>,
+    /// Every record the filters of the policy leave out, as `inka eval`
+    /// lists them (`policy-language.md` → Filters): the page shows how
+    /// many beside the count of the argument, and each node lists in its
+    /// panel those left out on it or of a hold in force on it. Empty
+    /// without a policy.
+    pub left_out: Vec<LeftOutRecord>,
     /// Suspicions raised while loading; the argument stands despite them.
     pub warnings: Vec<Finding>,
     /// The phases the `until:` of a defeater written from a review may
@@ -194,6 +200,12 @@ pub struct FailingHold {
     /// Whether the page's reviewer has abstained on it: they are not asked
     /// about it again. `false` on a page read for no reviewer.
     pub abstained: bool,
+    /// The `release` rules on it that the releases referring to it do not
+    /// meet, by their headings in canonical form: what keeps it in force
+    /// after a release. Left out when no release refers to it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
+    pub unmet: Vec<String>,
     /// The tags the node it was placed on carried when it was recorded.
     pub tags: Vec<String>,
     /// Whether the node it was placed on is gone from the argument: a hold
@@ -415,6 +427,9 @@ pub struct ListedNow {
 }
 
 /// One hold in force on a node.
+// Each flag is a fact of its own the page reads apart from the others; no
+// two of them are states of one thing.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct HoldData {
@@ -434,6 +449,22 @@ pub struct HoldData {
     /// Whether the page's reviewer has abstained on it: they are not asked
     /// about it again. `false` on a page read for no reviewer.
     pub abstained: bool,
+    /// Whether the page's reviewer has released it, and the releases did
+    /// not end it: they are not asked about it again. `false` on a page
+    /// read for no reviewer.
+    pub released: bool,
+    /// The `release` rules on it that the releases referring to it do not
+    /// meet, by their headings in canonical form: what keeps it in force
+    /// after a release. Left out when no release refers to it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
+    pub unmet: Vec<String>,
+    /// The `hold` rules on the node it is listed under that leave it out,
+    /// by their headings in canonical form: it is in force there and stops
+    /// nothing. Left out when it stops the node.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
+    pub left_out_by: Vec<String>,
     /// The tags the node it was placed on carried when it was recorded:
     /// what holds are found by. They decide nothing about where it is in
     /// force.
@@ -879,7 +910,7 @@ pub fn decide_with<S: Storage>(
         records_dir: &records_dir,
         approver,
         phase: &argument.manifest.phases.current,
-        policy: argument.policy.as_ref(),
+        policy_canonical: argument.policy_canonical.as_ref(),
         // The one front end that records through this function.
         frontend: Frontend::Serve,
         issuers,
@@ -1225,6 +1256,7 @@ pub(crate) fn snapshot(
             })
             .collect(),
         failing_holds: failing_holds(view, evaluation, reviewed, targets),
+        left_out: evaluation.left_out.clone(),
         warnings: warning_findings(source_map, warnings),
         deadlines: Deadlines::of(&argument.manifest.phases),
         project: None,
@@ -1280,6 +1312,7 @@ fn failing_holds(
             side,
             text: reviewed.texts.get(&hold.id).cloned(),
             abstained: reviewed.abstained.contains(&hold.id),
+            unmet: hold.unmet.clone(),
             tags: hold.tags.clone(),
             without_target: !reviewed.targets.contains(&hold.target),
             destinations: targets
@@ -1341,6 +1374,14 @@ fn holds_on(
             target: hold.target.clone(),
             text: reviewed.texts.get(&hold.id).cloned(),
             abstained: reviewed.abstained.contains(&hold.id),
+            released: reviewed.released.contains(&hold.id),
+            unmet: hold.unmet.clone(),
+            left_out_by: hold
+                .left_out_on
+                .iter()
+                .find(|left| &left.node == id)
+                .map(|left| left.rules.clone())
+                .unwrap_or_default(),
             tags: hold.tags.clone(),
             without_target: !reviewed.targets.contains(&hold.target),
             same_as_now: now.is_some() && reviewed.hashes.get(&hold.id).copied() == now,
@@ -1654,7 +1695,7 @@ mod tests {
             records_dir: &records_dir,
             approver: "iwata",
             phase: "M1",
-            policy: None,
+            policy_canonical: None,
             frontend: crate::record::v2::Frontend::Serve,
             issuers: crate::identity::Issuers::shipped(),
             device: None,
@@ -1791,7 +1832,7 @@ mod tests {
                 records_dir: &records_dir,
                 approver: "iwata",
                 phase: "M1",
-                policy: None,
+                policy_canonical: None,
                 frontend: crate::record::v2::Frontend::Serve,
                 issuers: crate::identity::Issuers::shipped(),
                 device: None,
@@ -1923,7 +1964,7 @@ mod tests {
                 records_dir: &records_dir,
                 approver: "iwata",
                 phase: "M1",
-                policy: None,
+                policy_canonical: None,
                 frontend: crate::record::v2::Frontend::Serve,
                 issuers: crate::identity::Issuers::shipped(),
                 device: None,
@@ -2362,7 +2403,7 @@ mod tests {
             let dir = of_format_3(policy);
             let version = crate::argument::load_argument(dir.path())
                 .unwrap_or_else(|rejected| panic!("it loads: {:?}", rejected.diagnostics))
-                .policy
+                .policy_canonical
                 .expect("the project has a policy")
                 .version;
             let shown = hash_on_screen(dir.path(), "leaf");

@@ -49,7 +49,7 @@ use std::path::{Path, PathBuf};
 use console::{Alignment, Style, measure_text_width, pad_str};
 use inka_core::argument::{Argument, load_argument_with};
 use inka_core::counting::Reviewing;
-use inka_core::eval::BlameReason;
+use inka_core::eval::{BlameReason, LeftOutRecord};
 use inka_core::graph::Side;
 use inka_core::identity::{Device, Issuers};
 use inka_core::judge::{self, Judge};
@@ -93,6 +93,10 @@ pub struct Request {
     /// carry every one of them, and the holds recorded on nodes that did.
     /// The counts are not narrowed.
     pub tags: Vec<String>,
+    /// List each record the filters of the policy leave out, in the list
+    /// and at the start and end of the walk, instead of only how many:
+    /// `--verbose`.
+    pub verbose: bool,
     /// The selected form of the command.
     pub action: Action,
 }
@@ -292,7 +296,7 @@ pub fn run(
         records_dir: &records_dir,
         approver: &request.approver,
         phase: &argument.manifest.phases.current,
-        policy: argument.policy.as_ref(),
+        policy_canonical: argument.policy_canonical.as_ref(),
         // A decision given on the command line is one no page was shown for.
         frontend: match request.action {
             Action::Single { .. } => Frontend::ReviewArgs,
@@ -336,7 +340,7 @@ pub fn run(
         Ok(page) => page,
         Err(error) => return fail(&error.to_string(), err, color),
     };
-    write_queue(&page, &request.tags, screen, out)?;
+    write_queue(&page, (&request.tags, request.verbose), screen, out)?;
     Ok(Outcome::Ok)
 }
 
@@ -400,7 +404,7 @@ impl Reading {
             records_dir: &self.store,
             approver: &request.approver,
             phase: &self.argument.manifest.phases.current,
-            policy: self.argument.policy.as_ref(),
+            policy_canonical: self.argument.policy_canonical.as_ref(),
             frontend: Frontend::Review,
             issuers: Issuers::shipped(),
             device: request.device.as_ref(),
@@ -519,7 +523,7 @@ fn prompt_comment(
 /// that carried them. The list says so while they are given.
 fn write_queue(
     page: &PageData,
-    tags: &[String],
+    (tags, verbose): (&[String], bool),
     screen: Screen,
     out: &mut impl Write,
 ) -> io::Result<()> {
@@ -587,7 +591,7 @@ fn write_queue(
             "{}",
             screen.group(Group::OnHold).bold().apply_to(heading)
         )?;
-        for InForce { hold, on } in &holds {
+        for InForce { hold, on, left_out } in &holds {
             writeln!(
                 out,
                 "  {} by {} on {}: {} ({})",
@@ -597,13 +601,89 @@ fn write_queue(
                 sanitize(&hold.comment),
                 sanitize(&crate::eval::place_of_a_hold(hold.without_target, on))
             )?;
+            for note in crate::eval::hold_notes(&hold.unmet, left_out.iter().copied()) {
+                writeln!(out, "    {}", sanitize(&note))?;
+            }
         }
     }
     if !failing.is_empty() {
         writeln!(out)?;
         write_failing_holds(&failing, screen, out)?;
     }
+    write_left_out(&left_out_shown(page, tags), verbose, screen, out)
+}
+
+/// The records the filters of the policy leave out, after the holds: with
+/// `verbose`, a section of their own, each with the reason; without it,
+/// how many, in one line. Nothing when there is none.
+fn write_left_out(
+    left_out: &[&LeftOutRecord],
+    verbose: bool,
+    screen: Screen,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    if left_out.is_empty() {
+        return Ok(());
+    }
+    writeln!(out)?;
+    if !verbose {
+        for line in crate::eval::left_out_lines(left_out, false) {
+            writeln!(out, "{}", sanitize(&line))?;
+        }
+        return Ok(());
+    }
+    let heading = format!("Records left out by the policy ({})", left_out.len());
+    writeln!(
+        out,
+        "{}",
+        screen.styled(Style::new().bold()).apply_to(heading)
+    )?;
+    for record in left_out {
+        writeln!(
+            out,
+            "  {}",
+            sanitize(&inka_core::eval::left_out_entry(record))
+        )?;
+    }
     Ok(())
+}
+
+/// The records of `page` the filters of the policy leave out that `tags`
+/// leave to list: those on a node that carries every tag, and the
+/// releases of a hold recorded on a node that did. All of them when there
+/// is no tag.
+fn left_out_shown<'p>(page: &'p PageData, tags: &[String]) -> Vec<&'p LeftOutRecord> {
+    let snapshot = &page.snapshot;
+    let hold_tags = |id: &str| -> Option<&'p [String]> {
+        snapshot
+            .nodes
+            .iter()
+            .flat_map(|node| &node.holds)
+            .find(|hold| hold.id == id)
+            .map(|hold| hold.tags.as_slice())
+            .or_else(|| {
+                snapshot
+                    .failing_holds
+                    .iter()
+                    .find(|hold| hold.id == id)
+                    .map(|hold| hold.tags.as_slice())
+            })
+    };
+    snapshot
+        .left_out
+        .iter()
+        .filter(|record| match (&record.node, &record.hold) {
+            (_, Some(hold)) => {
+                hold_tags(hold).is_none_or(|carried| crate::eval::carries(carried, tags))
+            }
+            (Some(node), None) => snapshot
+                .nodes
+                .iter()
+                .find(|known| &known.id == node)
+                .is_none_or(|known| crate::eval::carries(&known.tags, tags)),
+            (None, None) => true,
+        })
+        .collect()
 }
 
 /// A hold in force that does not fail the overall result, with the nodes
@@ -611,6 +691,8 @@ fn write_queue(
 struct InForce<'p> {
     hold: &'p inka_core::wire::HoldData,
     on: Vec<String>,
+    /// The nodes of `on` whose `hold` rules leave it out, with those rules.
+    left_out: Vec<(&'p str, &'p [String])>,
 }
 
 /// Every hold in force on a node of `nodes` that the page does not list as
@@ -622,11 +704,17 @@ fn holds_in_force<'p>(nodes: &'p [NodeData], failing: &[FailingHold]) -> Vec<InF
             if failing.iter().any(|failing| failing.id == hold.id) {
                 continue;
             }
+            let left_out = (!hold.left_out_by.is_empty())
+                .then_some((node.id.as_str(), hold.left_out_by.as_slice()));
             match found.iter_mut().find(|known| known.hold.id == hold.id) {
-                Some(known) => known.on.push(node.id.clone()),
+                Some(known) => {
+                    known.on.push(node.id.clone());
+                    known.left_out.extend(left_out);
+                }
                 None => found.push(InForce {
                     hold,
                     on: vec![node.id.clone()],
+                    left_out: left_out.into_iter().collect(),
                 }),
             }
         }
@@ -737,6 +825,9 @@ fn write_failing_hold(hold: &FailingHold, screen: Screen, out: &mut impl Write) 
                 .dim()
                 .apply_to(sanitize(&crate::eval::why_a_hold_fails(&hold.lost_at)))
         )?;
+        for note in crate::eval::hold_notes(&hold.unmet, std::iter::empty()) {
+            writeln!(out, "    {}", sanitize(&note))?;
+        }
     }
     Ok(())
 }
@@ -1434,6 +1525,7 @@ mod tests {
             approver: approver.to_owned(),
             device: None,
             tags: Vec::new(),
+            verbose: false,
             action: Action::Interactive { all: false },
         };
         let mut input = Cursor::new(answers.to_owned());
@@ -1631,6 +1723,7 @@ mod tests {
             approver: "alice".to_owned(),
             device: None,
             tags: Vec::new(),
+            verbose: false,
             action: Action::Single {
                 decision: Decision::Accept {
                     target: "leaf".to_owned(),
@@ -1687,6 +1780,7 @@ mod tests {
             approver: approver.to_owned(),
             device: None,
             tags: Vec::new(),
+            verbose: false,
             action: Action::Interactive { all: false },
         };
         let mut input = Cursor::new(answers.to_owned());
@@ -1722,7 +1816,7 @@ mod tests {
             records_dir: &store,
             approver,
             phase: &argument.manifest.phases.current,
-            policy: argument.policy.as_ref(),
+            policy_canonical: argument.policy_canonical.as_ref(),
             frontend: Frontend::Review,
             issuers: inka_core::identity::Issuers::shipped(),
             device: None,
@@ -2085,6 +2179,7 @@ fiat leaf {
                 approver: "alice".to_owned(),
                 device: None,
                 tags: Vec::new(),
+                verbose: false,
                 action: Action::Interactive { all: false },
             };
             let mut input = Cursor::new(b"a\nq\n".to_vec());
@@ -2299,6 +2394,7 @@ fiat leaf {
             approver: "alice".to_owned(),
             device: None,
             tags: Vec::new(),
+            verbose: false,
             action: Action::Interactive { all: false },
         };
         let mut input = Cursor::new(b"a\ns\ns\n".to_vec());
@@ -2531,6 +2627,7 @@ fiat leaf {
             approver: approver.to_owned(),
             device: None,
             tags: Vec::new(),
+            verbose: false,
             action: Action::Interactive { all },
         };
         let mut input = Cursor::new(answers.as_bytes().to_owned());
@@ -2577,6 +2674,7 @@ fiat leaf {
             approver: "carol".to_owned(),
             device,
             tags: Vec::new(),
+            verbose: false,
             action: Action::List,
         };
         let mut input = Cursor::new(Vec::new());
@@ -2605,6 +2703,7 @@ fiat leaf {
             approver: "carol".to_owned(),
             device: Some(carol_s_device()),
             tags: Vec::new(),
+            verbose: false,
             action: Action::Interactive { all: false },
         };
         let mut input = Cursor::new(answers.as_bytes().to_owned());
@@ -2733,10 +2832,43 @@ fiat leaf {
                           fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
                           fiat doubt {\n    ```\n    the claim is too strong\n    ```\n}\n";
 
+    #[test]
+    fn a_session_whose_registration_hold_a_hold_rule_leaves_out_writes_none_and_says_why() {
+        // Arrange: a project of format 3 whose policy keeps only signed
+        // holds on `doubt`.
+        let dir = project_with(ARGUED);
+        fs::write(
+            dir.path().join("inka.toml"),
+            "[project]\nname = \"review-scenario\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+             [policy]\nfile = \"project.inkapolicy\"\n",
+        )
+        .expect("the manifest writes");
+        fs::write(
+            dir.path().join("project.inkapolicy"),
+            "phases { M0 }\ncurrent M0\n\nhold doubt {\n    only: signed\n}\n",
+        )
+        .expect("the policy writes");
+
+        // Act: alice, unsigned, starts a session and leaves.
+        let (_, transcript) = run_interactive_as("alice", dir.path(), b"q\n");
+
+        // Assert: no hold is written, and the session says why.
+        assert!(
+            transcript.starts_with(
+                "did not register fiat:doubt from source: a hold of this session would be left \
+                 out by the rule `hold doubt` (only: signed) of the policy, and would register \
+                 nothing; a session whose hold the rule keeps registers it\n"
+            ),
+            "{transcript}"
+        );
+        assert!(record_lines(dir.path()).is_empty(), "{transcript}");
+    }
+
     /// What `inka check` says of `dir`, and whether it passes.
     fn checked(dir: &Path) -> (bool, String) {
         let mut out = Vec::new();
-        let outcome = crate::check::run(dir, &mut out, false).expect("writing to a vec succeeds");
+        let outcome =
+            crate::check::run(dir, false, &mut out, false).expect("writing to a vec succeeds");
         (
             matches!(outcome, Outcome::Ok),
             String::from_utf8(out).expect("UTF-8"),
@@ -2788,12 +2920,14 @@ fiat leaf {
             approver: "alice".to_owned(),
             device: None,
             tags: Vec::new(),
+            verbose: false,
             action: Action::List,
         };
         let single = Request {
             approver: "alice".to_owned(),
             device: None,
             tags: Vec::new(),
+            verbose: false,
             action: Action::Single {
                 decision: Decision::Accept {
                     target: "leaf".to_owned(),
@@ -3902,6 +4036,7 @@ fiat leaf {
             approver: approver.to_owned(),
             device: None,
             tags: tags.iter().map(|&tag| tag.to_owned()).collect(),
+            verbose: false,
             action,
         };
         let mut input = Cursor::new(answers.as_bytes().to_owned());
@@ -4141,6 +4276,7 @@ fiat leaf {
             approver: approver.to_owned(),
             device: None,
             tags: tags.iter().map(|&tag| tag.to_owned()).collect(),
+            verbose: false,
             action: Action::Interactive { all: false },
         };
         let mut input = Cursor::new(answers.as_bytes().to_owned());
@@ -5300,6 +5436,7 @@ fiat leaf {
             device: None,
             action: Action::Interactive { all },
             tags: Vec::new(),
+            verbose: false,
         };
         let mut input = Cursor::new(answers.as_bytes().to_owned());
         let session = Session {
@@ -5797,6 +5934,7 @@ fiat leaf {
             approver: approver.to_owned(),
             device: None,
             tags: Vec::new(),
+            verbose: false,
             action: Action::Single { decision },
         };
         let mut input = Cursor::new(Vec::new());
@@ -6255,6 +6393,7 @@ fiat leaf {
             approver: "alice".to_owned(),
             device: None,
             tags: Vec::new(),
+            verbose: false,
             action: Action::List,
         };
         let mut input = Cursor::new(Vec::new());
@@ -6557,6 +6696,7 @@ fiat leaf {
             approver: "alice".to_owned(),
             device: None,
             tags: Vec::new(),
+            verbose: false,
             action: Action::Interactive { all: false },
         };
         // The second answer is the skip of the hold.

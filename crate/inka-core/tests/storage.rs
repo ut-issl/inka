@@ -128,7 +128,7 @@ fn accept_leaf_after<S: Storage>(
         records_dir: &records_dir,
         approver: "iwata",
         phase: &argument.manifest.phases.current,
-        policy: argument.policy.as_ref(),
+        policy_canonical: argument.policy_canonical.as_ref(),
         frontend: Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,

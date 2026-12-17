@@ -184,6 +184,160 @@ fn a_project_of_format_3_checks_with_a_warning_that_it_is_experimental() {
         .stderr(predicate::str::contains("error").not());
 }
 
+#[test]
+fn a_project_of_format_3_reports_its_policy_findings_at_their_places_in_the_policy() {
+    // Arrange: the policy asks for a role it does not declare, and selects
+    // nodes by a tag no node carries.
+    let dir = tempfile::TempDir::new().expect("create a temp dir");
+    std::fs::write(
+        dir.path().join("inka.toml"),
+        "[project]\nname = \"demo\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("write inka.toml");
+    std::fs::write(
+        dir.path().join("project.inkapolicy"),
+        "role chief { dave }\n\naccept * #powr {\n    require: role(chef)\n}\n",
+    )
+    .expect("write the policy");
+    std::fs::create_dir(dir.path().join("argument")).expect("create argument/");
+    std::fs::write(
+        dir.path().join("argument/main.inka"),
+        two_blocks("supporters"),
+    )
+    .expect("write the argument");
+
+    // Act
+    let output = inka()
+        .current_dir(dir.path())
+        .args(["--color", "never", "check", "."])
+        .assert()
+        .failure()
+        .code(1)
+        .get_output()
+        .stderr
+        .clone();
+
+    // Assert: the error fails the check, and each finding names the policy
+    // file, the line and the column in its own report.
+    let stderr = String::from_utf8(output).expect("the report is text");
+    for (heading, place) in [
+        (
+            "Error: unknown role `chef` in `role(chef)`; the policy declares `chief`",
+            "./project.inkapolicy:4:14",
+        ),
+        (
+            "Warning: no node carries the tag `#powr`",
+            "./project.inkapolicy:3:10",
+        ),
+        (
+            "Warning: no rule asks for role `chief`",
+            "./project.inkapolicy:1:6",
+        ),
+    ] {
+        assert_eq!(
+            place_of(&stderr, heading),
+            Some(common::with_native_separators(place)),
+            "{stderr}"
+        );
+    }
+}
+
+/// The `file:line:column` the report that opens with `heading` points at:
+/// the bracketed place on the line after the heading.
+fn place_of(stderr: &str, heading: &str) -> Option<String> {
+    let mut lines = stderr.lines();
+    lines.find(|line| *line == heading)?;
+    let place = lines.next()?;
+    let inside = place.split_once('[')?.1.rsplit_once(']')?.0.trim();
+    Some(inside.to_owned())
+}
+
+#[test]
+fn a_policy_part_no_one_could_replace_fails_the_check_at_its_rule() {
+    // Arrange: the rule on `current` asks for two chiefs, and the one chief
+    // is named by `id(...)`, so is one reviewer.
+    let dir = tempfile::TempDir::new().expect("create a temp dir");
+    std::fs::write(
+        dir.path().join("inka.toml"),
+        "[project]\nname = \"demo\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("write inka.toml");
+    std::fs::write(
+        dir.path().join("project.inkapolicy"),
+        "role chief { id(github:1) }\n\nphases { P0, P1 }\n\ncurrent P0\n\n\
+         accept policy current {\n    require: role(chief, 2)\n}\n",
+    )
+    .expect("write the policy");
+    std::fs::create_dir(dir.path().join("argument")).expect("create argument/");
+    std::fs::write(
+        dir.path().join("argument/main.inka"),
+        two_blocks("supporters"),
+    )
+    .expect("write the argument");
+
+    // Act & Assert: the error fails the check, at the heading of the rule.
+    inka()
+        .current_dir(dir.path())
+        .args(["--color", "never", "check", "."])
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "the rule `accept policy current` can never be met, so no later version of the \
+             policy could change `current`: `role(chief, 2)` asks for 2 reviewers of role \
+             `chief`, which can be held by 1 only: its one member is named by `id(...)`",
+        ))
+        .stderr(predicate::str::contains(common::with_native_separators(
+            "./project.inkapolicy:7:1",
+        )));
+}
+
+#[test]
+fn single_points_warns_of_a_policy_part_that_hangs_on_one_person() {
+    // Arrange: `dave` is the one chief, and the chief accepts the policy.
+    let dir = tempfile::TempDir::new().expect("create a temp dir");
+    std::fs::write(
+        dir.path().join("inka.toml"),
+        "[project]\nname = \"demo\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("write inka.toml");
+    std::fs::write(
+        dir.path().join("project.inkapolicy"),
+        "role chief { dave }\n\naccept * {\n    require: role(chief)\n}\n\n\
+         accept policy {\n    require: role(chief)\n}\n",
+    )
+    .expect("write the policy");
+    std::fs::create_dir(dir.path().join("argument")).expect("create argument/");
+    std::fs::write(
+        dir.path().join("argument/main.inka"),
+        two_blocks("supporters"),
+    )
+    .expect("write the argument");
+    let warning = "the rule `accept policy` could not be met without `dave`, so a later version \
+                   could change any part of the policy only with them";
+
+    // Act & Assert: without the option, nothing is said of it.
+    inka()
+        .current_dir(dir.path())
+        .args(["--color", "never", "check", "."])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("could not be met without").not());
+    // With it, a warning at the heading of the rule, and the check passes.
+    inka()
+        .current_dir(dir.path())
+        .args(["--color", "never", "check", "--single-points", "."])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(warning))
+        .stderr(predicate::str::contains(common::with_native_separators(
+            "./project.inkapolicy:7:1",
+        )));
+}
+
 /// A project written to a temporary directory, not checked in: its argument
 /// is one `inka fmt --check` would list or `inka check` would warn about, and
 /// CI formats every tracked project. `format` of `None` leaves the key out.

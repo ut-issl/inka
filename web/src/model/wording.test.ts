@@ -8,8 +8,18 @@ import { describe, expect, test } from 'vitest'
 
 import wording from '../../fixtures/wording.json'
 import type { Judge } from '../generated/Judge'
+import type { LeftOutRecord } from '../generated/LeftOutRecord'
 import { signed, unsigned } from '../test/factory'
-import { blameReason, judge, judges, person, reviewDetailLines } from './wording'
+import {
+  blameReason,
+  judge,
+  judges,
+  leftOutBy,
+  leftOutCount,
+  leftOutEntry,
+  person,
+  reviewDetailLines,
+} from './wording'
 
 /** The judges of the table, typed; JSON modules lose the literal types. */
 const by = wording.judges.map((each) => each.judge as Judge)
@@ -25,6 +35,19 @@ describe('who made a judgement, and where', () => {
     expect(blameReason({ cause: 'on_hold', by: by[2]!, comment: 'not given', target: 'fiat:leaf' })).toBe(
       wording.blame.on_hold,
     )
+    expect(
+      blameReason({
+        cause: 'on_hold',
+        by: by[2]!,
+        comment: 'not given',
+        target: 'fiat:leaf',
+        unmet: ['release * held #power'],
+      }),
+    ).toBe(wording.blame.on_hold_unmet)
+    expect(leftOutBy('hold * #power')).toBe(wording.hold.left_out)
+    expect(blameReason({ cause: 'rule_not_met', rule: 'accept structure * #power except heritage_bus' })).toBe(
+      wording.blame.rule_not_met,
+    )
   })
 
   test('the review states name them as inka review lists them', () => {
@@ -34,6 +57,12 @@ describe('who made a judgement, and where', () => {
     expect(reviewDetailLines({ state: 'blocked', reasons: [{ cause: 'veriq_not_evaluated' }], held_by: by })).toEqual([
       `veriq evidence is not evaluated yet; ${wording.review.held_by}`,
     ])
+  })
+
+  test('the records the policy leaves out are counted and worded as inka eval words them', () => {
+    const entries = wording.left_out.entries
+    expect(leftOutCount(entries.length)).toBe(wording.left_out.count)
+    for (const each of entries) expect(leftOutEntry(each.record as LeftOutRecord)).toBe(each.text)
   })
 
   test('a session that records is named by the person alone', () => {

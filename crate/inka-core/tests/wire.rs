@@ -57,13 +57,56 @@ fn who_and_where_are_worded_as_the_front_ends_are_tested_on() {
             by: judges[2].clone(),
             comment: "not given".to_owned(),
             target: "fiat:leaf".to_owned(),
+            unmet: Vec::new(),
         }
         .to_string(),
         wording["blame"]["on_hold"]
     );
+    assert_eq!(
+        BlameReason::OnHold {
+            by: judges[2].clone(),
+            comment: "not given".to_owned(),
+            target: "fiat:leaf".to_owned(),
+            unmet: vec!["release * held #power".to_owned()],
+        }
+        .to_string(),
+        wording["blame"]["on_hold_unmet"]
+    );
+    // What a hold a `hold` rule leaves out on a node is marked with.
+    assert_eq!(
+        inka_core::eval::left_out_by("hold * #power"),
+        wording["hold"]["left_out"]
+    );
+    assert_eq!(
+        BlameReason::RuleNotMet {
+            rule: "accept structure * #power except heritage_bus".to_owned(),
+        }
+        .to_string(),
+        wording["blame"]["rule_not_met"]
+    );
     // And a person alone, as a session that records is named.
     assert_eq!(judges[0].person(), wording["recording_as"]["signed"]);
     assert_eq!(judges[2].person(), wording["recording_as"]["unsigned"]);
+}
+
+#[test]
+fn records_left_out_are_worded_as_the_front_ends_are_tested_on() {
+    use inka_core::eval::{LeftOutRecord, left_out_count, left_out_entry};
+
+    // Arrange
+    let wording = wording();
+    let cases = wording["left_out"]["entries"]
+        .as_array()
+        .expect("left-out entries");
+
+    // Act & Assert: the count, and an acceptance, a release and a hold
+    // left out, the last by two rules.
+    assert_eq!(left_out_count(cases.len()), wording["left_out"]["count"]);
+    for case in cases {
+        let record: LeftOutRecord =
+            serde_json::from_value(case["record"].clone()).expect("a record left out");
+        assert_eq!(left_out_entry(&record), case["text"], "{case}");
+    }
 }
 
 fn snapshot(name: &str) -> Snapshot {
@@ -135,6 +178,7 @@ fn statuses_agree_with_eval() {
         let evaluation = evaluate(
             &argument.view,
             &argument.manifest.phases,
+            argument.policy.as_ref(),
             &records,
             &argument.evidence,
         )
@@ -192,6 +236,7 @@ fn the_queue_agrees_with_review() {
         let queue = derive_queue(
             &argument.view,
             &argument.manifest.phases,
+            argument.policy.as_ref(),
             &records,
             &argument.evidence,
             reviewer,

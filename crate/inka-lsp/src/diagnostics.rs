@@ -77,8 +77,9 @@ pub fn analyze(root: &Path, reader: &dyn ReadText) -> HashMap<PathBuf, Vec<Diagn
 }
 
 /// The syntax errors of each policy file in the project root, at their
-/// positions. No project reads its policy yet, so these are the only findings
-/// on a policy file, and a broken argument does not hide them.
+/// positions. The policy a project of format 3 names is also read and
+/// checked with the project; this pass finds the syntax errors of every
+/// policy file, named or not, and a broken argument does not hide them.
 fn policy_syntax(
     root: &Path,
     reader: &dyn ReadText,
@@ -286,6 +287,45 @@ mod tests {
     }
 
     #[test]
+    fn a_policy_part_no_one_could_replace_is_an_error_on_the_policy_file() {
+        // Arrange: a project of format 3 whose policy asks for a member of an
+        // empty role before any part can change.
+        let temp = project_with(&[(
+            "argument/a.inka",
+            "objective root {\n  ```\n  ok\n  ```\n  supporters: leaf\n}\n\nfiat leaf {\n  ```\n  ok\n  ```\n}\n",
+        )]);
+        std::fs::write(
+            temp.path().join("inka.toml"),
+            "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+             [policy]\nfile = \"project.inkapolicy\"\n",
+        )
+        .expect("manifest of format 3");
+        let policy = temp.path().join("project.inkapolicy");
+        std::fs::write(
+            &policy,
+            "role chief { }\n\naccept policy {\n    require: role(chief)\n}\n",
+        )
+        .expect("policy");
+
+        // Act
+        let found = analyze(temp.path(), &DiskText);
+
+        // Assert: the error is on the heading of the rule, in the policy file.
+        let on_policy = found.get(&policy).expect("a finding on the policy");
+        let errors: Vec<&Diagnostic> = on_policy
+            .iter()
+            .filter(|found| found.severity == Some(DiagnosticSeverity::ERROR))
+            .collect();
+        assert_eq!(errors.len(), 1, "{on_policy:?}");
+        assert!(
+            errors[0].message.contains("can never be met"),
+            "{}",
+            errors[0].message
+        );
+        assert_eq!(errors[0].range.start.line, 2);
+    }
+
+    #[test]
     fn the_policy_a_project_of_format_3_names_is_reported_once() {
         // Arrange: the load reads the policy and reports its error, which the
         // pass over the root's policy files finds again.
@@ -308,6 +348,43 @@ mod tests {
         // Assert
         let errors = found.get(&policy).expect("a finding on the policy");
         assert_eq!(errors.len(), 1, "{errors:?}");
+    }
+
+    #[test]
+    fn a_finding_of_the_policy_check_is_published_on_the_policy_at_its_range() {
+        // Arrange: a project of format 3 whose policy parses, and asks for a
+        // role it does not declare.
+        let temp = project_with(&[(
+            "argument/a.inka",
+            "objective root {\n  ```\n  ok\n  ```\n  supporters: leaf\n}\n\nfiat leaf {\n  ```\n  ok\n  ```\n}\n",
+        )]);
+        std::fs::write(
+            temp.path().join("inka.toml"),
+            "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+             [policy]\nfile = \"project.inkapolicy\"\n",
+        )
+        .expect("manifest");
+        let policy = temp.path().join("project.inkapolicy");
+        std::fs::write(&policy, "accept * {\n    require: role(chief)\n}\n").expect("policy");
+
+        // Act
+        let found = analyze(temp.path(), &DiskText);
+
+        // Assert: an error over `role(chief)`, on the second line.
+        let errors = found.get(&policy).expect("a finding on the policy");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].severity, Some(DiagnosticSeverity::ERROR));
+        assert_eq!(
+            errors[0].message,
+            "unknown role `chief` in `role(chief)`; the policy declares no role"
+        );
+        assert_eq!(
+            (errors[0].range.start, errors[0].range.end),
+            (
+                lsp_types::Position::new(1, 13),
+                lsp_types::Position::new(1, 24)
+            )
+        );
     }
 
     #[test]

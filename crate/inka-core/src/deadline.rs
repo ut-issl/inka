@@ -50,7 +50,7 @@ pub fn check(
 }
 
 /// The declared phases as a backticked, comma-separated list.
-fn listing(order: &[String]) -> String {
+pub(crate) fn listing(order: &[String]) -> String {
     order
         .iter()
         .map(|phase| format!("`{phase}`"))

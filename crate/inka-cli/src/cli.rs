@@ -43,6 +43,11 @@ pub enum Command {
         /// directory.
         #[arg(default_value = ".")]
         path: PathBuf,
+        /// Also warn of the parts of the policy that hang on one person, each
+        /// named member left out in turn, and of the rules on nodes and holds
+        /// that no set of reviewers can meet other than by `forbidden`.
+        #[arg(long)]
+        single_points: bool,
     },
     /// Evaluate the argument: is it currently valid, and if not, why not.
     Eval {
@@ -64,6 +69,10 @@ pub enum Command {
         /// names one.
         #[arg(long, value_name = "COMMIT", value_parser = clap::builder::NonEmptyStringValueParser::new())]
         since: Option<String>,
+        /// List each record the filters of the policy leave out, with the
+        /// rule and the filters it does not pass, instead of only how many.
+        #[arg(long, conflicts_with = "signed_by")]
+        verbose: bool,
         /// Evaluate nothing: list the records signed by the key with this
         /// fingerprint (`SHA256:…`, the `key_id` of a record), each with the
         /// commit that added it.
@@ -93,8 +102,9 @@ pub enum Command {
         /// only those that still take a decision.
         #[arg(long, conflicts_with_all = ["list", "target", "decision", "on", "to", "comment"])]
         all: bool,
-        /// Offer each unsigned hold that no signed release refers to, one at
-        /// a time, to be signed again: a signed hold that says the same is
+        /// Offer each unsigned hold that its signed releases do not end under
+        /// the policy, one at a time, to be signed again: a signed hold that
+        /// says the same is
         /// appended under the reviewer of the certificate on this device,
         /// which this needs, and the unsigned one is left as it is.
         #[arg(long, conflicts_with_all = ["list", "all", "tags", "target", "decision", "on", "to", "comment"])]
@@ -104,6 +114,10 @@ pub enum Command {
         /// What remains to review stays that of the whole argument.
         #[arg(long = "tag", value_name = "TAG", conflicts_with_all = ["target", "decision", "on", "to", "comment"], value_parser = clap::builder::NonEmptyStringValueParser::new())]
         tags: Vec<String>,
+        /// List each record the filters of the policy leave out, with the
+        /// rule and the filters it does not pass, instead of only how many.
+        #[arg(long, conflicts_with_all = ["sign_holds", "target", "decision", "on", "to", "comment"])]
+        verbose: bool,
         #[command(flatten)]
         decision: ReviewFlags,
     },

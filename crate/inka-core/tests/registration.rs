@@ -68,7 +68,7 @@ fn register(storage: &InMemory, approver: &str, second: u32) -> Vec<Record> {
         records_dir: &store,
         approver,
         phase: &argument.manifest.phases.current,
-        policy: argument.policy.as_ref(),
+        policy_canonical: argument.policy_canonical.as_ref(),
         frontend: Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,
@@ -104,7 +104,8 @@ fn unregistered(storage: &InMemory) -> Vec<String> {
         panic!("the records read");
     };
     let recorded = recorded.into_nodes();
-    review::unregistered(&argument.view, &argument.evidence, &recorded)
+    let ruling = inka_core::counting::HoldRuling::of(&argument).expect("the holds read");
+    review::unregistered(&ruling, &recorded)
 }
 
 #[test]

@@ -90,7 +90,7 @@ fn apply(
         records_dir: &store,
         approver,
         phase: &argument.manifest.phases.current,
-        policy: argument.policy.as_ref(),
+        policy_canonical: argument.policy_canonical.as_ref(),
         frontend: Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,
@@ -122,7 +122,8 @@ fn uncovered(storage: &InMemory) -> Vec<review::Uncovered> {
     )
     .expect("the store reads")
     .into_nodes();
-    review::uncovered(&argument.view, &argument.evidence, &recorded)
+    let ruling = inka_core::counting::HoldRuling::of(&argument).expect("the holds read");
+    review::uncovered(&ruling, &recorded)
 }
 
 /// The page carol is given, as JSON.

@@ -206,22 +206,48 @@ label.
 
 `until:` and `fresh` both speak of phases, from opposite ends. `until:` is written bottom-up, in the argument, on
 one node: this is provisional, and stops counting after the phase named. `fresh(p)` is written top-down, in the
-policy, over every node selected: each has been confirmed at `p` or later.
+policy, over every node selected: each has been confirmed at `p` or later. A record whose phase `phases` no longer
+lists, as after a phase was renamed or removed, cannot be shown to be at `p` or later, so `fresh(p)` leaves it out.
 
 Which records count is decided per node and rule, not once for the whole project. eval and the review show how
 many records the filters left out; with `--verbose` they list each, with the reason. Leaving records out only
 ever reduces what counts, so the full list is an option.
 
+- **What is counted.** A record is counted once for each node it is left out on, or, for a release, once for
+  the hold it refers to: an acceptance the filters of an `accept` or `resolved` rule applying to its node leave
+  out, a hold the `hold` rules of a node it is in force on leave out, and a release of a hold in force the
+  filters of a `release` rule on the hold leave out. A record one rule leaves out and another keeps is counted,
+  with the rule that leaves it out. An acceptance is counted whatever else stands on its node; a release of a
+  hold that has ended is not.
+- **How it is said.** Without `--verbose`, one line after the blame and the holds:
+  `records left out by the policy: 3 (--verbose lists them)`, and nothing when there is none. With it, each
+  record with the rules that leave it out and the filters it does not pass:
+  `` accept by ? bob in inka review on cell: left out by the rule `accept fiat *` of the policy: not
+  frontend(browser), signed ``; a release reads `release by … of hold sha256:…: …`. `inka eval --json` always
+  gives them as `left_out`. The commands are described in `cli.md` (Records left out by the policy), the page in
+  `web-ui.md` (The local view).
+
 ## Holds
 
 - **Who may release.** A hold ends when the counting releases that refer to it meet every `release` rule on the
-  hold. Until they do, the hold stays in force, and the blame says which rule is not met. With no `release` rule
-  on a hold, any one counting release ends it.
+  hold. Until they do, the hold stays in force, and the blame says which rule is not met: after what it says of
+  the hold, `` ; the releases do not meet the rule `release *` of the policy ``, once for each such rule, and nothing
+  while no release refers to the hold. With no `release` rule on a hold, any one counting release ends it.
+- **Which rules are on a hold.** A `release` rule is on a hold when its `when` holds, the hold was recorded with
+  every tag after `held`, and its selector selects a node the hold is in force on. A hold in force on no node is
+  selected by the node it was placed on, as its record describes it: its kind, its id, and the tags it was
+  recorded with.
 - **Which holds stop.** A `hold` rule selects nodes and filters the holds on them with `only`. A hold left out
   stops nothing. With no `hold` rule on a node, every hold on it counts. A hold counts only when it passes every
   `hold` rule on its node.
+- **A hold left out is still listed.** It stays wherever the holds in force are listed, marked on each node it is
+  left out on with the rule that leaves it out: `` left out by the rule `hold * #power` of the policy: it
+  stops nothing here ``. Whether it fails the overall result is decided as for any hold, by where it is in force.
 - **Defeaters.** The registration of a defeater is a hold on it, so it follows the `hold` rules of the defeater. A
-  defeater whose only holds are left out is not registered.
+  defeater whose only holds are left out is not registered. A session does not write a registration hold that
+  those rules would leave out, since it would register nothing and another would be written at every start; it
+  says so instead, with the rule and the filters the hold would not pass, and the defeater waits for a session
+  whose hold the rules keep.
 - An acceptance rule asks for more the more rules there are. A `hold` rule asks for less: it reduces the holds that
   count. It is a part of the policy like any rule, so adding one changes the list and needs its acceptance (see
   [Reviewing the policy](#reviewing-the-policy)).
@@ -329,9 +355,14 @@ Errors, each with its position in the file:
 
 Warnings:
 
-- A selector or an `except` pattern that matches no node, or a tag that no node carries (the tag-typo detector).
-- A role no rule uses; a `role(r, n)` with `n` above the number of members; `owner(...)` where no role is in charge
-  of a tag.
+- A selector that matches no node.
+- An `except` pattern that takes out nothing: no node has that id, or the rest of the selector does not select it.
+- A tag that no node carries, in a selector or after `for` in a role (the tag-typo detector), and a tag in
+  `accept policy rule ... #tag` that no rule's selector names. The tags after `held` are those of the node when
+  the hold was recorded, so they are not checked.
+- A role no rule uses: no `role(r)` asks for it, and `owner(...)` does not reach it, since it is in charge of no
+  tag or no rule asks for `owner(...)`. Naming it in `accept policy role r` is no use.
+- A `role(r, n)` with `n` above the number of members; `owner(...)` where no role is in charge of a tag.
 
 ### Whether the policy can still be changed
 
@@ -357,8 +388,24 @@ before the version becomes formal.
 - A part of the policy whose `accept policy` rules cannot be met is an error: once such a version were formal, no
   later version could be. Every formal version having passed, there is always, by the text, a next version that
   could become formal.
-- With an option, the same evaluation with each named member left out in turn warns of parts that hang on one
-  person, and of node and hold requirements that no set of reviewers can meet other than by `forbidden`.
+  The error is at the heading of the rule, and names the parts it selects:
+  `` the rule `accept policy role chief` can never be met, so no later version of the policy could change role
+  `chief`: `role(chief)` asks for role `chief`, which has no member ``.
+- With `inka check --single-points`, the same evaluation is made with each named member left out in turn: each
+  member of a role, and each reviewer `including(...)` names, names told apart regardless of ASCII case as the
+  counting tells them apart. Without a member named by name, a role falls back to its other members, so it may be
+  left with its members named by `id(...)` alone. A rule on the policy that could then not be met is a warning at
+  its heading: `` the rule `accept policy role chief` could not be met without `dave`, so a later version could
+  change role `chief` only with them ``. A rule that cannot be met at all is the error above, and is not warned
+  of again.
+- With the same option, a rule on nodes or holds that no set of reviewers can meet other than by `forbidden` is a
+  warning: `forbidden` is read as met, since it says on purpose that a target cannot be accepted, and the warning
+  gives what stands in the way besides it, in the words of the error: `` no set of reviewers can meet the rule
+  `accept fiat *`: `role(board)` asks for role `board`, which has no member ``. A `hold` rule asks for no
+  reviewer, and a rule whose selector selects no node is warned of as such, so neither is read. Here
+  `owner(node)` can be met when some role in charge of a tag that a node the rule selects carries has a member,
+  and `owner(hold)` when some role in charge of any tag has a member, since the tags of a hold are known only
+  when it is recorded.
 - What the check cannot know is whether the people named are still there. That case is the restart.
 
 ## Canonical form

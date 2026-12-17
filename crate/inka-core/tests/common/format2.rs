@@ -9,6 +9,7 @@ use inka_core::eval::{BlameReason, Evaluation, HoldStanding, evaluate};
 use inka_core::manifest::Format;
 use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Record, RecordFields};
+use inka_core::record::v3::NodeFields;
 use inka_core::recording::{self, Operation};
 use inka_core::records::{self, RECORDS_DIR};
 use inka_core::review::{DecideError, Reviewer};
@@ -175,19 +176,33 @@ impl Project {
             records_dir: &store,
             approver,
             phase: &argument.manifest.phases.current,
-            policy: argument.policy.as_ref(),
+            policy_canonical: argument.policy_canonical.as_ref(),
             frontend: Frontend::Review,
             issuers: inka_core::identity::Issuers::shipped(),
             device,
         };
-        recording::apply(
-            &reviewer,
-            &argument.view,
-            &argument.evidence,
-            None,
-            operation,
-            timestamp,
-        )
+        recording::apply_to(&reviewer, &argument, None, operation, timestamp)
+    }
+
+    /// The defeaters a session of `approver`, unsigned, does not register
+    /// since its hold would be left out by their `hold` rules.
+    #[allow(dead_code)]
+    pub fn unregistrable(&mut self, approver: &str) -> Vec<recording::Unregistrable> {
+        let timestamp = self.now();
+        let argument = self.argument();
+        let store = self.store();
+        let storage = inka_core::storage::WorkingTree::new(self.dir.path());
+        let reviewer = Reviewer {
+            storage: &storage,
+            records_dir: &store,
+            approver,
+            phase: &argument.manifest.phases.current,
+            policy_canonical: argument.policy_canonical.as_ref(),
+            frontend: Frontend::Review,
+            issuers: inka_core::identity::Issuers::shipped(),
+            device: None,
+        };
+        recording::unregistrable(&reviewer, &argument, timestamp).expect("the records read")
     }
 
     /// The one record an operation that must be taken writes.
@@ -245,12 +260,36 @@ impl Project {
         )
     }
 
-    /// Appends a record built in the test, past the rules.
+    /// Appends a record built in the test, past the rules, in the version
+    /// the project's format reads: in a project of format 3 the fields make
+    /// a record v3 on a node, which names no phase when `phase` is empty.
     pub fn append(&mut self, fields: RecordFields) -> Record {
-        let record = Record::new(RecordFields {
-            timestamp: self.now(),
-            ..fields
-        })
+        let timestamp = self.now();
+        let format = load_argument(self.dir.path())
+            .map_or_else(|_| Format::V2, |argument| argument.view.format);
+        let record = match format {
+            Format::V2 => Record::new(RecordFields {
+                timestamp,
+                ..fields
+            }),
+            Format::V3 => Record::new_v3(NodeFields {
+                target: fields.target,
+                view_hash: fields.view_hash,
+                side: fields.side,
+                label: fields.label,
+                comment: fields.comment,
+                re: fields.re,
+                ancestors: fields.ancestors,
+                tags: fields.tags,
+                reviewer: fields.approver,
+                timestamp,
+                phase: (!fields.phase.is_empty()).then_some(fields.phase),
+                until: fields.until,
+                policy_hash: fields.policy_hash,
+                frontend: fields.frontend,
+                signature: fields.signature,
+            }),
+        }
         .expect("a valid record");
         let storage = inka_core::storage::WorkingTree::new(self.dir.path());
         records::append(&storage, &self.store(), &record).expect("the record appends");
@@ -281,6 +320,7 @@ impl Project {
         evaluate(
             &argument.view,
             &argument.manifest.phases,
+            argument.policy.as_ref(),
             &records,
             &argument.evidence,
         )

@@ -118,7 +118,7 @@ impl Project {
             records_dir: &store,
             approver,
             phase: "M1",
-            policy: None,
+            policy_canonical: None,
             frontend: Frontend::Review,
             issuers: inka_core::identity::Issuers::shipped(),
             device: None,
@@ -249,6 +249,7 @@ impl Project {
         derive_queue(
             &argument.view,
             &argument.manifest.phases,
+            argument.policy.as_ref(),
             &records,
             &argument.evidence,
             reviewer,
@@ -332,6 +333,7 @@ impl Project {
         evaluate(
             &argument.view,
             &argument.manifest.phases,
+            argument.policy.as_ref(),
             &records,
             &argument.evidence,
         )
@@ -834,6 +836,7 @@ fn after_the_held_node_is_removed_the_nodes_that_listed_it_are_stopped() {
             by: unsigned("bob"),
             comment: "D is not shown".to_owned(),
             target: "fiat:D".to_owned(),
+            unmet: Vec::new(),
         }]
     );
 }
@@ -1597,6 +1600,7 @@ fn a_hold_on_a_bind_stays_in_force_and_is_shown_when_the_bind_loses_its_hash() {
         by: unsigned("bob"),
         comment: "the test checks nothing".to_owned(),
         target: "bind:tested".to_owned(),
+        unmet: Vec::new(),
     };
     assert_eq!(
         blamed_for(&project.evaluate(), "tested"),
@@ -2399,7 +2403,7 @@ fn the_page_of_a_project_of_format_2_counts_the_records_its_reader_holds() {
             records_dir: &store,
             approver,
             phase: "M1",
-            policy: None,
+            policy_canonical: None,
             frontend: Frontend::Serve,
             issuers: inka_core::identity::Issuers::shipped(),
             device: None,

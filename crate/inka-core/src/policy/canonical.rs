@@ -103,6 +103,21 @@ pub fn part_name(declaration: &Declaration) -> String {
     }
 }
 
+/// The heading of a declaration in canonical form: the heading by which a
+/// rule is told apart, with its lists sorted, so that two rules whose
+/// headings differ only in the order of their tags have the same one
+/// (`policy-language.md` → Rules, Heading).
+#[must_use]
+pub fn heading(declaration: &Declaration) -> String {
+    let mut declaration = declaration.clone();
+    match &mut declaration.kind {
+        DeclarationKind::Role(role) => sort_role(role),
+        DeclarationKind::Rule(rule) => sort_rule(rule),
+        DeclarationKind::Phases(_) | DeclarationKind::Current(_) => {}
+    }
+    print::heading(&declaration)
+}
+
 /// `sha256:` over the domain tag and the text, each as a field of
 /// `u64-LE(length) ‖ bytes`.
 fn digest(domain: &str, text: &str) -> ViewHash {

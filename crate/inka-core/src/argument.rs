@@ -18,6 +18,7 @@ use std::path::Path;
 use crate::evidence::EvidenceSet;
 use crate::graph::Graph;
 use crate::manifest::Manifest;
+use crate::policy::ast::Policy;
 use crate::policy::canonical::{Canonical, canonical};
 use crate::project::{LoadError, LoadOutcome, load_project_with};
 use crate::source::{Diagnostics, Error, SourceMap, Warning};
@@ -31,13 +32,18 @@ pub struct Argument {
     pub manifest: Manifest,
     pub evidence: EvidenceSet,
     pub view: ArgumentView,
+    /// The policy of a project of format 3 that names one: what the
+    /// acceptances of a node must meet. `None` asks for one acceptance from
+    /// anyone.
+    pub policy: Option<Policy>,
     /// Resolves the spans of [`Argument::warnings`].
     pub source_map: SourceMap,
     /// Suspicions raised on the way; the argument is well-formed despite them.
     pub warnings: Vec<Warning>,
-    /// The canonical form of the policy in the file of a project of format
-    /// 3, with its parts and hashes; `None` when the project has no policy.
-    pub policy: Option<Canonical>,
+    /// The canonical form of [`Argument::policy`], with its parts and
+    /// hashes: what a record names a version of and stores. `None` when the
+    /// project has no policy.
+    pub policy_canonical: Option<Canonical>,
 }
 
 /// Why a project has no presentable argument.
@@ -146,10 +152,11 @@ pub fn load_argument_with(project_dir: &Path, reader: &dyn ReadText) -> Result<A
 
     let view = ArgumentView::of_project(&project, &graph);
     Ok(Argument {
-        policy: project.policy.as_ref().map(canonical),
+        policy_canonical: project.policy.as_ref().map(canonical),
         manifest: project.manifest,
         evidence: project.evidence,
         view,
+        policy: project.policy,
         source_map: project.source_map,
         warnings,
     })
