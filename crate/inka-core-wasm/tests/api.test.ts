@@ -107,3 +107,49 @@ test("an instant before 1970 is refused under a certificate, a fraction of a sec
     );
   }
 });
+
+test("the check of one step names a missing line as the repository names its file", () => {
+  const enc = new TextEncoder();
+  const records = (text: string) => new Map([["records/alice.jsonl", enc.encode(text)]]);
+  const tip = { files: records('{"b":2}\n'), links: [] };
+  const parent = { id: "1a2b3c4", files: records('{"a":1}\n{"b":2}\n'), links: [] };
+  const missing = core.historyCheck(records('{"b":2}\n'), tip, [parent]);
+  expect(missing).toHaveLength(1);
+  expect(missing[0]).toMatch(/^records\/alice\.jsonl: line 1 of parent commit 1a2b3c4/);
+});
+
+test("the check of one step reports a record file committed as a link", () => {
+  const tip = { files: new Map(), links: ["records/alice.jsonl"] };
+  const missing = core.historyCheck(new Map(), tip, []);
+  expect(missing).toHaveLength(1);
+  expect(missing[0]).toMatch(/^records\/alice\.jsonl: a symbolic link in HEAD/);
+});
+
+test("the check of one step refuses inputs that are not a commit's files", () => {
+  const none = { files: new Map(), links: [] };
+  const outside = new Map([["../records/a.jsonl", new Uint8Array()]]);
+  // A path outside the project, in the tip's files and links and a parent's.
+  expect(() => core.historyCheck(new Map(), { files: outside, links: [] }, [])).toThrow(
+    /not a path inside the project/,
+  );
+  expect(() => core.historyCheck(new Map(), { files: new Map(), links: ["../a"] }, [])).toThrow(
+    /not a path inside the project/,
+  );
+  expect(() =>
+    core.historyCheck(new Map(), none, [{ id: "p", files: outside, links: [] }]),
+  ).toThrow(/not a path inside the project/);
+  expect(() =>
+    core.historyCheck(new Map(), none, [{ id: "p", files: new Map(), links: ["/abs"] }]),
+  ).toThrow(/not a path inside the project/);
+  // Inputs of the wrong shape.
+  expect(() =>
+    core.historyCheck(new Map(), none, [{ files: new Map(), links: [] }]),
+  ).toThrow(/a parent has no `id`/);
+  expect(() => core.historyCheck(new Map(), { files: {}, links: [] }, [])).toThrow(TypeError);
+  expect(() => core.historyCheck(new Map(), { files: new Map(), links: "x" }, [])).toThrow(
+    /`links` is not an array/,
+  );
+  expect(() => core.historyCheck(new Map(), { files: new Map(), links: [1] }, [])).toThrow(
+    /a link is not a string/,
+  );
+});

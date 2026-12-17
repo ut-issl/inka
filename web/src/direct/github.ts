@@ -300,3 +300,96 @@ export function refusal(response: Response, repository: string, what: string): s
   }
   return `GitHub answered ${response.status} for ${what} in ${repository}`
 }
+
+/** What one commit holds under the store of records, for the check of one step. */
+export interface StoreAt {
+  /** The record files and stored views, by their path relative to the project. */
+  files: Map<string, Uint8Array>
+  /** The paths under the store the commit holds as symbolic links. */
+  links: string[]
+}
+
+/** The store of records of the project, relative to it. */
+const STORE = 'records/'
+
+/** The directory of the stored views, under the store. */
+const VIEWS = `${STORE}views/`
+
+/**
+ * Whether the check of one step looks at the file at `path`, relative to the
+ * project: a record file directly in the store, named `*.jsonl`, or any file
+ * under the directory of the views. The core's check passes over the rest.
+ */
+function checked(path: string): boolean {
+  if (path.startsWith(VIEWS)) return true
+  const name = path.slice(STORE.length)
+  return path.startsWith(STORE) && !name.includes('/') && name.endsWith('.jsonl')
+}
+
+/**
+ * What the entries of a tree hold under the store of the project in `dir`:
+ * the blobs the check looks at, and every path held as a symbolic link,
+ * which the check refuses wherever it is.
+ */
+function storeOf(entries: TreeEntry[], dir: string): { blobs: Map<string, string>; links: string[] } {
+  const prefix = dir === '' ? STORE : `${dir}/${STORE}`
+  const blobs = new Map<string, string>()
+  const links: string[] = []
+  const strip = dir === '' ? 0 : dir.length + 1
+  for (const entry of entries) {
+    if (!entry.path.startsWith(prefix) && `${entry.path}/` !== prefix) continue
+    const path = entry.path.slice(strip)
+    if (entry.mode === LINK) links.push(path)
+    else if (entry.type === 'blob' && checked(path)) blobs.set(path, entry.sha)
+  }
+  return { blobs, links }
+}
+
+/**
+ * What the record lines and stored views of the parent commits of the tip
+ * of `read` that the tip lacks, and those of the tip the project as read
+ * lacks, are: the check of one step `inka eval` makes, run in the browser on
+ * the commits as GitHub holds them. Each thing missing is said as `inka eval`
+ * says it; none when the check holds.
+ *
+ * @throws {ReadError} when a parent commit cannot be read.
+ */
+export async function checkHistory(read: BranchRead, core: Core, request: Requesting): Promise<string[]> {
+  const api = new Api(read.branch.owner, read.branch.repo, request)
+  const { dir } = read.branch
+  // A blob is the same wherever it is: what the tip holds is not fetched again.
+  const known = new Map<string, Uint8Array>()
+  const tipStore = storeOf(read.tip.entries, dir)
+  for (const [path, sha] of tipStore.blobs) {
+    const bytes = read.files.get(path)
+    if (bytes !== undefined) known.set(sha, bytes)
+  }
+  const filesOf = async (blobs: Map<string, string>) => {
+    const files = new Map<string, Uint8Array>()
+    for (const [path, sha] of blobs) {
+      let bytes = known.get(sha)
+      if (bytes === undefined) {
+        bytes = await api.blob(sha)
+        known.set(sha, bytes)
+      }
+      files.set(path, bytes)
+    }
+    return files
+  }
+  const head: StoreAt = { files: await filesOf(tipStore.blobs), links: tipStore.links }
+  const parents: (StoreAt & { id: string })[] = []
+  for (const parent of read.tip.parents) {
+    const commit = await api.tip(parent)
+    const store = storeOf(commit.entries, dir)
+    parents.push({ id: parent.slice(0, 7), files: await filesOf(store.blobs), links: store.links })
+  }
+  // The check compares the tip with the project as read, and the reading
+  // takes from the store only what a page needs. What else the tip holds
+  // where the check looks, a stored view the page does not read among them,
+  // is in the project as it is in the tip: both are the same commit.
+  const project = new Map(read.files)
+  for (const [path, bytes] of head.files) {
+    if (!project.has(path)) project.set(path, bytes)
+  }
+  return core.historyCheck(project, head, parents)
+}

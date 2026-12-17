@@ -1383,3 +1383,151 @@ fn a_listing_wants_what_the_manifest_names_through_a_parent_and_not_outside() {
     );
     assert!(!wanted.contains(&"notes.txt".to_owned()));
 }
+
+#[test]
+fn the_check_of_one_step_finds_a_line_a_parent_holds_and_the_tip_lacks() {
+    // Arrange: a parent holds two lines; the tip, and the project read from
+    // it, hold the second only.
+    let files_with = |lines: &str| -> Files {
+        Files::from([("records/alice.jsonl".to_owned(), lines.as_bytes().to_vec())])
+    };
+    let parent = files::Committed {
+        files: files_with("{\"a\":1}\n{\"b\":2}\n"),
+        links: Vec::new(),
+    };
+    let tip = files::Committed {
+        files: files_with("{\"b\":2}\n"),
+        links: Vec::new(),
+    };
+
+    // Act
+    let missing = files::history_check(&tip.files, &tip, &[("1a2b3c4".to_owned(), parent)])
+        .expect("paths inside the project");
+
+    // Assert: the line, by its number in the parent and the parent's id,
+    // and the file as the repository names it, relative to the project and
+    // with `/` on every platform.
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert!(
+        missing[0].starts_with("records/alice.jsonl: "),
+        "{missing:?}"
+    );
+    assert!(missing[0].contains("line 1"), "{missing:?}");
+    assert!(missing[0].contains("1a2b3c4"), "{missing:?}");
+}
+
+#[test]
+fn the_check_of_one_step_compares_the_tip_with_the_project_read_apart() {
+    // Arrange: the tip and its parent hold the same line; the project as
+    // read, with what is held on top, lacks it.
+    let line = "{\"a\":1}\n";
+    let committed = files::Committed {
+        files: Files::from([("records/alice.jsonl".to_owned(), line.as_bytes().to_vec())]),
+        links: Vec::new(),
+    };
+    let read = Files::from([("records/alice.jsonl".to_owned(), Vec::new())]);
+
+    // Act
+    let missing = files::history_check(
+        &read,
+        &committed,
+        &[("1a2b3c4".to_owned(), committed.clone())],
+    )
+    .expect("paths inside the project");
+
+    // Assert: what HEAD holds is missing from what was read, and only that.
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert!(
+        missing[0].starts_with("records/alice.jsonl: "),
+        "{missing:?}"
+    );
+    assert!(missing[0].contains("of HEAD"), "{missing:?}");
+}
+
+#[test]
+fn the_check_of_one_step_reports_a_record_file_committed_as_a_link() {
+    // Arrange: the tip holds the record file as a symbolic link.
+    let tip = files::Committed {
+        files: Files::new(),
+        links: vec!["records/alice.jsonl".to_owned()],
+    };
+
+    // Act
+    let missing = files::history_check(&Files::new(), &tip, &[]).expect("paths inside the project");
+
+    // Assert
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert!(
+        missing[0].starts_with("records/alice.jsonl: "),
+        "{missing:?}"
+    );
+    assert!(
+        missing[0].contains("a symbolic link in HEAD"),
+        "{missing:?}"
+    );
+}
+
+#[test]
+fn the_check_of_one_step_refuses_a_path_outside_the_project_in_any_input() {
+    let outside = |path: &str| files::Committed {
+        files: Files::from([(path.to_owned(), b"{}\n".to_vec())]),
+        links: Vec::new(),
+    };
+    let link = |path: &str| files::Committed {
+        files: Files::new(),
+        links: vec![path.to_owned()],
+    };
+    let fine = files::Committed::default();
+    for bad in [
+        "../records/a.jsonl",
+        "/records/a.jsonl",
+        "records//a.jsonl",
+        "",
+    ] {
+        // In the tip's files and links.
+        assert!(
+            files::history_check(&Files::new(), &outside(bad), &[]).is_err(),
+            "{bad}"
+        );
+        assert!(
+            files::history_check(&Files::new(), &link(bad), &[]).is_err(),
+            "{bad}"
+        );
+        // In a parent's files and links.
+        assert!(
+            files::history_check(&Files::new(), &fine, &[("p".to_owned(), outside(bad))]).is_err(),
+            "{bad}"
+        );
+        assert!(
+            files::history_check(&Files::new(), &fine, &[("p".to_owned(), link(bad))]).is_err(),
+            "{bad}"
+        );
+        // In the project as read.
+        let read = Files::from([(bad.to_owned(), Vec::new())]);
+        assert!(files::history_check(&read, &fine, &[]).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn the_check_of_one_step_holds_when_the_tip_keeps_what_its_parent_holds() {
+    // Arrange
+    let files = Files::from([(
+        "records/alice.jsonl".to_owned(),
+        b"{\"a\":1}\n{\"b\":2}\n".to_vec(),
+    )]);
+    let parent = files::Committed {
+        files: Files::from([("records/alice.jsonl".to_owned(), b"{\"a\":1}\n".to_vec())]),
+        links: Vec::new(),
+    };
+    let tip = files::Committed {
+        files: files.clone(),
+        links: Vec::new(),
+    };
+
+    // Act
+    let missing = files::history_check(&files, &tip, &[("1a2b3c4".to_owned(), parent)])
+        .expect("paths inside the project");
+
+    // Assert
+    assert!(missing.is_empty(), "{missing:?}");
+}
