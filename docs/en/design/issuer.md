@@ -539,8 +539,8 @@ settings are those who can release inka:
   that token could still replace the issuer Worker's code and change its secrets, and a Worker so replaced would run
   with the issuer's database and keys. The separate token keeps a leak of it from reaching the database directly;
   the required reviewers of `site` guard the rest, as those of `issuer` do. What code served from the application
-  could do with the GitHub tokens and the key a browser holds there, and what to do if it was not reviewed, is in
-  `web-ui.md` (Deploying and operating the application);
+  could do with the GitHub tokens and the key a browser holds there, and how putting it right starts if it was
+  not reviewed, is in `web-ui.md` (Deploying and operating the application);
 - the Cloudflare account that runs the Worker has as members only those who can release inka;
 - the GitHub login app belongs to the organization inka-project, and is managed by its owners;
 - the Google login client belongs to a Google Cloud project whose owners are those who can release inka.

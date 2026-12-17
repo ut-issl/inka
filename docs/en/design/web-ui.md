@@ -652,46 +652,11 @@ Two things are accepted as they are:
   its own scripts and talk only to its origin, GitHub's API and the issuer; the deploy by hand from `main` with
   required reviewers; and the token of its own.
 
-If a bundle that was not reviewed was served, in this order. Each step needs only what the steps before it put
-right:
-
-1. Revoke the static token in Cloudflare and put a new one in the environment `site`, so that whoever deployed
-   with it cannot deploy again, the application or the issuer Worker.
-2. Check the issuer Worker's deployments and secrets in Cloudflare, since that token could change them. If they
-   changed, or it cannot be ruled out, deploy the issuer from `main` with `issuer-deploy.yaml`, and check in
-   Cloudflare that the Worker's active deployment is the one that run made. Do this before any secret is put:
-   a secret put into a replaced Worker is given to its code.
-3. Deploy the reviewed bundle with `app-deploy.yaml`. Nothing refuses it. Its check after the deploy fails when
-   the issuer's current key is not one the bundle lists, or the issuer does not answer, as it may when the
-   issuer's secrets were changed: that is expected until step 4, the reviewed bundle is served all the same, and
-   `app-deploy.yaml` is run again once the release that follows the replacement of the key is out, when the
-   check passes.
-4. If step 2 found the issuer Worker changed, or could not rule it out, the replaced Worker could have read or
-   changed every secret bound to the issuer. With reviewed code running:
-   - replace the issuer key with `issuer-keys.yaml` and `emergency`, and follow what `issuer.md` says under When
-     the current key may be known to others: the new key is added to `crate/inka-core/issuer-keys` by a pull
-     request, inka is released, and `app-deploy.yaml` is run again. Until then the application does not trust
-     the certificates the issuer gives;
-   - make new client secrets for the logins the Worker holds (`GITHUB_CLIENT_SECRET`,
-     `GITHUB_WEB_CLIENT_SECRET` and, when set, `GOOGLE_CLIENT_SECRET`) and put them with `issuer-keys.yaml`;
-   - `ACCOUNT_HMAC_KEY` cannot be replaced without losing the accounts of the keys already certified; the report
-     of the incident says that it, and the table `accounts`, may be known.
-5. Revoke the review app's user tokens (the app's owners can on GitHub, and each user can revoke the app's
-   authorization in their settings). After step 3, so that a user who logs in again is given a token by the
-   reviewed bundle; after the new client secret of step 4, when there is one.
-6. Stop the keys of the browsers that may have been reached (`issuer.md`, Stopping a key), which the issuer of
-   step 2 records.
-7. Tell the users to close the application's tabs or reload them.
-
-Until step 4 the issuer may still sign with a key that was read. Steps 2 and 3 come first because they end what
-new requests and new pages are given, and need no pull request.
-
-Deploying a good bundle ends the exposure from then on. It revokes no token and undoes nothing done with them.
-A page that loaded the bundle before keeps running it until it is closed or reloaded. A stopped key gets no new
-certificate, but the one it holds still verifies offline until its end, at most 30 days: the check against the
-public log turns away the records of a stopped key (`inka eval --since --online`), and people decide on the
-others with `inka eval --signed-by` (`cli.md`). These steps are what the maintainers do; they are not a
-guarantee that nothing was done meanwhile.
+If a bundle that was not reviewed was served, the maintainers put it right by hand. They start by revoking
+the static token, and have reviewed issuer code running again before any secret is written. The steps in
+detail are being written in [#750](https://github.com/ut-issl/inka/issues/750) and are not part of this
+document yet. Deploying a reviewed bundle again undoes nothing that was done with the tokens, and does not stop
+a page that is already open, which keeps running the bundle it loaded.
 
 ## Narrow screens
 
