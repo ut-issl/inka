@@ -1076,12 +1076,62 @@ fn version_to_write<S: Storage>(
     (hash, text): (ViewHash, &str),
 ) -> Result<Option<(PathBuf, Vec<u8>)>, StoreError> {
     let path = version_file(records_dir, hash);
-    match storage.read(&path) {
-        Ok(content) => existing_version(&path, &content, hash).map(|()| None),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            Ok(Some((path, text.as_bytes().to_vec())))
+    match stored_version(&path, storage)? {
+        Some(content) => existing_version(&path, &content, hash).map(|()| None),
+        None => Ok(Some((path, text.as_bytes().to_vec()))),
+    }
+}
+
+/// What the file of a stored version at `path` holds, read through
+/// `reader`: `None` when nothing is there.
+///
+/// The path is formed from a hash, and not given by a listing, so what is
+/// there is asked for before it is opened ([`ReadText::is_file`]): a pipe
+/// nobody writes to would be waited on for ever, with the writes of the
+/// process held behind it. What is no regular file is either nothing or
+/// something else, which the listing of the directory tells apart: nothing
+/// is a version still to store, and anything else is an error.
+fn stored_version(path: &Path, reader: &dyn ReadText) -> Result<Option<Vec<u8>>, StoreError> {
+    if !reader.is_file(path) {
+        match entry_at(path, reader)? {
+            // Nothing there, or a file that has appeared since: the read
+            // says which.
+            None | Some(EntryKind::File) => {}
+            Some(EntryKind::Uninspected(kind)) => return Err(uninspected(path.to_owned(), kind)),
+            Some(EntryKind::Directory | EntryKind::Other) => {
+                return Err(StoreError::Read {
+                    path: path.to_owned(),
+                    source: io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"),
+                });
+            }
         }
-        Err(source) => Err(StoreError::Read { path, source }),
+    }
+    match reader.read(path) {
+        Ok(content) => Ok(Some(content)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(StoreError::Read {
+            path: path.to_owned(),
+            source,
+        }),
+    }
+}
+
+/// What the directory above `path` lists at `path`, through `reader`:
+/// `None` when it lists nothing there, or is not there itself.
+fn entry_at(path: &Path, reader: &dyn ReadText) -> Result<Option<EntryKind>, StoreError> {
+    let Some(directory) = path.parent() else {
+        return Ok(None);
+    };
+    match reader.list(directory) {
+        Ok(entries) => Ok(entries
+            .into_iter()
+            .find(|entry| entry.path == path)
+            .map(|entry| entry.kind)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(StoreError::Read {
+            path: directory.to_owned(),
+            source,
+        }),
     }
 }
 
@@ -1110,17 +1160,16 @@ fn existing_version(path: &Path, content: &[u8], hash: ViewHash) -> Result<(), S
 /// # Errors
 ///
 /// Returns [`StoreError::Read`] when the file is there and cannot be read,
-/// and [`StoreError::BrokenVersion`] when it does not hold that version.
+/// or what is there is no regular file, which is not opened, and
+/// [`StoreError::BrokenVersion`] when it does not hold that version.
 pub fn load_version_with(
     records_dir: &Path,
     hash: ViewHash,
     reader: &dyn ReadText,
 ) -> Result<Option<String>, StoreError> {
     let path = version_file(records_dir, hash);
-    let content = match reader.read(&path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(source) => return Err(StoreError::Read { path, source }),
+    let Some(content) = stored_version(&path, reader)? else {
+        return Ok(None);
     };
     existing_version(&path, &content, hash)?;
     String::from_utf8(content)
@@ -1436,6 +1485,84 @@ mod tests {
             found,
             expected.map(|(path, content)| (path.to_owned(), content.to_owned()))
         );
+    }
+
+    /// The paths [`with_crlf`] gives for the project in `storage`, of
+    /// `format`, each with the content it gives back.
+    fn given(storage: &InMemory, format: Format) -> Vec<(String, String)> {
+        with_crlf(Path::new("project"), format, storage)
+            .expect("it reads")
+            .into_iter()
+            .map(|file| {
+                (
+                    file.path.to_string_lossy().replace('\\', "/"),
+                    String::from_utf8(file.with_lf).expect("UTF-8"),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_stored_versions_with_crlf_are_given_with_lf_in_a_project_of_format_3_alone() {
+        // Arrange: a record file and stored versions of the policy with
+        // CRLF, and one version without.
+        let storage = InMemory::new();
+        let put = |path: &str, content: &str| storage.put(format!("project/{path}"), content);
+        put("records/alice.jsonl", "one\r\n");
+        put(
+            "records/policies/ab.inkapolicy",
+            "role chief { iwata }\r\n\r\ncurrent pdr\r\n",
+        );
+        put("records/policies/old/cd.inkapolicy", "phases { pdr }\r\n");
+        put("records/policies/ef.inkapolicy", "current cdr\n");
+
+        // Act
+        let of_format_3 = given(&storage, Format::V3);
+        let of_format_2 = given(&storage, Format::V2);
+
+        // Assert: format 2 has no stored versions, and looks at none.
+        let record_file = ("project/records/alice.jsonl", "one\n");
+        let versions = [
+            (
+                "project/records/policies/ab.inkapolicy",
+                "role chief { iwata }\n\ncurrent pdr\n",
+            ),
+            (
+                "project/records/policies/old/cd.inkapolicy",
+                "phases { pdr }\n",
+            ),
+        ];
+        let owned = |(path, content): (&str, &str)| (path.to_owned(), content.to_owned());
+        assert_eq!(
+            of_format_3,
+            [record_file, versions[0], versions[1]].map(owned)
+        );
+        assert_eq!(of_format_2, [record_file].map(owned));
+    }
+
+    #[test]
+    fn a_stored_version_head_holds_with_crlf_is_left_as_it_is() {
+        // Arrange: two stored versions with CRLF in the working tree; HEAD
+        // holds one of them with CRLF and the other with LF.
+        let storage = InMemory::new();
+        let committed = "project/records/policies/ab.inkapolicy";
+        let converted = "project/records/policies/cd.inkapolicy";
+        storage.put(committed, "current pdr\r\n");
+        storage.put(converted, "current cdr\r\n");
+        storage.set_history(Ok(crate::storage::Committed {
+            head: [
+                (PathBuf::from(committed), b"current pdr\r\n".to_vec()),
+                (PathBuf::from(converted), b"current cdr\n".to_vec()),
+            ]
+            .into(),
+            ..crate::storage::Committed::default()
+        }));
+
+        // Act
+        let found = given(&storage, Format::V3);
+
+        // Assert
+        assert_eq!(found, [(converted.to_owned(), "current cdr\n".to_owned())]);
     }
 
     #[test]

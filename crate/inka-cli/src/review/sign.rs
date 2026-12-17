@@ -801,6 +801,101 @@ mod tests {
         assert_ne!(last_id(dir.path(), "iwata"), id);
     }
 
+    /// A project of format 3 whose argument is [`ARGUMENT`] and whose
+    /// policy is `policy`, when there is one.
+    fn project_of_format_3(policy: Option<&str>) -> tempfile::TempDir {
+        let dir = project();
+        let section = match policy {
+            Some(text) => {
+                fs::write(dir.path().join("project.inkapolicy"), text).expect("the policy writes");
+                "\n[policy]\nfile = \"project.inkapolicy\"\n"
+            }
+            None => "",
+        };
+        fs::write(
+            dir.path().join("inka.toml"),
+            format!("[project]\nname = \"sign\"\nformat = 3\n\n[values]\nfiles = []\n{section}"),
+        )
+        .expect("the manifest writes");
+        dir
+    }
+
+    #[test]
+    fn in_a_project_of_format_3_a_hold_is_signed_as_a_record_v3_and_not_offered_again() {
+        use inka_core::manifest::Format;
+        use inka_core::record::v2::Label;
+
+        const WITH_PHASES: &str = "phases { pdr, cdr }\ncurrent pdr\n\naccept fiat * {\n    \
+                                   require: any(1)\n}\n";
+        for (policy, phase) in [(Some(WITH_PHASES), Some("pdr")), (None, None)] {
+            // Arrange: an unsigned hold of sato, a record v3.
+            let dir = project_of_format_3(policy);
+            decide(
+                dir.path(),
+                "sato",
+                None,
+                Decision::Hold {
+                    target: "leaf".to_owned(),
+                    comment: Some("not given yet".to_owned()),
+                },
+            );
+            let version = inka_core::argument::load_argument(dir.path())
+                .unwrap_or_else(|rejected| panic!("it loads: {:?}", rejected.diagnostics))
+                .policy
+                .map(|policy| policy.version.to_string());
+            assert_eq!(version.is_some(), policy.is_some());
+            let original = parsed(dir.path(), "sato").remove(0);
+            assert_eq!(original["v"], 3);
+
+            // Act
+            let (outcome, out, err) = sign_holds(dir.path(), iwata(), "g\n");
+            let (outcome_again, again, err_again) = sign_holds(dir.path(), iwata(), "");
+
+            // Assert: what was said.
+            assert!(matches!(outcome, Outcome::Ok), "{out}{err}");
+            assert!(
+                out.contains("> recorded hold of fiat:leaf in records/iwata.jsonl\n"),
+                "{out}"
+            );
+            assert!(
+                out.ends_with("holds signed: 1; no unsigned hold is left to sign\n"),
+                "{out}"
+            );
+            // The store reads, with the signature verified: one signed hold
+            // of iwata more, a record v3 that names the policy in the file
+            // and its phase, or neither where there is none.
+            let records = inka_core::records::load(
+                &dir.path().join("records"),
+                Format::V3,
+                Issuers::shipped(),
+            )
+            .expect("the store reads, and the signature verifies");
+            let [signed, unsigned] = records.on_nodes() else {
+                panic!("the hold and its signed one: {records:?}");
+            };
+            assert_eq!(unsigned.approver(), "sato");
+            assert_eq!(signed.approver(), "iwata");
+            assert_eq!(signed.version(), 3);
+            assert_eq!(signed.label(), Label::Hold);
+            assert_eq!(signed.policy_hash(), version.as_deref());
+            assert_eq!(signed.phase(), phase);
+            assert_eq!(
+                signed.signer().map(inka_core::identity::Signer::reviewer),
+                Some("iwata")
+            );
+            assert_eq!(signed.target(), unsigned.target());
+            assert_eq!(signed.view_hash(), unsigned.view_hash());
+            assert_eq!(signed.comment(), unsigned.comment());
+            let line = parsed(dir.path(), "iwata").pop().expect("the new line");
+            assert_eq!(line["v"], 3);
+            assert_eq!(line["reviewer"], "iwata");
+            assert_eq!(line["phase"], serde_json::json!(phase));
+            // And the hold is not offered a second time.
+            assert!(matches!(outcome_again, Outcome::Ok), "{again}{err_again}");
+            assert_eq!(again, "no unsigned hold to sign\n");
+        }
+    }
+
     #[test]
     fn the_local_view_shown_is_the_stored_one_the_hold_names() {
         // Arrange: the text of `leaf` is edited after the hold was placed.

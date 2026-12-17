@@ -18,10 +18,10 @@ use inka_core::policy::canonical::version_hash;
 use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Label, Record, RecordError, RecordFields};
 use inka_core::record::v3::{Part, PartFields, PartRecord, Recorded};
-use inka_core::recording::{self, Operation, PartOperation};
+use inka_core::recording::{self, Operation, PartOperation, Refusal};
 use inka_core::records::{self, POLICIES_DIR, RECORDS_DIR, Records, StoreError};
 use inka_core::review::{DecideError, Reviewer};
-use inka_core::storage::WorkingTree;
+use inka_core::storage::{Entry, FileWrite, Read, ReadText, Storage, WorkingTree, WriteError};
 use serde::Deserialize;
 
 mod common;
@@ -128,11 +128,26 @@ fn on_part(
     replaces: Option<inka_core::hash::ViewHash>,
     second: u32,
 ) -> Result<PartRecord, DecideError> {
+    let storage = WorkingTree::new(project.dir.path());
+    on_part_through(
+        project, &storage, approver, device, operation, replaces, second,
+    )
+}
+
+/// As [`on_part`], with the records read and written through `storage`.
+fn on_part_through<S: Storage>(
+    project: &Project,
+    storage: &S,
+    approver: &str,
+    device: Option<&Device>,
+    operation: PartOperation,
+    replaces: Option<inka_core::hash::ViewHash>,
+    second: u32,
+) -> Result<PartRecord, DecideError> {
     let argument = argument(project);
     let store = project.store();
-    let storage = WorkingTree::new(project.dir.path());
     let reviewer = Reviewer {
-        storage: &storage,
+        storage,
         records_dir: &store,
         approver,
         phase: &argument.manifest.phases.current,
@@ -724,6 +739,496 @@ fn the_records_on_parts_count_for_no_node() {
     // Assert
     assert_eq!(project.records().len(), 0);
     assert!(evaluation.nodes.iter().all(|node| !node.established));
+}
+
+/// The policy in the file of `project`, with `current` moved on to `cdr`:
+/// another version, in which only the part `current` reads otherwise.
+fn move_on_to_cdr(project: &Project) {
+    fs::write(
+        project.dir.path().join("project.inkapolicy"),
+        POLICY.replace("current pdr", "current cdr"),
+    )
+    .expect("the policy writes");
+}
+
+/// The stored version `version` names in the store of `project`, if it is
+/// stored.
+fn stored_version(project: &Project, version: inka_core::hash::ViewHash) -> Option<String> {
+    records::load_version_with(
+        &project.store(),
+        version,
+        &WorkingTree::new(project.dir.path()),
+    )
+    .expect("the store reads")
+}
+
+#[test]
+fn a_hold_and_an_abstain_on_a_part_store_the_version_in_the_file_as_an_accept_does() {
+    for operation in [
+        PartOperation::Hold {
+            part: "phases".to_owned(),
+            comment: Some("cdr comes too early".to_owned()),
+        },
+        PartOperation::Abstain {
+            part: "phases".to_owned(),
+            comment: None,
+        },
+    ] {
+        // Arrange
+        let project = format_3(Some(POLICY));
+        let policy = argument(&project).policy.expect("a policy");
+
+        // Act
+        on_part(&project, "sato", None, operation.clone(), None, 1).expect("recorded");
+
+        // Assert
+        assert_eq!(
+            stored_version(&project, policy.version).as_deref(),
+            Some(policy.text.as_str()),
+            "{operation:?}"
+        );
+    }
+}
+
+#[test]
+fn a_release_of_a_hold_on_a_part_names_the_version_replaced_when_it_is_written() {
+    // Arrange: a hold under a first version, which replaces none, and the
+    // policy moved on to a second version after it.
+    let project = format_3(Some(POLICY));
+    let first = argument(&project).policy.expect("a policy");
+    let hold = on_part(
+        &project,
+        "sato",
+        None,
+        PartOperation::Hold {
+            part: "phases".to_owned(),
+            comment: Some("cdr comes too early".to_owned()),
+        },
+        None,
+        1,
+    )
+    .expect("the hold");
+    move_on_to_cdr(&project);
+    let second = argument(&project).policy.expect("a policy");
+    assert_eq!(stored_version(&project, second.version), None);
+
+    // Act: the release is written while the second version replaces the
+    // first.
+    let release = on_part(
+        &project,
+        "iwata",
+        None,
+        PartOperation::Release {
+            hold: hold.id(),
+            comment: Some("agreed in the review".to_owned()),
+        },
+        Some(first.version),
+        2,
+    )
+    .expect("the release");
+
+    // Assert: the version it names is the one it was given, not the hold's,
+    // and the version in the file when it was written is stored.
+    assert_eq!(hold.policy_hash(), None);
+    assert_eq!(
+        release.policy_hash(),
+        Some(first.version.to_string().as_str())
+    );
+    assert_eq!(
+        stored_version(&project, second.version).as_deref(),
+        Some(second.text.as_str())
+    );
+    assert_eq!(
+        stored_version(&project, first.version).as_deref(),
+        Some(first.text.as_str())
+    );
+    assert_eq!(load(&project).on_parts(), [release, hold]);
+}
+
+#[test]
+fn an_abstain_of_a_hold_on_a_part_names_the_hold_and_leaves_it_to_be_released() {
+    // Arrange: a hold under a first version, and the policy moved on.
+    let project = format_3(Some(POLICY));
+    let first = argument(&project).policy.expect("a policy");
+    let hold = on_part(
+        &project,
+        "sato",
+        None,
+        PartOperation::Hold {
+            part: "current".to_owned(),
+            comment: Some("pdr is not passed".to_owned()),
+        },
+        None,
+        1,
+    )
+    .expect("the hold");
+    move_on_to_cdr(&project);
+    let second = argument(&project).policy.expect("a policy");
+    let unknown = hold.view_hash().to_string().parse().expect("an identifier");
+
+    // Act
+    let abstain = on_part(
+        &project,
+        "iwata",
+        None,
+        PartOperation::AbstainOnHold {
+            hold: hold.id(),
+            comment: None,
+        },
+        Some(first.version),
+        2,
+    )
+    .expect("the abstain of the hold");
+    let of_no_hold = on_part(
+        &project,
+        "iwata",
+        None,
+        PartOperation::AbstainOnHold {
+            hold: unknown,
+            comment: None,
+        },
+        None,
+        3,
+    );
+    let release = on_part(
+        &project,
+        "sato",
+        None,
+        PartOperation::Release {
+            hold: hold.id(),
+            comment: Some("passed since".to_owned()),
+        },
+        Some(first.version),
+        4,
+    )
+    .expect("the hold is still there to release");
+    let of_a_released_hold = on_part(
+        &project,
+        "erin",
+        None,
+        PartOperation::AbstainOnHold {
+            hold: hold.id(),
+            comment: None,
+        },
+        None,
+        5,
+    );
+
+    // Assert: the abstain is about the hold: its `re`, its part and its
+    // view hash, which is not that of the part as the file has it now.
+    assert_eq!(abstain.label(), Label::Abstain);
+    assert_eq!(abstain.re(), Some(hold.id()));
+    assert_eq!(abstain.part(), hold.part());
+    assert_eq!(abstain.view_hash(), hold.view_hash());
+    let now = second
+        .parts
+        .iter()
+        .find(|part| part.name == "current")
+        .expect("the part");
+    assert_ne!(abstain.view_hash(), now.hash);
+    assert_eq!(
+        abstain.policy_hash(),
+        Some(first.version.to_string().as_str())
+    );
+    assert!(
+        matches!(
+            &of_no_hold,
+            Err(DecideError::Refused(Refusal::NoSuchHold { id })) if *id == unknown
+        ),
+        "{of_no_hold:?}"
+    );
+    assert_eq!(release.re(), Some(hold.id()));
+    assert!(
+        matches!(
+            &of_a_released_hold,
+            Err(DecideError::Refused(Refusal::AlreadyReleased { id })) if *id == hold.id()
+        ),
+        "{of_a_released_hold:?}"
+    );
+    assert_eq!(load(&project).on_parts(), [abstain, hold, release]);
+}
+
+#[test]
+fn a_second_record_of_a_reviewer_on_a_part_as_it_reads_now_says_why() {
+    // Arrange: an unsigned reviewer and a signed one, each with a first
+    // accept of the list, which needs no comment — the second of the two
+    // with the record of the first in the store.
+    let project = format_3(Some(POLICY));
+    let device = iwata();
+    let reviewers = [("sato", None), ("iwata", Some(&device))];
+    let repeat = |comment: Option<&str>| PartOperation::Accept {
+        part: "list".to_owned(),
+        comment: comment.map(str::to_owned),
+    };
+    for (second, (reviewer, device)) in (1..).zip(reviewers) {
+        on_part(&project, reviewer, device, repeat(None), None, second)
+            .expect("a first accept needs no comment");
+    }
+
+    for (second, (reviewer, device)) in (10..).step_by(10).zip(reviewers) {
+        // Act
+        let unexplained = on_part(&project, reviewer, device, repeat(None), None, second);
+        let explained = on_part(
+            &project,
+            reviewer,
+            device,
+            repeat(Some("read again")),
+            None,
+            second + 1,
+        );
+
+        // Assert
+        assert!(
+            matches!(
+                &unexplained,
+                Err(DecideError::Refused(Refusal::CommentRequiredAgain { id, approver }))
+                    if id == "policy:list" && approver == reviewer
+            ),
+            "{reviewer}: {unexplained:?}"
+        );
+        let explained = explained.expect("a further record that says why is recorded");
+        assert_eq!(explained.comment(), Some("read again"), "{reviewer}");
+    }
+    // The refused records are not in the store: two of each reviewer.
+    assert_eq!(load(&project).on_parts().len(), 4);
+}
+
+#[test]
+fn a_part_that_reads_otherwise_now_is_not_one_the_reviewer_has_a_record_on() {
+    // Arrange: an accept of `current`, and then the policy moved on.
+    let project = format_3(Some(POLICY));
+    let first = argument(&project).policy.expect("a policy");
+    on_part(&project, "sato", None, accept_part("current"), None, 1).expect("recorded");
+    move_on_to_cdr(&project);
+
+    // Act
+    let next = on_part(
+        &project,
+        "sato",
+        None,
+        accept_part("current"),
+        Some(first.version),
+        2,
+    );
+
+    // Assert
+    assert!(next.is_ok(), "{next:?}");
+}
+
+#[test]
+fn a_version_that_does_not_hash_to_the_name_it_is_handed_over_under_is_not_stored() {
+    // Arrange: a record on a part, and the text of the policy under the
+    // hash of another text.
+    let project = format_3(Some(POLICY));
+    let policy = argument(&project).policy.expect("a policy");
+    let other = version_hash("role chief { mallory }\n");
+    let record = PartRecord::new(PartFields {
+        part: Part::List,
+        view_hash: policy.parts.last().expect("the list").hash,
+        label: Label::Accept,
+        comment: None,
+        re: None,
+        reviewer: "sato".to_owned(),
+        timestamp: instant(1),
+        phase: Some("pdr".to_owned()),
+        until: None,
+        policy_hash: None,
+        frontend: Frontend::Browser,
+        signature: None,
+    })
+    .expect("a record");
+
+    // Act
+    let refused = records::record_on_parts(
+        &WorkingTree::new(project.dir.path()),
+        &project.store(),
+        (other, &policy.text),
+        &[record],
+    );
+
+    // Assert: refused by the hash the text does have, with neither the
+    // version nor the record written.
+    let Err(StoreError::MismatchedVersion { path, message }) = &refused else {
+        panic!("a mismatched version: {refused:?}");
+    };
+    let hex = other.to_string()["sha256:".len()..].to_owned();
+    assert_eq!(
+        path,
+        &project
+            .store()
+            .join(POLICIES_DIR)
+            .join(format!("{hex}.inkapolicy"))
+    );
+    assert_eq!(message, &format!("its text hashes to {}", policy.version));
+    assert!(!project.store().join("sato.jsonl").exists());
+    assert!(!project.store().join(POLICIES_DIR).exists());
+}
+
+/// A working tree in which the file at `unopened` fails the test when it is
+/// opened: what a pipe nobody writes to would never return from.
+struct NeverOpens<'s> {
+    inner: &'s WorkingTree,
+    unopened: PathBuf,
+}
+
+impl ReadText for NeverOpens<'_> {
+    fn read(&self, path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+        assert_ne!(path, self.unopened, "{} was opened", path.display());
+        self.inner.read(path)
+    }
+
+    fn list(&self, dir: &std::path::Path) -> std::io::Result<Vec<Entry>> {
+        self.inner.list(dir)
+    }
+
+    fn is_file(&self, path: &std::path::Path) -> bool {
+        self.inner.is_file(path)
+    }
+
+    fn real_path(&self, path: &std::path::Path) -> std::io::Result<PathBuf> {
+        self.inner.real_path(path)
+    }
+}
+
+impl Storage for NeverOpens<'_> {
+    type State = <WorkingTree as Storage>::State;
+
+    fn state(&self) -> Self::State {
+        self.inner.state()
+    }
+
+    fn take_in(&self, state: &mut Self::State, read: Read<'_>) {
+        self.inner.take_in(state, read);
+    }
+
+    fn take_in_written(&self, state: &mut Self::State, files: &[FileWrite<'_>]) {
+        self.inner.take_in_written(state, files);
+    }
+
+    fn write(&self, state: &Self::State, files: &[FileWrite<'_>]) -> Result<(), WriteError> {
+        self.inner.write(state, files)
+    }
+}
+
+#[test]
+fn what_stands_under_the_name_of_a_version_and_is_no_regular_file_is_refused_and_not_opened() {
+    // Arrange: a directory where the version of the policy would be stored.
+    // It is no regular file, as a pipe is not, and one a test can make
+    // anywhere.
+    let project = format_3(Some(POLICY));
+    let policy = argument(&project).policy.expect("a policy");
+    let hex = policy.version.to_string()["sha256:".len()..].to_owned();
+    let path = project
+        .store()
+        .join(POLICIES_DIR)
+        .join(format!("{hex}.inkapolicy"));
+    fs::create_dir_all(&path).expect("the directory");
+    let inner = WorkingTree::new(project.dir.path());
+    let storage = NeverOpens {
+        inner: &inner,
+        unopened: path.clone(),
+    };
+
+    // Act
+    let written = on_part_through(
+        &project,
+        &storage,
+        "sato",
+        None,
+        accept_part("list"),
+        None,
+        1,
+    );
+    let read = records::load_version_with(&project.store(), policy.version, &storage);
+
+    // Assert: both say what is there, and nothing is recorded.
+    for refused in [
+        written.map(|_| ()).map_err(|error| error.to_string()),
+        read.map(|_| ()).map_err(|error| error.to_string()),
+    ] {
+        let message = refused.expect_err("no regular file is no stored version");
+        assert!(
+            message.contains(&format!("failed to read {}", path.display()))
+                && message.contains("not a regular file"),
+            "{message}"
+        );
+    }
+    assert!(!project.store().join("sato.jsonl").exists());
+    assert!(path.is_dir());
+}
+
+#[test]
+fn a_record_v3_on_a_node_deserializes_as_a_record_and_one_on_a_part_does_not() {
+    // Arrange
+    let line_of = |name: &str| {
+        vectors()
+            .into_iter()
+            .find(|(path, _)| path.ends_with(name))
+            .expect("the vector")
+            .1
+            .line
+    };
+    let on_a_node = line_of("node-accept-without-phases.toml");
+    let on_a_part = line_of("part-accept-role.toml");
+
+    // Act
+    let node = serde_json::from_str::<Record>(&on_a_node);
+    let part = serde_json::from_str::<Record>(&on_a_part);
+
+    // Assert: the node is the record a store of format 3 reads from the
+    // line, in the layout v3; the part is refused as a part.
+    let node = node.expect("a record v3 on a node deserializes");
+    assert_eq!(node.version(), 3);
+    assert_eq!(node.phase(), None);
+    assert_eq!(
+        Recorded::from_line(&on_a_node).expect("the line reads"),
+        Recorded::Node(node.clone())
+    );
+    assert_eq!(serde_json::to_string(&node).expect("serializes"), on_a_node);
+    let error = part.expect_err("a record on a part is no record on a node");
+    let Ok(Recorded::Part(record)) = Recorded::from_line(&on_a_part) else {
+        panic!("the vector is a record on a part");
+    };
+    assert_eq!(
+        error.to_string(),
+        RecordError::OnAPart {
+            target: record.target()
+        }
+        .to_string()
+    );
+}
+
+#[test]
+fn a_record_v3_on_a_node_without_its_side_is_refused() {
+    // Arrange: a record on a node with `side` null, and with no `side`.
+    let line = vectors()
+        .into_iter()
+        .find(|(path, _)| path.ends_with("node-accept-minimal.toml"))
+        .expect("the vector")
+        .1
+        .line;
+    let null = line.replace("\"side\":\"pro\"", "\"side\":null");
+    let absent = line.replace("\"side\":\"pro\",", "");
+    assert!(null != line && absent != line);
+
+    for line in [null, absent] {
+        // Act
+        let read = Recorded::from_line(&line);
+        let deserialized = serde_json::from_str::<Record>(&line);
+
+        // Assert
+        assert!(
+            matches!(
+                read,
+                Err(inka_core::record::v2::ReadError::Record(
+                    RecordError::NoSide
+                ))
+            ),
+            "{read:?}"
+        );
+        let error = deserialized.expect_err("a record on a node states its side");
+        assert_eq!(error.to_string(), RecordError::NoSide.to_string());
+    }
 }
 
 /// One frozen vector.

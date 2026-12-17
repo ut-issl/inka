@@ -1679,6 +1679,13 @@ pub enum PartOperation {
         part: String,
         comment: Option<String>,
     },
+    /// States no judgement on whether the hold on a part `hold` names
+    /// should be released: the hold stays, as with
+    /// [`Operation::AbstainOnHold`] on a node.
+    AbstainOnHold {
+        hold: RecordId,
+        comment: Option<String>,
+    },
     /// Ends the hold on a part `hold` names, and says why.
     Release {
         hold: RecordId,
@@ -1698,9 +1705,9 @@ pub enum PartOperation {
 ///
 /// The rules held here are those every record is held to: a hold and a
 /// release say why, a further record of the reviewer on the same part as
-/// it reads now says why, a release ends a hold on a part that is not
-/// released yet, and a record is new to the store. Which acceptances make a
-/// version formal is not decided here.
+/// it reads now says why, a release and an abstain of a hold name a hold
+/// on a part that is not released yet, and a record is new to the store.
+/// Which acceptances make a version formal is not decided here.
 ///
 /// # Errors
 ///
@@ -1789,7 +1796,8 @@ struct OnPart {
 
 /// What `operation` says of a part of `policy`, the records on parts
 /// `existing` being those of the store: the part it names, or, for a
-/// release, the part of the hold it ends, which must be unreleased.
+/// release or an abstain of a hold, the part of that hold, which must be
+/// unreleased.
 fn on_part(
     policy: &crate::policy::canonical::Canonical,
     existing: &[PartRecord],
@@ -1803,6 +1811,28 @@ fn on_part(
             .ok_or_else(|| DecideError::UnknownPart {
                 part: name.to_owned(),
             })
+    };
+    // A record about a hold, a release or an abstain: the hold is there and
+    // not released yet, and the record carries its target and its view
+    // hash, as one about a hold on a node does.
+    let about = |hold: RecordId, label: Label, comment: Option<String>| {
+        let held = existing
+            .iter()
+            .find(|record| record.label() == Label::Hold && record.id() == hold)
+            .ok_or(Refusal::NoSuchHold { id: hold })?;
+        let released = existing
+            .iter()
+            .any(|record| record.label() == Label::Release && record.re() == Some(hold));
+        if released {
+            return Err(Refusal::AlreadyReleased { id: hold });
+        }
+        Ok((
+            held.part().to_string(),
+            held.view_hash(),
+            label,
+            comment,
+            Some(hold),
+        ))
     };
     let (part, view_hash, label, comment, re) = match operation {
         PartOperation::Accept { part, comment } => {
@@ -1823,28 +1853,8 @@ fn on_part(
                 None,
             )
         }
-        PartOperation::Release { hold, comment } => {
-            let released: HashSet<RecordId> = existing
-                .iter()
-                .filter(|record| record.label() == Label::Release)
-                .filter_map(PartRecord::re)
-                .collect();
-            let held = existing
-                .iter()
-                .find(|record| record.label() == Label::Hold && record.id() == hold)
-                .ok_or(Refusal::NoSuchHold { id: hold })?;
-            if released.contains(&hold) {
-                return Err(Refusal::AlreadyReleased { id: hold }.into());
-            }
-            // A release carries the target and the view hash of the hold.
-            (
-                held.part().to_string(),
-                held.view_hash(),
-                Label::Release,
-                comment,
-                Some(hold),
-            )
-        }
+        PartOperation::AbstainOnHold { hold, comment } => about(hold, Label::Abstain, comment)?,
+        PartOperation::Release { hold, comment } => about(hold, Label::Release, comment)?,
     };
     Ok(OnPart {
         part,

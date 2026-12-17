@@ -173,6 +173,7 @@ mod tests {
     use crate::graph::Side;
     use crate::identity::test_issuer;
     use crate::record::v2::{Frontend, Label, Record, RecordFields};
+    use crate::record::v3::{NodeFields, Part, PartFields, PartRecord};
     use crate::storage::{AddedLine, InMemory};
 
     const PROJECT: &str = "proj";
@@ -349,6 +350,184 @@ mod tests {
         );
         assert_eq!(listed.records[0].path, file("iwata"));
         assert_eq!(listed.records[0].record.label(), Label::Hold);
+    }
+
+    /// The fields of a record v3 on the node `target` by `reviewer`.
+    fn on_a_node(reviewer: &str, target: &str, timestamp: &str) -> NodeFields {
+        let v2 = fields(reviewer, target, Label::Accept, timestamp);
+        NodeFields {
+            target: v2.target,
+            view_hash: v2.view_hash,
+            side: v2.side,
+            label: v2.label,
+            comment: None,
+            re: None,
+            ancestors: Vec::new(),
+            tags: Vec::new(),
+            reviewer: v2.approver,
+            timestamp: v2.timestamp,
+            phase: None,
+            until: None,
+            policy_hash: None,
+            frontend: v2.frontend,
+            signature: None,
+        }
+    }
+
+    /// The fields of an accept of the part `part` by `reviewer`.
+    fn on_a_part(reviewer: &str, part: Part, timestamp: &str) -> PartFields {
+        let node = on_a_node(reviewer, "fiat:any", timestamp);
+        PartFields {
+            part,
+            view_hash: node.view_hash,
+            label: Label::Accept,
+            comment: None,
+            re: None,
+            reviewer: node.reviewer,
+            timestamp: node.timestamp,
+            phase: None,
+            until: None,
+            policy_hash: None,
+            frontend: node.frontend,
+            signature: None,
+        }
+    }
+
+    fn line_v3(record: &Recorded) -> String {
+        serde_json::to_string(record).expect("JSON")
+    }
+
+    /// A store of format 3 with the lines given for each reviewer.
+    fn store_v3(files: &[(&str, &[&Recorded])]) -> InMemory {
+        let storage = InMemory::new();
+        for (reviewer, records) in files {
+            let content: String = records
+                .iter()
+                .flat_map(|record| [line_v3(record), "\n".to_owned()])
+                .collect();
+            storage.put(file(reviewer), content);
+        }
+        storage
+    }
+
+    fn added_v3(lines: &[(&Recorded, &str)]) -> Vec<AddedLine> {
+        lines
+            .iter()
+            .map(|(record, commit)| AddedLine {
+                line: line_v3(record).into_bytes(),
+                commit: (*commit).to_owned(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn in_a_project_of_format_3_the_records_of_the_key_on_nodes_and_on_parts_are_listed() {
+        // Arrange: a key with a record on a node and records on parts, in
+        // two files and out of time order; beside them a record on a part
+        // of another key and an unsigned one. HEAD has every line but the
+        // last of the key's.
+        let key = 1;
+        let node = Recorded::Node(test_issuer::signed(
+            on_a_node("iwata", "fiat:leaf", "2026-12-08T10:00:00Z"),
+            "1001",
+            key,
+        ));
+        let role = Recorded::Part(test_issuer::signed(
+            on_a_part(
+                "iwata",
+                Part::Role("chief".to_owned()),
+                "2026-12-07T08:30:00Z",
+            ),
+            "1001",
+            key,
+        ));
+        let other = Recorded::Part(test_issuer::signed(
+            on_a_part("iwata", Part::Phases, "2026-12-07T00:00:00Z"),
+            "1001",
+            2,
+        ));
+        let list = Recorded::Part(test_issuer::signed(
+            on_a_part("noda", Part::List, "2026-12-09T09:00:00Z"),
+            "1001",
+            key,
+        ));
+        let unsigned = Recorded::Part(
+            PartRecord::new(on_a_part("noda", Part::Current, "2026-12-01T00:00:00Z"))
+                .expect("a record"),
+        );
+        let storage = store_v3(&[
+            ("iwata", &[&node, &other, &role]),
+            ("noda", &[&unsigned, &list]),
+        ]);
+        storage.set_added_lines(Ok(BTreeMap::from([
+            (
+                file("iwata"),
+                added_v3(&[(&node, "1a2b3c4"), (&other, "1a2b3c4"), (&role, "5d6e7f8")]),
+            ),
+            (file("noda"), added_v3(&[(&unsigned, "5d6e7f8")])),
+        ])));
+        let key_id = node.signature().expect("signed").key_id.clone();
+
+        // Act
+        let listed = signed_by(
+            Path::new(PROJECT),
+            Format::V3,
+            &storage,
+            &test_issuer::issuers(),
+            &key_id,
+        )
+        .expect("the records load");
+
+        // Assert: the three of the key, by their timestamps, each where it
+        // stands and with the commit of its line.
+        assert_eq!(listed.unread, None);
+        let found: Vec<_> = listed
+            .records
+            .iter()
+            .map(|signed| {
+                (
+                    signed.record.target(),
+                    signed.path.clone(),
+                    signed.line,
+                    signed.commit.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "policy:role:chief".to_owned(),
+                    file("iwata"),
+                    3,
+                    Commit::Added("5d6e7f8".to_owned())
+                ),
+                (
+                    "fiat:leaf".to_owned(),
+                    file("iwata"),
+                    1,
+                    Commit::Added("1a2b3c4".to_owned())
+                ),
+                (
+                    "policy:list".to_owned(),
+                    file("noda"),
+                    2,
+                    Commit::NotCommitted
+                ),
+            ]
+        );
+        // Each is the record of its line, on a part or on a node, verified.
+        for (signed, record) in listed.records.iter().zip([&role, &node, &list]) {
+            assert_eq!(line_v3(&signed.record), line_v3(record));
+            assert_eq!(
+                matches!(signed.record, Recorded::Part(_)),
+                matches!(record, Recorded::Part(_))
+            );
+        }
+        assert!(listed.records.iter().all(|signed| match &signed.record {
+            Recorded::Node(record) => record.signer().is_some(),
+            Recorded::Part(record) => record.signer().is_some(),
+        }));
     }
 
     #[test]

@@ -241,9 +241,10 @@ impl PartRecord {
     /// # Errors
     ///
     /// Returns a [`RecordError`] when the fields break a record invariant:
-    /// a label a part does not take, a release without `re`, an accept or a
-    /// hold with one, a hold or a release without a comment, and the rules
-    /// every record's fields are held to.
+    /// a part whose name a stored line does not read back, a label a part
+    /// does not take, a release without `re`, an accept or a hold with one,
+    /// a hold or a release without a comment, and the rules every record's
+    /// fields are held to.
     pub fn new(fields: PartFields) -> Result<Self, RecordError> {
         let record = Self {
             part: fields.part,
@@ -265,6 +266,13 @@ impl PartRecord {
     }
 
     fn validate(&self) -> Result<(), RecordError> {
+        // The part is one its name reads back as: a record built with a
+        // name a stored line cannot carry would be written, and then stop
+        // the store from loading.
+        let name = self.part.to_string();
+        if name.parse::<Part>().as_ref() != Ok(&self.part) {
+            return Err(InvalidPart(name).into());
+        }
         let label = self.label;
         match (label, self.re.is_some()) {
             (Label::Resolved | Label::Dismiss, _) => {
@@ -662,6 +670,74 @@ mod tests {
             "policy",
         ] {
             assert!(name.parse::<Part>().is_err(), "`{name}` should not parse");
+        }
+    }
+
+    fn on(part: Part) -> Result<PartRecord, RecordError> {
+        PartRecord::new(PartFields {
+            part,
+            view_hash: "sha256:adabb7fe0fafb8de79f87f76daa1b2e600dfb6a875308a1a83d35f1ea5bc9fda"
+                .parse()
+                .expect("a hash"),
+            label: Label::Accept,
+            comment: None,
+            re: None,
+            reviewer: "erin".to_owned(),
+            timestamp: "2026-12-11T10:00:00Z".parse().expect("a timestamp"),
+            phase: None,
+            until: None,
+            policy_hash: None,
+            frontend: Frontend::Serve,
+            signature: None,
+        })
+    }
+
+    #[test]
+    fn a_record_is_not_built_on_a_part_whose_name_a_stored_line_does_not_read_back() {
+        // Arrange: a role and a rule, each with a name that is empty, padded
+        // or carries a control character, and a role of two words.
+        let names = ["", " chief", "chief ", "chi\u{7}ef", "a\nb"];
+        let parts = names
+            .iter()
+            .flat_map(|name| {
+                [
+                    Part::Role((*name).to_owned()),
+                    Part::Rule((*name).to_owned()),
+                ]
+            })
+            .chain([Part::Role("two words".to_owned())]);
+
+        for part in parts {
+            // Act
+            let built = on(part.clone());
+
+            // Assert: refused with the name a line would have carried.
+            assert_eq!(
+                built,
+                Err(RecordError::Part(InvalidPart(part.to_string()))),
+                "{part:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_record_built_on_a_part_is_one_its_stored_line_reads_back() {
+        for part in [
+            Part::Role("chief".to_owned()),
+            Part::Phases,
+            Part::Current,
+            Part::List,
+            Part::Rule("accept objective * #safety".to_owned()),
+        ] {
+            // Arrange
+            let record = on(part.clone()).expect("a record on the part");
+
+            // Act
+            let line = serde_json::to_string(&record).expect("serializes");
+            let read = Recorded::from_line(&line).expect("the line reads");
+
+            // Assert
+            assert_eq!(read, Recorded::Part(record), "{part:?}");
         }
     }
 }
