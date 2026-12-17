@@ -55,12 +55,17 @@ settle each. Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/
   protection. Whether anything stronger is needed — a transparency log — is a
   reserved extension point, adopted if certification demands it.
 - **The form of a certificate.** An OpenSSH certificate is the leading
-  option. Also undecided: the spelling of the four `frontend` values, where the
-  issuer's public log lives and how it is read, and the name of the command
-  that checks records before a shared branch.
+  option. Also undecided: the spelling of the four `frontend` values, and where
+  the issuer's public log lives and how it is read.
 - **Login with Google.** Login with GitHub was tried from a terminal and from
-  a phone's browser. Login with Google has been tried from neither, and the
-  issuer itself — issuing, the log, stopping a key — has not been built.
+  a phone's browser, and the issuer — issuing, the log, stopping a key — is
+  built for GitHub. Login with Google from a terminal is built (#470): its
+  device flow goes through the issuer, which holds the client secret. It was
+  tried with Google itself on 2026-12-15: the certificate names the verified
+  email address and `google:<sub>`, and a record signed under it verifies
+  offline and passes `inka eval --online`. Stopping a key of a Google account
+  is tested against a stand-in only. Login with Google from a phone's browser
+  (release 6) has not been tried.
 - **Replacing the issuer.** The issuer is the one the inka project runs. A
   project naming an issuer of its own, or GitHub's identity tokens for
   workflows standing in for certificates, are left for later; the certificate

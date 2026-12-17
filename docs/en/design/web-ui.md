@@ -24,20 +24,72 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
   nothing that carries meaning: no hash, no review state, no verdict, no queue order, no ordering or grouping
   of nodes, no rule about what may be recorded. Those come from the core, exactly as `inka review` and
   `inka eval` read them. The TypeScript code decides only where things are drawn and what the viewer has open —
-  layout, expansion, selection, search text.
+  layout, expansion, selection, search text — and holds what the viewer chose for the queue, which it sends to
+  the core and does not apply itself (see [Filters and order](#filters-and-order)).
 - The core runs in the browser. The bundle carries the core built as Wasm from the source the command line is
   built from, and the page computes with it; for the same input it returns what the native core returns
   (`spec.md`, Front ends). There is no second path in which a server computes the page.
-- Until the core is built into the bundle, the `inka serve` server computes the page and records the decisions
-  through the core's pair of functions (`spec.md`, Front ends): the same page and the same records, computed on
-  the device that serves them. The TypeScript code computes nothing either way.
 - One application, two places it is opened from. The bundle that `inka serve` serves and the one opened
   directly in a browser are the same. They differ in what the core reads and writes: the working tree, through
   the server, or a branch on GitHub, through its API (see [Opened directly in a browser](#opened-directly-in-a-browser)).
 - The `inka serve` server reads and writes the working tree and signs with the key on the device, and nothing
   else: it computes no page and decides nothing about what may be recorded. A write request from the page
   carries the state of the files the page computed from, and the server checks that this state is unchanged
-  and writes, atomically; it compares bytes and computes no hash of a view (`spec.md`, Front ends).
+  and writes, atomically; to decide that, it compares bytes and computes no hash of a view (`spec.md`,
+  Front ends). Apart from deciding, the write route validates what it is sent: a stored view is held to the
+  hash its file name is, which the server computes from the view's content.
+  Its routes for a page that computes:
+  - `GET /api/files`: the files the core reads — `inka.toml`, the policy files beside it, the `*.inka` files
+    under `argument/`, the values and evidence files the manifest names, and the records and stored views —
+    in one snapshot, with the state of that reading: the digest of every file read and the entries of every
+    directory listed. What a link takes outside the project or into `.git` is left out, a directory is
+    entered once however many links lead to it, a name the manifest gives through `..` is read where it
+    leads inside the project, and a file that is there and cannot be read, or is not a regular file, fails
+    the snapshot rather than leaving it short. A name the manifest gives fails the snapshot too when the page
+    could not read the file the core reads by it: an absolute path to a file inside the project, which is to
+    be named relative to the project instead; and a name with `..` after a link, which the disk resolves
+    after the link and the page by name, so that the two lead to different files — name that file without
+    `..`. A write checks the names again, and is answered as a change when one no longer leads where it did.
+    A reading that cannot be told to the page whole, such as a name that is not UTF-8, is marked so, and no
+    write is made from it.
+  - `GET /api/files/<path>`: one file inside the project, such as the image of a figure, and with
+    `?sha256=<digest>` only while its bytes have that digest. Nothing outside the project's directory, once
+    links are followed, and nothing in `.git` is served. A PNG, JPEG, GIF or WebP image, by its bytes, is
+    answered to be shown, under a policy that lets it load and run nothing (`default-src 'none'; sandbox`);
+    any other file is answered as a download, never as a page, a script or an SVG.
+  - `POST /api/sign`, on a server that signs: the records the page wrote for the session, signed with the key
+    on the device. A record is held to its form, not decided on: it is the session reviewer's, made in
+    `inka serve`, stamped within five minutes of the server's clock, and unsigned or addressed to this key —
+    written with its `key_id` and `cert` and `-` for `sig`, as the core in the page writes it for a session
+    that signs.
+  - `POST /api/write`, on a recording server: what a decision wrote, with the state of the snapshot it was
+    computed from, written in one step if that state still holds and with nothing written otherwise. Only
+    what a decision writes is written:
+    - records of the session appended to the reviewer's file — signed with the device's key on a server that
+      signs — sent as the lines appended, not as the file, so that a write stays small however long the
+      file grows; a last record with no line ending gets one before them;
+    - stored views, whole, each held to the hash its name is, as the core stores them; one that is there and
+      is that view is kept as it is, and one that is there and is not is replaced only when the snapshot
+      read its bytes;
+    - an argument file with one defeater written into it and nothing else changed: the server holds the new
+      text to the old one with the defeater written in as the core writes it — a `fiat` block added after
+      one block, and its id added to that block's `defeaters:` — and decides nothing about the argument. The
+      reviewer's hold on the new defeater, `raised in review`, is in the same write, as a raise writes the
+      two in one step; a defeater sent without it is refused.
+
+    Every file is written where its path leads inside the project, through no link and into no `.git`. A
+    file is read without waiting on it: a pipe in the place of a file is refused, and one the snapshot read
+    as a file has changed. A file the snapshot read that is gone, or is no longer a file, makes the write a
+    change, which the page reads the project again for; and a record file the snapshot saw only as missing
+    is appended to only while it is still missing.
+
+    "In one step" holds among inka's own writes, which take the project's lock: no other write of inka lands
+    between the check of the state and the write. An editor saving a file takes no lock, so a save that lands
+    after the check and before the write, to a file the write does not replace, is not seen: the record is
+    written against what the snapshot read. A save before the check is seen, as a change.
+
+  The routes that write sit behind the same checks as a decision: the server's own name, its own page, its
+  session token.
 - The data the core hands the TypeScript code has one definition, in Rust. The TypeScript types are generated
   from it; the bundle holds no hand-written copy that could drift.
 - Nothing keeps state of its own about the argument. Every page is derived from the project's files as they are
@@ -178,6 +230,27 @@ The local view is the unit both surfaces present a node in. It is what an accept
 - Any queued target can also be opened directly; the queue's order is a recommendation, not a gate. Any node a
   record can be made on can be opened too, and one the reviewer has judged offers Change decision.
 - Progress — the position in the queue and what remains — is always visible.
+
+### Filters and order
+
+The reviewer can narrow the queue and choose its order, with the same result as `inka review` with `--state`,
+`--tag`, `--namespace` and `--order` (`cli.md`, Narrowing by state and namespace, and the order).
+
+- Filters: by review state, by tag (every tag chosen), and by namespace (a namespace and those under it; `::` is
+  the root). The states chosen are joined by "or", and so are the namespaces; the tags chosen are joined by
+  "and"; different kinds are joined by "and". Orders: from the leaves up (the default),
+  from the roots down, by file, and by id.
+- The sidebar offers them. The choice is sent with the request for the page, and the core narrows and orders
+  the queue and says on the page what was chosen and how large the whole queue is. The front end holds only
+  the choice, as it holds the search text; it filters and orders no target itself. The values a control offers
+  are the tags and namespaces the page's nodes carry.
+- The queue in the sidebar keeps its sections by state, and the order applies within each. The walk takes only
+  the narrowed targets, in the chosen order; the progress counts them, and says how many the whole queue holds.
+- The filters by tag and by namespace also narrow the list of every node.
+- The verdict is not narrowed: the count, the statuses and the holds that fail the overall result are those of
+  the whole argument, and while a filter is active the sidebar says so, with the size of the whole queue.
+- A hold in the queue whose node is gone is not listed while a filter by state or namespace is active: it has
+  neither. The holds that fail the overall result are listed whole, as above.
 - A target has one address, and its steps are taken on it. A judgement that waits for the holds on the node is
   kept by the page until it is recorded; leaving the target before then drops it, and the page says so.
 - The page is read again after every write and whenever its window comes back into focus. A reading that fails
@@ -519,7 +592,8 @@ the local view's contract content.
 
 - **Sidebar.** On both surfaces a sidebar lists the review queue and every node of the argument, and finds
   nodes by id and by description text. An entry shows the node's mode and status; choosing one opens the node.
-  The search is one, shared by the two surfaces.
+  The search is one, shared by the two surfaces. The sidebar also offers the filters and the order of the queue
+  (see [Filters and order](#filters-and-order)).
 - **Hover.** Hovering a reference to a node — a listed node in a local view, a parent, a sidebar entry, a
   clipped card — previews that node's mode, id, status and description. A preview never offers a decision, and
   nothing is reachable only through one.
@@ -537,9 +611,11 @@ What the viewer has open survives leaving the surface, opening another target, r
 `inka serve` and closing the browser. It is kept in the browser's `localStorage`, and only there.
 
 - **What.** The nodes expanded on the graph surface; the pan and zoom of the graph's canvas; the widths of the
-  graph surface's panes; the sidebar's search text; and the comment of a decision being written, per target and
-  per view hash.
-- **View state only.** Nothing remembered is sent to the server, and nothing the server answers depends on it.
+  graph surface's panes; the sidebar's search text; what was chosen for the queue; and the comment of a decision
+  being written, per target and per view hash.
+- **View state only.** Nothing remembered is sent to the server, and nothing the server answers depends on it,
+  except the choice for the queue, which is sent with the request for the page and decides only which targets
+  the page lists and in what order. A tag or a namespace the page no longer offers is dropped from it.
   The page is still read on every load and never cached. It decides no ordering, grouping, verdict or anything
   else the Foundation leaves to the core.
 - **Scoped by project.** The page names its project by an identifier the server gives it: the same for the same

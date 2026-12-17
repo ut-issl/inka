@@ -18,7 +18,6 @@
 
 import { type RefObject, useEffect, useId, useRef, useState } from 'react'
 
-import { PREVIEW_URL } from '../config'
 import type { DecisionData } from '../generated/DecisionData'
 import type { DecisionResponse } from '../generated/DecisionResponse'
 import type { HoldData } from '../generated/HoldData'
@@ -379,7 +378,7 @@ export function Steps({
           deadlines={snapshot.deadlines}
           onWrite={(written) => raise(written, from)}
           onCancel={() => setWriting(null)}
-          resolve={(text) => previewText(PREVIEW_URL, reviewer, text)}
+          resolve={(text) => previewText(reviewer, snapshot, text)}
           {...(node.view_hash === null
             ? {
                 // The node takes no record as the project reads now: the

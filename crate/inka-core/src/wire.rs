@@ -23,7 +23,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::argument::{Argument, Rejected, load_argument, load_argument_with};
+use crate::argument::{Argument, Rejected, load_argument_with};
 use crate::counting::Reviewing;
 use crate::eval::{BlameReason, Evaluation};
 use crate::graph::Side;
@@ -32,6 +32,7 @@ use crate::identity::{Device, Issuers};
 use crate::judge::Judge;
 use crate::lines::LineDifference;
 use crate::local::LocalContent;
+use crate::queue::QueueChoice;
 use crate::record::Timestamp;
 use crate::record::v2::{Frontend, Label, RecordId};
 use crate::recording::Refusal;
@@ -42,7 +43,7 @@ use crate::review::{
     Reviewer, current_hash,
 };
 use crate::source::{DiagnosticRef, Diagnostics, Error, SourceMap, Warning};
-use crate::storage::{DiskText, Pinned, Storage, WorkingTree};
+use crate::storage::{DiskText, Pinned, ReadText, Storage, WorkingTree};
 use crate::view::{ArgumentView, Mode};
 
 /// What one request for a project answers with.
@@ -108,6 +109,37 @@ pub struct Snapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub project: Option<String>,
+    /// How the queue on this page was narrowed and ordered, when the
+    /// request chose anything (`queue::QueueChoice`): `queue` and, under a
+    /// filter by tag or namespace, `order` are then arranged by it, and
+    /// this says what was chosen and how large the whole queue is. `None`,
+    /// and left out of the JSON, for the default choice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub listing: Option<Listing>,
+}
+
+/// What a request chose for the queue of its page, and the size of the
+/// whole queue, which a front end says while a filter is active.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Listing {
+    /// The review states chosen, as a request spells them
+    /// (`not-accepted`, `changed`, `accepted-by-others`, `on-hold`,
+    /// `blocked`).
+    pub states: Vec<String>,
+    /// The tags chosen, without `#`.
+    pub tags: Vec<String>,
+    /// The namespaces chosen; `""` is the root.
+    pub namespaces: Vec<String>,
+    /// The order chosen: `leaves-up`, `roots-down`, `file` or `id`.
+    pub order: String,
+    /// Whether any filter is active. The order alone is not one.
+    pub filters: bool,
+    /// How many targets the whole queue lists, the blocked among them.
+    pub whole_targets: u32,
+    /// How many targets a walk of the whole queue visits.
+    pub whole_walk: u32,
 }
 
 /// The phases a new defeater's `until:` may name, as `inka review` offers
@@ -616,6 +648,11 @@ pub struct ReviewerSession {
     /// Proof that a request comes from a page this server served for this
     /// run; sent back with every decision.
     pub token: String,
+    /// The certificate the server signs under, as one OpenSSH line: a page
+    /// that computes presents the session that signs under it, and writes
+    /// its records for the server's key to sign. `null` when it records
+    /// unsigned.
+    pub certificate: Option<String>,
 }
 
 /// One decision, as a page asks for it to be recorded.
@@ -721,7 +758,17 @@ pub enum Preview {
 /// files, and writes nothing.
 #[must_use]
 pub fn preview(project_dir: &Path, request: &PreviewRequest) -> Preview {
-    match crate::project::render_text(project_dir, &DiskText, &request.text) {
+    preview_with(&DiskText, project_dir, request)
+}
+
+/// [`preview`], with the project read through `reader`.
+#[must_use]
+pub fn preview_with(
+    reader: &dyn ReadText,
+    project_dir: &Path,
+    request: &PreviewRequest,
+) -> Preview {
+    match crate::project::render_text(project_dir, reader, &request.text) {
         Ok(text) => Preview::Rendered { text },
         Err(crate::project::RenderTextError::Undefined(messages)) => {
             Preview::Undefined { messages }
@@ -1066,7 +1113,37 @@ pub fn page(project_dir: &Path, reviewer: Option<&str>, issuers: &Issuers) -> Pa
 /// what it records sees its own signed judgements as its own.
 #[must_use]
 pub fn page_for(project_dir: &Path, reviewer: Option<Reviewing<'_>>, issuers: &Issuers) -> Page {
-    let argument = match load_argument(project_dir) {
+    page_chosen(project_dir, reviewer, issuers, &QueueChoice::default())
+}
+
+/// [`page_for`] with the queue narrowed and ordered as `choice` says: the
+/// page of a request that chose filters or an order. The verdict, the
+/// statuses and every count but the queue's are those of the whole
+/// argument, whatever the choice.
+#[must_use]
+pub fn page_chosen(
+    project_dir: &Path,
+    reviewer: Option<Reviewing<'_>>,
+    issuers: &Issuers,
+    choice: &QueueChoice,
+) -> Page {
+    page_with(&DiskText, project_dir, reviewer, issuers, choice)
+}
+
+/// [`page_chosen`] on a project read through `reader` instead of the disk:
+/// the manifest, the values and evidence files, the argument files and the
+/// record store are all read through it, and nothing else is. A project
+/// held in memory — the files a browser hands over — is presented by the
+/// same code as one on the disk.
+#[must_use]
+pub fn page_with(
+    reader: &dyn ReadText,
+    project_dir: &Path,
+    reviewer: Option<Reviewing<'_>>,
+    issuers: &Issuers,
+    choice: &QueueChoice,
+) -> Page {
+    let argument = match load_argument_with(project_dir, reader) {
         Ok(argument) => argument,
         Err(Rejected {
             source_map,
@@ -1079,10 +1156,51 @@ pub fn page_for(project_dir: &Path, reviewer: Option<Reviewing<'_>>, issuers: &I
         }
     };
     let store = records::store_dir(project_dir, argument.view.format);
-    match review::page_for(&argument, &store, &DiskText, reviewer, issuers) {
-        Ok(page) => Page::Argument(page.snapshot),
+    match review::page_for(&argument, &store, reader, reviewer, issuers) {
+        Ok(mut page) => {
+            if *choice != QueueChoice::default() {
+                arrange(&mut page.snapshot, &argument.view, &page.queue, choice);
+            }
+            Page::Argument(page.snapshot)
+        }
         Err(error) => rejected(&argument, &error.to_string()),
     }
+}
+
+/// Narrows and orders the queue of `snapshot` as `choice` says, from the
+/// whole `queue` of `view`, and says so in [`Snapshot::listing`]. A filter by
+/// tag or namespace narrows the list of every node too; one by state does
+/// not, since a node that is not queued has no state of the queue.
+pub fn arrange(
+    snapshot: &mut Snapshot,
+    view: &ArgumentView,
+    queue: &ReviewQueue,
+    choice: &QueueChoice,
+) {
+    let whole_walk = queue
+        .items
+        .iter()
+        .filter(|item| item.state.takes_decision())
+        .count();
+    snapshot.queue = queue_data(&choice.arrange(view, queue));
+    if !(choice.tags.is_empty() && choice.namespaces.is_empty()) {
+        snapshot
+            .order
+            .retain(|id| view.node(id).is_some_and(|node| choice.admits_node(node)));
+    }
+    snapshot.listing = Some(Listing {
+        states: choice
+            .states
+            .iter()
+            .map(|state| state.name().to_owned())
+            .collect(),
+        tags: choice.tags.clone(),
+        namespaces: choice.namespaces.clone(),
+        order: choice.order.name().to_owned(),
+        filters: choice.filters(),
+        whole_targets: count(queue.items.len() + queue.blocked.len()),
+        whole_walk: count(whole_walk),
+    });
 }
 
 /// The rejection of a project that loaded but cannot be evaluated: the one
@@ -1228,6 +1346,7 @@ pub(crate) fn snapshot(
         warnings: warning_findings(source_map, warnings),
         deadlines: Deadlines::of(&argument.manifest.phases),
         project: None,
+        listing: None,
     }
 }
 
@@ -1557,6 +1676,7 @@ fn findings(source_map: &SourceMap, diagnostics: &Diagnostics) -> Vec<Finding> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::argument::load_argument;
 
     /// An unsigned judge, as the records of these tests are made.
     fn unsigned(reviewer: &str) -> crate::judge::Judge {

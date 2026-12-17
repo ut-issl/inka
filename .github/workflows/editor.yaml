@@ -42,7 +42,7 @@ jobs:
               - .github/workflows/editor.yaml
 
   check:
-    name: Type-check the VS Code extension
+    name: Type-check and package the VS Code extension
     needs: determine-changes
     if: ${{ needs.determine-changes.outputs.editor == 'true' }}
     runs-on: ubuntu-latest
@@ -69,6 +69,15 @@ jobs:
 
       - name: Run tsc
         run: npm run check
+
+      # The release packages the extension with vsce, which refuses what
+      # tsc accepts, such as @types/vscode ahead of engines.vscode. Packaging
+      # it here, without the server the release bundles, finds that on the
+      # pull request instead of in the release.
+      - name: Package the extension
+        run: |
+          cp ../../LICENSE-MIT ../../LICENSE-APACHE .
+          npx vsce package --out "${RUNNER_TEMP}/inka-vscode.vsix"
 
   collect:
     name: Collect editor CI results

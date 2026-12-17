@@ -9,8 +9,9 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
 ## The code
 
 - `issuer/core` (the crate `inka-issuer`) holds all the logic: reading a request, checking the signature over the
-  challenge, confirming the login with GitHub, building the certificate, the rows of the log, the transformed account
-  numbers, the rate limits, the routes and their answers, and the SQL. It builds and is tested natively.
+  challenge, confirming the login with GitHub, building and renewing the certificate, the rows of the log, the
+  transformed account numbers, the rate limits, the routes and their answers, and the SQL. It builds and is tested
+  natively.
 - `issuer/worker` (the crate `inka-issuer-worker`) joins it to Cloudflare: the D1 database, `fetch`, the rate
   limiters, the secrets and the clock. It is built for `wasm32-unknown-unknown` with `worker-build`.
 - `issuer/migrations` holds the D1 tables, and `issuer/wrangler.toml` the Worker's settings.
@@ -30,13 +31,18 @@ status; a message names what was wrong, and quotes nothing of the request. No an
 | --- | --- |
 | `POST /challenge` | `{"challenge", "expires_at"}`: a one-time value and its expiry in Unix seconds. |
 | `POST /certificate` | `{"certificate"}`: the certificate, one OpenSSH line without a comment. |
+| `POST /renew` | `{"certificate"}`: a new certificate in place of the one given, as `POST /certificate` answers. |
+| `POST /keys` | `{"keys"}`: the keys certified for the account that logs in ([Stopping a key](#stopping-a-key)). |
+| `POST /stop` | `{"row"}`: the row of the public log that stopped the key ([Stopping a key](#stopping-a-key)). |
+| `POST /google/device` | Google's start of a device flow, passed on ([Login with Google](#login-with-google)). |
+| `POST /google/token` | `{"access_token"}` once the user has entered the code ([Login with Google](#login-with-google)). |
 | `GET /log?after=<seq>&limit=<n>` | `{"rows", "next_after"}`: up to `limit` rows after `after`, in order. |
 | `GET /log/certificate/<hash>` | The row of the certificate of that hash, or 404. |
 | `GET /log/key/<fingerprint>` | `{"rows"}`: the rows of the key of that fingerprint, in order. |
-| `GET /issuer-key` | `{"current", "next"}`: the issuer keys, each `{"slot", "public_key"}`; `next` may be `null`. |
+| `GET /issuer-key` | `{"current", "next", "renewable", "not_renewable"}`: the issuer keys ([The keys](#the-keys)). |
 
 - A challenge is 32 random bytes in lowercase hexadecimal. It can be used once, within 5 minutes; the time it is
-  held to is read when the body of `POST /certificate` has come in, not when the request started.
+  held to is read when the body of `POST /certificate` or `POST /renew` has come in, not when the request started.
 - The body of `POST /certificate`, at most 16 KiB:
 
   ```json
@@ -57,60 +63,220 @@ status; a message names what was wrong, and quotes nothing of the request. No an
   2. It reads the body as a stream, and stops as soon as it is past 16 KiB (413 `too_large`; a larger
      `Content-Length` is refused before anything); then the device key, which must be ed25519.
   3. It checks the signature over the challenge (400 `signature`). A bad signature leaves the challenge unused.
-  4. It takes the challenge, so that it is used once (400 `challenge` when it is unknown, used or expired).
-  5. It asks GitHub whether the token was given to inka's login app: `POST /applications/{client_id}/token`, with the
+  4. It checks that the key was not stopped (403 `key_stopped`), leaving the challenge unused. inka then makes a new
+     key, and asks again for it with the same token (`cli.md`, `inka auth`).
+  5. It takes the challenge, so that it is used once (400 `challenge` when it is unknown, used or expired).
+  6. It asks GitHub whether the token was given to inka's login app: `POST /applications/{client_id}/token`, with the
      app's client id and client secret. A token of another app, or one GitHub does not know, gets 401
      `login_refused`, and GitHub is asked nothing more.
-  6. It asks GitHub's `GET /user` with the token for the login, the account number and the profile name, which must
+  7. It asks GitHub's `GET /user` with the token for the login, the account number and the profile name, which must
      be of the account the check named. A token GitHub does not take gets 401 `login_refused`; GitHub failing gets
      502 `provider`.
-  7. It checks that the login can be a reviewer name in inka (422 `reviewer_name`): a login that is a device name of
+  8. It checks that the login can be a reviewer name in inka (422 `reviewer_name`): a login that is a device name of
      Windows, such as `con`, cannot.
-  8. It issues the certificate, appends its row to the log, stores the transformed account number for the key, and
+  9. It issues the certificate, appends its row to the log, stores the transformed account number for the key, and
      returns the certificate.
+- The body of `POST /renew`, at most 16 KiB:
+
+  ```json
+  {
+    "certificate": "ssh-ed25519-cert-v01@openssh.com AAAA…",
+    "challenge": "<from POST /challenge>",
+    "signature": "<sshsig blob in base64>"
+  }
+  ```
+
+  `certificate` is the certificate the device holds, as the issuer gave it. `signature` is an sshsig by the
+  certified key over the characters of the challenge, under the namespace `certificate-renewal@inka-project.org`,
+  in the form of `POST /certificate`. The namespace is apart from that of a request, so that a proof made for one
+  route is good for no other.
+- A renewal asks the provider nothing: the device proves it holds the certified key, and the certificate says who it
+  is for and when the login was ([Renewal](#renewal)). The issuer answers `POST /renew` in this order, all at the time
+  read when the body has come in, and a step that fails ends the request with no certificate:
+  1. It holds the request to the rate limit of its address (429 `rate_limited`). Nothing of the body is read before.
+  2. It reads the body as a stream, as `POST /certificate` does (413 `too_large`).
+  3. It checks the certificate (400 `certificate`): an OpenSSH user certificate of an ed25519 key with no critical
+     option, signed with the issuer's current key or a key of `RENEWABLE_ISSUER_KEYS`, and not with a key of
+     `UNRENEWABLE_ISSUER_KEYS`; not expired, and valid now, with one principal and a display name.
+  4. It checks that the certificate's `logged-in` day began less than 90 days ago (403 `login_expired`). A
+     certificate without the extension, or with one that is not a day, is refused the same way.
+  5. It checks the signature over the challenge (400 `signature`). A bad signature leaves the challenge unused.
+  6. It checks that the certificate is in the public log (400 `certificate`): what the issuer did not log, it did not
+     issue, and it is not renewed.
+  7. It checks that the key was not stopped (403 `key_stopped`).
+  8. It takes the challenge, so that it is used once (400 `challenge`).
+  9. It issues the new certificate, appends its row to the log, and returns it, as `POST /certificate` does in its
+     step 9. The transformed account number is stored already, so nothing new is stored.
 - `GET /log` gives 100 rows when `limit` is left out, and 500 at most. When a page is full, `next_after` is the
   `after` of the next; otherwise it is `null`. `GET /log/key/` gives 1000 rows at most. The hash in
   `/log/certificate/` is as the log holds it. The fingerprint in `/log/key/` is `SHA256:…` as OpenSSH prints it; its
   `/` and `+` may be percent-encoded or not.
-- `GET /issuer-key` shows the current key, which signs, and the next key, which does not sign until it is promoted
-  (see [The keys](#the-keys)). Anyone can compare them with `crate/inka-core/issuer-keys`.
-- Logging in with Google (#470) will be another value of `login.provider`: everything after step 6 is the same.
+- `GET /issuer-key` shows the current key, which signs, and the next key, which does not sign until it is promoted,
+  each `{"slot", "public_key"}`, `next` possibly `null`; and the lists `renewable` and `not_renewable` of
+  [Renewal](#renewal), public keys as OpenSSH lines (see [The keys](#the-keys)). Anyone can compare them with
+  `crate/inka-core/issuer-keys`.
+- A Google login is `{"provider": "google", "access_token": "<from POST /google/token>"}` in `login`, in
+  `POST /certificate`, `POST /keys` and `POST /stop` alike. Steps 6 to 8 are then those of
+  [Login with Google](#login-with-google); every other step is the same.
+
+## Login with Google
+
+A person without a GitHub account logs in with Google (#470). Google's device flow, unlike GitHub's, needs the
+client secret to finish, and inka holds no secret: so the issuer goes through the flow for inka, and inka talks to the
+issuer alone.
+
+1. `POST /google/device`, with no body, asks Google's `https://oauth2.googleapis.com/device/code` with the client id
+   and the scopes `openid email`, and answers what Google answers:
+   `{"device_code", "user_code", "verification_url", "expires_in", "interval"}`. The device code is good for nothing
+   without the client secret.
+2. The user opens the page and enters the code. Meanwhile inka polls `POST /google/token` with
+   `{"device_code": "…"}`, at the interval, at most 16 KiB. The issuer asks Google's
+   `https://oauth2.googleapis.com/token` with the client id, the client secret and the device code, and answers, as
+   Google says: 400 `authorization_pending` until the code is entered, 400 `slow_down` when inka polls too often
+   (inka then waits 5 seconds more each time), 403 `access_denied` when the user refused, 400 `expired_token` when
+   the code expired or is not Google's, and 502 `provider` for any other answer. Once the code is entered, it answers
+   `{"access_token"}`: the access token alone. Google's ID token and refresh token are passed on to no one, and kept
+   nowhere.
+3. inka sends the access token in `login`, as for GitHub. In place of GitHub's steps 6 and 7, the issuer asks
+   Google's `https://oauth2.googleapis.com/tokeninfo`, over TLS, with the token in the body and not the URL. The
+   answer must name inka's client as the token's `aud` (and as its `azp`, when it has one), or the login is refused
+   with 401 `login_refused`, as is a token Google does not take. Its `sub` is the account id, which must be decimal
+   digits; its `email` must be one Google verified (`email_verified`), or the login is refused with 403
+   `email_not_verified`. Nothing else of the account is read: the scopes give no profile name.
+4. In place of step 8, the address must be a reviewer name in inka (422 `reviewer_name`): one `@`, up to 249
+   characters of ASCII letters, digits, `.`, `_`, `-`, `+` and `@`, not starting or ending with `.`, and with no
+   device name of Windows before its first `.`. An address with another character is refused, not changed. The
+   bound of 249 leaves room for `.jsonl` in the name of the file of the reviewer's records, which a file system
+   takes up to 255 bytes; an address may be up to 254.
+
+The certificate of a Google login has the address as its principal, which is the reviewer name, and
+`google:<sub>` as its key id; the display name is the one given, or else the address. A GitHub login cannot contain
+`@`, so a reviewer name from Google never is one from GitHub. The account is stored, transformed, as
+`google:<sub>`, so the owner of a Google account lists and stops its keys with a Google login, and with no other.
+Renewal is the same for both providers.
+
+While `GOOGLE_CLIENT_ID` in `wrangler.toml` is empty or the secret `GOOGLE_CLIENT_SECRET` is missing
+([Setting up](#setting-up), step 9), `POST /google/device`, `POST /google/token` and every request with a Google login
+answer 503 `unavailable`, and nothing else changes. A client id or secret that cannot be read is taken the same way.
 
 ## The certificate
 
 An OpenSSH user certificate of the device key (`spec.md`, Identity):
 
-- its one principal is the GitHub login, the reviewer name;
-- its key id is `github:<account number>`;
+- its one principal is the reviewer name: the GitHub login, or the verified address of the Google account;
+- its key id is `github:<account number>`, or `google:<sub>`;
 - its extension `display-name@inka-project.org` holds the display name: the one given, or else the GitHub profile
-  name, or else the login. A display name is 1 to 100 characters with no control character, with the whitespace
-  around it dropped; one given that is not is refused, and a profile name that is not is passed over;
+  name, or else the login; for Google, the one given or else the address. A display name is 1 to 100 characters with
+  no control character, with the whitespace around it dropped; one given that is not is refused, and a profile name
+  that is not is passed over;
+- its extension `logged-in@inka-project.org` holds the UTC day the issuer confirmed the login with the provider, as an
+  RFC 3339 `full-date`, `YYYY-MM-DD`: the day of the moment of issue. A renewal carries it over unchanged, so the
+  certificate always says when its holder last logged in, and the issuer need store nothing to know it;
 - its `valid after` is the moment of issue minus 5 minutes, so that a device whose clock is a little behind can use
   it at once, and its `valid before` is the moment of issue plus 30 days. It is so valid for 30 days and 5 minutes,
-  and stops being valid exactly 30 days after it was issued. The moment of issue is read after GitHub has confirmed
-  the login, and the day of the certificate's row in the log is the UTC day of that same moment;
+  and stops being valid exactly 30 days after it was issued. The moment of issue is read after the provider has
+  confirmed the login, and the day of the certificate's row in the log is the UTC day of that same moment;
 - it has no critical option and no other extension, a random nonce and the serial 0;
 - it is signed with the current issuer key.
 
+inka verifies a certificate with or without the `logged-in` extension: those the issuer gave before it wrote one
+still verify, and verifying a record does not read it.
+
+## Renewal
+
+A certificate is renewed by `POST /renew`, with the certificate and a signature by its key alone: inka keeps no
+GitHub token, so the issuer cannot ask GitHub again. The new certificate is of the same key, with the same
+principal, key id, display name and `logged-in` day; its validity is new, from 5 minutes before the moment of
+renewal to 30 days after it, as at issue. It is logged as an issued certificate is.
+
+- **90 days from the login.** A certificate is renewed only while fewer than 90 days have passed since the start of
+  its `logged-in` day: one whose day is `D` is renewed up to the end of the UTC day `D + 89`, and refused from the
+  start of `D + 90` with 403 `login_expired`. The user then logs in again with `inka auth`. A renewal on the last day
+  gives a certificate valid for 30 days more, so a device can sign up to about 120 days after a login.
+- **Not after expiry.** An expired certificate is not renewed, however little past its expiry: the device logs in
+  again. inka renews a certificate while it has days left (`cli.md`, `inka auth`).
+- **The current key, and the keys a planned change replaced.** The issuer renews a certificate signed with its
+  current key or with a key of the secret `RENEWABLE_ISSUER_KEYS`, and never one signed with a key of the secret
+  `UNRENEWABLE_ISSUER_KEYS`, which wins over both, the current key included. The renewed certificate is signed with
+  the current key. `promote` adds the key it replaces to `RENEWABLE_ISSUER_KEYS`, so a planned change of key asks no
+  one to log in again; `emergency` adds the key it replaces to `UNRENEWABLE_ISSUER_KEYS` and takes it out of
+  `RENEWABLE_ISSUER_KEYS`, so nothing signed with a key that may be known to others is renewed, and its devices log
+  in again. Each list is one OpenSSH ed25519 public key a line, `#` lines and blank lines passed over; a list that
+  does not read fails every request that needs the issuer's secrets, as any secret does. The keys come from the
+  Worker's secrets alone, never from a request, and the next key is not renewed for unless it is listed. A key may
+  stay in `RENEWABLE_ISSUER_KEYS` for good: 30 days after it last signed, no certificate under it is valid to
+  renew.
+- **Only what was logged.** The certificate must be in the public log, so a certificate made with a stolen issuer key
+  is not laundered into one under the current key.
+- **Not a stopped key** ([Stopping a key](#stopping-a-key)).
+
+## Stopping a key
+
+The owner of a lost or stolen device stops its key without waiting for its certificate to expire. They log in with the
+provider of the account, GitHub or Google, as for a certificate, on any device: nothing but the login is asked, since
+the device that holds the key may be the one that was lost. inka does it with `inka auth --stop`
+(`cli.md`, `inka auth`); the issuer has no page of its own.
+
+- The body of `POST /keys` and of `POST /stop`, at most 16 KiB:
+
+  ```json
+  {
+    "login": {"provider": "github", "access_token": "<from the device flow of inka's GitHub login app>"},
+    "key_fingerprint": "SHA256:…"
+  }
+  ```
+
+  `key_fingerprint`, the key to stop, is in the body of `POST /stop` alone.
+- The issuer answers each in this order: it holds the request to the rate limit of its address (429
+  `rate_limited`); reads the body as `POST /certificate` does (413 `too_large`; 400 `bad_request` for a
+  `key_fingerprint` that is not one, before the provider is asked); and confirms the login with the provider as
+  `POST /certificate` does in its steps 6 and 7, or as [Login with Google](#login-with-google) does (401
+  `login_refused`, 502 `provider`). The account is then transformed as
+  for the table `accounts`, and the keys certified for it are those the table holds for that value.
+- `POST /keys` answers `{"keys": [{"key_fingerprint", "first_certified", "last_certified", "stopped"}, …]}`, in the
+  order of their first certificate: per key, the UTC days of its first and last certificates in the public log, and
+  the day it was stopped, or `null`, over the whole log. The keys of another account are never listed. At most
+  1000 keys are listed, those of the first certificates, so that the answer stays within what inka reads of it.
+- `POST /stop` stops the key when it was certified for the account: it appends a row of the kind `stop` to the
+  public log, and answers `{"row": <that row>}`. A key stopped already appends nothing, and the answer is its first
+  stop. A key certified for another account, or for none, gets 404 `unknown_key`, the same answer either way, so
+  nothing is learnt of the keys of others. Whether the key is the account's is looked up for that key alone, not in
+  the list.
+- A stopped key is certified no more: `POST /certificate` and `POST /renew` answer 403 `key_stopped`. Nothing undoes
+  a stop. The append of a row itself requires that the log has no stop of its key, so a certificate whose request
+  was checked before a stop came in is not logged after it (403 `key_stopped`), and two stops of a key that come in
+  together append one row; a unique index on the stops of a key holds the same. A trigger on the log refuses the row
+  of a certificate for a stopped key whatever SQL appends it, so a request the Worker deployed before served while a
+  deploy began cannot log one either. A log read from the issuer is taken only when each row's kind and certificate
+  hash agree: a certificate's row has 64 lowercase hexadecimal digits, and a stop's has none.
+- Records the key signed before are not invalidated: their certificates still verify offline. The check before a
+  shared branch (#442) turns them away by the public log; people decide on the others with `inka eval --signed-by`
+  (`cli.md`).
+
 ## The public log
 
-The table `log` holds one row per certificate issued, and is only appended to: the database refuses to change or
-delete a row. A row holds exactly:
+The table `log` holds one row per certificate issued and per key stopped, and is only appended to: the database
+refuses to change or delete a row. A row holds exactly:
 
 - `seq`: the sequence number, from 1;
-- `certificate_hash`: SHA-256 of the binary certificate, in lowercase hexadecimal. The binary certificate is what the
-  base64 field of its OpenSSH line decodes to, the comment apart, so the hash of a record's `cert` is the hash of its
-  certificate;
+- `kind`: `certificate` for a certificate issued, `stop` for a key stopped;
+- `certificate_hash`: for a certificate, SHA-256 of the binary certificate, in lowercase hexadecimal; `null` for a
+  stop. The binary certificate is what the base64 field of its OpenSSH line decodes to, the comment apart, so the
+  hash of a record's `cert` is the hash of its certificate;
 - `key_fingerprint`: the SHA-256 fingerprint of the device key, `SHA256:<base64>`;
-- `date`: the UTC day of the moment of issue, `YYYY-MM-DD`;
+- `date`: the UTC day of the moment of issue, or of the stop, `YYYY-MM-DD`;
 - `previous_hash`: the hash of the row before, or 64 zeros for the first row.
 
-The hash of a row is SHA-256, in lowercase hexadecimal, of its five fields in that order, each followed by a line
-feed, the number in decimal:
+The hash of a row is SHA-256, in lowercase hexadecimal, of five lines in this order, each followed by a line feed,
+the number in decimal:
 
 ```text
 <seq>\n<certificate_hash>\n<key_fingerprint>\n<date>\n<previous_hash>\n
 ```
+
+For a stop, the second line is `stop`, which no certificate hash can be, so the kind is covered by the hash. The hash
+of a certificate's row is what it was before the log held stops: the rows logged before are unchanged, and so is the
+chain.
 
 So a row that is changed or removed breaks the chain at the row after it, and anyone who keeps a copy of the log can
 tell. Nothing in the log points at an account: no account number, login, display name, email address or provider.
@@ -123,10 +289,10 @@ they wait to be used. Its D1 database has these three tables, and nothing else:
 - `challenges`: each challenge handed out and not yet used, with its expiry. It is deleted when it is used, and
   every expired one is deleted each time a challenge is handed out.
 - `log`: the public log.
-- `accounts`: per key fingerprint, the account it was certified for, transformed: HMAC-SHA256 of
-  `github:<account number>` under the secret `ACCOUNT_HMAC_KEY`, in lowercase hexadecimal. A key certified for two
-  accounts has two rows. It is kept so that the owner of a lost device can later find the keys of their account and
-  stop one. It is not public.
+- `accounts`: per key fingerprint, the account it was certified for, transformed: HMAC-SHA256 of the key id,
+  `github:<account number>` or `google:<sub>`, under the secret `ACCOUNT_HMAC_KEY`, in lowercase hexadecimal. A key
+  certified for two accounts has two rows. It is kept so that the owner of a lost device can later find the keys of
+  their account and stop one. It is not public.
 
 The issuer neither stores nor logs an access token, login, account number, name, display name, email address,
 connection address or certificate. The Worker writes no log line, and `wrangler.toml` turns Workers Logs and Logpush
@@ -144,18 +310,25 @@ finds only these values.
 | What | Limit |
 | --- | --- |
 | A challenge | used once, within 5 minutes |
-| The body of `POST /certificate` | 16 KiB |
+| The body of `POST /certificate`, `POST /renew`, `POST /keys`, `POST /stop` or `POST /google/token` | 16 KiB |
 | A display name | 1 to 100 characters, no control character |
 | `GET /log` | 100 rows by default, 500 at most |
 | `GET /log/key/` | 1000 rows at most |
+| `POST /keys` | 1000 keys at most |
 | `POST /challenge` | 20 per minute per address |
 | `POST /certificate` | 10 per minute per address |
+| `POST /renew` | 10 per minute per address |
+| `POST /keys`, `POST /stop` | 10 per minute per address, each |
+| `POST /google/device` | 20 per minute per address |
+| `POST /google/token` | 120 per minute per address: one login polls every 5 seconds or more |
+| Renewing a certificate | while its `logged-in` day began less than 90 days ago |
 
-The rate limits are the Workers Rate Limiting bindings `CHALLENGE_LIMIT` and `CERTIFICATE_LIMIT` of `wrangler.toml`,
-counted per client address over 60 seconds. They are generous enough for a room of people behind one address to log
-in at once. A request over the limit gets 429 `rate_limited` with `Retry-After: 60`, and changes nothing: no
-challenge is stored or used, and GitHub is not asked. Should the rate limiter itself fail, requests are let through,
-so that its outage does not keep everyone out.
+The rate limits are the Workers Rate Limiting bindings `CHALLENGE_LIMIT`, `CERTIFICATE_LIMIT`, `RENEWAL_LIMIT`,
+`KEYS_LIMIT`, `STOP_LIMIT`, `GOOGLE_DEVICE_LIMIT` and `GOOGLE_TOKEN_LIMIT` of `wrangler.toml`, counted per client
+address over 60 seconds. They are generous enough for a room of people behind one address to log in at once. A request
+over the limit gets 429 `rate_limited` with `Retry-After: 60`, and changes nothing: no challenge is stored or used, and
+no provider is asked. Should the rate limiter itself fail, requests are let through, so that its outage does not keep
+everyone out.
 
 ## The keys
 
@@ -168,6 +341,12 @@ The Worker holds these secrets, and one setting:
 - `ACCOUNT_HMAC_KEY`: 32 random bytes in base64, as `openssl rand -base64 32` writes them.
 - `GITHUB_CLIENT_SECRET`: the client secret of inka's GitHub login app.
 - `GITHUB_CLIENT_ID`, a variable in `wrangler.toml` and not a secret: the app's client id, which is public.
+- `GOOGLE_CLIENT_SECRET`, optional: the client secret of inka's Google login client. `GOOGLE_CLIENT_ID`, a variable in
+  `wrangler.toml`, is its client id ([Login with Google](#login-with-google)).
+- `RENEWABLE_ISSUER_KEYS` and `UNRENEWABLE_ISSUER_KEYS`, optional: the earlier issuer keys whose certificates
+  `POST /renew` renews, and the keys whose certificates it never renews ([Renewal](#renewal)). They hold public keys,
+  and `GET /issuer-key` shows them; they are secrets so that `issuer-keys.yaml` can change them without a deploy,
+  reading them back from `GET /issuer-key`. Missing, each is empty.
 
 They are changed by the workflow `issuer-keys.yaml`, started by hand on `main`, in the environment `issuer`:
 
@@ -194,8 +373,12 @@ Its operations are:
   refused when the Worker has a next key already, unless `replace-next-public-key` names that key; the key is then
   replaced, and the summary says so.
 - `promote`: makes the next key current. It is refused unless the key given as `next-public-key` is the Worker's next
-  key and the latest release of inka ships it in `crate/inka-core/issuer-keys`.
-- `emergency`: makes a new key in the slot that is not current and makes it current at once.
+  key and the latest release of inka ships it in `crate/inka-core/issuer-keys`, and when that key is in
+  `UNRENEWABLE_ISSUER_KEYS`. Before it switches the slot, it puts the key then current into
+  `RENEWABLE_ISSUER_KEYS`, with the keys already there, less those of `UNRENEWABLE_ISSUER_KEYS`.
+- `emergency`: first puts the key then current into `UNRENEWABLE_ISSUER_KEYS`, and `RENEWABLE_ISSUER_KEYS` without
+  it, so that no certificate under it is renewed from that moment, even while it still signs; then makes a new key
+  in the slot that is not current and makes it current at once.
 - `github-client-secret`: puts the environment secret `INKA_OAUTH_CLIENT_SECRET` into the Worker as
   `GITHUB_CLIENT_SECRET`.
 
@@ -215,9 +398,11 @@ followed by one that trusts the new key before the issuer signs with it:
    notes that it trusts a new issuer key.
 4. Give people time to update: an inka older than the release does not trust what the new key signs.
 5. Run `issuer-keys.yaml` with `promote`, giving the public key as `next-public-key`. The run checks that the
-   Worker's next key is that key and that the latest release ships it, then makes it current.
-6. Check that `GET /issuer-key` shows it as `current`. The old key stays in the other slot as `next`, and signs
-   nothing. To make a new next key, run `make-next` with `replace-next-public-key` set to that old key, as
+   Worker's next key is that key and that the latest release ships it, lists the old key in
+   `RENEWABLE_ISSUER_KEYS`, then makes the new key current.
+6. Check that `GET /issuer-key` shows it as `current`, and the old key in `renewable`. The old key stays in the other
+   slot as `next`, and signs nothing; the certificates it signed are renewed under the new key, so no one logs in
+   again for the change. To make a new next key, run `make-next` with `replace-next-public-key` set to that old key, as
    `GET /issuer-key` shows it: `make-next` does not overwrite a next key that is not named.
 
 A key that was ever current stays in `crate/inka-core/issuer-keys` for good: records certified under it must keep
@@ -225,17 +410,34 @@ verifying, and inka trusts only the keys of that file. The key that `make-next` 
 Only a next key that was never promoted may be removed from the file, when `make-next` replaces it before any
 `promote`: it never signed, and a release that shipped it shipped a key that will never be used.
 
-Every step that makes a key makes it, writes its public key and puts it into the Worker before anything else; if
-one of them fails, the run fails and nothing else changes. `promote` and `emergency` change `ISSUER_KEY_SLOT` only
-after all of that has succeeded.
+Every step that makes a key makes it, writes its public key and puts it into the Worker before it changes
+`ISSUER_KEY_SLOT`, and a run that fails changes the slot no more. `promote` and `emergency` change `ISSUER_KEY_SLOT`
+only after all of that, and the lists of [Renewal](#renewal), have been put. The lists are put first, and are not
+put back when a later step fails:
+
+- `promote` that fails after it put `RENEWABLE_ISSUER_KEYS` leaves the key still current listed as renewable, which
+  changes nothing, since the current key is renewed for anyway. Run `promote` again.
+- `emergency` that fails after it put `UNRENEWABLE_ISSUER_KEYS` leaves the old key still current and signing, while
+  no certificate under it is renewed, its own new ones included: devices sign until their certificates expire, and
+  then log in again. This is what an emergency asks for, so recover by finishing it, as
+  [When the current key may be known to others](#when-the-current-key-may-be-known-to-others) says.
 
 On the first setup, `setup` makes both slots at once: add both public keys to `issuer-keys` and release inka before
 any certificate is relied on. Since that release ships the next key too, the first replacement can start at step 4.
 
 ### When the current key may be known to others
 
-1. Run `issuer-keys.yaml` with `emergency`. The issuer signs with a new key at once, and the old key signs nothing
-   more.
+1. Run `issuer-keys.yaml` with `emergency`. The old key is listed in `UNRENEWABLE_ISSUER_KEYS` first, so no
+   certificate under it is renewed; then the issuer signs with a new key at once, and the old key signs nothing more.
+   Check that `GET /issuer-key` shows the old key in `not_renewable` and not in `renewable`. Its devices log in again
+   with `inka auth`.
+
+   If the run fails, read its job summary and `GET /issuer-key`. When `not_renewable` lists the old key but
+   `current` is still the old key, the lists were changed and the new key was not made or not switched to; they
+   stay changed. Run `emergency` again: it lists the old key again, which changes nothing, makes a new key in the
+   other slot, replacing whatever a failed run left there, and switches to it. When `not_renewable` does not list
+   the old key yet, nothing was changed. Either way, check again that `current` is a new key, that `not_renewable`
+   lists the old one, and that `renewable` does not.
 2. Add the new public key to `crate/inka-core/issuer-keys` by a pull request and release inka at once. Until people
    update, their inka does not trust the certificates the issuer gives.
 3. Keep the old key in `issuer-keys`, so that records certified under it still verify. Decide, in an issue, what to
@@ -248,6 +450,14 @@ The Worker is deployed by the workflow `issuer-deploy.yaml`, also started by han
 `issuer`. It refuses the placeholders of `wrangler.toml`, applies the D1 migrations not yet applied, and deploys the
 Worker built from that commit. A release of inka does not deploy the issuer.
 
+The privacy policy and the terms of service that cover the issuer are on the site
+`https://inka-project.org/privacy/` and `/terms/` (and `/ja/privacy/`, `/ja/terms/`), whose pages are in
+`homepage/public`. The site is a Worker of its own, `inka-site`, that serves those files and
+nothing else, deployed by the workflow `site-deploy.yaml` in the same way: by hand, on `main`, in the environment
+`issuer`. A change to what the issuer receives or stores changes the policy in the same pull request, and once it
+is merged, `site-deploy.yaml` is run as well as `issuer-deploy.yaml`, so that the published policy is that of the
+issuer deployed.
+
 ## Who can change the issuer
 
 Only the issuer's function can use its private keys: a key is a secret of the Worker, which Cloudflare gives to the
@@ -258,7 +468,8 @@ settings are those who can release inka:
 - the keys and the deploys go through `issuer-keys.yaml` and `issuer-deploy.yaml`, which run only in the environment
   `issuer`, whose required reviewers are those who can release inka, and which holds the only Cloudflare API token;
 - the Cloudflare account that runs the Worker has as members only those who can release inka;
-- the GitHub login app belongs to the organization inka-project, and is managed by its owners.
+- the GitHub login app belongs to the organization inka-project, and is managed by its owners;
+- the Google login client belongs to a Google Cloud project whose owners are those who can release inka.
 
 All of them use two-factor authentication, on GitHub (which the organization requires in its settings) and on
 Cloudflare (which the account requires).
@@ -297,3 +508,18 @@ Done once by a maintainer who can release inka, in this order:
    `INKA_OAUTH_CLIENT_SECRET`, which is no longer needed. Run it again with `setup`.
 8. **Trust.** Add both public keys of the `setup` summary to `crate/inka-core/issuer-keys` by a pull request, check
    that `GET /issuer-key` shows the same keys, and release inka.
+9. **Login with Google.** It can come after the rest; until then a Google login is refused as not set up.
+   1. In the Google Cloud console, create a project for inka's login only (inka's is *inka-login*), owned by those
+      who can release inka.
+   2. Under Google Auth Platform (the OAuth consent screen), choose the audience *External*, with the app name
+      inka, the homepage `https://github.com/ut-issl/inka` and a maintainer's support address. Add the scopes
+      `openid` and `.../auth/userinfo.email`, and no other: these are not sensitive scopes, so no verification by
+      Google is needed. Publish the app (*In production*); in *Testing*, only the test users listed could log in.
+   3. Under Clients, create an OAuth client of the type *TVs and Limited Input devices*, the one type that has the
+      device flow.
+   4. Put its client id into `issuer/wrangler.toml` as `GOOGLE_CLIENT_ID` by a pull request; it is public. Store its
+      client secret as the environment secret `INKA_GOOGLE_CLIENT_SECRET` of the environment `issuer`.
+   5. Once the pull request is merged, run `issuer-deploy.yaml`; then run `issuer-keys.yaml` with
+      `google-client-secret`, and delete the environment secret `INKA_GOOGLE_CLIENT_SECRET`, which is no longer
+      needed.
+   6. Log in with `inka auth --provider google`, and check that a record signed under the certificate verifies.

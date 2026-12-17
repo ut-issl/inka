@@ -1,0 +1,414 @@
+/**
+ * The project as the page computes with it: read from `inka serve` in one
+ * snapshot, presented and decided on by the core in the browser, and written
+ * back through the server, which signs and writes and decides nothing.
+ *
+ * - `GET /api/files` hands over the files the core reads and the state of
+ *   that reading.
+ * - The core computes the page, the decision and the preview from those
+ *   files ({@link core}).
+ * - A decision's records are signed by the server when it signs
+ *   (`POST /api/sign`), and every file the decision wrote is written with the
+ *   state of the snapshot it was computed from (`POST /api/write`): the
+ *   server writes only if that state still holds, so an edit or another
+ *   reviewer's record that lands after the page was read writes nothing.
+ *
+ * The last snapshot read is the one a decision is made on: the page on
+ * screen was computed from it.
+ *
+ * A session that records starts once, before its first page: the core places
+ * the hold a session places on each defeater of the source that is not
+ * registered and on each place a hold does not reach ({@link startSession}),
+ * and what that wrote is signed and written as a decision's records are.
+ */
+
+import { FILES_URL, SESSION_URL, SIGN_URL, WRITE_URL } from '../config'
+import type { DecisionRequest } from '../generated/DecisionRequest'
+import type { DecisionResponse } from '../generated/DecisionResponse'
+import type { Page } from '../generated/Page'
+import type { Preview } from '../generated/Preview'
+import type { ReviewerSession } from '../generated/ReviewerSession'
+import type { Session } from '../generated/Session'
+import { core } from './core'
+
+/** One reading of the project, as `GET /api/files` answers it. */
+export interface ProjectRead {
+  /** The identifier the page scopes what it remembers by. */
+  readonly project: string
+  /** Each file by its path relative to the project, written with `/`. */
+  readonly files: Map<string, Uint8Array>
+  /** The state of the reading, which a write is conditional on; sent back as it came. */
+  readonly state: unknown
+}
+
+/** Raised when the project could not be read at all. */
+export class ReadError extends Error {
+  override readonly name = 'ReadError'
+}
+
+let lastRead: ProjectRead | null = null
+/**
+ * The snapshot each page was computed from, by the page. A decision and a
+ * preview are made on the snapshot of the page on screen, which the caller
+ * hands in: a page read meanwhile and not yet shown is not the one the
+ * reviewer acted on.
+ */
+const readOf = new WeakMap<object, ProjectRead>()
+/** Why the session did not start, while it has not; `null` once it has. */
+let startFailure: string | null = null
+
+let session: Promise<Session> | null = null
+let started: Promise<string | null> | null = null
+
+/** The snapshot the page computed last was computed from, if one was read. */
+export function currentRead(): ProjectRead | null {
+  return lastRead
+}
+
+/** The snapshot `page` was computed from, when it was computed here. */
+export function readOfPage(page: object): ProjectRead | null {
+  return readOf.get(page) ?? null
+}
+
+/**
+ * Who the server records as, asked once: it was fixed when `inka serve`
+ * started. A server that cannot be asked is one that does not record.
+ */
+export function sessionOf(url: string = SESSION_URL): Promise<Session> {
+  session ??= (async () => {
+    try {
+      const response = await fetch(url, { headers: { Accept: 'application/json' } })
+      if (!response.ok) return { reviewer: null }
+      const answered = (await response.json()) as Partial<Session>
+      return { reviewer: answered.reviewer ?? null }
+    } catch {
+      return { reviewer: null }
+    }
+  })()
+  return session
+}
+
+/** Forgets what was read and who records: for tests, which start afresh. */
+export function forgetProject(): void {
+  lastRead = null
+  session = null
+  started = null
+}
+
+/** What a start that wrote nothing, or wrote all it placed, says: nothing. */
+const STARTED = null
+
+/**
+ * Starts the session of `reviewer` once: the core places the holds a session
+ * places when it starts, on a fresh snapshot, and what that wrote is signed
+ * when the server signs and written on the snapshot's state. A session that
+ * signs registers first and covers on a second start, once the registrations
+ * are signed and written (`more`). A project that changed between the
+ * reading and the write is read and started again, a few times. Never
+ * throws: `null` when the session started, and otherwise why not, which
+ * leaves the page as it is.
+ */
+export function startSession(reviewer: ReviewerSession): Promise<string | null> {
+  started ??= (async () => {
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      let read: ProjectRead
+      let answer: { started: string; writes: Map<string, Uint8Array> }
+      try {
+        read = await readProject()
+        answer = (await core()).start(
+          read.files,
+          reviewer.approver,
+          now(),
+          reviewer.certificate ?? undefined,
+        )
+      } catch (error) {
+        return message(error)
+      }
+      const said = JSON.parse(answer.started) as { failed: { message: string } | null; more: boolean }
+      let writes = answer.writes
+      if (writes.size > 0) {
+        if (reviewer.certificate !== null) {
+          const signed = await signRecords(reviewer, read, writes)
+          if (!(signed instanceof Map)) return describe(signed)
+          writes = signed
+        }
+        const written = await write(reviewer, read, writes)
+        if (written !== null && written.outcome === 'changed') continue
+        if (written !== null) return describe(written)
+      }
+      if (said.more) continue
+      return said.failed === null ? STARTED : said.failed.message
+    }
+    return 'the project kept changing while the session started'
+  })()
+  const attempt = started
+  // A start that failed is made again, from a fresh reading, the next time
+  // a page is computed: what it registered before it failed is in that
+  // reading, so nothing is registered twice.
+  void attempt.then((failure) => {
+    if (failure !== null && started === attempt) started = null
+  })
+  return attempt
+}
+
+/** Why the session of this page did not start, when it did not. */
+export function sessionStartFailure(): string | null {
+  return startFailure
+}
+
+/**
+ * Reads the project from the server.
+ *
+ * @throws {ReadError} when the server cannot be reached or does not answer
+ * with a snapshot.
+ */
+export async function readProject(signal?: AbortSignal): Promise<ProjectRead> {
+  let response: Response
+  try {
+    response = await fetch(FILES_URL, { signal: signal ?? null, headers: { Accept: 'application/json' } })
+  } catch (error) {
+    throw new ReadError(`could not reach \`${FILES_URL}\`: ${message(error)}`)
+  }
+  if (!response.ok) {
+    throw new ReadError(`\`${FILES_URL}\` answered ${response.status} ${response.statusText}`)
+  }
+  let body: { project?: unknown; files?: unknown; state?: unknown }
+  try {
+    body = (await response.json()) as typeof body
+  } catch (error) {
+    throw new ReadError(`\`${FILES_URL}\` did not answer JSON: ${message(error)}`)
+  }
+  if (typeof body.project !== 'string' || typeof body.files !== 'object' || body.files === null) {
+    throw new ReadError(`\`${FILES_URL}\` did not answer with the project's files`)
+  }
+  const files = new Map<string, Uint8Array>()
+  for (const [path, content] of Object.entries(body.files as Record<string, unknown>)) {
+    if (typeof content !== 'string') throw new ReadError(`the file \`${path}\` is not in base64`)
+    files.set(path, fromBase64(content))
+  }
+  return { project: body.project, files, state: body.state }
+}
+
+/**
+ * The page of the project, computed in the browser for whoever the server
+ * records as, with the queue as `choice` — the query of `page?state=…`
+ * ({@link choiceOf}) — arranges it.
+ *
+ * @throws {ReadError} when the project cannot be read, and the core's error
+ * when it cannot compute.
+ */
+export async function computePage(choice: string | undefined, signal?: AbortSignal): Promise<Page> {
+  const who = await sessionOf()
+  if (who.reviewer !== null) {
+    startFailure = await startSession(who.reviewer)
+  }
+  const [read, computing] = await Promise.all([readProject(signal), core()])
+  const reviewer = who.reviewer
+  const text = computing.page(
+    read.files,
+    reviewer === null || reviewer.certificate !== null ? undefined : reviewer.approver,
+    reviewer?.certificate ?? undefined,
+    choice,
+  )
+  const page = JSON.parse(text) as Page
+  if (page.kind === 'argument') page.project = read.project
+  lastRead = read
+  readOf.set(page, read)
+  return page
+}
+
+/**
+ * The queue choice a page is asked for by, as the core reads it: from the
+ * query of a name such as `page?state=on-hold,blocked&order=id`. `undefined`
+ * when nothing is chosen.
+ */
+export function choiceOf(name: string): string | undefined {
+  const query = name.includes('?') ? name.slice(name.indexOf('?') + 1) : ''
+  if (query === '') return undefined
+  const params = new URLSearchParams(query)
+  const list = (key: string) => (params.get(key) ?? '').split(',').filter((part) => part !== '')
+  const order = params.get('order')
+  return JSON.stringify({
+    state: list('state'),
+    tag: list('tag'),
+    namespace: list('namespace'),
+    ...(order === null ? {} : { order }),
+  })
+}
+
+/**
+ * Makes the decision `request` as `reviewer` on the snapshot the page `shown`
+ * — the page on screen, which the reviewer acted on — was computed from, and
+ * has what it wrote signed and written on that snapshot's state. A page read
+ * later is never decided on in its place. Never throws: what could not be
+ * done is a `failed` outcome with the reason, and a project that changed
+ * since the shown page was read is `changed`, with nothing written.
+ */
+export async function decide(
+  reviewer: ReviewerSession,
+  request: DecisionRequest,
+  shown: object,
+): Promise<DecisionResponse> {
+  const read = readOf.get(shown)
+  if (read === undefined) return failed('the page on screen was not read from the project')
+  let decided: { response: string; writes: Map<string, Uint8Array> }
+  try {
+    decided = (await core()).decide(
+      read.files,
+      reviewer.approver,
+      JSON.stringify(request),
+      now(),
+      reviewer.certificate ?? undefined,
+    )
+  } catch (error) {
+    return failed(message(error))
+  }
+  const response = JSON.parse(decided.response) as DecisionResponse
+  if (response.outcome !== 'recorded' || decided.writes.size === 0) return response
+  let writes = decided.writes
+  if (reviewer.certificate !== null) {
+    const signed = await signRecords(reviewer, read, writes)
+    if (!(signed instanceof Map)) return signed
+    writes = signed
+  }
+  const written = await write(reviewer, read, writes)
+  return written ?? response
+}
+
+/**
+ * The text of a new block as it would read in the project the page `shown`
+ * was computed from. Never throws: what could not be computed is a `failed`
+ * preview.
+ */
+export async function preview(written: string, shown: object): Promise<Preview> {
+  const read = readOf.get(shown)
+  if (read === undefined) return failed('the page on screen was not read from the project')
+  try {
+    return JSON.parse((await core()).preview(read.files, written)) as Preview
+  } catch (error) {
+    return failed(message(error))
+  }
+}
+
+/**
+ * `writes` with each record the decision appended to a record file signed
+ * by the server, or the outcome that says why it could not be.
+ */
+async function signRecords(
+  reviewer: ReviewerSession,
+  read: ProjectRead,
+  writes: Map<string, Uint8Array>,
+): Promise<Map<string, Uint8Array> | DecisionResponse> {
+  const decoder = new TextDecoder()
+  const encoder = new TextEncoder()
+  const signed = new Map(writes)
+  for (const [path, content] of writes) {
+    if (!path.endsWith('.jsonl')) continue
+    const before = decoder.decode(read.files.get(path) ?? new Uint8Array())
+    const after = decoder.decode(content)
+    if (!after.startsWith(before)) return failed(`the decision rewrote \`${path}\``)
+    const lines = after.slice(before.length).split('\n').filter((line) => line !== '')
+    let response: Response
+    try {
+      response = await fetch(SIGN_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Inka-Session': reviewer.token },
+        body: JSON.stringify({ records: lines }),
+      })
+    } catch (error) {
+      return failed(`could not reach the server: ${message(error)}`)
+    }
+    const answer = (await response.json().catch(() => ({}))) as { records?: string[]; message?: string }
+    if (!response.ok || answer.records?.length !== lines.length) {
+      return failed(answer.message ?? `the server answered ${response.status} to the signing`)
+    }
+    signed.set(path, encoder.encode(before + answer.records.map((line) => `${line}\n`).join('')))
+  }
+  return signed
+}
+
+/**
+ * Writes `writes` on the state of `read`; `null` when every file was
+ * written, and the outcome that says otherwise when not. The records a
+ * decision appended to the reviewer's file are sent as the lines appended,
+ * not as the file, so that a write stays small however long the file grows;
+ * every other file is sent whole.
+ */
+async function write(
+  reviewer: ReviewerSession,
+  read: ProjectRead,
+  writes: Map<string, Uint8Array>,
+): Promise<DecisionResponse | null> {
+  const decoder = new TextDecoder()
+  const files: Record<string, string> = {}
+  const append: string[] = []
+  for (const [path, content] of writes) {
+    if (isRecordFile(path)) {
+      const before = decoder.decode(read.files.get(path) ?? new Uint8Array())
+      const after = decoder.decode(content)
+      if (!after.startsWith(before)) return failed(`the decision rewrote \`${path}\``)
+      append.push(...after.slice(before.length).split('\n').filter((line) => line !== ''))
+    } else files[path] = toBase64(content)
+  }
+  let response: Response
+  try {
+    response = await fetch(WRITE_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Inka-Session': reviewer.token },
+      body: JSON.stringify({ state: read.state, files, append }),
+    })
+  } catch (error) {
+    return failed(`could not reach the server: ${message(error)}`)
+  }
+  if (response.ok) return null
+  if (response.status === 409) return { outcome: 'changed' }
+  const answer = (await response.json().catch(() => ({}))) as { message?: string; partial?: boolean }
+  const why = answer.message ?? `the server answered ${response.status} to the write`
+  // A write that failed part-way did not put everything back: said so, with
+  // what to do, instead of as one that recorded nothing.
+  return answer.partial === true
+    ? {
+        outcome: 'failed',
+        message: why,
+        note: 'Part of the write may be in the project. Read it again, and look at what it holds, before deciding anything more.',
+      }
+    : failed(why)
+}
+
+/** Whether `path` is a record file of the store, not a stored view. */
+function isRecordFile(path: string): boolean {
+  return path.startsWith('records/') && !path.startsWith('records/views/') && path.endsWith('.jsonl')
+}
+
+/** The instant of a decision, in whole seconds, as a record spells it. */
+function now(): string {
+  return new Date().toISOString().replace(/\.\d+Z$/, 'Z')
+}
+
+/** What an outcome that is not a recorded one says. */
+function describe(outcome: DecisionResponse): string {
+  return outcome.outcome === 'failed' ? outcome.message : `the write answered ${outcome.outcome}`
+}
+
+function failed(why: string): { outcome: 'failed'; message: string } {
+  return { outcome: 'failed', message: why }
+}
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function fromBase64(text: string): Uint8Array {
+  const binary = atob(text)
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
+  return bytes
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let binary = ''
+  for (let start = 0; start < bytes.length; start += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(start, start + 0x8000))
+  }
+  return btoa(binary)
+}

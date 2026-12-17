@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Privacy policy · inka</title>
+    <link rel="stylesheet" href="/style.css">
+    <link rel="alternate" hreflang="ja" href="https://inka-project.org/ja/privacy/">
+  </head>
+  <body>
+    <header>
+      <nav><a href="/">inka</a> · <a href="/ja/privacy/" lang="ja">日本語</a></nav>
+    </header>
+    <main>
+      <h1>Privacy policy</h1>
+      <p>Effective 15 December 2026.</p>
+
+      <h2>Who this covers</h2>
+      <p>
+        This policy is that of the inka project, which develops inka at
+        <a href="https://github.com/ut-issl/inka">github.com/ut-issl/inka</a>. It covers the issuer at
+        <code>issuer.inka-project.org</code>, which certifies the key of a device after its owner logs in with
+        GitHub or Google through <code>inka auth</code>, and this site, <code>inka-project.org</code>. The inka
+        program itself runs on your computer, and sends nothing to anyone unless you run <code>inka auth</code>,
+        or a command that renews a certificate or checks one online. Login with Google is
+        <code>inka auth --provider google</code>.
+      </p>
+
+      <h2>What the issuer receives</h2>
+      <ul>
+        <li>
+          From inka on your device: the public key of the device, signatures that prove the device holds its
+          private key, the display name you chose if any, and the access token the provider gave inka when you
+          logged in.
+        </li>
+        <li>
+          From the provider, asked with that token: with GitHub, the number and login name of your account and
+          its profile name; with Google, the unchanging identifier of your account, its email address, and whether
+          Google has verified that address. With Google, the issuer asks only for the scopes <code>openid</code>
+          and <code>email</code>.
+        </li>
+      </ul>
+      <p>
+        The issuer uses these only to confirm who logged in and to make the certificate. It does not use them for
+        anything else, does not sell or share them, and does not use them for advertising.
+      </p>
+
+      <h2>What the certificate holds</h2>
+      <p>
+        The certificate is returned to your device; the issuer does not keep it. It holds your reviewer name (the
+        GitHub login name, or the Google email address), the provider and account number or identifier, your
+        display name, the date you logged in, and the public key of your device. inka puts the certificate into
+        every record it signs. When you commit those records to a repository, anyone who can read the repository
+        can read what the certificate holds; in a public repository, that is everyone.
+      </p>
+
+      <h2>What the issuer stores</h2>
+      <ul>
+        <li>
+          A public log, with one row for each certificate issued and each key stopped: a hash of the certificate,
+          the fingerprint of the device's public key, the date, and the hash of the previous row. Anyone can read
+          it at <a href="https://issuer.inka-project.org/log">issuer.inka-project.org/log</a>. It is kept for as
+          long as the issuer runs, and rows are never changed or removed, so that anyone can tell that the log was
+          not rewritten.
+        </li>
+        <li>
+          For each key, the account it was certified for, transformed with a keyed hash (HMAC-SHA256) under a
+          secret that only the issuer holds. This lets the owner of a lost device find the keys of their account
+          and stop one. It is not public.
+        </li>
+        <li>
+          Short-lived challenges. One is deleted when it is used; one that expires unused can no longer be used,
+          and is deleted the next time the issuer hands out a challenge.
+        </li>
+      </ul>
+      <p>
+        The issuer does not store or log access tokens, login names, account numbers, names, display names, email
+        addresses, connection addresses or certificates. It writes no log of requests, and it sets no cookies.
+      </p>
+
+      <h2>Services the issuer relies on</h2>
+      <p>
+        The issuer and this site run on Cloudflare Workers. Cloudflare carries each connection and so sees the
+        address it comes from; the issuer uses that address only in memory, to limit how many requests one address
+        may make in a short period. Logging in happens at GitHub or Google, under their own privacy policies.
+      </p>
+
+      <h2>Google user data</h2>
+      <p>
+        The issuer's use of information received from Google APIs adheres to the
+        <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data
+        Policy</a>, including the Limited Use requirements. It reads only your account's identifier, email address
+        and whether that address is verified, uses them only to certify your device's key, and keeps none of them
+        except in the transformed form described above. Google's refresh token is not kept.
+      </p>
+
+      <h2>This site</h2>
+      <p>This site has static pages only. It sets no cookies, runs no analytics, and keeps no log of visits.</p>
+
+      <h2>Your choices</h2>
+      <ul>
+        <li>
+          You can stop a key of your account at any time with <code>inka auth --stop</code>; the stop is added to
+          the public log.
+        </li>
+        <li>
+          You can ask the inka project to delete the transformed account values of your account. After that, the
+          keys certified for it can no longer be listed or stopped. The rows of the public log are not removed:
+          they hold no name, account number or email address. A certificate of the account that is still valid
+          can be renewed without a new login, and a renewal records the association again; so ask once the
+          certificates of your devices have expired, or once their keys are stopped.
+        </li>
+        <li>
+          You can revoke inka's access in the settings of your GitHub or Google account at any time. The issuer
+          holds no token, so nothing further is needed on its side.
+        </li>
+      </ul>
+
+      <h2>Contact</h2>
+      <p>
+        Ask questions or make requests in the
+        <a href="https://github.com/ut-issl/inka/issues">issues of the repository</a>. For anything you would rather
+        not make public, use <a href="https://github.com/ut-issl/inka/security/advisories/new">a private report</a>
+        on GitHub.
+      </p>
+
+      <h2>Changes</h2>
+      <p>
+        This policy is kept in the repository, and every change to it is in the
+        <a href="https://github.com/ut-issl/inka/commits/main/homepage/public/privacy/index.html">history of this
+        page</a>. The date at the top is that of the last change.
+      </p>
+    </main>
+    <footer>
+      <p>The inka project · <a href="/">inka</a> · <a href="/terms/">Terms of service</a></p>
+    </footer>
+  </body>
+</html>

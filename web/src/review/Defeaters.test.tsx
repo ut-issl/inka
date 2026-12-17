@@ -12,7 +12,7 @@ import { defeater, edge, node, snapshot, unsigned } from '../test/factory'
 import { expectInert, PAYLOADS } from '../test/hostile'
 import { ReviewSurface } from './ReviewSurface'
 
-const reviewer = { approver: 'iwata', display_name: null, token: 'the-token' }
+const reviewer = { approver: 'iwata', display_name: null, token: 'the-token', certificate: null }
 const FIRST = `sha256:${'1'.repeat(64)}`
 const AFTER = `sha256:${'2'.repeat(64)}`
 
