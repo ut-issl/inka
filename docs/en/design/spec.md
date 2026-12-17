@@ -1035,7 +1035,12 @@ record can be written.
   the project directory: the history is that of the repository the project
   is in, whatever the directory of the records is in the working tree and
   whatever the environment points git at. It reads objects that are in the
-  repository and fetches nothing.
+  repository and fetches nothing. A page that reads a branch on GitHub hands
+  the core what the tip and each of its parents hold under the directory of
+  the records, and nothing else of those commits. Its check compares the
+  record lines and the stored views, in format 2 and in format 3, and does
+  not check the versions of a policy in format 3, which it says (`web-ui.md`,
+  Opened directly in a browser).
 - A write is conditional on what was read. The write operation of the storage
   interface takes, as an argument, the state the core computed from. The
   implementation checks that this state is unchanged and writes, atomically:
