@@ -782,6 +782,7 @@ fn turn_into_defeater(
         records_dir: &store,
         approver,
         phase: &argument.manifest.phases.current,
+        policy_canonical: argument.policy_canonical.as_ref(),
         frontend: Frontend::Review,
         issuers: Issuers::shipped(),
         device: None,
@@ -800,9 +801,7 @@ fn turn_into_defeater(
         }),
         instant(second),
     )
-    .map(|written| match written {
-        Records::V2(records) => records,
-    })
+    .map(Records::into_nodes)
 }
 
 #[test]
