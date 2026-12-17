@@ -380,8 +380,8 @@ impl Project {
     }
 
     /// Applies `operation` on a part of the policy in the file for
-    /// `reviewer`, unsigned, the record naming the version the records say
-    /// is replaced, or none for a restart.
+    /// `reviewer`, unsigned, the record naming the version `replaced`
+    /// states.
     #[allow(dead_code)]
     pub fn apply_on_part(
         &mut self,
@@ -407,35 +407,53 @@ impl Project {
     }
 
     /// Accepts the part `part` of the policy in the file for `reviewer`, to
-    /// replace the version the records say is replaced.
+    /// replace the version `replaced` states.
     #[allow(dead_code)]
-    pub fn accept_part(&mut self, reviewer: &str, part: &str) -> inka_core::record::v3::PartRecord {
+    pub fn accept_part(
+        &mut self,
+        reviewer: &str,
+        part: &str,
+        replaced: recording::Replaced,
+    ) -> inka_core::record::v3::PartRecord {
         self.apply_on_part(
             reviewer,
             recording::PartOperation::Accept {
                 part: part.to_owned(),
                 comment: None,
             },
-            recording::Replaced::AsRecorded,
+            replaced,
         )
         .unwrap_or_else(|error| panic!("{reviewer} accepts {part}: {error}"))
     }
 
-    /// Makes the policy in the file, edited since a version was formal,
-    /// formal in its turn: `reviewer` accepts each part the evaluation says
-    /// lacks acceptances to replace that version. Enough under the
-    /// built-in `any(1)`, which the policies of most tests leave in place.
+    /// The hash of the version of the policy in the file.
     #[allow(dead_code)]
-    pub fn adopt_policy(&mut self, reviewer: &str) {
-        let not_formal = self
-            .evaluate()
-            .policy_not_formal
-            .expect("an edited policy is not formal");
-        let [replacing] = not_formal.replacing.as_slice() else {
-            panic!("one version to replace: {not_formal:?}");
-        };
-        for missing in &replacing.missing {
-            self.accept_part(reviewer, &missing.part);
+    pub fn policy_version(&self) -> inka_core::hash::ViewHash {
+        self.argument().policy_canonical.expect("a policy").version
+    }
+
+    /// Makes the policy in the file, edited since the version `replaced`
+    /// was formal, formal in its turn: `reviewer` accepts each part that
+    /// version does not have with the same hash, to replace it. Enough
+    /// under the built-in `any(1)`, which the policies of most tests leave
+    /// in place.
+    #[allow(dead_code)]
+    pub fn adopt_policy(&mut self, reviewer: &str, replaced: inka_core::hash::ViewHash) {
+        let stored = self.all_records();
+        let (_, text) = stored
+            .versions()
+            .iter()
+            .find(|(version, _)| *version == replaced)
+            .expect("the replaced version is stored");
+        let mut map = inka_core::source::SourceMap::new();
+        let file = map.add_file("replaced.inkapolicy".into(), text.clone());
+        let before =
+            inka_core::policy::canonical::canonical(&inka_core::policy::parse(file, text).policy);
+        let policy = self.argument().policy_canonical.expect("a policy");
+        for part in &policy.parts {
+            if !before.parts.contains(part) {
+                self.accept_part(reviewer, &part.name, recording::Replaced::Version(replaced));
+            }
         }
         assert_eq!(self.evaluate().policy_not_formal, None);
     }
@@ -447,7 +465,7 @@ impl Project {
     pub fn found_policy(&mut self, founder: &str) {
         let policy = self.argument().policy_canonical.expect("a policy");
         for part in &policy.parts {
-            let record = self.accept_part(founder, &part.name);
+            let record = self.accept_part(founder, &part.name, recording::Replaced::None);
             assert_eq!(record.policy_hash(), None, "a first version");
         }
     }

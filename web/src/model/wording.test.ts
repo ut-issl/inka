@@ -68,8 +68,9 @@ describe('who made a judgement, and where', () => {
   })
 
   test('a policy that is not formal is worded as inka eval words it', () => {
-    const each = wording.policy_not_formal
-    expect(notFormalLines(each.not_formal as NotFormal)).toEqual(each.lines)
+    for (const each of [wording.policy_not_formal, wording.policy_not_formal_unnamed]) {
+      expect(notFormalLines(each.not_formal as NotFormal)).toEqual(each.lines)
+    }
   })
 
   test('a session that records is named by the person alone', () => {

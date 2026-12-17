@@ -49,7 +49,7 @@ use crate::identity::Unsigned;
 use crate::judge::Judge;
 use crate::manifest::Format;
 use crate::manifest::PhasesSection;
-use crate::policy::formal::{Formality, Replaces};
+use crate::policy::formal::Formality;
 use crate::record::v2::{Label, Record, RecordFields, RecordId};
 use crate::record::v3::{NodeFields, Part, PartFields, PartRecord};
 use crate::record::{Target, Timestamp};
@@ -1832,23 +1832,26 @@ pub enum PartOperation {
     },
 }
 
-/// Which version a record on a part of the policy names with its
-/// `policy_hash` (`spec.md` → Records (v3)). The version is read from the
-/// stored versions and the records ([`Formality::replaces`]); a caller says
-/// only what they leave open.
+/// The version a record on a part of the policy replaces, which it names
+/// with its `policy_hash` (`spec.md` → Records (v3)), as whoever records
+/// states it (`policy-language.md` → Reviewing the policy). The core finds
+/// none itself: it checks only that the version stated is formal.
+///
+/// Once the version of the policy in the file is formal, a record on a
+/// part of it names that version itself, whatever is stated here: the
+/// statement is of what a version that is not formal yet replaces, and
+/// there is then nothing to state. It is not refused as a mismatch, so
+/// that no caller has to find out first whether the version is formal, and
+/// none can write a record on a formal version that names another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Replaced {
-    /// The version the store says: the one the policy in the file
-    /// replaces, or the version in the file itself once it is formal; none
-    /// only while no version is formal, as for a first version. Refused
-    /// when the policy in the file could replace more than one.
-    AsRecorded,
-    /// The version the reviewer chose among those the policy in the file
-    /// could replace. Refused when it is not one of them.
+    /// This version. Refused when it is not a formal version of the store.
     Version(ViewHash),
-    /// No version: the policy is accepted again under no policy, as a
-    /// *restart* (`policy-language.md` → The first version and a restart).
-    Restart,
+    /// No version: the policy in the file is a first version, or is
+    /// accepted again under no policy, as a *restart* (`policy-language.md`
+    /// → The first version and a restart). Never refused: whether a restart
+    /// was to be made is asked by the check against the history.
+    None,
 }
 
 /// Applies `operation`, on a part of the policy in the file
@@ -1858,8 +1861,9 @@ pub enum Replaced {
 /// and returns the record — or refuses, and writes nothing.
 ///
 /// The version the record replaces, which it names as its `policy_hash`,
-/// is read from the records of the store, as `version` says: a caller
-/// cannot name a version of its choosing.
+/// is the one `replaced` states, held to being formal; once the version in
+/// the file is formal, it is that version itself ([`Replaced`]). A release
+/// and an abstain of a hold name a version as any record on a part does.
 ///
 /// The rules held here are those every record is held to: a hold and a
 /// release say why, a further record of the reviewer on the same part as
@@ -1873,16 +1877,14 @@ pub enum Replaced {
 ///
 /// Returns [`DecideError::NoPolicy`] in a project of format 2 or without a
 /// policy, [`DecideError::UnknownPart`] when the policy has no such part,
-/// [`DecideError::ReplacedVersionOpen`] when the policy in the file could
-/// replace more than one version and none was chosen,
-/// [`DecideError::NotAReplacedVersion`] when the one chosen is none of
-/// them, [`DecideError::Refused`] with the rule that
+/// [`DecideError::ReplacedVersionNotFormal`] when the version stated as
+/// replaced is not formal, [`DecideError::Refused`] with the rule that
 /// refuses the operation, and [`DecideError::Store`] when the records
 /// cannot be read or written, or have changed since they were read.
 pub fn apply_on_part<S: Storage>(
     reviewer: &Reviewer<'_, S>,
     operation: PartOperation,
-    version: Replaced,
+    replaced: Replaced,
     timestamp: Timestamp,
 ) -> Result<PartRecord, DecideError> {
     let policy = reviewer.policy_canonical.ok_or(DecideError::NoPolicy)?;
@@ -1892,24 +1894,15 @@ pub fn apply_on_part<S: Storage>(
     let storage = &Pinned::new(reviewer.storage);
     let existing = records::load_to_record_with(store, Format::V3, storage, reviewer.issuers)?;
     let found = Formality::of_canonical(policy, &existing);
-    let offered: Vec<ViewHash> = match found.replaces() {
-        None | Some(Replaces::None) => Vec::new(),
-        Some(Replaces::Version(one)) => vec![*one],
-        Some(Replaces::Open(several)) => several.clone(),
-    };
-    let replaces = match version {
-        Replaced::Restart => None,
-        Replaced::AsRecorded => match offered.as_slice() {
-            [] => None,
-            [one] => Some(*one),
-            _ => return Err(DecideError::ReplacedVersionOpen { versions: offered }),
-        },
-        Replaced::Version(chosen) if offered.contains(&chosen) => Some(chosen),
-        Replaced::Version(chosen) => {
-            return Err(DecideError::NotAReplacedVersion {
-                version: chosen,
-                versions: offered,
-            });
+    let named = if found.is_formal(policy.version) {
+        Some(policy.version)
+    } else {
+        match replaced {
+            Replaced::None => None,
+            Replaced::Version(stated) if found.is_formal(stated) => Some(stated),
+            Replaced::Version(stated) => {
+                return Err(DecideError::ReplacedVersionNotFormal { version: stated });
+            }
         }
     };
     let existing = existing.on_parts();
@@ -1937,7 +1930,7 @@ pub fn apply_on_part<S: Storage>(
             timestamp,
             phase: phase_of(reviewer),
             until: None,
-            policy_hash: replaces.map(|version| version.to_string()),
+            policy_hash: named.map(|version| version.to_string()),
             frontend: reviewer.frontend,
             signature: None,
         },

@@ -135,23 +135,33 @@ pub fn valid_device(reviewer: &str) -> tempfile::TempDir {
 /// not accepted, and no record gives its reviewer a role.
 #[allow(dead_code)]
 pub fn found_policy(dir: &Path, founder: &str) {
+    found_parts(dir, founder, usize::MAX);
+}
+
+/// Accepts the first `count` parts of the policy of the project of format 3
+/// at `dir` as `founder`, under no policy: a first version on its way to
+/// being formal.
+#[allow(dead_code)]
+pub fn found_parts(dir: &Path, founder: &str, count: usize) {
     accept_parts(
         dir,
         founder,
         &[],
-        inka_core::recording::Replaced::AsRecorded,
+        count,
+        inka_core::recording::Replaced::None,
     );
 }
 
-/// `reviewer` accepts the parts `parts` of the policy in the file of the
-/// project of format 3 at `dir`, every part when none is named: to replace
-/// the version the records say is replaced (`Replaced::AsRecorded`), or
-/// under no policy, as a restart (`Replaced::Restart`).
+/// `reviewer` accepts parts of the policy in the file of the project of
+/// format 3 at `dir`: of the parts `parts`, every part when none is named,
+/// the first `count`. The records state `replaced` as the version the
+/// policy in the file replaces.
 #[allow(dead_code)]
 pub fn accept_parts(
     dir: &Path,
     reviewer: &str,
     parts: &[&str],
+    count: usize,
     replaced: inka_core::recording::Replaced,
 ) {
     use inka_core::recording::{PartOperation, apply_on_part};
@@ -178,7 +188,8 @@ pub fn accept_parts(
     let accepted = policy
         .parts
         .iter()
-        .filter(|part| parts.is_empty() || parts.contains(&part.name.as_str()));
+        .filter(|part| parts.is_empty() || parts.contains(&part.name.as_str()))
+        .take(count);
     for (part, second) in accepted.zip(0..) {
         let timestamp = format!("2026-12-01T00:00:{second:02}Z")
             .parse()

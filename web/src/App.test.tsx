@@ -59,7 +59,14 @@ describe('App', () => {
     const built = snapshot([node('a', { mode: 'objective', root: true }), node('b'), edge('a', 'b')])
     built.policy_not_formal = {
       version: 'sha256:aa',
-      replacing: [{ replaces: 'sha256:bb', missing: [{ part: 'role:chief', rules: ['accept policy'] }] }],
+      replacing: [
+        {
+          replaces: 'sha256:bb',
+          formal: true,
+          kept_out_by: [],
+          missing: [{ part: 'role:chief', rules: ['accept policy'] }],
+        },
+      ],
       holds: [],
     }
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ kind: 'argument', ...built })))

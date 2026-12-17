@@ -215,7 +215,7 @@ fn hold_part(dir: &Path, reviewer: &str, part: &str, comment: &str) -> String {
         comment: Some(comment.to_owned()),
     };
     let timestamp = "2026-12-02T00:00:00Z".parse().expect("a valid timestamp");
-    apply_on_part(&reviewer, operation, Replaced::AsRecorded, timestamp)
+    apply_on_part(&reviewer, operation, Replaced::None, timestamp)
         .expect("the hold on the part is recorded")
         .id()
         .to_string()

@@ -156,6 +156,29 @@ fn on_part_through<S: Storage>(
     operation: PartOperation,
     second: u32,
 ) -> Result<PartRecord, DecideError> {
+    on_part_replacing(
+        project,
+        storage,
+        approver,
+        device,
+        operation,
+        Replaced::None,
+        second,
+    )
+}
+
+/// As [`on_part_through`], the record naming the version `replaced`
+/// states, where [`on_part`] states none: a first version, or a version
+/// that is formal already, whose records name it itself.
+fn on_part_replacing<S: Storage>(
+    project: &Project,
+    storage: &S,
+    approver: &str,
+    device: Option<&Device>,
+    operation: PartOperation,
+    replaced: Replaced,
+    second: u32,
+) -> Result<PartRecord, DecideError> {
     let argument = argument(project);
     let store = project.store();
     let reviewer = Reviewer {
@@ -168,7 +191,23 @@ fn on_part_through<S: Storage>(
         issuers: Issuers::shipped(),
         device,
     };
-    recording::apply_on_part(&reviewer, operation, Replaced::AsRecorded, instant(second))
+    recording::apply_on_part(&reviewer, operation, replaced, instant(second))
+}
+
+/// As [`on_part`], unsigned, the record naming `replaced`, a formal version
+/// the reviewer states the policy in the file replaces.
+fn on_part_stating(
+    project: &Project,
+    approver: &str,
+    replaced: inka_core::hash::ViewHash,
+    operation: PartOperation,
+    second: u32,
+) -> Result<PartRecord, DecideError> {
+    let storage = WorkingTree::new(project.dir.path());
+    let replaced = Replaced::Version(replaced);
+    on_part_replacing(
+        project, &storage, approver, None, operation, replaced, second,
+    )
 }
 
 fn accept_part(part: &str) -> PartOperation {
@@ -360,7 +399,7 @@ fn a_record_on_a_part_carries_the_hash_of_the_part_and_the_version_it_replaces()
     move_on_to_cdr(&project);
     let replaced = policy.version;
     let policy = argument(&project).policy_canonical.expect("a policy");
-    let next = on_part(&project, "iwata", None, accept_part("current"), 2)
+    let next = on_part_stating(&project, "iwata", replaced, accept_part("current"), 2)
         .expect("an accept that replaces a version");
 
     // Assert
@@ -831,7 +870,7 @@ fn a_release_of_a_hold_on_a_part_names_the_version_of_when_it_is_written() {
     move_on_to_cdr(&project);
     let second = argument(&project).policy_canonical.expect("a policy");
     assert_eq!(stored_version(&project, second.version), None);
-    let accept = on_part(&project, "sato", None, accept_part("current"), 2)
+    let accept = on_part_stating(&project, "sato", first.version, accept_part("current"), 2)
         .expect("the accept of the changed part");
 
     // Act: the release is written while the second version is the formal
@@ -895,11 +934,12 @@ fn an_abstain_of_a_hold_on_a_part_names_the_hold_and_leaves_it_to_be_released() 
     let second = argument(&project).policy_canonical.expect("a policy");
     let unknown = hold.view_hash().to_string().parse().expect("an identifier");
 
-    // Act
-    let abstain = on_part(
+    // Act: each record states the first version, which the version in
+    // the file, not formal yet, replaces.
+    let abstain = on_part_stating(
         &project,
         "iwata",
-        None,
+        first.version,
         PartOperation::AbstainOnHold {
             hold: hold.id(),
             comment: None,
@@ -907,20 +947,20 @@ fn an_abstain_of_a_hold_on_a_part_names_the_hold_and_leaves_it_to_be_released() 
         2,
     )
     .expect("the abstain of the hold");
-    let of_no_hold = on_part(
+    let of_no_hold = on_part_stating(
         &project,
         "iwata",
-        None,
+        first.version,
         PartOperation::AbstainOnHold {
             hold: unknown,
             comment: None,
         },
         3,
     );
-    let release = on_part(
+    let release = on_part_stating(
         &project,
         "sato",
-        None,
+        first.version,
         PartOperation::Release {
             hold: hold.id(),
             comment: Some("passed since".to_owned()),
@@ -928,10 +968,10 @@ fn an_abstain_of_a_hold_on_a_part_names_the_hold_and_leaves_it_to_be_released() 
         4,
     )
     .expect("the hold is still there to release");
-    let of_a_released_hold = on_part(
+    let of_a_released_hold = on_part_stating(
         &project,
         "erin",
-        None,
+        first.version,
         PartOperation::AbstainOnHold {
             hold: hold.id(),
             comment: None,
@@ -1033,7 +1073,7 @@ fn a_part_that_reads_otherwise_now_is_not_one_the_reviewer_has_a_record_on() {
     move_on_to_cdr(&project);
 
     // Act
-    let next = on_part(&project, "sato", None, accept_part("current"), 2);
+    let next = on_part_stating(&project, "sato", first.version, accept_part("current"), 2);
 
     // Assert: it is recorded without a comment, and names the version it
     // replaces.

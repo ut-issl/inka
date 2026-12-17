@@ -1,7 +1,8 @@
 //! Which versions of the policy are formal
 //! (`docs/en/design/policy-language.md` → Reviewing the policy): a version
 //! becomes formal by the acceptances of its changed parts, under the rules
-//! and with the roles of the version it replaces; the roles of a reviewer
+//! and with the roles of the version they name as replaced, which whoever
+//! records states and nothing here chooses; the roles of a reviewer
 //! are read from the version their record names; and while the policy in
 //! the file is not formal, the evaluation says so and the argument is not
 //! established.
@@ -9,9 +10,7 @@
 use std::fs;
 
 use inka_core::eval::{BlameReason, Evaluation};
-use inka_core::policy::formal::{
-    MissingPart, NotFormal, PartHold, Replacing, missing_part, not_formal_lines,
-};
+use inka_core::policy::formal::{MissingPart, NotFormal, PartHold, Replacing, not_formal_lines};
 use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Label, Record};
 use inka_core::record::v3::{NodeFields, Part, PartFields, PartRecord};
@@ -103,13 +102,65 @@ fn is_formal(project: &Project) -> bool {
     project.evaluate().policy_not_formal.is_none()
 }
 
+/// `version`, the hash of a version of the policy, as a record states the
+/// version it replaces.
+fn stated(version: &str) -> Replaced {
+    Replaced::Version(version.parse().expect("a hash"))
+}
+
+/// What the policy in the file lacks to replace `replaces`, a formal
+/// version, or no version.
+fn lacking(replaces: Option<&str>, missing: &[(String, Vec<String>)]) -> Replacing {
+    Replacing {
+        replaces: replaces.map(str::to_owned),
+        formal: true,
+        kept_out_by: Vec::new(),
+        missing: missing
+            .iter()
+            .map(|(part, rules)| MissingPart {
+                part: part.clone(),
+                rules: rules.clone(),
+            })
+            .collect(),
+    }
+}
+
+/// The versions the acceptances of the parts of the policy in the file,
+/// which is not formal, name as the one it replaces, as the evaluation
+/// reports them; `None` is no version.
+fn named(project: &Project) -> Vec<Option<String>> {
+    not_formal(project)
+        .replacing
+        .into_iter()
+        .map(|replacing| replacing.replaces)
+        .collect()
+}
+
 /// The parts whose acceptances are missing for the policy in the file to
-/// replace the one version it could, each with the rules not met.
+/// replace the one version its acceptances name, each with the rules not
+/// met.
 fn missing(project: &Project) -> Vec<(String, Vec<String>)> {
     let not_formal = not_formal(project);
     let [replacing] = not_formal.replacing.as_slice() else {
-        panic!("one version to replace: {not_formal:?}");
+        panic!("one version named as replaced: {not_formal:?}");
     };
+    replacing
+        .missing
+        .iter()
+        .map(|part| (part.part.clone(), part.rules.clone()))
+        .collect()
+}
+
+/// The parts whose acceptances are missing for the policy in the file to
+/// replace `replaces`, one of the versions its acceptances name, each with
+/// the rules not met.
+fn missing_to_replace(project: &Project, replaces: &str) -> Vec<(String, Vec<String>)> {
+    let not_formal = not_formal(project);
+    let replacing = not_formal
+        .replacing
+        .iter()
+        .find(|replacing| replacing.replaces.as_deref() == Some(replaces))
+        .unwrap_or_else(|| panic!("{replaces} is named as replaced: {not_formal:?}"));
     replacing
         .missing
         .iter()
@@ -153,35 +204,45 @@ fn a_first_version_is_formal_once_anyone_has_accepted_each_of_its_parts_under_no
     ];
 
     // Act: someone who is not the chief accepts each part, one after the
-    // other.
+    // other, stating that it replaces no version.
     let before = not_formal(&project);
     let mut left = Vec::new();
     for part in parts {
-        left.push(missing(&project).len());
-        let record = project.accept_part("erin", part);
+        let record = project.accept_part("erin", part, Replaced::None);
         assert_eq!(record.policy_hash(), None, "{part}");
+        left.push(project.evaluate().policy_not_formal);
     }
 
-    // Assert: it replaces no version, so `any(1)` is asked of each part,
-    // whatever its own rules say; and it is formal with the last one only.
+    // Assert: before any acceptance, no version is named as replaced, and
+    // none is put forward.
     assert_eq!(
         before,
         NotFormal {
             version: version(&project),
-            replacing: vec![Replacing {
-                replaces: None,
-                missing: parts
-                    .iter()
-                    .map(|part| MissingPart {
-                        part: (*part).to_owned(),
-                        rules: Vec::new(),
-                    })
-                    .collect(),
-            }],
+            replacing: Vec::new(),
             holds: Vec::new(),
         }
     );
-    assert_eq!(left, [7, 6, 5, 4, 3, 2, 1]);
+    assert_eq!(
+        not_formal_lines(&before)[1],
+        "  no acceptance of a part names a version to replace yet"
+    );
+    // It replaces no version, so `any(1)` is asked of each part, whatever
+    // its own rules say; and it is formal with the last one only.
+    let unaccepted: Vec<(String, Vec<String>)> =
+        parts[1..].iter().map(|part| unaccepted(part)).collect();
+    assert_eq!(
+        left[0].as_ref().map(|left| left.replacing.clone()),
+        Some(vec![lacking(None, &unaccepted)])
+    );
+    let left: Vec<Option<usize>> = left
+        .iter()
+        .map(|left| left.as_ref().map(|left| left.replacing[0].missing.len()))
+        .collect();
+    assert_eq!(
+        left,
+        [Some(6), Some(5), Some(4), Some(3), Some(2), Some(1), None]
+    );
     assert!(is_formal(&project));
 }
 
@@ -192,22 +253,24 @@ fn accepting_the_changed_parts_only_makes_a_new_version_formal() {
     let first = version(&project);
     write(&project, &FIRST.replace("{ alice }", "{ alice, bob }"));
 
-    // Act
+    // Act: someone who is not the chief accepts the change, and then the
+    // chief does, each stating the formal version as replaced.
+    let unnamed = not_formal(&project);
+    project.accept_part("erin", "role:lead", stated(&first));
     let before = not_formal(&project);
-    let record = project.accept_part("carol", "role:lead");
+    let record = project.accept_part("carol", "role:lead", stated(&first));
 
-    // Assert: the one changed part is asked for, to replace the formal
-    // version, under its rule on the policy; the chief's acceptance, which
-    // names that version, is enough.
+    // Assert: until an acceptance names a version, none is reported. Then
+    // the one changed part is asked for, to replace the version named,
+    // under its rule on the policy; the chief's acceptance, which names
+    // that version, is enough.
+    assert_eq!(unnamed.replacing, []);
     assert_eq!(
         before.replacing,
-        [Replacing {
-            replaces: Some(first.clone()),
-            missing: vec![MissingPart {
-                part: "role:lead".to_owned(),
-                rules: vec!["accept policy".to_owned()],
-            }],
-        }]
+        [lacking(
+            Some(&first),
+            &[unmet("role:lead", "accept policy")]
+        )]
     );
     assert_eq!(record.policy_hash(), Some(first.as_str()));
     assert!(is_formal(&project));
@@ -217,13 +280,14 @@ fn accepting_the_changed_parts_only_makes_a_new_version_formal() {
 fn acceptances_that_do_not_meet_the_rules_of_the_replaced_version_do_not_make_one_formal() {
     // Arrange: the new version makes `mallory` a chief.
     let mut project = founded(FIRST);
+    let first = version(&project);
     write(&project, &FIRST.replace("{ carol }", "{ carol, mallory }"));
 
     // Act: mallory, a chief in the new version alone, accepts the change;
     // then the chief of the replaced version does.
-    project.accept_part("mallory", "role:chief");
+    project.accept_part("mallory", "role:chief", stated(&first));
     let by_the_new_chief = missing(&project);
-    project.accept_part("carol", "role:chief");
+    project.accept_part("carol", "role:chief", stated(&first));
 
     // Assert: the roles are those of the replaced version, so a version
     // cannot loosen the terms on which it becomes formal.
@@ -235,16 +299,19 @@ fn acceptances_that_do_not_meet_the_rules_of_the_replaced_version_do_not_make_on
 fn a_version_whose_list_changed_is_not_formal_until_the_list_is_accepted() {
     // Arrange: a rule is added, which is a new part and changes the list.
     let mut project = founded(FIRST);
+    let first = version(&project);
     write(
         &project,
         &format!("{FIRST}\naccept objective * {{\n    require: any(1)\n}}\n"),
     );
 
-    // Act
+    // Act: someone who is not the chief accepts the list, which names the
+    // version replaced; then the chief accepts both parts.
+    project.accept_part("erin", "list", stated(&first));
     let added = missing(&project);
-    project.accept_part("carol", "rule:accept objective *");
+    project.accept_part("carol", "rule:accept objective *", stated(&first));
     let without_the_list = missing(&project);
-    project.accept_part("carol", "list");
+    project.accept_part("carol", "list", stated(&first));
     let with_the_list = is_formal(&project);
 
     // And a rule is removed, which changes the list alone: loosening the
@@ -255,6 +322,7 @@ fn a_version_whose_list_changed_is_not_formal_until_the_list_is_accepted() {
         &project,
         &FIRST.replace("accept fiat * {\n    require: role(lead)\n}\n", ""),
     );
+    project.accept_part("erin", "list", stated(&first));
     let removed = missing(&project);
 
     // Assert
@@ -291,13 +359,17 @@ accept policy phases {
 }
 ";
     let mut project = founded(policy);
+    let first = version(&project);
 
-    // Act: the phase advances, which changes `current` alone.
+    // Act: the phase advances, which changes `current` alone: the board's
+    // acceptance does not count, the chief's does.
     let advanced = policy.replace("current draft", "current pdr");
     write(&project, &advanced);
+    project.accept_part("dave", "current", stated(&first));
     let to_advance = missing(&project);
-    project.accept_part("carol", "current");
+    project.accept_part("carol", "current", stated(&first));
     let advanced_is_formal = is_formal(&project);
+    let second = version(&project);
 
     // Then a phase is added, which changes `phases` alone: the chief's
     // acceptance is not asked for and does not count, the board's does.
@@ -305,15 +377,13 @@ accept policy phases {
         &project,
         &advanced.replace("{ draft, pdr }", "{ draft, pdr, cdr }"),
     );
-    let to_add = missing(&project);
-    project.accept_part("carol", "phases");
-    let by_the_chief = missing(&project);
-    project.accept_part("dave", "phases");
+    project.accept_part("carol", "phases", stated(&second));
+    let by_the_chief = missing_to_replace(&project, &second);
+    project.accept_part("dave", "phases", stated(&second));
 
     // Assert
     assert_eq!(to_advance, [unmet("current", "accept policy current")]);
     assert!(advanced_is_formal);
-    assert_eq!(to_add, [unmet("phases", "accept policy phases")]);
     assert_eq!(by_the_chief, [unmet("phases", "accept policy phases")]);
     assert!(is_formal(&project));
 }
@@ -331,6 +401,7 @@ accept policy role * {
 }
 ";
     let mut project = founded(policy);
+    let first = version(&project);
     write(
         &project,
         &policy
@@ -339,11 +410,11 @@ accept policy role * {
     );
 
     // Act: someone who holds no role accepts both changed parts.
+    project.accept_part("erin", "role:chief", stated(&first));
     let before = missing(&project);
-    project.accept_part("erin", "role:chief");
-    project.accept_part("erin", "current");
+    project.accept_part("erin", "current", stated(&first));
     let by_anyone = missing(&project);
-    project.accept_part("carol", "role:chief");
+    project.accept_part("carol", "role:chief", stated(&first));
 
     // Assert: with no rule on a part, `any(1)` applies to it.
     assert_eq!(
@@ -364,33 +435,26 @@ fn an_acceptance_that_names_another_version_does_not_count_to_replace_this_one()
     // advanced.
     let policy = "role lead { alice }\nphases { draft, pdr }\ncurrent draft\n";
     let mut project = founded(policy);
+    let first = version(&project);
     write(&project, &policy.replace("{ alice }", "{ bob }"));
-    project.accept_part("erin", "role:lead");
+    project.accept_part("erin", "role:lead", stated(&first));
     let replaced = version(&project);
     write(&project, &policy.replace("current draft", "current pdr"));
 
-    // Act
+    // Act: `current` is accepted, to replace the second version.
+    let unnamed = named(&project);
+    project.accept_part("erin", "current", stated(&replaced));
     let not_formal = not_formal(&project);
 
     // Assert: the role reads as the first version had it, where the
-    // founder accepted it under no policy. To replace the formal version
-    // nothing has replaced, it is a changed part, and that acceptance does
+    // founder accepted it under no policy. That acceptance is on a part a
+    // formal version has, and says nothing of a restart; to replace the
+    // second version the role is a changed part, and that acceptance does
     // not name the version.
+    assert_eq!(unnamed, []);
     assert_eq!(
-        not_formal.replacing[0],
-        Replacing {
-            replaces: Some(replaced),
-            missing: vec![
-                MissingPart {
-                    part: "role:lead".to_owned(),
-                    rules: Vec::new(),
-                },
-                MissingPart {
-                    part: "current".to_owned(),
-                    rules: Vec::new(),
-                },
-            ],
-        }
+        not_formal.replacing,
+        [lacking(Some(&replaced), &[unaccepted("role:lead")])]
     );
 }
 
@@ -399,10 +463,11 @@ fn an_acceptance_by_someone_who_has_left_a_role_still_counts_for_it() {
     // Arrange: alice, the lead, accepts `cell`; then the policy makes bob
     // the lead in her place, and that version is formal.
     let mut project = founded(FIRST);
+    let first = version(&project);
     project.accept("alice", "cell");
     project.accept("erin", "root");
     write(&project, &FIRST.replace("{ alice }", "{ bob }"));
-    project.accept_part("carol", "role:lead");
+    project.accept_part("carol", "role:lead", stated(&first));
 
     // Act
     let evaluation = project.evaluate();
@@ -417,9 +482,10 @@ fn an_acceptance_given_before_joining_a_role_does_not_count_for_it() {
     // Arrange: bob accepts `cell` while alice is the lead; then the policy
     // makes bob the lead, and that version is formal.
     let mut project = founded(FIRST);
+    let first = version(&project);
     project.accept("bob", "cell");
     write(&project, &FIRST.replace("{ alice }", "{ bob }"));
-    project.accept_part("carol", "role:lead");
+    project.accept_part("carol", "role:lead", stated(&first));
 
     // Act: the acceptance from before, and then one given as the lead.
     let before_joining = project.evaluate();
@@ -449,11 +515,13 @@ fn while_the_policy_is_not_formal_eval_computes_with_it_and_the_argument_is_not_
     project.accept("alice", "cell");
     project.accept("erin", "root");
     let formal = project.evaluate();
+    let first = version(&project);
     let edited = FIRST.replace("require: role(lead)", "require: role(chief)");
     write(&project, &edited);
 
-    // Act
+    // Act: and someone who is not the chief accepts the changed rule.
     let not_accepted = project.evaluate();
+    project.accept_part("erin", "rule:accept fiat *", stated(&first));
 
     // Assert: the verdicts are those of the policy in the file, which asks
     // the chief for `cell`; the policy is reported, with the part that
@@ -461,6 +529,8 @@ fn while_the_policy_is_not_formal_eval_computes_with_it_and_the_argument_is_not_
     // once the nodes are — as when the file asks again for what is given.
     assert!(formal.is_clean());
     assert_eq!(rules_not_met(&not_accepted, "cell"), ["accept fiat *"]);
+    assert!(not_accepted.policy_not_formal.is_some());
+    assert!(!not_accepted.is_clean());
     assert_eq!(
         missing(&project),
         [unmet("rule:accept fiat *", "accept policy")]
@@ -488,9 +558,11 @@ fn the_page_carries_what_the_evaluation_says_of_a_policy_that_is_not_formal() {
 
     // Act
     let formal = page_of(&project);
+    let first = version(&project);
     write(&project, &FIRST.replace("{ alice }", "{ alice, bob }"));
+    project.accept_part("erin", "role:lead", stated(&first));
     let edited = page_of(&project);
-    project.accept_part("carol", "role:lead");
+    project.accept_part("carol", "role:lead", stated(&first));
     let accepted = page_of(&project);
 
     // Assert
@@ -518,13 +590,14 @@ fn records_written_while_a_version_is_not_formal_hold_its_roles_once_it_is() {
     // Arrange: the policy in the file makes bob the lead, and is not
     // accepted yet.
     let mut project = founded(FIRST);
+    let first = version(&project);
     write(&project, &FIRST.replace("{ alice }", "{ bob }"));
     let edited = version(&project);
 
     // Act: bob accepts `cell` meanwhile; then the version becomes formal.
     let record = project.accept("bob", "cell");
     let meanwhile = project.evaluate();
-    project.accept_part("carol", "role:lead");
+    project.accept_part("carol", "role:lead", stated(&first));
     let once_formal = project.evaluate();
 
     // Assert: the record names the version in the file, which gives no
@@ -541,10 +614,11 @@ fn a_record_that_names_a_version_that_never_became_formal_holds_no_role() {
     // and that no one accepts; the policy then moves on to another version
     // that makes him the lead, which becomes formal.
     let mut project = founded(FIRST);
+    let first = version(&project);
     write(&project, &FIRST.replace("{ alice }", "{ bob }"));
     project.accept("bob", "cell");
     write(&project, &FIRST.replace("{ alice }", "{ bob, dave }"));
-    project.accept_part("carol", "role:lead");
+    project.accept_part("carol", "role:lead", stated(&first));
 
     // Act
     let evaluation = project.evaluate();
@@ -565,9 +639,9 @@ fn two_versions_that_replace_the_same_one_on_two_branches_are_both_formal() {
     let on_main = FIRST.replace("{ alice }", "{ alice, bob }");
     let on_the_branch = FIRST.replace("current draft", "current pdr");
     write(&main, &on_main);
-    let main_record = main.accept_part("carol", "role:lead");
+    let main_record = main.accept_part("carol", "role:lead", stated(&base));
     write(&branch, &on_the_branch);
-    let branch_record = branch.accept_part("carol", "current");
+    let branch_record = branch.accept_part("carol", "current", stated(&base));
 
     // Act: the branch is merged, its records and its stored version with
     // it.
@@ -596,34 +670,42 @@ fn a_record_on_a_part_names_the_version_replaced_or_the_formal_version_itself() 
     let mut project = founded(FIRST);
     let first = version(&project);
     write(&project, &FIRST.replace("{ alice }", "{ alice, bob }"));
-    let to_the_second = project.accept_part("carol", "role:lead");
+    let to_the_second = project.accept_part("carol", "role:lead", stated(&first));
     let second = version(&project);
 
     // Act: a third version, and then the second in the file again, which
-    // is formal already.
+    // is formal already: whatever is stated of it.
     write(
         &project,
         &FIRST.replace("{ alice }", "{ alice, bob, dave }"),
     );
-    let to_the_third = project.accept_part("carol", "role:lead");
+    let to_the_third = project.accept_part("carol", "role:lead", stated(&second));
+    let third = version(&project);
     write(&project, &FIRST.replace("{ alice }", "{ alice, bob }"));
-    let on_the_second_again = project
-        .apply_on_part(
-            "erin",
-            PartOperation::Abstain {
-                part: "role:lead".to_owned(),
-                comment: None,
-            },
-            Replaced::AsRecorded,
-        )
-        .expect("the abstain is recorded");
+    let abstain = |project: &mut Project, reviewer: &str, replaced: Replaced| {
+        project
+            .apply_on_part(
+                reviewer,
+                PartOperation::Abstain {
+                    part: "role:lead".to_owned(),
+                    comment: None,
+                },
+                replaced,
+            )
+            .expect("the abstain is recorded")
+    };
+    let stating_none = abstain(&mut project, "erin", Replaced::None);
+    let stating_the_first = abstain(&mut project, "frank", stated(&first));
+    let stating_the_third = abstain(&mut project, "gina", stated(&third));
 
-    // Assert: the caller names no version; the records say which one is
-    // replaced, and a record on a part of a version that is formal already
-    // names that version itself.
+    // Assert: a record names the version stated as replaced, and a record
+    // on a part of a version that is formal already names that version
+    // itself.
     assert_eq!(to_the_second.policy_hash(), Some(first.as_str()));
     assert_eq!(to_the_third.policy_hash(), Some(second.as_str()));
-    assert_eq!(on_the_second_again.policy_hash(), Some(second.as_str()));
+    assert_eq!(stating_none.policy_hash(), Some(second.as_str()));
+    assert_eq!(stating_the_first.policy_hash(), Some(second.as_str()));
+    assert_eq!(stating_the_third.policy_hash(), Some(second.as_str()));
 }
 
 #[test]
@@ -632,6 +714,7 @@ fn a_restart_becomes_formal_and_records_that_name_earlier_versions_keep_their_ro
     // change of the policy asks for, has left; the policy in the file
     // names a new chief and a new lead.
     let mut project = founded(FIRST);
+    let replaced = version(&project);
     project.accept("alice", "cell");
     project.accept("erin", "root");
     write(
@@ -648,12 +731,14 @@ fn a_restart_becomes_formal_and_records_that_name_earlier_versions_keep_their_ro
                     part: part.to_owned(),
                     comment: None,
                 },
-                Replaced::Restart,
+                Replaced::None,
             )
             .expect("the acceptance of a restart is recorded")
     };
 
-    // Act: the changed parts are accepted again under no policy.
+    // Act: an acceptance that names the formal version; then the changed
+    // parts are accepted again under no policy.
+    project.accept_part("erin", "role:chief", stated(&replaced));
     let stuck = missing(&project);
     let first = accept_again(&mut project, "role:chief");
     let half_way = not_formal(&project);
@@ -672,23 +757,22 @@ fn a_restart_becomes_formal_and_records_that_name_earlier_versions_keep_their_ro
         ]
     );
     assert_eq!(first.policy_hash(), None);
+    let under_no_policy = half_way
+        .replacing
+        .iter()
+        .find(|replacing| replacing.replaces.is_none());
     assert_eq!(
-        half_way.replacing.last(),
-        Some(&Replacing {
-            replaces: None,
-            missing: vec![MissingPart {
-                part: "role:lead".to_owned(),
-                rules: Vec::new(),
-            }],
-        })
+        under_no_policy,
+        Some(&lacking(None, &[unaccepted("role:lead")]))
     );
     assert_eq!(evaluation.policy_not_formal, None);
     // Alice's record names the first version, in which she was the lead.
     assert!(evaluation.is_clean(), "{evaluation:?}");
 }
 
-/// Holds the part `part` of the policy in the file for `reviewer`.
-fn hold_part(project: &mut Project, reviewer: &str, part: &str) -> PartRecord {
+/// Holds the part `part` of the policy in the file for `reviewer`, the
+/// hold naming the version `replaced` states.
+fn hold_part(project: &mut Project, reviewer: &str, part: &str, replaced: Replaced) -> PartRecord {
     project
         .apply_on_part(
             reviewer,
@@ -696,13 +780,21 @@ fn hold_part(project: &mut Project, reviewer: &str, part: &str) -> PartRecord {
                 part: part.to_owned(),
                 comment: Some("not yet".to_owned()),
             },
-            Replaced::AsRecorded,
+            replaced,
         )
         .expect("the hold is recorded")
 }
 
-/// Releases the hold on a part `hold` for `reviewer`.
-fn release_part(project: &mut Project, reviewer: &str, hold: &PartRecord) {
+/// Holds the part `part` of the policy in the file, which is formal, for
+/// `reviewer`: the hold names that version itself, and nothing is stated.
+fn hold_formal(project: &mut Project, reviewer: &str, part: &str) -> PartRecord {
+    assert!(is_formal(project));
+    hold_part(project, reviewer, part, Replaced::None)
+}
+
+/// Releases the hold on a part `hold` for `reviewer`, the release naming
+/// the version `replaced` states.
+fn release_part(project: &mut Project, reviewer: &str, hold: &PartRecord, replaced: Replaced) {
     project
         .apply_on_part(
             reviewer,
@@ -710,7 +802,7 @@ fn release_part(project: &mut Project, reviewer: &str, hold: &PartRecord) {
                 hold: hold.id(),
                 comment: Some("settled since".to_owned()),
             },
-            Replaced::AsRecorded,
+            replaced,
         )
         .expect("the release is recorded");
 }
@@ -719,13 +811,14 @@ fn release_part(project: &mut Project, reviewer: &str, hold: &PartRecord) {
 fn an_acceptance_taken_back_by_an_abstain_no_longer_counts_for_the_part() {
     // Arrange: two parts change, and the chief accepts the first.
     let mut project = founded(FIRST);
+    let first = version(&project);
     write(
         &project,
         &FIRST
             .replace("{ alice }", "{ alice, bob }")
             .replace("current draft", "current pdr"),
     );
-    project.accept_part("carol", "role:lead");
+    project.accept_part("carol", "role:lead", stated(&first));
     let accepted = missing(&project);
 
     // Act: and then states no judgement on it, before the version is
@@ -737,10 +830,10 @@ fn an_acceptance_taken_back_by_an_abstain_no_longer_counts_for_the_part() {
                 part: "role:lead".to_owned(),
                 comment: Some("read again, and not sure".to_owned()),
             },
-            Replaced::AsRecorded,
+            stated(&first),
         )
         .expect("the abstain is recorded");
-    project.accept_part("carol", "current");
+    project.accept_part("carol", "current", stated(&first));
 
     // Assert: a reviewer's last judgement on a part is the one that counts.
     assert_eq!(accepted, [unmet("current", "accept policy")]);
@@ -752,8 +845,9 @@ fn a_judgement_that_names_another_version_does_not_take_back_an_acceptance_that_
     // Arrange: the chief accepts the changed part, and the version is
     // formal.
     let mut project = founded(FIRST);
+    let first = version(&project);
     write(&project, &FIRST.replace("{ alice }", "{ alice, bob }"));
-    let accept = project.accept_part("carol", "role:lead");
+    let accept = project.accept_part("carol", "role:lead", stated(&first));
     let formal = version(&project);
 
     // Act: the chief abstains on the same part afterwards, which names the
@@ -765,7 +859,7 @@ fn a_judgement_that_names_another_version_does_not_take_back_an_acceptance_that_
                 part: "role:lead".to_owned(),
                 comment: Some("read again, and not sure".to_owned()),
             },
-            Replaced::AsRecorded,
+            stated(&first),
         )
         .expect("the abstain is recorded");
 
@@ -782,20 +876,19 @@ fn a_hold_on_a_part_keeps_the_version_from_being_formal_until_any_one_release() 
     let mut project = founded(FIRST);
     let replaced = version(&project);
     write(&project, &FIRST.replace("current draft", "current pdr"));
-    let hold = hold_part(&mut project, "erin", "current");
-    project.accept_part("carol", "current");
+    let hold = hold_part(&mut project, "erin", "current", stated(&replaced));
+    project.accept_part("carol", "current", stated(&replaced));
 
     // Act
     let stopped = not_formal(&project);
-    release_part(&mut project, "frank", &hold);
+    release_part(&mut project, "frank", &hold, stated(&replaced));
 
     // Assert: the hold names the version being replaced, which does not
     // have the part as it reads now. No acceptance is missing, and the
     // hold is reported; `hold` and `release` rules select nodes, so
     // anyone's release ends it.
     assert_eq!(hold.policy_hash(), Some(replaced.as_str()));
-    assert_eq!(stopped.replacing.len(), 1);
-    assert_eq!(stopped.replacing[0].missing, []);
+    assert_eq!(stopped.replacing, [lacking(Some(&replaced), &[])]);
     let [reported] = stopped.holds.as_slice() else {
         panic!("one hold in force: {stopped:?}");
     };
@@ -817,7 +910,7 @@ fn a_version_that_is_formal_already_stays_formal_under_a_hold_which_eval_reports
     let formal = version(&project);
 
     // Act: a part of that version is held.
-    let hold = hold_part(&mut project, "erin", "role:lead");
+    let hold = hold_formal(&mut project, "erin", "role:lead");
     let evaluation = project.evaluate();
 
     // Assert: the hold names the version, which was formal when it was
@@ -845,19 +938,20 @@ fn a_version_that_is_formal_already_stays_formal_under_a_hold_which_eval_reports
 fn a_hold_keeps_every_other_version_that_has_the_part_from_being_formal() {
     // Arrange: a part of the formal version is held, in two projects.
     let mut keeping = founded(FIRST);
-    let hold = hold_part(&mut keeping, "erin", "role:lead");
+    let first = version(&keeping);
+    let hold = hold_formal(&mut keeping, "erin", "role:lead");
     let mut changing = founded(FIRST);
-    hold_part(&mut changing, "erin", "role:lead");
+    hold_formal(&mut changing, "erin", "role:lead");
 
     // Act: a version that keeps the held part and changes another, with
     // the change accepted, until the hold is released; and one that
     // changes the held part itself.
     write(&keeping, &FIRST.replace("current draft", "current pdr"));
-    keeping.accept_part("carol", "current");
+    keeping.accept_part("carol", "current", stated(&first));
     let stopped = not_formal(&keeping);
-    release_part(&mut keeping, "frank", &hold);
+    release_part(&mut keeping, "frank", &hold, stated(&first));
     write(&changing, &FIRST.replace("{ alice }", "{ alice, bob }"));
-    changing.accept_part("carol", "role:lead");
+    changing.accept_part("carol", "role:lead", stated(&first));
 
     // Assert: whether the part changed or not, a version that has it as it
     // is held is stopped, with nothing missing; a hold is on a part with
@@ -875,13 +969,14 @@ fn the_versions_a_held_version_rests_on_stay_formal_and_keep_their_roles() {
     let mut project = founded(FIRST);
     project.accept("alice", "cell");
     project.accept("erin", "root");
+    let first = version(&project);
     write(&project, &FIRST.replace("{ alice }", "{ bob }"));
-    project.accept_part("carol", "role:lead");
+    project.accept_part("carol", "role:lead", stated(&first));
     let second = version(&project);
 
     // Act: `phases`, which both versions have with the same hash, is held
     // under the second.
-    let hold = hold_part(&mut project, "erin", "phases");
+    let hold = hold_formal(&mut project, "erin", "phases");
     let evaluation = project.evaluate();
 
     // Assert: the first version has the held part too, and the second
@@ -906,17 +1001,19 @@ fn a_bare_fresh_on_a_rule_on_the_policy_is_met_by_nothing_and_fresh_of_a_phase_i
     // phase advances, so the acceptance of `current` is written in `pdr`,
     // the phase of the version it accepts.
     let mut under_bare = founded(bare);
+    let first = version(&under_bare);
     write(
         &under_bare,
         &bare.replace("{ draft, pdr }", "{ draft, pdr, cdr }"),
     );
-    under_bare.accept_part("erin", "phases");
+    under_bare.accept_part("erin", "phases", stated(&first));
     let mut under_a_phase = founded(&of_a_phase);
+    let first = version(&under_a_phase);
     write(
         &under_a_phase,
         &of_a_phase.replace("current draft", "current pdr"),
     );
-    under_a_phase.accept_part("erin", "current");
+    under_a_phase.accept_part("erin", "current", stated(&first));
 
     // Assert
     assert_eq!(missing(&under_bare), [unmet("phases", "accept policy")]);
@@ -924,16 +1021,48 @@ fn a_bare_fresh_on_a_rule_on_the_policy_is_met_by_nothing_and_fresh_of_a_phase_i
 }
 
 #[test]
-fn where_the_policy_could_replace_more_than_one_version_the_reviewer_chooses() {
+fn fresh_of_a_phase_not_reached_yet_is_met_by_a_version_that_advances_to_it() {
+    // Arrange: a version in `draft` whose every part asks for an
+    // acceptance written in `pdr` or later. `inka check` does not call it
+    // locked.
+    let policy = "phases { draft, pdr }\ncurrent draft\n\n\
+                  accept policy {\n    require: any(1)\n    only: fresh(pdr)\n}\n";
+    let mut staying = founded(policy);
+    let mut advancing = founded(policy);
+    let first = version(&staying);
+
+    // Act: one version stays in `draft` and adds a phase, so its
+    // acceptance is written in `draft`; another advances `current` to
+    // `pdr`, so its acceptance is written in `pdr`, the phase of the
+    // version it accepts.
+    write(
+        &staying,
+        &policy.replace("{ draft, pdr }", "{ draft, pdr, cdr }"),
+    );
+    let in_draft = staying.accept_part("erin", "phases", stated(&first));
+    write(&advancing, &policy.replace("current draft", "current pdr"));
+    let in_pdr = advancing.accept_part("erin", "current", stated(&first));
+
+    // Assert
+    assert_eq!(in_draft.phase(), Some("draft"));
+    assert_eq!(missing(&staying), [unmet("phases", "accept policy")]);
+    assert_eq!(in_pdr.phase(), Some("pdr"));
+    assert!(is_formal(&advancing));
+}
+
+#[test]
+fn after_two_branches_the_reviewer_states_which_version_is_replaced_and_none_is_chosen() {
     // Arrange: two formal versions on two branches, merged, and a version
     // in the file that has the changes of both and one more.
     let mut main = founded(FIRST);
-    let base: inka_core::hash::ViewHash = version(&main).parse().expect("a hash");
+    let base = version(&main);
     let mut branch = main.fork();
     write(&main, &FIRST.replace("{ alice }", "{ alice, bob }"));
-    main.accept_part("carol", "role:lead");
+    main.accept_part("carol", "role:lead", stated(&base));
+    let of_main = version(&main);
     write(&branch, &FIRST.replace("current draft", "current pdr"));
-    branch.accept_part("carol", "current");
+    branch.accept_part("carol", "current", stated(&base));
+    let of_the_branch = version(&branch);
     main.merge(&branch);
     write(
         &main,
@@ -942,76 +1071,68 @@ fn where_the_policy_could_replace_more_than_one_version_the_reviewer_chooses() {
             .replace("current draft", "current pdr")
             .replace("{ carol }", "{ carol, dave }"),
     );
-    let before = main.all_records();
-    let accept = |main: &mut Project, replaced: Replaced| {
-        main.apply_on_part(
-            "carol",
-            PartOperation::Accept {
-                part: "role:chief".to_owned(),
-                comment: None,
-            },
-            replaced,
-        )
+    let accept = |main: &mut Project, reviewer: &str, replaced: &str| {
+        main.accept_part(reviewer, "role:chief", stated(replaced))
     };
-    let unknown: inka_core::hash::ViewHash =
-        main.argument().policy_canonical.expect("a policy").version;
 
-    // Act: without a choice, with a version that is not offered, and with
-    // the version the two branches parted from.
-    let unchosen = accept(&mut main, Replaced::AsRecorded);
-    let not_offered = accept(&mut main, Replaced::Version(unknown));
-    let untouched = main.all_records() == before;
-    let reported = not_formal(&main).replacing;
-    let chosen = accept(&mut main, Replaced::Version(base));
+    // Act: the new change is accepted to replace the version of each
+    // branch, by the chief of each; and then to replace the version the
+    // branches parted from.
+    let reported_before = named(&main);
+    let naming_main = accept(&mut main, "carol", &of_main);
+    let after_main = not_formal(&main).replacing;
+    let naming_the_branch = accept(&mut main, "dave", &of_the_branch);
+    let after_the_branch = named(&main);
+    let naming_the_base = accept(&mut main, "erin", &base);
+    let by_no_chief = is_formal(&main);
+    main.apply_on_part(
+        "carol",
+        PartOperation::Accept {
+            part: "role:chief".to_owned(),
+            comment: Some("to replace the version both branches replaced".to_owned()),
+        },
+        stated(&base),
+    )
+    .expect("a further acceptance that says why is recorded");
 
-    // Assert: the two versions nothing has replaced and the one they both
-    // replaced are offered, and nothing in the store chooses.
-    let Err(DecideError::ReplacedVersionOpen { versions }) = &unchosen else {
-        panic!("the version replaced is open: {unchosen:?}");
-    };
-    assert_eq!(versions.len(), 3, "{versions:?}");
-    assert_eq!(versions[2], base);
-    assert!(
-        matches!(
-            &not_offered,
-            Err(DecideError::NotAReplacedVersion { version, versions: offered })
-                if *version == unknown && offered == versions
-        ),
-        "{not_offered:?}"
-    );
-    assert!(untouched);
-    // Each is reported with what is missing to replace it: the new change,
-    // and for a branch the part the other branch changed.
-    let missing_of: Vec<Vec<String>> = reported
-        .iter()
-        .map(|replacing| replacing.missing.iter().map(missing_part).collect())
-        .collect();
-    let of_the_rule = |part: &str| {
-        format!("{part}: the acceptances do not meet the rule `accept policy` of that version")
-    };
-    assert_eq!(missing_of.len(), 3);
+    // Assert: before, the report lists the one version the acceptances of
+    // the changed parts name, and neither version of a branch: nothing
+    // finds those.
+    assert_eq!(reported_before, [Some(base.clone())]);
+    // Each record names the version stated. The chief's acceptance meets
+    // the rule of the version of main, and the version in the file is
+    // still not formal: to replace that one it lacks the acceptance of
+    // the part the other branch changed, which names the base.
+    assert_eq!(naming_main.policy_hash(), Some(of_main.as_str()));
     assert_eq!(
-        missing_of[0],
-        [of_the_rule("role:chief"), of_the_rule("current")]
+        after_main,
+        [
+            lacking(Some(&base), &[unmet("role:chief", "accept policy")]),
+            lacking(Some(&of_main), &[unmet("current", "accept policy")]),
+        ]
     );
     assert_eq!(
-        missing_of[1],
-        [of_the_rule("role:chief"), of_the_rule("role:lead")]
+        naming_the_branch.policy_hash(),
+        Some(of_the_branch.as_str())
     );
-    assert_eq!(missing_of[2], [of_the_rule("role:chief")]);
-    assert_eq!(reported[2].replaces, Some(base.to_string()));
-    // The acceptance names the version chosen, and with it the version in
-    // the file replaces that one.
-    let chosen = chosen.expect("the acceptance is recorded");
-    assert_eq!(chosen.policy_hash(), Some(base.to_string().as_str()));
+    assert_eq!(
+        after_the_branch,
+        [Some(base.clone()), Some(of_main), Some(of_the_branch)]
+    );
+    // Under the base, every changed part has its acceptance once the
+    // chief of the base gives the last one.
+    assert_eq!(naming_the_base.policy_hash(), Some(base.as_str()));
+    assert!(!by_no_chief);
     assert!(is_formal(&main));
 }
 
 #[test]
-fn a_version_cannot_be_named_as_replaced_while_none_is_formal_or_beside_the_one_there_is() {
-    // Arrange: a first version, and then a version that replaces it.
+fn a_record_that_states_a_version_that_is_not_formal_is_refused() {
+    // Arrange: a first version no one has accepted yet; then it is formal,
+    // and a second is in the file. A third version is stored and never
+    // formal.
     let mut project = project(FIRST);
-    let first: inka_core::hash::ViewHash = version(&project).parse().expect("a hash");
+    let first = project.policy_version();
     let accept = |project: &mut Project, part: &str, replaced: Replaced| {
         project.apply_on_part(
             "carol",
@@ -1024,37 +1145,178 @@ fn a_version_cannot_be_named_as_replaced_while_none_is_formal_or_beside_the_one_
     };
 
     // Act
-    let of_a_first_version = accept(&mut project, "list", Replaced::Version(first));
+    let while_none_is_formal = accept(&mut project, "list", Replaced::Version(first));
     project.found_policy("founder");
+    let never_formal = FIRST.replace("{ alice }", "{ mallory }");
+    write(&project, &never_formal);
+    let stored = project.policy_version();
+    project.accept("erin", "root");
+    project.accept_part("erin", "role:lead", Replaced::Version(first));
     write(&project, &FIRST.replace("{ alice }", "{ alice, bob }"));
-    let second: inka_core::hash::ViewHash = version(&project).parse().expect("a hash");
+    let second = project.policy_version();
+    let before = project.all_records();
     let of_itself = accept(&mut project, "role:lead", Replaced::Version(second));
+    let of_a_stored_one = accept(&mut project, "role:lead", Replaced::Version(stored));
+    let hold_naming_it = project.apply_on_part(
+        "carol",
+        PartOperation::Hold {
+            part: "role:lead".to_owned(),
+            comment: Some("not yet".to_owned()),
+        },
+        Replaced::Version(stored),
+    );
+    let untouched = project.all_records() == before;
     let of_the_first = accept(&mut project, "role:lead", Replaced::Version(first));
 
-    // Assert
-    assert!(
+    // Assert: the error names the version stated, and nothing is written.
+    let refused = |result: &Result<PartRecord, DecideError>, stated: inka_core::hash::ViewHash| {
         matches!(
-            &of_a_first_version,
-            Err(DecideError::NotAReplacedVersion { versions, .. }) if versions.is_empty()
-        ),
-        "{of_a_first_version:?}"
-    );
+            result,
+            Err(DecideError::ReplacedVersionNotFormal { version }) if *version == stated
+        )
+    };
     assert!(
-        matches!(
-            &of_itself,
-            Err(DecideError::NotAReplacedVersion { versions, .. }) if *versions == [first]
-        ),
-        "{of_itself:?}"
+        refused(&while_none_is_formal, first),
+        "{while_none_is_formal:?}"
     );
-    let of_the_first = of_the_first.expect("the one version it could replace");
+    assert!(refused(&of_itself, second), "{of_itself:?}");
+    assert!(refused(&of_a_stored_one, stored), "{of_a_stored_one:?}");
+    assert!(refused(&hold_naming_it, stored), "{hold_naming_it:?}");
+    assert_eq!(
+        of_itself.expect_err("refused").to_string(),
+        format!(
+            "the policy in the file cannot replace {second}: it is not a formal version of the \
+             policy"
+        )
+    );
+    assert!(untouched);
+    let of_the_first = of_the_first.expect("a formal version is stated");
     assert_eq!(of_the_first.policy_hash(), Some(first.to_string().as_str()));
     assert!(is_formal(&project));
+}
+
+#[test]
+fn a_version_is_formal_by_the_rules_of_the_version_its_records_state_and_no_other() {
+    // Arrange: carol is the chief of the first version. The second makes
+    // dave the chief in her place, and is formal. The policy in the file
+    // then changes the lead.
+    let mut project = founded(FIRST);
+    let first = version(&project);
+    write(&project, &FIRST.replace("{ carol }", "{ dave }"));
+    project.accept_part("carol", "role:chief", stated(&first));
+    let second = version(&project);
+    let third = FIRST
+        .replace("{ carol }", "{ dave }")
+        .replace("{ alice }", "{ bob }");
+    write(&project, &third);
+    let mut elsewhere = project.fork();
+
+    // Act: dave, the chief of the second version alone, accepts the
+    // change, stating the first version. The record is written: the
+    // version it states is formal, and whether it was the one to state is
+    // asked by the check against the history.
+    let by_dave = project.accept_part("dave", "role:lead", stated(&first));
+    let under_the_first = not_formal(&project).replacing;
+    // Then he accepts it again, stating the second.
+    project
+        .apply_on_part(
+            "dave",
+            PartOperation::Accept {
+                part: "role:lead".to_owned(),
+                comment: Some("to replace the second version".to_owned()),
+            },
+            stated(&second),
+        )
+        .expect("a further acceptance that says why is recorded");
+    // Elsewhere carol, who has left the role, accepts it, stating the
+    // first version, in which she was the chief.
+    let by_carol = elsewhere.accept_part("carol", "role:lead", stated(&first));
+
+    // Assert: his acceptance names the first version, whose rule asks for
+    // its own chief, and counts for nothing to replace it; stating the
+    // second, whose chief he is, it makes the version formal.
+    assert_eq!(by_dave.policy_hash(), Some(first.as_str()));
+    assert_eq!(
+        under_the_first,
+        [lacking(
+            Some(&first),
+            &[unmet("role:lead", "accept policy")]
+        )]
+    );
+    assert!(is_formal(&project));
+    // Hers meets the rule of the version it states, and the version is
+    // formal by it: nothing here says the first was not the one to
+    // replace.
+    assert_eq!(by_carol.policy_hash(), Some(first.as_str()));
+    assert!(is_formal(&elsewhere));
+}
+
+#[test]
+fn a_version_named_as_replaced_that_a_hold_keeps_out_is_reported_with_the_hold() {
+    // Arrange: a first version, a second that changes the lead and is
+    // formal, and a third that advances the phase, accepted to replace
+    // the second.
+    let mut project = founded(FIRST);
+    let first = version(&project);
+    write(&project, &second());
+    project.accept_part("carol", "role:lead", stated(&first));
+    let of_the_second = version(&project);
+    let third = second().replace("current draft", "current pdr");
+    write(&project, &third);
+    project.accept_part("carol", "current", stated(&of_the_second));
+    let adopted = is_formal(&project);
+
+    // Act: `current` as the first and the second have it is held, the hold
+    // naming the first version: the second is kept out, and the third,
+    // which does not have the part so, rests on the second.
+    write(&project, FIRST);
+    let hold = hold_formal(&mut project, "erin", "current");
+    write(&project, &third);
+    let reported = not_formal(&project);
+
+    // Assert: the hold is on no part of the version in the file, and is
+    // named where it stands in the way. The first version, which the
+    // acceptance of the lead names, is reported as any version named is.
+    let keeping_it_out = PartHold {
+        id: hold.id().to_string(),
+        part: "current".to_owned(),
+        by: inka_core::judge::Judge {
+            reviewer: "erin".to_owned(),
+            display_name: None,
+            frontend: Frontend::Review,
+        },
+        comment: "not yet".to_owned(),
+    };
+    assert!(adopted);
+    assert_eq!(
+        reported,
+        NotFormal {
+            version: version(&project),
+            replacing: vec![
+                lacking(Some(&first), &[unmet("current", "accept policy")]),
+                Replacing {
+                    replaces: Some(of_the_second.clone()),
+                    formal: false,
+                    kept_out_by: vec![keeping_it_out],
+                    missing: Vec::new(),
+                },
+            ],
+            holds: Vec::new(),
+        }
+    );
+    assert_eq!(
+        not_formal_lines(&reported)[3..],
+        [
+            format!("  to replace {of_the_second}: that version is not formal, kept out by:"),
+            "    current: on hold by ? erin in inka review: not yet".to_owned(),
+        ]
+    );
 }
 
 /// A record on the part `part` of the policy `of`, accepted by `reviewer`
 /// to replace `replaces`, written past the rules of recording with the
 /// version `of` stored.
-fn accept_naming(project: &Project, of: &str, part: &Part, reviewer: &str, replaces: &str) {
+fn accept_naming(project: &Project, of: &str, part: &Part, reviewer: &str, replaces: Option<&str>) {
     let mut map = inka_core::source::SourceMap::new();
     let file = map.add_file("p.inkapolicy".into(), of.to_owned());
     let parsed = inka_core::policy::parse(file, of);
@@ -1078,7 +1340,7 @@ fn accept_naming(project: &Project, of: &str, part: &Part, reviewer: &str, repla
         timestamp,
         phase: Some("draft".to_owned()),
         until: None,
-        policy_hash: Some(replaces.to_owned()),
+        policy_hash: replaces.map(str::to_owned),
         frontend: Frontend::Review,
         signature: None,
     })
@@ -1105,8 +1367,8 @@ fn versions_whose_acceptances_name_each_other_are_never_formal() {
     };
     let (of_one, of_other) = (version_of(one), version_of(other));
     let lead = Part::Role("lead".to_owned());
-    accept_naming(&project, one, &lead, "erin", &of_other);
-    accept_naming(&project, other, &lead, "frank", &of_one);
+    accept_naming(&project, one, &lead, "erin", Some(&of_other));
+    accept_naming(&project, other, &lead, "frank", Some(&of_one));
 
     // Act: either version in the file.
     write(&project, one);
@@ -1124,44 +1386,57 @@ fn versions_whose_acceptances_name_each_other_are_never_formal() {
 #[test]
 fn a_policy_that_is_not_formal_is_said_in_these_lines() {
     // Arrange
+    let hold = |id: &str, part: &str, comment: &str| PartHold {
+        id: id.to_owned(),
+        part: part.to_owned(),
+        by: inka_core::judge::Judge {
+            reviewer: "erin".to_owned(),
+            display_name: None,
+            frontend: Frontend::Review,
+        },
+        comment: comment.to_owned(),
+    };
     let not_formal = NotFormal {
         version: "sha256:aa".to_owned(),
         replacing: vec![
-            Replacing {
-                replaces: Some("sha256:bb".to_owned()),
-                missing: vec![
-                    MissingPart {
-                        part: "role:chief".to_owned(),
-                        rules: vec![
+            lacking(
+                Some("sha256:bb"),
+                &[
+                    (
+                        "role:chief".to_owned(),
+                        vec![
                             "accept policy".to_owned(),
                             "accept policy role *".to_owned(),
                         ],
-                    },
-                    MissingPart {
-                        part: "current".to_owned(),
-                        rules: Vec::new(),
-                    },
+                    ),
+                    unaccepted("current"),
                 ],
+            ),
+            lacking(None, &[]),
+            Replacing {
+                replaces: Some("sha256:dd".to_owned()),
+                formal: false,
+                kept_out_by: vec![hold("sha256:ee", "phases", "wait for the board")],
+                missing: Vec::new(),
             },
             Replacing {
-                replaces: None,
+                replaces: Some("sha256:ff".to_owned()),
+                formal: false,
+                kept_out_by: Vec::new(),
                 missing: Vec::new(),
             },
         ],
-        holds: vec![PartHold {
-            id: "sha256:cc".to_owned(),
-            part: "list".to_owned(),
-            by: inka_core::judge::Judge {
-                reviewer: "erin".to_owned(),
-                display_name: None,
-                frontend: Frontend::Review,
-            },
-            comment: "a rule is missing".to_owned(),
-        }],
+        holds: vec![hold("sha256:cc", "list", "a rule is missing")],
+    };
+    let unnamed = NotFormal {
+        version: "sha256:aa".to_owned(),
+        replacing: Vec::new(),
+        holds: Vec::new(),
     };
 
     // Act
     let lines = not_formal_lines(&not_formal);
+    let lines_unnamed = not_formal_lines(&unnamed);
 
     // Assert
     assert_eq!(
@@ -1174,7 +1449,17 @@ fn a_policy_that_is_not_formal_is_said_in_these_lines() {
              version",
             "    current: no acceptance",
             "  under no policy: no acceptance is missing",
+            "  to replace sha256:dd: that version is not formal, kept out by:",
+            "    phases: on hold by ? erin in inka review: wait for the board",
+            "  to replace sha256:ff: that version is not formal",
             "  list: on hold by ? erin in inka review: a rule is missing",
+        ]
+    );
+    assert_eq!(
+        lines_unnamed,
+        [
+            "the policy is not accepted: its version sha256:aa is not formal",
+            "  no acceptance of a part names a version to replace yet",
         ]
     );
 }
@@ -1233,11 +1518,17 @@ fn an_acceptance_that_names_the_replaced_version_in_uppercase_hex_makes_the_vers
     let replaced = version(&project);
     let edited = FIRST.replace("{ alice }", "{ bob }");
     write(&project, &edited);
-    assert_eq!(missing(&project), [unmet("role:lead", "accept policy")]);
+    assert!(!is_formal(&project));
 
     // Act: carol's acceptance spells the replaced version in uppercase.
     let lead = Part::Role("lead".to_owned());
-    accept_naming(&project, &edited, &lead, "carol", &in_uppercase(&replaced));
+    accept_naming(
+        &project,
+        &edited,
+        &lead,
+        "carol",
+        Some(&in_uppercase(&replaced)),
+    );
 
     // Assert: it names that version, whose chief she is.
     assert!(is_formal(&project));
@@ -1270,11 +1561,12 @@ fn a_release_made_after_joining_a_role_counts_though_an_earlier_one_did_not() {
     let hold = project.hold("dave", "cell", "not shown");
     project.release("bob", &hold);
     let before_joining = in_force(&project, &hold);
+    let first = version(&project);
     write(
         &project,
         &CHIEF_RELEASES.replace("{ carol }", "{ carol, bob }"),
     );
-    project.accept_part("carol", "role:chief");
+    project.accept_part("carol", "role:chief", stated(&first));
     let once_a_chief = in_force(&project, &hold);
 
     // Act: he releases it again, as a chief.
@@ -1301,8 +1593,9 @@ fn a_release_made_in_a_role_counts_though_a_later_one_was_made_after_leaving_it(
     let mut project = founded(&both);
     let hold = project.hold("dave", "cell", "not shown");
     let release = project.release("bob", &hold);
+    let first = version(&project);
     write(&project, CHIEF_RELEASES);
-    project.accept_part("carol", "role:chief");
+    project.accept_part("carol", "role:chief", stated(&first));
     let left = version(&project);
     assert!(!in_force(&project, &hold));
 
@@ -1354,16 +1647,6 @@ fn a_reviewer_who_released_twice_in_a_role_is_one_holder_of_it() {
     assert!(!in_force(&project, &hold));
 }
 
-/// The versions the policy in the file, which is not formal, could
-/// replace, as the evaluation reports them; `None` is no version.
-fn candidates(project: &Project) -> Vec<Option<String>> {
-    not_formal(project)
-        .replacing
-        .into_iter()
-        .map(|replacing| replacing.replaces)
-        .collect()
-}
-
 #[test]
 fn two_holds_on_one_part_from_two_branches_keep_out_both_versions_until_one_is_released() {
     // Arrange: two branches from one formal version, each with a change
@@ -1376,14 +1659,14 @@ fn two_holds_on_one_part_from_two_branches_keep_out_both_versions_until_one_is_r
     let on_main = FIRST.replace("{ alice }", "{ alice, bob }");
     let on_the_branch = FIRST.replace("current draft", "current pdr");
     write(&main, &on_main);
-    main.accept_part("carol", "role:lead");
+    main.accept_part("carol", "role:lead", stated(&base));
     let main_version = version(&main);
     main.accept("bob", "cell");
-    let hold_on_main = hold_part(&mut main, "erin", "phases");
+    let hold_on_main = hold_formal(&mut main, "erin", "phases");
     write(&branch, &on_the_branch);
-    branch.accept_part("carol", "current");
+    branch.accept_part("carol", "current", stated(&base));
     let branch_version = version(&branch);
-    let hold_on_the_branch = hold_part(&mut branch, "frank", "phases");
+    let hold_on_the_branch = hold_formal(&mut branch, "frank", "phases");
     let alone = (is_formal(&main), is_formal(&branch));
     let counted_alone = rules_not_met(&main.evaluate(), "cell");
 
@@ -1397,7 +1680,7 @@ fn two_holds_on_one_part_from_two_branches_keep_out_both_versions_until_one_is_r
     write(&main, FIRST);
     let the_base_merged = is_formal(&main);
     write(&main, &on_main);
-    release_part(&mut main, "gina", &hold_on_the_branch);
+    release_part(&mut main, "gina", &hold_on_the_branch, stated(&base));
     let released = main.evaluate();
     write(&main, &on_the_branch);
     let the_branch_released = not_formal(&main);
@@ -1429,10 +1712,7 @@ fn two_holds_on_one_part_from_two_branches_keep_out_both_versions_until_one_is_r
         held(&hold_on_main, "erin"),
         held(&hold_on_the_branch, "frank"),
     ];
-    let replacing_the_base = vec![Replacing {
-        replaces: Some(base.clone()),
-        missing: Vec::new(),
-    }];
+    let replacing_the_base = vec![lacking(Some(&base), &[])];
     assert_eq!(merged.version, main_version);
     assert_eq!(merged.replacing, replacing_the_base);
     assert_eq!(merged.holds, both);
@@ -1467,166 +1747,163 @@ fn second() -> String {
 }
 
 #[test]
-fn taking_a_part_back_as_an_earlier_version_had_it_does_not_turn_the_versions_round() {
+fn a_part_taken_back_as_an_earlier_version_had_it_is_accepted_to_replace_the_version_stated() {
     // Arrange: a first version, and a second that changes the role `lead`.
     let mut project = founded(FIRST);
     let first = version(&project);
     write(&project, &second());
-    project.accept_part("carol", "role:lead");
+    project.accept_part("carol", "role:lead", stated(&first));
     let of_the_second = version(&project);
-    let replaced = project
-        .argument()
-        .policy_canonical
-        .expect("a policy")
-        .version;
 
     // Act: a third version takes the role back as the first had it, and
-    // changes `current`; the chief accepts the role, and then `current`.
+    // changes `current`; the chief accepts the role, and then `current`,
+    // stating the second version.
     let third = FIRST.replace("current draft", "current pdr");
     write(&project, &third);
-    let taken_back = project.accept_part("carol", "role:lead");
-    let meanwhile = candidates(&project);
-    // The policy is edited again before `current` is accepted: a new lead,
-    // and the `current` of the first version.
-    write(&project, &FIRST.replace("{ alice }", "{ dave }"));
-    let offered = candidates(&project);
-    let ordinary = project.accept_part("carol", "role:lead");
+    let taken_back = project.accept_part("carol", "role:lead", stated(&of_the_second));
+    let meanwhile = not_formal(&project).replacing;
+    project.accept_part("carol", "current", stated(&of_the_second));
     let adopted = is_formal(&project);
-    // The third version can still be adopted, to replace the second, as
-    // the acceptance of its role says: the version adopted since is
-    // offered beside it, and the reviewer chooses.
-    write(&project, &third);
-    project
-        .apply_on_part(
-            "carol",
-            PartOperation::Accept {
-                part: "current".to_owned(),
-                comment: None,
-            },
-            Replaced::Version(replaced),
-        )
-        .expect("the acceptance that names the second version is recorded");
+    // A hold that names the first version, to see what it lets stay.
+    write(&project, FIRST);
+    let the_first_stays = is_formal(&project);
+    hold_formal(&mut project, "erin", "phases");
+    write(&project, &second());
+    let the_second_under_the_hold = not_formal(&project);
 
     // Assert: the acceptance of the role taken back names the second
-    // version, and is also on a part of the first. It is not read as the
-    // first replacing the second, which rests on the first: the second
-    // stays the version nothing has replaced, and a record written after
-    // it names that version, and not none.
+    // version. It is also on a part of the first, and neither makes the
+    // first replace the second nor is reported as naming no version: what
+    // the third lacks is said of the second alone.
     assert_eq!(taken_back.policy_hash(), Some(of_the_second.as_str()));
-    assert_eq!(meanwhile[0], Some(of_the_second.clone()));
-    assert_eq!(offered, [Some(of_the_second.clone())]);
-    assert_eq!(ordinary.policy_hash(), Some(of_the_second.as_str()));
+    assert_eq!(
+        meanwhile,
+        [lacking(
+            Some(&of_the_second),
+            &[unmet("current", "accept policy")]
+        )]
+    );
     assert!(adopted);
-    assert!(is_formal(&project));
-    assert_ne!(first, of_the_second);
+    assert!(the_first_stays);
+    // The first does not rest on the second for it: a hold that names the
+    // first keeps the second out.
+    assert_eq!(the_second_under_the_hold.holds.len(), 1);
 }
 
 #[test]
 fn a_record_written_by_hand_that_turns_two_versions_round_changes_nothing() {
     // Arrange: a first version and a second, and an edit of the second
-    // that no one has accepted.
+    // that someone who is not the chief has accepted to replace it.
     let mut project = founded(FIRST);
+    let first = version(&project);
     write(&project, &second());
-    project.accept_part("carol", "role:lead");
+    project.accept_part("carol", "role:lead", stated(&first));
     let of_the_second = version(&project);
     let edited = FIRST.replace("{ alice }", "{ dave }");
     write(&project, &edited);
+    project.accept_part("erin", "role:lead", stated(&of_the_second));
     let before = not_formal(&project);
     // A hold that names the first version, to see what it lets stay.
     write(&project, FIRST);
-    let hold = hold_part(&mut project, "erin", "phases");
+    let hold = hold_formal(&mut project, "erin", "phases");
     write(&project, &second());
     let kept_out_before = not_formal(&project).holds.len();
-    release_part(&mut project, "erin", &hold);
+    release_part(&mut project, "erin", &hold, stated(&first));
 
     // Act: the chief of the second version accepts the role `lead` as the
     // first version has it, naming the second: the first would replace
     // the second, which replaced it.
     let lead = Part::Role("lead".to_owned());
-    accept_naming(&project, FIRST, &lead, "carol", &of_the_second);
+    accept_naming(&project, FIRST, &lead, "carol", Some(&of_the_second));
 
-    // Assert: both stay formal, and the second is still the one version
-    // the edit could replace.
+    // Assert: both stay formal, and what the edit lacks is as before.
     write(&project, FIRST);
     assert!(is_formal(&project));
     write(&project, &second());
     assert!(is_formal(&project));
     write(&project, &edited);
     assert_eq!(not_formal(&project), before);
-    assert_eq!(before.replacing[0].replaces, Some(of_the_second));
-    let named = project.accept_part("carol", "role:lead");
-    assert_eq!(named.policy_hash(), before.replacing[0].replaces.as_deref());
+    assert_eq!(
+        before.replacing,
+        [lacking(
+            Some(&of_the_second),
+            &[unmet("role:lead", "accept policy")]
+        )]
+    );
     // Nor does the second version become one the first rests on: a hold
     // that names the first still keeps the second out.
     write(&project, FIRST);
-    hold_part(&mut project, "frank", "phases");
+    hold_formal(&mut project, "frank", "phases");
     write(&project, &second());
     assert_eq!(kept_out_before, 1);
     assert_eq!(not_formal(&project).holds.len(), 1);
 }
 
 #[test]
-fn where_two_versions_replaced_each_other_and_each_is_formal_alone_the_reviewer_chooses() {
-    // Arrange: a first version; a second that replaces it, and that is
-    // accepted under no policy as well, as a restart; and an acceptance
-    // of the role as the first has it, written by hand, that names the
-    // second. Each replaces the other, and each is formal without it.
+fn where_formal_versions_name_each_other_beside_an_unrelated_one_nothing_is_chosen() {
+    // Arrange: a first version; a second that replaces it, and that an
+    // acceptance written by hand also accepts under no policy; an
+    // acceptance of the role as the first has it, written by hand, that
+    // names the second: each names the other, and each is formal without
+    // it. And a third formal version that names neither, accepted under
+    // no policy.
     let mut project = founded(FIRST);
-    let first: inka_core::hash::ViewHash = project
-        .argument()
-        .policy_canonical
-        .expect("a policy")
-        .version;
+    let first = version(&project);
     write(&project, &second());
-    project.accept_part("carol", "role:lead");
-    let of_the_second: inka_core::hash::ViewHash = project
-        .argument()
-        .policy_canonical
-        .expect("a policy")
-        .version;
-    project
-        .apply_on_part(
-            "erin",
-            PartOperation::Accept {
-                part: "role:lead".to_owned(),
-                comment: None,
-            },
-            Replaced::Restart,
-        )
-        .expect("the restart is recorded");
+    project.accept_part("carol", "role:lead", stated(&first));
+    let of_the_second = version(&project);
     let lead = Part::Role("lead".to_owned());
-    accept_naming(&project, FIRST, &lead, "carol", &of_the_second.to_string());
-    write(&project, &FIRST.replace("{ alice }", "{ dave }"));
-    let accept = |project: &mut Project, replaced: Replaced| {
-        project.apply_on_part(
-            "carol",
-            PartOperation::Accept {
-                part: "role:lead".to_owned(),
-                comment: None,
-            },
-            replaced,
-        )
+    accept_naming(&project, &second(), &lead, "erin", None);
+    accept_naming(&project, FIRST, &lead, "carol", Some(&of_the_second));
+    write(&project, &FIRST.replace("{ alice }", "{ zed }"));
+    project.accept_part("zed", "role:lead", Replaced::None);
+    let unrelated = version(&project);
+    let all_formal = [FIRST.to_owned(), second()].iter().all(|text| {
+        write(&project, text);
+        is_formal(&project)
+    }) && {
+        write(&project, &FIRST.replace("{ alice }", "{ zed }"));
+        is_formal(&project)
     };
+    write(&project, &FIRST.replace("{ alice }", "{ dave }"));
 
-    // Act
-    let offered = candidates(&project);
-    let unchosen = accept(&mut project, Replaced::AsRecorded);
-    let chosen = accept(&mut project, Replaced::Version(first));
+    // Act: no acceptance of the changed part yet; then one that states
+    // each formal version in turn, by someone who is the chief of none;
+    // then the chief's, stating the unrelated one.
+    let unnamed = not_formal(&project);
+    let stating = [&first, &of_the_second, &unrelated];
+    let recorded: Vec<PartRecord> = ["erin", "frank", "gina"]
+        .iter()
+        .zip(stating)
+        .map(|(reviewer, version)| project.accept_part(reviewer, "role:lead", stated(version)))
+        .collect();
+    let reported = not_formal(&project).replacing;
+    let by_the_chief = project.accept_part("carol", "role:lead", stated(&unrelated));
 
-    // Assert: no version is found that nothing has replaced, so every
-    // formal version is offered, and no record is written that names none.
+    // Assert: three versions are formal, and none is put forward as the
+    // one replaced, nor is no version.
+    assert!(all_formal);
+    assert_eq!(unnamed.replacing, []);
+    // Each record names the version stated, and the report lists those,
+    // in record order, each with what its own rules still ask.
+    let named: Vec<Option<&str>> = recorded.iter().map(PartRecord::policy_hash).collect();
     assert_eq!(
-        offered,
+        named,
         [
-            Some(first.to_string()),
-            Some(of_the_second.to_string()),
-            None
+            Some(first.as_str()),
+            Some(of_the_second.as_str()),
+            Some(unrelated.as_str())
         ]
     );
-    let Err(DecideError::ReplacedVersionOpen { versions }) = &unchosen else {
-        panic!("the version replaced is open: {unchosen:?}");
-    };
-    assert_eq!(versions, &[first, of_the_second]);
-    let chosen = chosen.expect("the chosen version is named");
-    assert_eq!(chosen.policy_hash(), Some(first.to_string().as_str()));
+    let lacks = [unmet("role:lead", "accept policy")];
+    assert_eq!(
+        reported,
+        [
+            lacking(Some(&first), &lacks),
+            lacking(Some(&of_the_second), &lacks),
+            lacking(Some(&unrelated), &lacks),
+        ]
+    );
+    assert_eq!(by_the_chief.policy_hash(), Some(unrelated.as_str()));
+    assert!(is_formal(&project));
 }

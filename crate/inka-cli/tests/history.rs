@@ -2531,6 +2531,16 @@ fn write_policy(project: &Path, policy: &str) {
     fs::write(project.join("project.inkapolicy"), policy).expect("the policy writes");
 }
 
+/// The hash of the version of the policy in the file of the project of
+/// format 3 at `project`.
+fn policy_version(project: &Path) -> inka_core::hash::ViewHash {
+    inka_core::argument::load_argument(project)
+        .unwrap_or_else(|rejected| panic!("the project loads: {:?}", rejected.diagnostics))
+        .policy_canonical
+        .expect("the project has a policy")
+        .version
+}
+
 /// A repository with one commit: the project in format 3, whose policy
 /// `FIRST_POLICY` is formal as a first version.
 fn committed_with_a_policy() -> Sandbox {
@@ -2557,13 +2567,15 @@ fn a_record_that_names_the_version_before_its_reviewer_left_a_role_fails_eval_an
     let sandbox = committed_with_a_policy();
     let project = sandbox.project();
     let base = sandbox.git(&sandbox.repo(), &["rev-parse", "--short", "HEAD"]);
+    let first = policy_version(&project);
     let second = FIRST_POLICY.replace("{ alice }", "{ bob }");
     write_policy(&project, &second);
     common::accept_parts(
         &project,
         "carol",
         &["role:lead"],
-        inka_core::recording::Replaced::AsRecorded,
+        usize::MAX,
+        inka_core::recording::Replaced::Version(first),
     );
     let replaced = sandbox.commit("alice is no longer the lead");
     let clean = sandbox.evaluated_with(&project, &["--since", &base]);
@@ -2582,18 +2594,18 @@ fn a_record_that_names_the_version_before_its_reviewer_left_a_role_fails_eval_an
     assert_eq!(
         by_eval.stderr,
         with_native_separators(
-            "error: ./records/alice.jsonl: line 1, which HEAD adds, names an older version of \
-             the policy than the policy in the file of HEAD and of a parent commit of HEAD: \
-             a record names the version it is written under\n"
+            "error: ./records/alice.jsonl: line 1, which HEAD adds, names a version of the \
+             policy that has been replaced in HEAD and in a parent commit of HEAD: a record \
+             names the version it is written under\n"
         )
     );
     assert_eq!((by_eval.stdout.as_str(), by_eval.code), ("", Some(1)));
     assert_eq!(
         since.stderr,
         with_native_separators(&format!(
-            "error: ./records/alice.jsonl: line 1, which commit {added} adds, names an older \
-             version of the policy than the policy in the file of commit {added} and of its \
-             parent commit {replaced}: a record names the version it is written under\n"
+            "error: ./records/alice.jsonl: line 1, which commit {added} adds, names a version \
+             of the policy that has been replaced in commit {added} and in its parent commit \
+             {replaced}: a record names the version it is written under\n"
         ))
     );
     assert_eq!((since.stdout.as_str(), since.code), ("", Some(1)));
@@ -2612,7 +2624,8 @@ fn since_fails_on_the_step_that_restarts_the_policy_and_not_on_the_steps_after_i
         &project,
         "dave",
         &["role:chief"],
-        inka_core::recording::Replaced::Restart,
+        usize::MAX,
+        inka_core::recording::Replaced::None,
     );
     let restarted = sandbox.commit("a restart of the policy");
     let at_the_restart = sandbox.evaluated();
@@ -2629,11 +2642,12 @@ fn since_fails_on_the_step_that_restarts_the_policy_and_not_on_the_steps_after_i
 
     // Assert: the restart fails its own step, in `eval` at that commit and
     // in a range that has it, and no step after it; a step that only puts
-    // an older version back in the file is read, and fails in its turn.
+    // a version the restart left behind back in the file is read, and fails
+    // in its turn.
     let restart = |commit: &str, parents: &str| {
         with_native_separators(&format!(
-            "error: ./project.inkapolicy: the policy of {commit} cannot be reached from the \
-             version that was formal in {parents}: it is a restart of the policy, which fails \
+            "error: ./project.inkapolicy: the policy of {commit} is formal and rests on no \
+             version that is formal in {parents}: it is a restart of the policy, which fails \
              the check of the step that makes it\n"
         ))
     };
@@ -2653,10 +2667,11 @@ fn since_fails_on_the_step_that_restarts_the_policy_and_not_on_the_steps_after_i
     assert!(by_eval.completed(), "{by_eval:?}");
     assert_eq!(
         put_back.stderr,
-        restart(
-            &format!("commit {back}"),
-            &format!("its parent commit {after}")
-        )
+        with_native_separators(&format!(
+            "error: ./project.inkapolicy: the policy of commit {back} is a version that has \
+             been replaced in its parent commit {after}: it is put back, which fails the check \
+             of the step that does it\n"
+        ))
     );
 }
 

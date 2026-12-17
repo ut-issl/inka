@@ -608,10 +608,11 @@ hold は、置かれたノードがどうなっても、解除されるまで残
 `inka eval` はそのポリシーで計算したうえで、ポリシーが受け入れられていないことを示し、失敗する。ノードが
 どうであっても、論証は成立していない。
 
-- 報告は、件数のあと、blame の前に置く。最初の行はファイルにある版を示す。続いて、置き換えうる版ごとに、
-  受け入れが足りない部分を並べる。各部分には、その版の `accept policy` 規則のうち受け入れが満たしていない
-  ものを付ける。部分に規則がなく、誰も受け入れていなければ `no acceptance` とする。最初の版は何も
-  置き換えないので、`under no policy` として並べる。最後に、部分に適用中の hold を並べる。
+- 報告は、件数のあと、blame の前に置く。最初の行はファイルにある版を示す。続いて、その版の部分への受け入れが
+  置き換える版として示している版ごとに、受け入れが足りない部分を並べる。各部分には、その版の
+  `accept policy` 規則のうち受け入れが満たしていないものを付ける。部分に規則がなく、誰も受け入れていなければ
+  `no acceptance` とする。最初の版とやり直しは何も置き換えないので、`under no policy` として並べる。最後に、
+  部分に適用中の hold を並べる。
 
   ```text
   established 4/4
@@ -622,10 +623,24 @@ hold は、置かれたノードがどうなっても、解除されるまで残
     list: on hold by ? erin in inka review: a rule is missing
   ```
 
-- 置き換えうる版とは、正式な版のうち、ほかの正式な版に置き換えられていないものである。同じ版を
-  それぞれ置き換えた 2 つの枝をマージしたときのように、レコードにそれが 2 つ以上あれば、すべて並べ、
-  そのあとに枝が分かれたもとの版を並べる。版を順序で比べるものはないからである。変わった部分の受け入れが
-  示している版(または、版なし)は、さらにそのあとに並べる。
+- 並べるのは、レコードが示しているものだけで、レコードの順に並べる。版を提案することはない。版を並べるのは、
+  部分への受け入れがその版を示し、その版がその部分をそのハッシュで持たないときである。`under no policy` を
+  並べるのは、版を示さない受け入れが、正式な版のどれもそのハッシュで持たない部分にあるときである。
+  版を示す受け入れがまだないあいだは、一覧の代わりにそのことを示す。
+
+  ```text
+  the policy is not accepted: its version sha256:… is not formal
+    no acceptance of a part names a version to replace yet
+  ```
+
+- 示された版がそれ自身正式でなければ、その版は置き換えられない。報告はそのことを、その版を正式に
+  させない hold とともに示し、足りないものは示さない。
+
+  ```text
+    to replace sha256:…: that version is not formal, kept out by:
+      phases: on hold by ? erin in inka review: wait for the board
+  ```
+
 - `--tag` はこの報告を絞り込まない。報告はポリシーについてのもので、ノードについてのものではない。
 - `inka review --list` は、一覧のいちばん最後に同じ行を示す。ポリシーが正式なら何も示さない。
 - hold が書かれたときに正式だった版の部分への hold は、その版を正式なままにする。このとき `inka eval` は、
@@ -644,16 +659,20 @@ hold は、置かれたノードがどうなっても、解除されるまで残
 | キー | 値 |
 | --- | --- |
 | `version` | ファイルにある版のハッシュ |
-| `replacing` | 置き換えうる版ごとに `{"replaces", "missing"}` |
+| `replacing` | 受け入れが置き換える版として示す版ごとに `{"replaces", "formal", "kept_out_by", "missing"}` |
 | `replaces` | `replacing` の要素の中で、その版のハッシュ。版なしなら `null` |
-| `missing` | `replacing` の要素の中で、受け入れが足りない部分ごとに `{"part", "rules"}` |
+| `formal` | `replacing` の要素の中で、その版が正式かどうか。版なしなら `true` |
+| `kept_out_by` | `replacing` の要素の中で、その版を正式にさせない適用中の hold。各要素は `holds` と同じ形 |
+| `missing` | `replacing` の要素の中で、受け入れが足りない部分ごとに `{"part", "rules"}`。`formal` でなければ空 |
 | `part` | レコードが示す形の部分。`role:<name>`、`phases`、`current`、`list`、`rule:<heading>` |
 | `rules` | 満たしていない規則の見出し。誰か 1 人の受け入れが足りないだけなら空 |
 | `holds` | 部分に適用中の hold ごとに `{"id", "part", "by", "comment"}` |
 
 - LSP サーバは、論証の各ファイルの 1 行目に、ブロックの判定の上に、1 つのレンズで示す。
   `✗ the policy is not accepted: acceptances are missing of role:chief, current` であり、部分に hold が
-  あれば、そのあとに `; on hold: list` を付ける。
+  あれば、そのあとに `; on hold: list` を付ける。版を示す受け入れがまだないあいだは、代わりに
+  `: no acceptance of a part names a version to replace yet` を示し、示された版が正式でなければ
+  `; a version named as replaced is not formal` を付ける。
 
 ## レコードと履歴の照合
 

@@ -636,8 +636,8 @@ Format 3 uses the record v3. It is the record v2, with these differences.
   in the file when it was written. On a record on a part of the version in
   the file: while that version is not formal, the hash of the version that is
   being replaced; once it is formal, the hash of that version itself. Which
-  version is being replaced is read from the stored versions and the records,
-  and chosen by the reviewer where they leave more than one (see
+  version is being replaced is stated by whoever records, and found by
+  nothing: a record is refused unless the version stated is formal (see
   [Policy language](policy-language.md), Reviewing the policy). A release or
   an abstain of a hold on a part names a version as any record on a part
   does, by the version in the file when the release or the abstain is

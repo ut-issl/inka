@@ -164,13 +164,25 @@ export function leftOutEntry(record: LeftOutRecord): string {
 
 /**
  * A policy that is not formal, as `inka eval` reports it, one line each: that
- * the policy is not accepted, then, for each version it could replace, the
- * parts whose acceptances are missing, then the holds in force on its parts.
+ * the policy is not accepted, then, for each version an acceptance of its
+ * parts names as the one it replaces, the parts whose acceptances are missing,
+ * or that the version named is not formal with the holds that keep it out;
+ * that none is named yet when none is; then the holds in force on its parts.
  */
 export function notFormalLines(notFormal: NotFormal): string[] {
   const lines = [`the policy is not accepted: its version ${notFormal.version} is not formal`]
+  if (notFormal.replacing.length === 0) lines.push('  no acceptance of a part names a version to replace yet')
   for (const replacing of notFormal.replacing) {
     const replaced = replacing.replaces === null ? 'under no policy' : `to replace ${replacing.replaces}`
+    if (!replacing.formal) {
+      if (replacing.kept_out_by.length === 0) {
+        lines.push(`  ${replaced}: that version is not formal`)
+        continue
+      }
+      lines.push(`  ${replaced}: that version is not formal, kept out by:`)
+      for (const hold of replacing.kept_out_by) lines.push(`    ${partHold(hold)}`)
+      continue
+    }
     if (replacing.missing.length === 0) {
       lines.push(`  ${replaced}: no acceptance is missing`)
       continue

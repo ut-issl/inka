@@ -257,6 +257,7 @@ fn role_with_a_count_is_met_by_that_many_members() {
     // Arrange: `chief` has two members, and one of them has accepted.
     let rules = "accept fiat * {\n    require: role(chief, 2)\n}\n";
     let mut project = project(rules);
+    let founded = project.policy_version();
     policy_declaring(
         &project,
         "role chief { carol, dave }\nphases { draft, pdr, cdr }\n",
@@ -264,7 +265,7 @@ fn role_with_a_count_is_met_by_that_many_members() {
         rules,
     );
     // The roles of a record are those of a formal version.
-    project.adopt_policy("founder");
+    project.adopt_policy("founder", founded);
     project.accept("carol", "cell");
     let by_one = project.evaluate();
 

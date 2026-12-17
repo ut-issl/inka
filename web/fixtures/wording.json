@@ -80,12 +80,33 @@
       "replacing": [
         {
           "replaces": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+          "formal": true,
+          "kept_out_by": [],
           "missing": [
             { "part": "role:chief", "rules": ["accept policy", "accept policy role *"] },
             { "part": "current", "rules": [] }
           ]
         },
-        { "replaces": null, "missing": [] }
+        { "replaces": null, "formal": true, "kept_out_by": [], "missing": [] },
+        {
+          "replaces": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+          "formal": false,
+          "kept_out_by": [
+            {
+              "id": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+              "part": "phases",
+              "by": { "reviewer": "erin", "display_name": null, "frontend": "review" },
+              "comment": "wait for the board"
+            }
+          ],
+          "missing": []
+        },
+        {
+          "replaces": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+          "formal": false,
+          "kept_out_by": [],
+          "missing": []
+        }
       ],
       "holds": [
         {
@@ -102,7 +123,21 @@
       "    role:chief: the acceptances do not meet the rule `accept policy` of that version; the acceptances do not meet the rule `accept policy role *` of that version",
       "    current: no acceptance",
       "  under no policy: no acceptance is missing",
+      "  to replace sha256:7777777777777777777777777777777777777777777777777777777777777777: that version is not formal, kept out by:",
+      "    phases: on hold by ? erin in inka review: wait for the board",
+      "  to replace sha256:9999999999999999999999999999999999999999999999999999999999999999: that version is not formal",
       "  list: on hold by ? sato on the command line: a rule is missing"
+    ]
+  },
+  "policy_not_formal_unnamed": {
+    "not_formal": {
+      "version": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "replacing": [],
+      "holds": []
+    },
+    "lines": [
+      "the policy is not accepted: its version sha256:4444444444444444444444444444444444444444444444444444444444444444 is not formal",
+      "  no acceptance of a part names a version to replace yet"
     ]
   },
   "recording_as": {

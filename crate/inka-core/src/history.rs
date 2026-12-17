@@ -28,35 +28,48 @@
 //! check against the history). From one commit alone, a record that names
 //! an old version because it is old cannot be told from one written today
 //! under that name by someone who has left a role; a step can tell, since
-//! it has the line in the commit and not in a parent of it. For each commit
-//! against its parents — never for the working tree, whose lines no commit
-//! holds yet:
+//! it has the line in the commit and not in a parent of it.
 //!
-//! - a record line on a node the commit adds must not name an older version
-//!   than the policy in the file of the commit or of the parent;
-//! - a record line on a part of the policy the commit adds must not name an
-//!   older version than the one that was formal in the parent;
-//! - the policy in the file of the commit, once it is formal, must be
-//!   reached from the version that was formal in the parent: it is that
-//!   version, or it replaced it, directly or through other versions. A
-//!   policy that is not is a restart, and fails the one step that makes it:
-//!   the step in which it is formal, the holds in force counted, so that
-//!   one a hold keeps from being formal fails the step that releases the
-//!   hold;
-//! - a commit must not take the policy away where one was formal in the
-//!   parent, which fails that step as a restart does.
+//! A commit gives two facts by itself ([`Standing`]), read from its policy
+//! file, its stored versions and its records on parts as the evaluation
+//! reads them from the working tree: which versions are formal in it, the
+//! holds in force counted, and which versions a version rests on — those
+//! it replaced, directly or through other versions. A version has been
+//! *replaced* in a commit when a formal version of that commit, other than
+//! itself, rests on it, and it is not the version in the file of that
+//! commit, formal there ([`Standing::replaced`]). No commit says which
+//! version is the latest, and no rule asks for one. For each commit against
+//! its parents — never for the working tree, whose lines no commit holds
+//! yet:
 //!
-//! A version is older than another when the other replaced it, directly or
-//! through other versions ([`Standing::replaced`]); nothing compares two
-//! versions by time. After a restart, the versions that were formal before
-//! it are older than the restarted one, which is the formal version in the
-//! file and has nothing in common with them ([`Standing::apart`]).
+//! - a record line on a node the commit adds must not name a version that
+//!   has been replaced both in the commit and in the parent;
+//! - a record line on a part of the policy the commit adds must not name a
+//!   version that has been replaced in the parent;
+//! - the version in the file of the commit, once it is formal, must be
+//!   formal in the parent or rest on a version that is, where the parent
+//!   has a formal version. One that does neither is a restart, and fails
+//!   the one step that makes it: the step in which it is formal, the holds
+//!   in force counted, so that one a hold keeps from being formal fails the
+//!   step that releases the hold;
+//! - the version in the file of the commit, once it is formal, must not
+//!   have been replaced in the parent: a replaced version put back;
+//! - a commit must not take the policy away where the parent has a policy
+//!   and a formal version.
 //!
-//! Of a merge, a line is added when no parent has it, and one parent is
-//! enough to fail it; the policy of the merge must be reached from one
-//! parent at least, and be older than the formal version of none. Which version is formal in a commit is read from the
-//! policy file, the stored versions and the records on parts of that commit
-//! ([`Standing`]), as the evaluation reads it from the working tree.
+//! After a restart, the versions that were formal before it count as
+//! replaced as well, in a commit whose version in the file is formal: they
+//! are the ones that have nothing in common with it
+//! ([`Standing::left_behind`]).
+//!
+//! Of a merge, a line is added when no parent has it, and one parent in
+//! which a version has been replaced is enough to fail; the version in the
+//! file must be formal in, or rest on a formal version of, one parent at
+//! least.
+//!
+//! The check holds a step to its parents and to nothing earlier. A version
+//! that has not been replaced passes, whichever it is: a formal version
+//! beside the one in the file, or a hash the commit does not know.
 //!
 //! A commit whose manifest names a policy file the commit cannot supply
 //! is not one without a policy: its step is said not to be checked
@@ -88,8 +101,8 @@ const MANIFEST: &str = "inka.toml";
 
 /// One thing a commit holds that is not as it was in what follows it; or,
 /// in format 3, one thing `HEAD` adds or changes that the versions of the
-/// policy do not allow ([`What::OlderOnNode`], [`What::OlderOnPart`],
-/// [`What::Restart`]).
+/// policy do not allow ([`What::ReplacedOnNode`], [`What::ReplacedOnPart`],
+/// [`What::Restart`], [`What::PutBack`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Missing {
     /// The file, by the path the core forms for it.
@@ -149,17 +162,20 @@ pub enum What {
     /// of the stored versions of the policy.
     LinkedDirectory,
     /// A line of a record file the commit adds, by its number in the
-    /// commit's file, from 1: a record on a node that names an older
-    /// version of the policy than the policy in the file of the commit and
-    /// of a parent of it.
-    OlderOnNode(usize),
-    /// The same for a record on a part of the policy, which names an older
-    /// version than the one that was formal in a parent of the commit.
-    OlderOnPart(usize),
-    /// The policy file of the commit, whose version is formal and cannot be
-    /// reached from the version that was formal in a parent of the commit:
+    /// commit's file, from 1: a record on a node that names a version of
+    /// the policy that has been replaced in the commit and in a parent of
+    /// it.
+    ReplacedOnNode(usize),
+    /// The same for a record on a part of the policy, which names a version
+    /// that has been replaced in a parent of the commit.
+    ReplacedOnPart(usize),
+    /// The policy file of the commit, whose version is formal, and neither
+    /// is formal in a parent of the commit nor rests on a version that is:
     /// a restart of the policy.
     Restart,
+    /// The policy file of the commit, whose version is formal and has been
+    /// replaced in a parent of the commit: a replaced version put back.
+    PutBack,
     /// The manifest of the commit, which names no policy, or is of format
     /// 2, where a parent of the commit had a policy with a formal version:
     /// the policy is taken away.
@@ -188,19 +204,23 @@ impl What {
     fn of_versions(self, path: &Path, commit: &str, parents: &str) -> Option<String> {
         let path = path.display();
         Some(match self {
-            What::OlderOnNode(line) => format!(
-                "{path}: line {line}, which {commit} adds, names an older version of the policy \
-                 than the policy in the file of {commit} and of {parents}: a record names the \
-                 version it is written under"
+            What::ReplacedOnNode(line) => format!(
+                "{path}: line {line}, which {commit} adds, names a version of the policy that \
+                 has been replaced in {commit} and in {parents}: a record names the version it \
+                 is written under"
             ),
-            What::OlderOnPart(line) => format!(
+            What::ReplacedOnPart(line) => format!(
                 "{path}: line {line}, which {commit} adds, is on a part of the policy and names \
-                 an older version than the one that was formal in {parents}"
+                 a version that has been replaced in {parents}"
             ),
             What::Restart => format!(
-                "{path}: the policy of {commit} cannot be reached from the version that was \
-                 formal in {parents}: it is a restart of the policy, which fails the check of \
-                 the step that makes it"
+                "{path}: the policy of {commit} is formal and rests on no version that is formal \
+                 in {parents}: it is a restart of the policy, which fails the check of the step \
+                 that makes it"
+            ),
+            What::PutBack => format!(
+                "{path}: the policy of {commit} is a version that has been replaced in \
+                 {parents}: it is put back, which fails the check of the step that does it"
             ),
             What::PolicyRemoved => format!(
                 "{path}: {commit} has no policy, and a version of the policy was formal in \
@@ -259,9 +279,10 @@ impl fmt::Display for Missing {
                 );
             }
             // Said above.
-            What::OlderOnNode(_)
-            | What::OlderOnPart(_)
+            What::ReplacedOnNode(_)
+            | What::ReplacedOnPart(_)
             | What::Restart
+            | What::PutBack
             | What::PolicyRemoved
             | What::Unreadable
             | What::PolicyUnread
@@ -641,9 +662,10 @@ impl fmt::Display for Removed {
                  or changed in commit {commit}"
             ),
             // Said above.
-            What::OlderOnNode(_)
-            | What::OlderOnPart(_)
+            What::ReplacedOnNode(_)
+            | What::ReplacedOnPart(_)
             | What::Restart
+            | What::PutBack
             | What::PolicyRemoved
             | What::Unreadable
             | What::PolicyUnread
@@ -929,7 +951,7 @@ impl Held {
     }
 
     /// Whether the commit takes the policy away: it has none, and one of
-    /// `parents` had a policy in its file with a version that was formal.
+    /// `parents` has a policy in its file and a formal version.
     /// Said of this step only: the parent of the next has no policy.
     fn takes_the_policy_from(&self, parents: &[Option<Standing>]) -> bool {
         self.has_no_policy()
@@ -1124,39 +1146,19 @@ fn versions_of_step(
 ) -> Vec<(PathBuf, What)> {
     let records_dir = project_dir.join(RECORDS_DIR);
     let mut found = Vec::new();
-    // A replacement is one whichever of the commits shows it: an
-    // acceptance taken back in the commit does not make an old version a
-    // new one.
-    let older = |older: &str, newer: &str| {
-        standing.replaced(older, newer)
-            || before
-                .iter()
-                .flatten()
-                .any(|parent| parent.replaced(older, newer))
-    };
-    // Whether `named` is older than what is formal in a commit: than every
-    // version a record written there on a part could name. Beside what
-    // that version replaced, every version that is formal and has nothing
-    // in common with the formal version in the file is older than it: the
-    // one in the file was accepted again under no policy, as a restart,
-    // and the others were formal before it. Which of the two was there
-    // first is not read from the store, which has no order: it is the one
-    // the file has left.
-    let older_than = |named: &str, commit: &Standing| {
-        !commit.formal().is_empty()
-            && commit.formal().iter().all(|formal| {
-                older(named, formal)
-                    || (commit.file() == Some(formal.as_str()) && commit.apart(named, formal))
-            })
-    };
-    // Of a merge, one parent is enough to fail a line: a parent that was
-    // left behind, an old commit among them, does not let through what the
+    // Whether `named` has been replaced in a commit, as that commit alone
+    // says it: a formal version of it rests on `named`, or its version in
+    // the file is formal, by a restart that left `named` behind.
+    let replaced_in =
+        |named: &str, commit: &Standing| commit.replaced(named) || commit.left_behind(named);
+    // Of a merge, one parent is enough to fail: a parent that was left
+    // behind, an old commit among them, does not let through what the
     // other does not.
-    let older_than_a_parent = |named: &str| {
+    let replaced_in_a_parent = |named: &str| {
         before
             .iter()
             .flatten()
-            .any(|parent| older_than(named, parent))
+            .any(|parent| replaced_in(named, parent))
     };
 
     for (path, content) in head {
@@ -1182,50 +1184,53 @@ fn versions_of_step(
             let what = match &record {
                 Recorded::Node(record) => record.policy_version().and_then(|named| {
                     let named = named.to_string();
-                    // Older than both: a step that replaces the policy
-                    // may add records written under the one of its parent.
-                    (older_than(&named, standing)
-                        && (before.is_empty() || older_than_a_parent(&named)))
-                    .then_some(What::OlderOnNode(index + 1))
+                    // In both: a step that replaces the policy may add
+                    // records written under the one of its parent. A commit
+                    // without a parent is held to itself.
+                    (replaced_in(&named, standing)
+                        && (before.is_empty() || replaced_in_a_parent(&named)))
+                    .then_some(What::ReplacedOnNode(index + 1))
                 }),
                 Recorded::Part(record) => record.policy_version().and_then(|named| {
-                    older_than_a_parent(&named.to_string()).then_some(What::OlderOnPart(index + 1))
+                    replaced_in_a_parent(&named.to_string())
+                        .then_some(What::ReplacedOnPart(index + 1))
                 }),
             };
             found.extend(what.map(|what| (path.clone(), what)));
         }
     }
 
-    // The policy in the file is formal, by acceptances that reach back to
-    // nothing that was formal in a parent: neither that version nor one
-    // that replaced it. A policy that is not formal yet is a proposal, and
-    // a first version has no formal version before it. Of a merge, the
-    // policy is reached from one parent at least, which lets two branches
-    // that each replaced the same version keep one of the two; and it is
-    // older than the formal version of no parent, which keeps a merge with
-    // an old commit from putting an old version back.
+    // The version in the file, once it is formal. One that is not formal
+    // yet is a proposal, and is held to nothing. A parent without a formal
+    // version says nothing of it: a first version has none before it.
     let with_a_formal_version: Vec<&Standing> = before
         .iter()
         .flatten()
         .filter(|parent| !parent.formal().is_empty())
         .collect();
-    if let Some(version) = standing.file()
-        && standing.file_is_formal()
-        && !with_a_formal_version.is_empty()
-        && (!with_a_formal_version.iter().any(|parent| {
-            parent
-                .formal()
-                .iter()
-                .any(|formal| formal == version || older(formal, version))
-        }) || with_a_formal_version
-            .iter()
-            .any(|parent| older_than(version, parent)))
-    {
-        let policy = match policy_named(project_dir, head) {
+    if let Some(version) = standing.formal_file() {
+        let policy = || match policy_named(project_dir, head) {
             Some(Named::Inside(inside)) => project_dir.join(inside),
             _ => project_dir.join(MANIFEST),
         };
-        found.push((policy, What::Restart));
+        // It is formal by acceptances that reach back to nothing that is
+        // formal in a parent. Of a merge, one parent is enough to reach:
+        // two branches that each replaced the same version keep the policy
+        // of either.
+        let reaches = |parent: &&Standing| {
+            parent
+                .formal()
+                .iter()
+                .any(|formal| formal == version || standing.rests_on(version, formal))
+        };
+        if !with_a_formal_version.is_empty() && !with_a_formal_version.iter().any(reaches) {
+            found.push((policy(), What::Restart));
+        }
+        // A merge with an old commit, as any other step, puts no version
+        // back that a parent has replaced.
+        if replaced_in_a_parent(version) {
+            found.push((policy(), What::PutBack));
+        }
     }
     found
 }

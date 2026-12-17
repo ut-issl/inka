@@ -1,10 +1,11 @@
 //! The check of the versions of the policy against the history
 //! (`docs/en/design/policy-language.md` → Reviewing the policy, the check
-//! against the history): a record line a commit adds must not name an older
-//! version than the policy of the commit or of its parent, or, on a part,
-//! than the one that was formal in the parent; and a step whose policy
-//! cannot be reached from the version that was formal in the parent is a
-//! restart, which fails that step and no step after it.
+//! against the history): a record line a commit adds must not name a
+//! version that has been replaced in the commit and in its parent, or, on a
+//! part, in the parent; a step whose policy rests on no version that is
+//! formal in the parent is a restart, and one whose policy has been
+//! replaced in the parent puts a replaced version back: each fails that step
+//! and no step after it.
 //!
 //! Each test writes a project as a reviewer would, takes what it holds at
 //! each point as a commit, and gives the commits to a storage in memory as
@@ -226,8 +227,9 @@ fn first_version(project: &Project) -> String {
 
 /// Makes the second version formal: the chief accepts the one changed part.
 fn replace_the_first(project: &mut Project) {
+    let first = project.policy_version();
     write(project, &second());
-    project.accept_part("carol", "role:lead");
+    project.accept_part("carol", "role:lead", Replaced::Version(first));
     assert_eq!(project.evaluate().policy_not_formal, None);
 }
 
@@ -313,17 +315,17 @@ fn a_record_that_names_the_version_before_its_reviewer_left_a_role_fails_the_ste
     assert_eq!(
         by_eval,
         [
-            "records/alice.jsonl: line 1, which HEAD adds, names an older version of the policy \
-             than the policy in the file of HEAD and of a parent commit of HEAD: a record \
-             names the version it is written under"
+            "records/alice.jsonl: line 1, which HEAD adds, names a version of the policy that \
+             has been replaced in HEAD and in a parent commit of HEAD: a record names the \
+             version it is written under"
         ]
     );
     assert_eq!(
         since,
         [
-            "records/alice.jsonl: line 1, which commit ccccccc adds, names an older version of \
-             the policy than the policy in the file of commit ccccccc and of its parent commit \
-             bbbbbbb: a record names the version it is written under"
+            "records/alice.jsonl: line 1, which commit ccccccc adds, names a version of the \
+             policy that has been replaced in commit ccccccc and in its parent commit bbbbbbb: \
+             a record names the version it is written under"
         ]
     );
 }
@@ -386,7 +388,7 @@ fn a_step_that_replaces_the_policy_and_adds_records_under_the_version_of_its_par
 }
 
 #[test]
-fn an_acceptance_of_a_part_that_names_a_version_older_than_the_formal_one_fails() {
+fn an_acceptance_of_a_part_that_names_a_version_that_was_replaced_in_the_parent_fails() {
     // Arrange: the second version is formal. A further acceptance of its
     // changed part then names the first version, as the acceptances that
     // made it formal did when they were written.
@@ -405,7 +407,7 @@ fn an_acceptance_of_a_part_that_names_a_version_older_than_the_formal_one_fails(
         by_eval,
         [
             "records/erin.jsonl: line 1, which HEAD adds, is on a part of the policy and names \
-             an older version than the one that was formal in a parent commit of HEAD"
+             a version that has been replaced in a parent commit of HEAD"
         ]
     );
 }
@@ -433,7 +435,7 @@ fn taking_an_acceptance_back_in_the_same_step_does_not_make_the_old_version_a_ne
         by_eval,
         [
             "records/carol.jsonl: line 2, which HEAD adds, is on a part of the policy and names \
-             an older version than the one that was formal in a parent commit of HEAD"
+             a version that has been replaced in a parent commit of HEAD"
         ]
     );
 }
@@ -453,10 +455,14 @@ fn a_record_on_a_part_of_a_version_that_is_formal_names_that_version_and_holds()
                 part: "role:lead".to_owned(),
                 comment: Some("not yet".to_owned()),
             },
-            Replaced::AsRecorded,
+            Replaced::Version(project.policy_version()),
         )
         .expect("the hold is recorded");
-    let accept = project.accept_part("erin", "phases");
+    let accept = project.accept_part(
+        "erin",
+        "phases",
+        Replaced::Version(project.policy_version()),
+    );
     let added = commit(&project);
 
     // Act
@@ -527,7 +533,7 @@ fn accept_again(project: &mut Project, part: &str) {
                 part: part.to_owned(),
                 comment: None,
             },
-            Replaced::Restart,
+            Replaced::None,
         )
         .expect("the acceptance of a restart is recorded");
 }
@@ -583,8 +589,8 @@ fn a_restart_fails_the_step_that_makes_it_and_no_step_after_it() {
     // other; a policy that is proposed and not formal yet is no restart.
     let restart = |commit: &str, parents: &str| {
         format!(
-            "project.inkapolicy: the policy of {commit} cannot be reached from the version that \
-             was formal in {parents}: it is a restart of the policy, which fails the check of the \
+            "project.inkapolicy: the policy of {commit} is formal and rests on no version that \
+             is formal in {parents}: it is a restart of the policy, which fails the check of the \
              step that makes it"
         )
     };
@@ -596,13 +602,14 @@ fn a_restart_fails_the_step_that_makes_it_and_no_step_after_it() {
     assert_eq!(after_it, [] as [&str; 0]);
     assert_eq!(squashed, [restart("HEAD", "a parent commit of HEAD")]);
     // A record added after the restart that names the version that was
-    // formal before it names an older version: alice was the lead there.
+    // formal before it names a version the restart left behind: alice
+    // was the lead there.
     assert_eq!(
         under_the_old,
         [
-            "records/alice.jsonl: line 1, which HEAD adds, names an older version of the policy \
-             than the policy in the file of HEAD and of a parent commit of HEAD: a record \
-             names the version it is written under"
+            "records/alice.jsonl: line 1, which HEAD adds, names a version of the policy that \
+             has been replaced in HEAD and in a parent commit of HEAD: a record names the \
+             version it is written under"
         ]
     );
 }
@@ -617,8 +624,9 @@ fn a_merge_of_two_branches_that_each_replaced_the_same_version_holds_with_the_po
     let mut theirs = ours.fork();
     replace_the_first(&mut ours);
     let one = commit(&ours);
+    let first = theirs.policy_version();
     write(&theirs, &FIRST.replace("{ alice }", "{ erin }"));
-    theirs.accept_part("carol", "role:lead");
+    theirs.accept_part("carol", "role:lead", Replaced::Version(first));
     assert_eq!(theirs.evaluate().policy_not_formal, None);
     let other = commit_as_in(&theirs, &ours);
     ours.merge(&theirs);
@@ -645,7 +653,8 @@ fn a_merge_of_two_branches_that_each_replaced_the_same_version_holds_with_the_po
     );
 
     // Assert: the policy of the merge is the formal version of one parent,
-    // and is not older than that of the other, which did not replace it.
+    // and has not been replaced in the other, whose version does not rest
+    // on it.
     assert_eq!(since, [] as [&str; 0]);
 }
 
@@ -686,20 +695,23 @@ fn a_merge_with_an_old_commit_does_not_let_through_what_the_other_parent_fails()
     );
 
     // Assert: one parent is enough to fail the line, and the policy of a
-    // merge is older than the formal version of no parent.
+    // merge has been replaced in no parent.
     assert_eq!(line.len(), 1, "{line:?}");
-    assert!(line[0].starts_with("records/alice.jsonl: line 1, which HEAD adds, names an older"));
+    assert!(line[0].starts_with("records/alice.jsonl: line 1, which HEAD adds, names a version"));
     assert_eq!(
         since,
         [
-            "records/alice.jsonl: line 1, which commit ccccccc adds, names an older version of \
-             the policy than the policy in the file of commit ccccccc and of one of its parent \
-             commits bbbbbbb, aaaaaaa: a record names the version it is written under"
+            "records/alice.jsonl: line 1, which commit ccccccc adds, names a version of the \
+             policy that has been replaced in commit ccccccc and in one of its parent commits \
+             bbbbbbb, aaaaaaa: a record names the version it is written under"
         ]
     );
     assert_eq!(policy.len(), 1, "{policy:?}");
     assert!(
-        policy[0].starts_with("project.inkapolicy: the policy of HEAD cannot be reached"),
+        policy[0].starts_with(
+            "project.inkapolicy: the policy of HEAD is a version that has been replaced in a \
+             parent commit of HEAD: it is put back"
+        ),
         "{policy:?}"
     );
 }
@@ -786,7 +798,7 @@ fn a_first_version_is_no_restart() {
 }
 
 #[test]
-fn putting_an_older_version_back_in_the_file_fails_the_step_that_does_it() {
+fn putting_a_replaced_version_back_in_the_file_fails_the_step_that_does_it() {
     // Arrange: the second version is formal, and a commit has the text of
     // the first in the policy file again, with a record of alice under it.
     let mut project = founded();
@@ -800,10 +812,13 @@ fn putting_an_older_version_back_in_the_file_fails_the_step_that_does_it() {
     let by_eval = one_step(&project, &back, &[("bbbbbbb", &replaced)]);
 
     // Assert: the record names the policy in the file of its commit, and
-    // that policy cannot be reached from the one that was formal.
+    // that policy has been replaced in the parent.
     assert_eq!(by_eval.len(), 1, "{by_eval:?}");
     assert!(
-        by_eval[0].starts_with("project.inkapolicy: the policy of HEAD cannot be reached"),
+        by_eval[0].starts_with(
+            "project.inkapolicy: the policy of HEAD is a version that has been replaced in a \
+             parent commit of HEAD: it is put back"
+        ),
         "{by_eval:?}"
     );
 }
@@ -900,7 +915,7 @@ fn in_uppercase(hash: &str) -> String {
 }
 
 #[test]
-fn a_version_is_the_same_older_version_whichever_case_its_hex_digits_are_written_in() {
+fn a_version_is_the_same_replaced_version_whichever_case_its_hex_digits_are_written_in() {
     // Arrange: the second version is formal. One step adds a record on a
     // node and one on a part that name the first version, each spelled
     // once in lowercase and once in uppercase.
@@ -936,11 +951,11 @@ fn a_version_is_the_same_older_version_whichever_case_its_hex_digits_are_written
 
     // Assert: both lines, under either spelling.
     let found = [
-        "records/alice.jsonl: line 1, which HEAD adds, names an older version of the policy \
-         than the policy in the file of HEAD and of a parent commit of HEAD: a record names \
-         the version it is written under",
-        "records/erin.jsonl: line 1, which HEAD adds, is on a part of the policy and names an \
-         older version than the one that was formal in a parent commit of HEAD",
+        "records/alice.jsonl: line 1, which HEAD adds, names a version of the policy that has \
+         been replaced in HEAD and in a parent commit of HEAD: a record names the version it \
+         is written under",
+        "records/erin.jsonl: line 1, which HEAD adds, is on a part of the policy and names a \
+         version that has been replaced in a parent commit of HEAD",
     ];
     assert_eq!(of_lower, found);
     assert_eq!(of_upper, found);
@@ -991,7 +1006,7 @@ fn a_policy_named_through_a_parent_directory_inside_the_project_is_checked_as_an
     assert_eq!(
         by_eval,
         [
-            "project.inkapolicy: the policy of HEAD cannot be reached from the version that was \
+            "project.inkapolicy: the policy of HEAD is formal and rests on no version that is \
              formal in a parent commit of HEAD: it is a restart of the policy, which fails the \
              check of the step that makes it"
         ]
@@ -999,8 +1014,8 @@ fn a_policy_named_through_a_parent_directory_inside_the_project_is_checked_as_an
     assert_eq!(
         since,
         [
-            "project.inkapolicy: the policy of commit bbbbbbb cannot be reached from the version \
-             that was formal in its parent commit aaaaaaa: it is a restart of the policy, which \
+            "project.inkapolicy: the policy of commit bbbbbbb is formal and rests on no version \
+             that is formal in its parent commit aaaaaaa: it is a restart of the policy, which \
              fails the check of the step that makes it"
         ]
     );
@@ -1077,6 +1092,7 @@ fn a_restart_a_hold_keeps_from_being_formal_fails_the_step_that_releases_the_hol
     // and the hold is released.
     let mut project = founded();
     let first = commit(&project);
+    let formal = Replaced::Version(project.policy_version());
     write(
         &project,
         &FIRST
@@ -1090,7 +1106,7 @@ fn a_restart_a_hold_keeps_from_being_formal_fails_the_step_that_releases_the_hol
                 part: "role:lead".to_owned(),
                 comment: Some("not this lead".to_owned()),
             },
-            Replaced::AsRecorded,
+            formal,
         )
         .expect("the hold is recorded");
     let with_the_hold = commit(&project);
@@ -1105,7 +1121,7 @@ fn a_restart_a_hold_keeps_from_being_formal_fails_the_step_that_releases_the_hol
                 hold: hold.id(),
                 comment: Some("so be it".to_owned()),
             },
-            Replaced::AsRecorded,
+            formal,
         )
         .expect("the release is recorded");
     assert_eq!(project.evaluate().policy_not_formal, None);
@@ -1139,15 +1155,16 @@ fn a_restart_a_hold_keeps_from_being_formal_fails_the_step_that_releases_the_hol
     assert_eq!(
         since,
         [
-            "project.inkapolicy: the policy of commit ddddddd cannot be reached from the version \
-             that was formal in its parent commit ccccccc: it is a restart of the policy, which \
+            "project.inkapolicy: the policy of commit ddddddd is formal and rests on no version \
+             that is formal in its parent commit ccccccc: it is a restart of the policy, which \
              fails the check of the step that makes it"
         ]
     );
     assert_eq!(while_held, [] as [&str; 0]);
     assert_eq!(at_the_release.len(), 1, "{at_the_release:?}");
     assert!(
-        at_the_release[0].starts_with("project.inkapolicy: the policy of HEAD cannot be reached"),
+        at_the_release[0]
+            .starts_with("project.inkapolicy: the policy of HEAD is formal and rests on no"),
         "{at_the_release:?}"
     );
     assert_eq!(after_it, [] as [&str; 0]);
