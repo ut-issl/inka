@@ -288,7 +288,7 @@ pub struct Parent {
 }
 
 /// A reason the history cannot be read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, thiserror::Error)]
 pub enum Unread {
     /// The project directory is in no working tree of a git repository.
     #[error("the project is not in a git repository")]

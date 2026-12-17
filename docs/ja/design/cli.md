@@ -753,6 +753,13 @@ hold は、置かれたノードがどうなっても、解除されるまで残
     this system`
   - ``warning: the records were not checked against the history: `git` cannot be run``。`git` がパスに
     ないときである
+- 形式 3 のプロジェクトでは、マニフェストが指すポリシーのファイルのために、履歴をもう 1 度読む。
+  このとき読めなければ、ポリシーの版のほかは検査する。欠けているものや変更されたものは上のとおり
+  報告し、`history_check` は `"made"` である。検査しなかったものは、理由とともに `warning:` の 1 行で
+  示す。
+  - `warning: ./inka.toml: the policy files the manifests name could not be read from the history (a parent
+    commit of HEAD cannot be read), so the versions of the policy of HEAD were not checked against the
+    history`
 - `inka eval --json` は、どちらだったかを `total` のあとの `history_check` に出力する。値は `"made"` か
   `"not made"` である。
 

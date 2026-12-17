@@ -755,6 +755,13 @@ commit of HEAD has under `records/` must still be in HEAD, and what HEAD has mus
     this system`
   - ``warning: the records were not checked against the history: `git` cannot be run``, when `git` is not
     on the path
+- In a project of format 3 the history is read a second time, for the policy files the manifests name. When
+  that reading fails, the check is made but for the versions of the policy: what is missing or changed is
+  reported as above, `history_check` is `"made"`, and one `warning:` line says what was not checked, with
+  the reason.
+  - `warning: ./inka.toml: the policy files the manifests name could not be read from the history (a parent
+    commit of HEAD cannot be read), so the versions of the policy of HEAD were not checked against the
+    history`
 - `inka eval --json` says which it was in `history_check`, after `total`: `"made"` or `"not made"`.
 
 ### A range of commits, with `--since`

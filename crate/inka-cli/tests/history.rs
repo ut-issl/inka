@@ -2749,6 +2749,48 @@ fn a_policy_file_outside_the_project_is_said_not_to_be_checked_and_the_evaluatio
 }
 
 #[test]
+fn a_stored_version_head_cannot_read_is_said_when_the_working_tree_goes_back_to_format_2() {
+    // Arrange: one commit of format 3 that holds, as a stored version of
+    // the policy, a file whose text does not hash to its name, and no
+    // record. The working tree keeps the file and changes the manifest to
+    // format 2, whose evaluation does not read the stored versions.
+    let sandbox = Sandbox::new();
+    let project = sandbox.project();
+    write_project(&project);
+    let of_format_2 = fs::read_to_string(project.join("inka.toml")).expect("the manifest reads");
+    fs::write(
+        project.join("inka.toml"),
+        "[project]\nname = \"argued\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("the manifest writes");
+    write_policy(&project, FIRST_POLICY);
+    let stored = project.join("records/policies");
+    fs::create_dir_all(&stored).expect("the directory creates");
+    fs::write(
+        stored.join(format!("{}.inkapolicy", "0".repeat(64))),
+        FIRST_POLICY,
+    )
+    .expect("the stored version writes");
+    sandbox.commit("format 3, with a stored version that is not the one its name says");
+    fs::write(project.join("inka.toml"), of_format_2).expect("the manifest writes");
+
+    // Act
+    let evaluated = sandbox.evaluated();
+
+    // Assert: nothing else reports it, so the check says that the versions
+    // of HEAD were not checked, and the evaluation goes on.
+    assert_eq!(
+        evaluated.stderr,
+        with_native_separators(
+            "warning: ./records/policies: the stored versions of the policy of HEAD cannot be \
+             read, so the versions of the policy were not checked against the history\n"
+        )
+    );
+    assert!(evaluated.completed(), "{evaluated:?}");
+}
+
+#[test]
 fn since_head_in_a_clone_that_ends_at_head_reads_no_parent_for_the_empty_range() {
     // Arrange: two commits, and a clone of depth 1: HEAD names a parent
     // the clone does not have.

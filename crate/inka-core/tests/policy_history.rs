@@ -19,7 +19,7 @@ use inka_core::history::{check, check_since};
 use inka_core::identity::Issuers;
 use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Label};
-use inka_core::record::v3::{Part, PartFields, PartRecord};
+use inka_core::record::v3::{Part, PartFields, PartRecord, Recorded};
 use inka_core::recording::{PartOperation, Replaced};
 use inka_core::records;
 use inka_core::storage::{Committed, InMemory, Parent, Range, Step, WorkingTree};
@@ -968,6 +968,51 @@ fn a_commit_whose_records_do_not_read_says_that_its_versions_were_not_checked() 
     assert_eq!(by_eval, [] as [&str; 0]);
 }
 
+#[test]
+fn record_lines_and_stored_versions_that_do_not_read_are_each_said_and_the_versions_of_head_too() {
+    // Arrange: a commit that adds a line that is no record, in a file
+    // that is read before the stored versions, and changes a stored
+    // version, which no longer hashes to its name.
+    let project = founded();
+    let founded = commit(&project);
+    let stored = (founded.keys())
+        .find(|path| path.starts_with(project.store().join("policies")))
+        .expect("a stored version")
+        .clone();
+    let mut broken = founded.clone();
+    broken.insert(project.store().join("mallory.jsonl"), b"{}\n".to_vec());
+    broken.insert(stored, second().into_bytes());
+
+    // Act
+    let since = of_the_versions(over(
+        &project,
+        &[("aaaaaaa", &founded), ("bbbbbbb", &broken)],
+        &[("bbbbbbb", &["aaaaaaa"])],
+    ));
+    let by_eval = of_the_versions(one_step(&project, &broken, &[("aaaaaaa", &founded)]));
+
+    // Assert: a range says both. The check of one step leaves the record
+    // lines to the evaluation that follows, which names the line, and
+    // says the stored versions itself: a working tree of format 2 is
+    // evaluated without them.
+    assert_eq!(
+        since,
+        [
+            "records: the records of commit bbbbbbb cannot be read, so the versions of the \
+             policy they name were not checked against the history",
+            "records/policies: the stored versions of the policy of commit bbbbbbb cannot be \
+             read, so the versions of the policy were not checked against the history",
+        ]
+    );
+    assert_eq!(
+        by_eval,
+        [
+            "records/policies: the stored versions of the policy of HEAD cannot be read, so \
+             the versions of the policy were not checked against the history"
+        ]
+    );
+}
+
 /// `hash`, a version as a record spells it, with its hex digits in
 /// uppercase: another spelling of the same digest.
 fn in_uppercase(hash: &str) -> String {
@@ -1145,6 +1190,60 @@ fn a_policy_file_a_commit_names_and_cannot_supply_is_said_not_to_be_checked() {
     );
 }
 
+/// A signed acceptance by `reviewer` of the role `lead` of `FIRST`, as a
+/// record line, and a copy of it with the signature of another record: the
+/// same record by its id, which covers neither `sig` nor `cert`, and one
+/// that does not verify.
+fn signed_with_a_copy_that_does_not_verify(reviewer: &str) -> (String, String) {
+    let mut map = inka_core::source::SourceMap::new();
+    let file = map.add_file("p.inkapolicy".into(), FIRST.to_owned());
+    let parsed = inka_core::policy::parse(file, FIRST);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let canonical = inka_core::policy::canonical::canonical(&parsed.policy);
+    let part = Part::Role("lead".to_owned());
+    let name = part.to_string();
+    let view_hash = (canonical.parts.iter())
+        .find(|found| found.name == name)
+        .expect("the part")
+        .hash;
+    let at = |timestamp: &str| {
+        let fields = PartFields {
+            part: part.clone(),
+            view_hash,
+            label: Label::Accept,
+            comment: None,
+            re: None,
+            reviewer: reviewer.to_owned(),
+            timestamp: timestamp.parse().expect("a timestamp"),
+            phase: Some("draft".to_owned()),
+            until: None,
+            policy_hash: None,
+            frontend: Frontend::Review,
+            signature: None,
+        };
+        inka_core::identity::test_issuer::signed(fields, "1001", 3)
+    };
+    let (signed, other) = (at("2026-12-07T23:00:00Z"), at("2026-12-07T23:00:01Z"));
+    let line = serde_json::to_string(&signed).expect("a record line");
+    let mut copy: serde_json::Value = serde_json::from_str(&line).expect("a JSON object");
+    copy["sig"] = other
+        .signature()
+        .expect("a signed record")
+        .sig
+        .clone()
+        .into();
+    let copy = copy.to_string();
+    // The two lines are one record, and only the first verifies.
+    let read = |line: &str| match Recorded::from_line(line).expect("a record line") {
+        Recorded::Part(record) => record,
+        Recorded::Node(_) => panic!("a record on a part"),
+    };
+    assert_eq!(read(&copy).id(), signed.id());
+    assert!(read(&line).verified(Issuers::shipped()).is_ok());
+    assert!(read(&copy).verified(Issuers::shipped()).is_err());
+    (line, copy)
+}
+
 /// What the check of the versions makes of one state of a step.
 #[derive(Clone, Copy, Debug)]
 enum Is {
@@ -1157,8 +1256,11 @@ enum Is {
     ManifestNotRead,
     /// The policy file the manifest names is not read.
     PolicyNotRead,
-    /// The records or the stored versions of the state are not read.
+    /// The record lines of the state are not read, or it holds a symbolic
+    /// link where a record file or a stored version goes.
     RecordsNotRead,
+    /// The stored versions of the state are not read.
+    VersionsNotRead,
 }
 
 /// What is said of a step of the commit `commit` whose state that `is` so
@@ -1203,6 +1305,16 @@ fn expected(is: Is, of_a_parent: bool, by_eval: bool) -> Vec<String> {
         (Is::RecordsNotRead, true) => format!(
             "records: the records of {parents} cannot be read, so the versions of the policy \
              of {commit} were {not_checked}"
+        ),
+        // Of `HEAD` as of any other commit: the evaluation of a working
+        // tree of format 2 does not read the stored versions.
+        (Is::VersionsNotRead, false) => format!(
+            "records/policies: the stored versions of the policy of {commit} cannot be read, \
+             so the versions of the policy were {not_checked}"
+        ),
+        (Is::VersionsNotRead, true) => format!(
+            "records/policies: the stored versions of the policy of {parents} cannot be read, \
+             so the versions of the policy of {commit} were {not_checked}"
         ),
     };
     vec![line]
@@ -1263,6 +1375,13 @@ fn a_state_the_check_cannot_read_is_never_taken_for_one_without_a_policy() {
     let hash = inka_core::policy::canonical::version_hash(no_policy).to_string();
     let hex = hash.rsplit(':').next().expect("a digest");
     let stored_no_policy = store.join("policies").join(format!("{hex}.inkapolicy"));
+    // The records of the founder, all on parts, and one of them; and a
+    // signed record of the founder on a part, with a copy of it that does
+    // not verify.
+    let of_the_founder = store.join("founder.jsonl");
+    let founding = String::from_utf8(founded.files[&of_the_founder].clone()).expect("record lines");
+    let accepted = founding.lines().next().expect("a record on a part");
+    let (signed, signed_copy) = signed_with_a_copy_that_does_not_verify("founder");
 
     let states: Vec<(&str, Is, Snapshot)> = vec![
         // The manifest.
@@ -1276,6 +1395,11 @@ fn a_state_the_check_cannot_read_is_never_taken_for_one_without_a_policy() {
             "a directory where the manifest goes",
             Is::ManifestNotRead,
             with(&manifest.join("inka.toml"), founded_manifest.as_bytes()).and_without(&manifest),
+        ),
+        (
+            "a directory where the manifest goes, with a symbolic link alone below it",
+            Is::ManifestNotRead,
+            linked(without(&manifest), manifest.join("inka.toml")),
         ),
         (
             "a manifest that is not UTF-8",
@@ -1424,12 +1548,12 @@ fn a_state_the_check_cannot_read_is_never_taken_for_one_without_a_policy() {
         // The stored versions and the records.
         (
             "a stored version that is not UTF-8",
-            Is::RecordsNotRead,
+            Is::VersionsNotRead,
             with(&stored, b"\xff\xfe"),
         ),
         (
             "a stored version that does not hash to its name",
-            Is::RecordsNotRead,
+            Is::VersionsNotRead,
             with(&stored, second().as_bytes()),
         ),
         (
@@ -1446,6 +1570,35 @@ fn a_state_the_check_cannot_read_is_never_taken_for_one_without_a_policy() {
             "a line of a record file that is not UTF-8",
             Is::RecordsNotRead,
             with(&store.join("mallory.jsonl"), b"\xff\n"),
+        ),
+        (
+            "a signed record on a part twice",
+            Is::Read,
+            with(
+                &of_the_founder,
+                format!("{founding}{signed}\n{signed}\n").as_bytes(),
+            ),
+        ),
+        (
+            "a copy of a signed record on a part whose signature does not verify",
+            Is::RecordsNotRead,
+            with(
+                &of_the_founder,
+                format!("{founding}{signed}\n{signed_copy}\n").as_bytes(),
+            ),
+        ),
+        (
+            "a record on a part in the file of another reviewer",
+            Is::RecordsNotRead,
+            with(
+                &store.join("mallory.jsonl"),
+                format!("{accepted}\n").as_bytes(),
+            ),
+        ),
+        (
+            "a record file named after its reviewer in another case",
+            Is::Read,
+            with(&store.join("FOUNDER.jsonl"), founding.as_bytes()).and_without(&of_the_founder),
         ),
         (
             "a record file that is a symbolic link",

@@ -260,8 +260,10 @@ help: some of these files have CRLF line endings in the working tree where HEAD 
 /// and the evaluation stops: the outcome to return is the `Err`. A history
 /// that cannot be read is one warning, and the evaluation goes on; so is
 /// what HEAD or a parent of it holds and the check of the versions of the
-/// policy cannot read — a manifest, the policy file it names, the records
-/// of a parent — so that the versions were not checked.
+/// policy cannot read — a manifest, the policy file it names, the stored
+/// versions, the records of a parent — so that the versions were not
+/// checked, and so is a second reading of the history, for the policy
+/// files, that fails: what is missing is an error all the same.
 fn against_the_history(
     project_dir: &Path,
     err: &mut impl Write,

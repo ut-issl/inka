@@ -1260,6 +1260,8 @@ record can be written.
       - The manifest, `inka.toml`. A state that does not hold it holds no
         project, and names no policy. It is not read when the state holds
         a symbolic link or a directory there, or a file that is not UTF-8.
+        A directory is one whatever the state holds below it, files or
+        symbolic links.
         Of a text this inka does not parse as a manifest, `project.format`
         alone is looked at, as plain TOML. When the text is TOML and the
         format is not 3 — it is not named, or it is 1, 2 or any other
@@ -1288,21 +1290,43 @@ record can be written.
         loads no such file. Whatever else `inka check` reports of a policy
         does not keep it from being read.
       - The stored versions under `records/policies/` and the record
-        files. They are not read when a stored version is not UTF-8 or
-        does not hash to its name, when a line of a record file is no
-        record, when a record on a part does not verify, or when the state
-        holds a symbolic link where one of them goes. A stored version
-        that hashes to its name and does not parse is passed over, as the
-        evaluation passes over it.
+        files. The stored versions are not read when one of them is not
+        UTF-8 or does not hash to its name. The record lines are not read
+        when a line of a record file is no record; when a record on a part
+        is in a file that is not named after its reviewer, the case of
+        either set aside, as the evaluation of a checkout holds it; when a
+        record on a part does not verify, every copy of it verified, since
+        the id of a record does not cover its signature; or when the state
+        holds a symbolic link where a record file, a stored version or one
+        of their directories goes. A record on a part that is there twice
+        and verifies both times counts once. A stored version that hashes
+        to its name and does not parse is passed over, as the evaluation
+        passes over it.
 
       A step with a state that is not read is reported once for each thing
       that is not read, with the commit: the manifest or the policy file
-      with `inka.toml`, the records with `records/`. When it is the commit
-      of the step, nothing else is said of its versions. When it is a
-      parent, the step is still held to the parents that are read. `inka
-      eval` reports it as a warning and the evaluation goes on; of the
-      records of HEAD it says nothing here, since the evaluation that
-      follows names the line. Under `--since` it is an error. Two things
+      with `inka.toml`, the record lines with `records/`, the stored
+      versions with `records/policies/`. When it is the commit of the
+      step, nothing else is said of its versions. When it is a parent, the
+      step is still held to the parents that are read. `inka eval` reports
+      it as a warning and the evaluation goes on; of the record lines of
+      HEAD it says nothing here, since the evaluation that follows names
+      the line. The stored versions of HEAD it does report: the evaluation
+      of a working tree of format 2 does not read them. Under `--since` it
+      is an error.
+
+      The history is read twice: what is under `records/` and the
+      manifests, and then the policy files the manifests name. The
+      comparison of the record lines and of the stored files needs the
+      first reading alone, and `inka eval` makes it whatever the second
+      does. When the second reading fails — an object it asks for is not
+      in the repository — the versions of the policy are reported as not
+      checked, once, with `inka.toml` and the reason, as a warning, and
+      everything else of the check is made and reported as it is when both
+      readings are made. A history that moves between the two readings is
+      not checked at all (Not made, below). Under `--since` the files of
+      the range are read in the second reading, and a range that cannot be
+      read is an error. Two things
       are not told from a commit. A `..` that steps back over a name the
       commit holds as a file, or does not hold, is taken as one over a
       directory: the evaluation of a checkout may fail to open the file,
@@ -1363,7 +1387,10 @@ record can be written.
     repository, when the commit at HEAD or a parent of it cannot be read,
     and when `git` cannot be run. A shallow clone that holds the parents of
     HEAD is checked like any other. A HEAD that names a commit that cannot
-    be read is not a repository without commits. A history that moves
+    be read is not a repository without commits. When they are read and
+    the policy files the manifests name cannot be read afterwards, the
+    check is made but for the versions of the policy (What is read of a
+    commit, above). A history that moves
     while it is read — HEAD names another commit at one reading of the
     check than at another — is not checked either, and eval says so: the
     readings are not put together, and the check is not tried again.
