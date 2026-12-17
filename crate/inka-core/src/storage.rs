@@ -257,6 +257,10 @@ pub enum RangeError {
 /// What the history holds at the paths asked for ([`ReadText::committed`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Committed {
+    /// The id of the commit `HEAD` names, as it is shown to a person: the
+    /// short one. Empty when there is no commit. Two readings that give
+    /// another id are of two commits.
+    pub id: String,
     /// The files `HEAD` holds under the directory, each by the path the core
     /// forms for it, with its content. Empty when there is no commit.
     pub head: BTreeMap<PathBuf, Vec<u8>>,
@@ -1999,6 +2003,7 @@ fn under(paths: &[PathBuf], committed: Committed) -> Committed {
     };
     let links = |links: BTreeSet<PathBuf>| links.into_iter().filter(|path| asked(path)).collect();
     Committed {
+        id: committed.id,
         head: files(committed.head),
         links: links(committed.links),
         parents: committed
@@ -4180,6 +4185,7 @@ mod tests {
         let (head, links) = held(mark);
         let (files, parent_links) = held("parent");
         Committed {
+            id: "2222222".to_owned(),
             head,
             links,
             parents: vec![Parent {

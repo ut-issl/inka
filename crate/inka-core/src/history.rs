@@ -81,7 +81,7 @@ use crate::records::{
     POLICIES_DIR, POLICY_EXTENSION, RECORDS_DIR, Records, VIEWS_DIR, version_file,
     without_carriage_returns,
 };
-use crate::storage::{Committed, RangeError, ReadText, Step, Unread};
+use crate::storage::{Committed, Ends, RangeError, ReadText, Step, Unread};
 
 /// The manifest of a project, by its path inside the project.
 const MANIFEST: &str = "inka.toml";
@@ -315,8 +315,9 @@ impl fmt::Display for Missing {
 /// # Errors
 ///
 /// Returns the reason the history cannot be read; the check is then not
-/// made. Among them [`Unread::Moved`], when `HEAD` has other parents the
-/// second time the history is read, for the policy files.
+/// made. Among them [`Unread::Moved`], when `HEAD` names another commit,
+/// or has other parents, the second time the history is read, for the
+/// policy files.
 pub fn check(
     project_dir: &Path,
     reader: &dyn ReadText,
@@ -479,9 +480,13 @@ fn committed_with_policies(project_dir: &Path, reader: &dyn ReadText) -> Result<
     if !policies.is_empty() {
         let policies: Vec<&Path> = policies.iter().map(PathBuf::as_path).collect();
         let read = reader.committed(project_dir, &policies)?;
-        // Each reading names `HEAD` anew. One that names other parents the
-        // second time is of another commit, and the two are not put
-        // together as one: the history moved, and the check is not made.
+        // Each reading names `HEAD` anew. One that names another commit
+        // the second time, or other parents, is of another commit, and the
+        // two are not put together as one: the history moved, and the
+        // check is not made.
+        if read.id != committed.id {
+            return Err(Unread::Moved);
+        }
         if !committed
             .parents
             .iter()
@@ -689,8 +694,9 @@ pub struct Checked {
 /// Returns the reason the range cannot be read: `since` names no commit or
 /// is no ancestor of `HEAD`, or a commit of the range or a parent of one
 /// cannot be read; or the range has other ends when its files are read
-/// than when its manifests were ([`Unread::Moved`]). The check is then not
-/// made.
+/// than when its manifests were, or `HEAD` names another commit than its
+/// end when the manifest of `HEAD` is read between the two
+/// ([`Unread::Moved`]). The check is then not made.
 pub fn check_since(
     project_dir: &Path,
     reader: &dyn ReadText,
@@ -698,17 +704,7 @@ pub fn check_since(
     since: &str,
 ) -> Result<Checked, RangeError> {
     let records_dir = project_dir.join(RECORDS_DIR);
-    // Which policy files the manifests of the range name. A commit of the
-    // range has the manifest of `HEAD`, or a commit after it changes the
-    // manifest and has it as a parent's: so the manifests of `HEAD` and of
-    // the commits that change it, with their parents', are all there are.
-    let mut policies = BTreeSet::new();
-    let named =
-        reader.committed_since(project_dir, &[Path::new(MANIFEST)], since, &mut |step| {
-            policies_named(project_dir, &step.committed, &mut policies);
-        })?;
-    let at_head = reader.committed(project_dir, &[Path::new(MANIFEST)])?;
-    policies_named(project_dir, &at_head, &mut policies);
+    let (policies, named) = policies_of_range(project_dir, reader, since)?;
     let mut paths = vec![Path::new(RECORDS_DIR), Path::new(MANIFEST)];
     paths.extend(policies.iter().map(PathBuf::as_path));
 
@@ -810,6 +806,33 @@ pub fn check_since(
         head: ends.head,
         removed,
     })
+}
+
+/// Which policy files the manifests of the range after `since` name, with
+/// the ends of the range as they were when its manifests were read.
+///
+/// A commit of the range has the manifest of `HEAD`, or a commit after it
+/// changes the manifest and has it as a parent's: so the manifests of
+/// `HEAD` and of the commits that change it, with their parents', are all
+/// there are.
+fn policies_of_range(
+    project_dir: &Path,
+    reader: &dyn ReadText,
+    since: &str,
+) -> Result<(BTreeSet<PathBuf>, Ends), RangeError> {
+    let mut policies = BTreeSet::new();
+    let named =
+        reader.committed_since(project_dir, &[Path::new(MANIFEST)], since, &mut |step| {
+            policies_named(project_dir, &step.committed, &mut policies);
+        })?;
+    let at_head = reader.committed(project_dir, &[Path::new(MANIFEST)])?;
+    // `HEAD` is named anew here: the manifest read is that of the end of
+    // the range only when it is the same commit.
+    if at_head.id != named.head {
+        return Err(Unread::Moved.into());
+    }
+    policies_named(project_dir, &at_head, &mut policies);
+    Ok((policies, named))
 }
 
 /// The files of one commit, each by the path the core forms for it.
@@ -1466,6 +1489,7 @@ mod tests {
             storage.put(*path, *content);
         }
         storage.set_history(Ok(Committed {
+            id: "9999999".to_owned(),
             head: files(head),
             links: BTreeSet::new(),
             parents,
@@ -1861,6 +1885,7 @@ mod tests {
             |paths: &[&str]| -> BTreeSet<PathBuf> { paths.iter().map(PathBuf::from).collect() };
         let storage = InMemory::new();
         storage.set_history(Ok(Committed {
+            id: String::new(),
             head: BTreeMap::new(),
             links: links(&[ALICE, VIEW, "project/records/notes.txt"]),
             parents: vec![Parent {
@@ -2152,6 +2177,7 @@ mod tests {
         Step {
             id: id.to_owned(),
             committed: Committed {
+                id: id.to_owned(),
                 head: files(held),
                 links: BTreeSet::new(),
                 parents,
@@ -2167,7 +2193,10 @@ mod tests {
             steps,
         }));
         // What `HEAD` holds is read for its manifest alone.
-        storage.set_history(Ok(Committed::default()));
+        storage.set_history(Ok(Committed {
+            id: "9999999".to_owned(),
+            ..Committed::default()
+        }));
         let checked = check_since(Path::new("project"), &storage, &Issuers::default(), "base")
             .expect("the range is read");
         assert_eq!(checked.since, "0000000");
@@ -2310,17 +2339,35 @@ mod tests {
     const WITH_A_POLICY: &str = "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
                                  [policy]\nfile = \"project.inkapolicy\"\n";
 
-    /// A history whose `HEAD` names another commit at each reading: the
-    /// first has the parent `1111111`, and the ones after it `2222222`. A
-    /// range of it ends with `aaaaaaa` the first time and with `bbbbbbb`
-    /// after that.
-    struct Moving(std::cell::Cell<usize>);
+    /// A history that may name other commits at each reading: `heads` and
+    /// `parents` are the commit `HEAD` names and its parent at each
+    /// reading of `HEAD`, and `ends` the commit a range ends with at each
+    /// reading of the range. The last of each is given from then on.
+    struct Moving {
+        heads: &'static [&'static str],
+        parents: &'static [&'static str],
+        ends: &'static [&'static str],
+        of_head: std::cell::Cell<usize>,
+        of_range: std::cell::Cell<usize>,
+    }
 
     impl Moving {
-        fn next(&self) -> usize {
-            let reading = self.0.get();
-            self.0.set(reading + 1);
-            reading
+        fn new(
+            heads: &'static [&'static str],
+            parents: &'static [&'static str],
+            ends: &'static [&'static str],
+        ) -> Self {
+            Self {
+                heads,
+                parents,
+                ends,
+                of_head: std::cell::Cell::new(0),
+                of_range: std::cell::Cell::new(0),
+            }
+        }
+
+        fn at(given: &[&'static str], reading: usize) -> &'static str {
+            given[reading.min(given.len() - 1)]
         }
     }
 
@@ -2334,16 +2381,13 @@ mod tests {
         }
 
         fn committed(&self, _: &Path, _: &[&Path]) -> Result<Committed, Unread> {
-            let id = if self.next() == 0 {
-                "1111111"
-            } else {
-                "2222222"
-            };
+            let reading = self.of_head.replace(self.of_head.get() + 1);
             let held = [("project/inka.toml", WITH_A_POLICY)];
             Ok(Committed {
+                id: Self::at(self.heads, reading).to_owned(),
                 head: files(&held),
                 links: BTreeSet::new(),
-                parents: vec![parent(id, &held)],
+                parents: vec![parent(Self::at(self.parents, reading), &held)],
             })
         }
 
@@ -2354,14 +2398,10 @@ mod tests {
             _: &str,
             _: &mut dyn FnMut(Step),
         ) -> Result<crate::storage::Ends, RangeError> {
-            let head = if self.next() == 0 {
-                "aaaaaaa"
-            } else {
-                "bbbbbbb"
-            };
+            let reading = self.of_range.replace(self.of_range.get() + 1);
             Ok(crate::storage::Ends {
                 since: "0000000".to_owned(),
-                head: head.to_owned(),
+                head: Self::at(self.ends, reading).to_owned(),
             })
         }
     }
@@ -2370,7 +2410,7 @@ mod tests {
     fn a_head_that_names_other_parents_at_the_second_reading_is_not_checked() {
         // Arrange: the manifests name a policy file, so the history is read
         // a second time for it, and `HEAD` has another parent by then.
-        let moving = Moving(std::cell::Cell::new(0));
+        let moving = Moving::new(&["aaaaaaa"], &["1111111", "2222222"], &["aaaaaaa"]);
 
         // Act
         let checked = check(Path::new("project"), &moving, &Issuers::default());
@@ -2384,10 +2424,51 @@ mod tests {
     }
 
     #[test]
+    fn a_head_that_names_a_sibling_with_the_same_parents_at_the_second_reading_is_not_checked() {
+        // Arrange: `HEAD` is another commit the second time, as after an
+        // amended commit, with the parent it had.
+        let moving = Moving::new(&["aaaaaaa", "bbbbbbb"], &["1111111"], &["aaaaaaa"]);
+
+        // Act
+        let checked = check(Path::new("project"), &moving, &Issuers::default());
+
+        // Assert
+        assert_eq!(checked, Err(Unread::Moved));
+    }
+
+    #[test]
+    fn a_history_that_stays_where_it_is_between_the_readings_is_checked() {
+        // Arrange: the same commits at every reading.
+        let still = || Moving::new(&["aaaaaaa"], &["1111111"], &["aaaaaaa"]);
+
+        // Act
+        let of_head = check(Path::new("project"), &still(), &Issuers::default());
+        let of_range = check_since(Path::new("project"), &still(), &Issuers::default(), "base");
+
+        // Assert: neither is taken for a history that moved.
+        assert!(of_head.is_ok(), "{of_head:?}");
+        assert!(of_range.is_ok(), "{of_range:?}");
+    }
+
+    #[test]
     fn a_range_whose_end_moved_between_its_two_readings_is_not_checked() {
         // Arrange: the range ends with another commit when it is read for
         // the files than when it was read for the manifests.
-        let moving = Moving(std::cell::Cell::new(0));
+        let moving = Moving::new(&["aaaaaaa"], &["1111111"], &["aaaaaaa", "bbbbbbb"]);
+
+        // Act
+        let checked = check_since(Path::new("project"), &moving, &Issuers::default(), "base");
+
+        // Assert
+        assert_eq!(checked, Err(RangeError::Unread(Unread::Moved)));
+    }
+
+    #[test]
+    fn a_head_that_moved_away_and_back_between_the_readings_of_a_range_is_not_checked() {
+        // Arrange: the range ends with the same commit both times it is
+        // read, and `HEAD` names another when its manifest is read between
+        // the two.
+        let moving = Moving::new(&["ccccccc"], &["1111111"], &["aaaaaaa"]);
 
         // Act
         let checked = check_since(Path::new("project"), &moving, &Issuers::default(), "base");

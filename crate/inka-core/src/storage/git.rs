@@ -438,6 +438,7 @@ impl Place {
         for parent in &parents {
             ids.push(self.short(parent)?);
         }
+        let id = self.short(commit).map_err(|_| unread)?;
 
         let files = |listed: &Listed| -> BTreeMap<PathBuf, Vec<u8>> {
             listed
@@ -449,6 +450,7 @@ impl Place {
                 .collect()
         };
         Ok(Committed {
+            id,
             head: files(&head_files),
             links: head_files.links.clone(),
             parents: ids

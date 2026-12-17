@@ -148,6 +148,7 @@ fn one_step(project: &Project, head: &Files, parents: &[(&str, &Files)]) -> Vec<
         storage.put(path.clone(), content.clone());
     }
     storage.set_history(Ok(Committed {
+        id: String::new(),
         head: head.clone(),
         links: BTreeSet::new(),
         parents: parents
@@ -175,6 +176,7 @@ fn over(project: &Project, commits: &[(&str, &Files)], steps: &[(&str, &[&str])]
     let (last, _) = steps.last().expect("a step");
     let storage = InMemory::new();
     storage.set_history(Ok(Committed {
+        id: (*last).to_owned(),
         head: files(last).clone(),
         ..Committed::default()
     }));
@@ -186,6 +188,7 @@ fn over(project: &Project, commits: &[(&str, &Files)], steps: &[(&str, &[&str])]
             .map(|(id, parents)| Step {
                 id: (*id).to_owned(),
                 committed: Committed {
+                    id: (*id).to_owned(),
                     head: files(id).clone(),
                     links: BTreeSet::new(),
                     parents: parents.iter().map(|id| parent(id, files(id))).collect(),
@@ -1186,6 +1189,7 @@ fn what_a_commit_of_format_2_has_under_the_directory_of_the_versions_is_not_held
     let storage = InMemory::new();
     storage.put(root.join("records/alice.jsonl"), "one\n");
     storage.set_history(Ok(Committed {
+        id: String::new(),
         head: with.clone(),
         links: links.clone(),
         parents: vec![Parent {

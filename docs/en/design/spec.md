@@ -1307,12 +1307,10 @@ record can be written.
     repository, when the commit at HEAD or a parent of it cannot be read,
     and when `git` cannot be run. A shallow clone that holds the parents of
     HEAD is checked like any other. A HEAD that names a commit that cannot
-    be read is not a repository without commits. In format 3 the history is
-    read twice, for the manifests and then for the policy files they name,
-    and HEAD is named anew each time. When the second reading gives other
-    parents of HEAD than the first, the history moved while it was read:
-    the two are not put together, the check is not made, and it is not
-    tried again.
+    be read is not a repository without commits. A history that moves
+    while it is read — HEAD names another commit at one reading of the
+    check than at another — is not checked either, and eval says so: the
+    readings are not put together, and the check is not tried again.
 - The check in eval covers one step, from the parents of HEAD to HEAD and the
   working tree. A line removed in an earlier commit is not seen by it.
   `inka eval --since <commit>` makes the same check for every commit from the
@@ -1338,9 +1336,9 @@ record can be written.
     warning, since a check asked for and not made would pass unseen in CI: a
     commit that is not in the repository, one that is no ancestor of HEAD, a
     shallow clone that lacks a commit of the range or a parent of one, no
-    repository, no `git`; and a range whose ends are other commits when its
-    files are read than when its manifests were, the history having moved
-    meanwhile.
+    repository, no `git`; and a history that moves while the range is
+    read, so that the range has other ends, or HEAD names another commit
+    than its end, at one reading than at another.
   - What it does not see. The check compares the commits that are there. A
     branch rewritten by a rebase or a force push no longer has the commits
     that were there before, and nothing is compared with them: keeping a
