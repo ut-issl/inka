@@ -62,16 +62,24 @@ impl Reading {
     }
 
     /// The holds offered to `signer` that this session has not passed by.
-    fn offered(&self, signer: &Signer, passed: &HashSet<RecordId>) -> Vec<&Record> {
-        // The policy is read as the project was: a project whose policy
-        // does not read is not reviewed, and offers nothing.
-        let Ok(ruling) = HoldRuling::of(&self.argument) else {
-            return Vec::new();
-        };
-        sign_again::offered(&ruling, &self.records, signer)
+    ///
+    /// # Errors
+    ///
+    /// Says why the holds cannot be read under the policy of the project,
+    /// such as a rule that names a phase the policy does not declare:
+    /// nothing is then known to be offered, which is not the same as
+    /// nothing being offered.
+    fn offered(&self, signer: &Signer, passed: &HashSet<RecordId>) -> Result<Vec<&Record>, String> {
+        let ruling = HoldRuling::of(&self.argument).map_err(|error| error.to_string())?;
+        Ok(sign_again::offered(&ruling, &self.records, signer)
             .into_iter()
             .filter(|hold| !passed.contains(&hold.id()))
-            .collect()
+            .collect())
+    }
+
+    /// How many holds are offered to `signer`, those passed by included.
+    fn left(&self, signer: &Signer) -> Result<usize, String> {
+        Ok(self.offered(signer, &HashSet::new())?.len())
     }
 }
 
@@ -114,11 +122,17 @@ pub(super) fn run(
             Ok(reading) => reading,
             Err(message) => return fail(&message, err, color),
         };
-        let offered = reading.offered(signer, &passed);
+        let offered = match reading.offered(signer, &passed) {
+            Ok(offered) => offered,
+            Err(message) => return fail(&message, err, color),
+        };
         let Some(hold) = offered.first().copied() else {
             if introduced {
                 // The holds passed by are still unsigned.
-                let left = reading.offered(signer, &HashSet::new()).len();
+                let left = match reading.left(signer) {
+                    Ok(left) => left,
+                    Err(message) => return fail(&message, err, color),
+                };
                 writeln!(out, "holds signed: {taken}; {}", left_to_sign(left))?;
             } else {
                 writeln!(out, "no unsigned hold to sign")?;
@@ -150,7 +164,10 @@ pub(super) fn run(
                 continue;
             }
             _ => {
-                let left = reading.offered(signer, &HashSet::new()).len();
+                let left = match reading.left(signer) {
+                    Ok(left) => left,
+                    Err(message) => return fail(&message, err, color),
+                };
                 writeln!(out, "holds signed: {taken}; {}", left_to_sign(left))?;
                 break;
             }
@@ -253,9 +270,10 @@ fn changed(error: &DecideError, project_dir: &Path, signer: &Signer, id: RecordI
     has_changed(error)
         || (matches!(error, DecideError::Refused(_))
             && Reading::take(project_dir).is_ok_and(|now| {
-                !now.offered(signer, &HashSet::new())
-                    .iter()
-                    .any(|hold| hold.id() == id)
+                // A project whose holds no longer read is not known to
+                // have stopped offering the hold: the refusal is said.
+                now.offered(signer, &HashSet::new())
+                    .is_ok_and(|offered| !offered.iter().any(|hold| hold.id() == id))
             }))
 }
 
@@ -757,6 +775,35 @@ mod tests {
 
         assert!(matches!(outcome, Outcome::Ok), "{out}{err}");
         assert_eq!(offered(&out), [held], "{out}");
+    }
+
+    #[test]
+    fn a_policy_whose_rule_names_a_phase_it_does_not_declare_fails_and_says_why() {
+        // An unsigned hold recorded while the policy read; a `release` rule
+        // then names `MISSING`, which `phases` does not list.
+        let dir = project_under("release * {\n    require: holder\n}\n");
+        hold(dir.path(), "sato", "leaf", "not given yet");
+        let before = store(dir.path());
+        fs::write(
+            dir.path().join("project.inkapolicy"),
+            "phases { M0 }\ncurrent M0\n\nrelease * when phase == MISSING {\n    require: \
+             any(1)\n}\n",
+        )
+        .expect("the policy writes");
+
+        let (outcome, out, err) = sign_holds(dir.path(), iwata(), "g\n");
+
+        // The hold is not said to be absent: the command fails with the
+        // rule's fault, and writes nothing.
+        assert!(matches!(outcome, Outcome::Failed), "{out}{err}");
+        assert!(!out.contains("no unsigned hold to sign"), "{out}");
+        assert!(
+            err.contains(
+                "a rule of the policy names the phase `MISSING`, which its `phases` does not list"
+            ),
+            "{err}"
+        );
+        assert_eq!(store(dir.path()), before);
     }
 
     #[test]
