@@ -784,7 +784,15 @@ UI alike.
   defeater would leave out — an unsigned one where they keep only signed
   holds, say — since it would register nothing; it says so, with the rule, and
   the defeater is registered by a session whose hold the rules keep (see
-  [Policy language](policy-language.md), Holds).
+  [Policy language](policy-language.md), Holds). A session whose device has
+  only a certificate, the key that signs being kept outside the core as under
+  a page (see [Front ends](#front-ends), One core), drafts its hold unsigned
+  and has it signed afterwards. The rules are asked about that hold as the
+  record the certified key will sign, so a filter `signed` keeps it, and such
+  a session registers a defeater whose `hold` rules keep only signed holds.
+  `inka review` prints a line for each defeater it does not register; under a
+  page nothing is printed, and the defeater stays among those the page names
+  as not registered.
 - A node can be judged from its own local view while its supporters and
   defeaters are still unestablished.
 
