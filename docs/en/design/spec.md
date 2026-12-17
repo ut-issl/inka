@@ -633,14 +633,19 @@ Format 3 uses the record v3. It is the record v2, with these differences.
   declares no `phases`. A project of format 3 without phases records like
   any other, with `phase` `null`.
 - `policy_hash`: on a record on a node, the hash of the version of the policy
-  in the file when it was written; on a record on a part, the hash of the
-  version that is replaced when it is written. A release or an abstain of a
-  hold on a part names it as any record on a part does: the version that is
-  replaced when the release or the abstain is written, which may be the
-  version the hold names or another one. It is not copied from the hold. It
-  is `null` when there is no such version: in a project without a policy, and
-  on the acceptances of a first version or a restart. The roles of the
-  record's reviewer are read from that version.
+  in the file when it was written. On a record on a part of the version in
+  the file: while that version is not formal, the hash of the version that is
+  being replaced; once it is formal, the hash of that version itself. Which
+  version is being replaced is read from the stored versions and the records,
+  and chosen by the reviewer where they leave more than one (see
+  [Policy language](policy-language.md), Reviewing the policy). A release or
+  an abstain of a hold on a part names a version as any record on a part
+  does, by the version in the file when the release or the abstain is
+  written, which may be the version the hold names or another one. It is not
+  copied from the hold. It is `null` when there is no such version: in a
+  project without a policy, and on the records written on the parts of a
+  first version or a restart before it is formal. The roles of the record's
+  reviewer are read from that version.
 - Stored local views. A stored local view of format 3 also holds the tags and
   the item table and positions of the node — for a figure, the digest of its
   image, not the image — so the hash recomputed from the file still equals its

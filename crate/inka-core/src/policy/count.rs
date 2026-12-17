@@ -700,7 +700,8 @@ struct OnParts<'a> {
     part: Option<&'a Part>,
     heading: String,
     /// Whether the rule can be read: one that names a phase the version
-    /// does not declare cannot be, and is met by nothing.
+    /// does not declare, or filters by a bare `fresh`, cannot be, and is
+    /// met by nothing.
     read: bool,
 }
 
@@ -721,6 +722,16 @@ impl<'a> PartRules<'a> {
                 Ok(false) => continue,
                 Err(_) => false,
             };
+            // Nor is a bare `fresh`, which `inka check` rejects in a rule
+            // on the policy: a record on a part names the phase of the
+            // version it accepts, which is not to be compared with the
+            // `current` of this one. `fresh(p)` is read as on a node.
+            let read = read
+                && !rule.only.as_ref().is_some_and(|only| {
+                    only.value
+                        .iter()
+                        .any(|filter| matches!(filter.value, Filter::Fresh(None)))
+                });
             rules.push(OnParts {
                 rule,
                 part: part.as_ref(),

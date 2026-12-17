@@ -783,9 +783,10 @@ fn a_hold_and_an_abstain_on_a_part_store_the_version_in_the_file_as_an_accept_do
 }
 
 #[test]
-fn a_release_of_a_hold_on_a_part_names_the_version_replaced_when_it_is_written() {
-    // Arrange: a hold under a first version, which replaces none, and the
-    // policy moved on to a second version after it.
+fn a_release_of_a_hold_on_a_part_names_the_version_of_when_it_is_written() {
+    // Arrange: a hold on `current` under a first version, which is formal
+    // and which the hold therefore names; then the policy moved on to a
+    // second version, which changes that part and becomes formal.
     let project = format_3(Some(POLICY));
     let first = argument(&project).policy_canonical.expect("a policy");
     let founding = found(&project, "founder");
@@ -794,7 +795,7 @@ fn a_release_of_a_hold_on_a_part_names_the_version_replaced_when_it_is_written()
         "sato",
         None,
         PartOperation::Hold {
-            part: "phases".to_owned(),
+            part: "current".to_owned(),
             comment: Some("cdr comes too early".to_owned()),
         },
         1,
@@ -803,9 +804,11 @@ fn a_release_of_a_hold_on_a_part_names_the_version_replaced_when_it_is_written()
     move_on_to_cdr(&project);
     let second = argument(&project).policy_canonical.expect("a policy");
     assert_eq!(stored_version(&project, second.version), None);
+    let accept = on_part(&project, "sato", None, accept_part("current"), 2)
+        .expect("the accept of the changed part");
 
-    // Act: the release is written while the second version replaces the
-    // first.
+    // Act: the release is written while the second version is the formal
+    // one in the file.
     let release = on_part(
         &project,
         "iwata",
@@ -814,17 +817,18 @@ fn a_release_of_a_hold_on_a_part_names_the_version_replaced_when_it_is_written()
             hold: hold.id(),
             comment: Some("agreed in the review".to_owned()),
         },
-        2,
+        3,
     )
     .expect("the release");
 
-    // Assert: the version it names is the one it was given, not the hold's,
-    // and the version in the file when it was written is stored.
-    assert_eq!(hold.policy_hash(), None);
-    assert_eq!(
-        release.policy_hash(),
-        Some(first.version.to_string().as_str())
-    );
+    // Assert: each names the version of when it was written — the hold
+    // the first, formal then; the accept the first, which the second was
+    // replacing; the release the second, formal by then — and the version
+    // in the file when a record was written is stored.
+    let named = |version: &inka_core::policy::canonical::Canonical| version.version.to_string();
+    assert_eq!(hold.policy_hash(), Some(named(&first).as_str()));
+    assert_eq!(accept.policy_hash(), Some(named(&first).as_str()));
+    assert_eq!(release.policy_hash(), Some(named(&second).as_str()));
     assert_eq!(
         stored_version(&project, second.version).as_deref(),
         Some(second.text.as_str())
@@ -840,7 +844,7 @@ fn a_release_of_a_hold_on_a_part_names_the_version_replaced_when_it_is_written()
         .cloned()
         .partition(|record| record.reviewer() == "founder");
     assert_eq!(of_the_founder, founding);
-    assert_eq!(others, [release, hold]);
+    assert_eq!(others, [release, hold, accept]);
 }
 
 #[test]

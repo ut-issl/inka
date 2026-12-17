@@ -287,10 +287,27 @@ acceptance of the whole file would invite accepting without reading.
   terms on which it becomes formal. The
   versions form a tree, and two branches may each replace the same version; nothing compares versions in order or
   by time.
-- **Holds on parts.** A reviewer can hold a part, as a node, to stop a version they object to. A hold in force on
-  a part keeps every version that has the part with that hash from becoming formal, whether the part changed or
-  not; a version that is formal already stays formal, and eval reports the hold. `hold` and `release` rules select
-  nodes, so on a part every hold counts and any one counting release ends it.
+- **The replaced version.** Which version the policy in the file replaces is read from the stored versions and
+  the records alone. It is a formal version that no formal version has replaced. When there is one, it is used.
+  When there is more than one — two branches that each replaced the same version, merged — the candidates are
+  those versions and the version their branches parted from, and the reviewer chooses among them; a record that
+  names a version that is not a candidate is refused, with the candidates. With no formal version, the policy in
+  the file is a first version and replaces none. The evaluation reads no history to find it: the check against
+  the history below is what holds the version a record names to the one that was formal in the parent commit.
+- **What counts for a part.** Of the judgements on a part that name the replaced version, each reviewer's last one
+  counts, when it is an accept. A later judgement of the same reviewer that names another version does not take
+  back an acceptance that names this one. A stored version whose text does not read as a policy is never formal,
+  and a stored version whose text does not hash to its name stops every reading of the records, as a broken
+  record line does.
+- **Holds on parts.** A reviewer can hold a part, as a node, to stop a version they object to. A hold names, as
+  every record on a part does, the version that is being replaced when it is written, or the version in the file
+  itself once that one is formal. While the hold is in force, the version it names and the versions that one
+  rests on — the version it replaced, the one that one replaced, and so on — stay formal, and every other version
+  that has the part with that hash is kept from being formal, whether the part changed or not. So a version that
+  was formal when the hold was written stays formal, and eval reports the hold; a hold that names no version, or
+  one that is not formal, keeps every version that has the part from being formal. Nothing here compares
+  versions in time. `hold` and `release` rules select nodes, so on a part every hold counts and any one counting
+  release ends it.
 - **Rules from now, roles from then.** What a target needs is read from the policy in the file. The roles an
   reviewer holds are read from the version named by the `policy_hash` of their record. An acceptance by someone who
   was the chief stays the chief's acceptance after they leave the role, and an acceptance given before joining a role
@@ -350,6 +367,9 @@ Errors, each with its position in the file:
   `current` or the reverse; an `until:` in a project without a policy.
 - `holder`, `owner(hold)` or `held` outside a `release` rule; `require` in a `hold` rule; `owner(...)`, `held` or
   `when` in a rule on the policy.
+- `fresh` without a phase in a rule on the policy: a record on a part is written in the phase of the version it
+  accepts, which cannot be compared with the current phase of the version that is replaced. `fresh(p)` can be
+  used, and is read as on a node. The evaluation reads a rule with such a `fresh` as met by nothing.
 - Two rules with the same heading.
 - A part of the policy that no one could ever replace (see below).
 

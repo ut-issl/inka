@@ -989,12 +989,19 @@ pub fn check_store(
 
 /// The versions `versions`, as [`DecideError::ReplacedVersionOpen`] lists
 /// them.
-fn versions_listed(versions: &[Option<ViewHash>]) -> String {
-    let named: Vec<String> = versions
-        .iter()
-        .map(|version| version.map_or_else(|| "no version".to_owned(), |hash| hash.to_string()))
-        .collect();
+fn versions_listed(versions: &[ViewHash]) -> String {
+    let named: Vec<String> = versions.iter().map(ToString::to_string).collect();
     named.join(", ")
+}
+
+/// The versions `versions` the policy in the file could replace, as
+/// [`DecideError::NotAReplacedVersion`] says them.
+fn versions_offered(versions: &[ViewHash]) -> String {
+    if versions.is_empty() {
+        "no version is formal yet, so it replaces none".to_owned()
+    } else {
+        format!("it could replace {}", versions_listed(versions))
+    }
 }
 
 /// Who is deciding, and where their decisions are kept: everything a record
@@ -1107,16 +1114,25 @@ pub enum DecideError {
     #[error("the policy has no part `{part}`")]
     UnknownPart { part: String },
     /// More than one version of the policy could be the one the policy in
-    /// the file replaces, and the records do not say which: each of
-    /// `versions`, where `None` is no version.
-    ///
-    /// PROVISIONAL (#584, open question): the design does not say which
-    /// version a record names then, so none is written.
+    /// the file replaces, each of `versions`, and the reviewer has not said
+    /// which.
     #[error(
-        "the records do not say which version the policy in the file replaces: it could be {}",
+        "the records do not say which version the policy in the file replaces: it could be {}; \
+         say which",
         versions_listed(versions)
     )]
-    ReplacedVersionOpen { versions: Vec<Option<ViewHash>> },
+    ReplacedVersionOpen { versions: Vec<ViewHash> },
+    /// The version the reviewer says the policy in the file replaces is
+    /// none of those it could, `versions`: none of them when no version is
+    /// formal yet.
+    #[error(
+        "the policy in the file cannot replace {version}: {}",
+        versions_offered(versions)
+    )]
+    NotAReplacedVersion {
+        version: ViewHash,
+        versions: Vec<ViewHash>,
+    },
     #[error(transparent)]
     Store(#[from] StoreError),
     /// The policy cannot be read for what it says of holds: a rule names a

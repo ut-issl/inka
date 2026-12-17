@@ -1832,15 +1832,20 @@ pub enum PartOperation {
     },
 }
 
-/// Which version a record on a part of the policy names as the one that is
-/// replaced, its `policy_hash` (`spec.md` → Records (v3)). A caller does
-/// not name a version: it says only whether the policy is started again.
+/// Which version a record on a part of the policy names with its
+/// `policy_hash` (`spec.md` → Records (v3)). The version is read from the
+/// stored versions and the records ([`Formality::replaces`]); a caller says
+/// only what they leave open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Replaced {
-    /// The version the records say the policy in the file replaces
-    /// ([`Formality::replaces`]): none while no version is formal, as for
-    /// a first version.
+    /// The version the store says: the one the policy in the file
+    /// replaces, or the version in the file itself once it is formal; none
+    /// while no version is formal, as for a first version. Refused when
+    /// the policy in the file could replace more than one.
     AsRecorded,
+    /// The version the reviewer chose among those the policy in the file
+    /// could replace. Refused when it is not one of them.
+    Version(ViewHash),
     /// No version: the policy is accepted again under no policy, as a
     /// *restart* (`policy-language.md` → The first version and a restart).
     Restart,
@@ -1868,8 +1873,10 @@ pub enum Replaced {
 ///
 /// Returns [`DecideError::NoPolicy`] in a project of format 2 or without a
 /// policy, [`DecideError::UnknownPart`] when the policy has no such part,
-/// [`DecideError::ReplacedVersionOpen`] when the records do not say which
-/// version is replaced, [`DecideError::Refused`] with the rule that
+/// [`DecideError::ReplacedVersionOpen`] when the policy in the file could
+/// replace more than one version and none was chosen,
+/// [`DecideError::NotAReplacedVersion`] when the one chosen is none of
+/// them, [`DecideError::Refused`] with the rule that
 /// refuses the operation, and [`DecideError::Store`] when the records
 /// cannot be read or written, or have changed since they were read.
 pub fn apply_on_part<S: Storage>(
@@ -1884,17 +1891,26 @@ pub fn apply_on_part<S: Storage>(
     records::load_to_record_with(store, Format::V3, reviewer.storage, reviewer.issuers)?;
     let storage = &Pinned::new(reviewer.storage);
     let existing = records::load_to_record_with(store, Format::V3, storage, reviewer.issuers)?;
+    let found = Formality::of_canonical(policy, &existing);
+    let offered: Vec<ViewHash> = match found.replaces() {
+        None | Some(Replaces::None) => Vec::new(),
+        Some(Replaces::Version(one)) => vec![*one],
+        Some(Replaces::Open(several)) => several.clone(),
+    };
     let replaces = match version {
         Replaced::Restart => None,
-        Replaced::AsRecorded => match Formality::of_canonical(policy, &existing).replaces() {
-            None | Some(Replaces::None) => None,
-            Some(Replaces::Version(version)) => Some(*version),
-            Some(Replaces::Open(versions)) => {
-                return Err(DecideError::ReplacedVersionOpen {
-                    versions: versions.clone(),
-                });
-            }
+        Replaced::AsRecorded => match offered.as_slice() {
+            [] => None,
+            [one] => Some(*one),
+            _ => return Err(DecideError::ReplacedVersionOpen { versions: offered }),
         },
+        Replaced::Version(chosen) if offered.contains(&chosen) => Some(chosen),
+        Replaced::Version(chosen) => {
+            return Err(DecideError::NotAReplacedVersion {
+                version: chosen,
+                versions: offered,
+            });
+        }
     };
     let existing = existing.on_parts();
 

@@ -52,7 +52,7 @@ use crate::hash::{LocalView, LocalViewError, ViewHash};
 use crate::judge::Judge;
 use crate::manifest::PhasesSection;
 use crate::policy::ast::Policy;
-use crate::policy::formal::{Formality, NotFormal};
+use crate::policy::formal::{Formality, NotFormal, PartHold};
 use crate::record::v2::Label;
 use crate::records::Records;
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
@@ -509,6 +509,14 @@ pub struct Evaluation {
     /// policy.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub policy_not_formal: Option<NotFormal>,
+    /// The holds in force on parts of the version of the policy in the
+    /// file, when it is formal: a version that was formal when a hold was
+    /// written stays formal, and the hold is reported. They keep the
+    /// versions that would replace it from being formal, and do not fail
+    /// the evaluation. Empty while the version is not formal, whose holds
+    /// are in [`Evaluation::policy_not_formal`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub policy_holds: Vec<PartHold>,
 }
 
 impl Evaluation {
@@ -597,6 +605,9 @@ pub fn evaluate(
     )?;
     let mut evaluation = evaluate_by(view, &order, evidence, &rule)?;
     evaluation.policy_not_formal = formality.not_formal().cloned();
+    if evaluation.policy_not_formal.is_none() {
+        evaluation.policy_holds = formality.holds().to_vec();
+    }
     Ok(evaluation)
 }
 
@@ -805,6 +816,7 @@ fn assemble(
         holds,
         left_out: Vec::new(),
         policy_not_formal: None,
+        policy_holds: Vec::new(),
     }
 }
 

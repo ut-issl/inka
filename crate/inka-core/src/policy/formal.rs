@@ -22,6 +22,12 @@
 //! other in a circle are therefore never formal, and the order in which
 //! the versions are read changes nothing.
 //!
+//! A hold in force on a part names the version that was formal when it was
+//! written. That version, and the versions it rests on, stay formal; every
+//! other version that has the part with that hash is kept from being
+//! formal until the hold is released. That too needs no order: which
+//! versions a version rests on is read from the tree.
+//!
 //! The roles of a reviewer are read from the formal versions
 //! ([`Formality::roles`]): "rules from now, roles from then".
 
@@ -50,23 +56,30 @@ pub struct Formality {
     /// What the version in the file lacks; `None` when it is formal, and
     /// in a project without a policy.
     not_formal: Option<NotFormal>,
+    /// The holds in force on the parts of the version in the file, whether
+    /// or not they keep it from being formal.
+    holds: Vec<PartHold>,
     /// The version the version in the file replaces.
     replaces: Option<Replaces>,
 }
 
-/// The version a record on a part of the policy in the file names as the
-/// one that is replaced (`spec.md` → Records (v3), `policy_hash`), as the
-/// records say it.
+/// The version a record written now on a part of the policy in the file
+/// names with its `policy_hash` (`spec.md` → Records (v3)), as the stored
+/// versions and the records say it.
+///
+/// While the version in the file is not formal, it is the version being
+/// replaced: a formal version that no formal version has replaced. Once
+/// the version in the file is formal, it is that version itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Replaces {
     /// No version: no version is formal, so the policy in the file is a
     /// first version.
     None,
-    /// The one version it replaces.
+    /// The one version.
     Version(ViewHash),
-    /// More than one version could be the one: the records do not say
-    /// which. `None` among them is no version.
-    Open(Vec<Option<ViewHash>>),
+    /// More than one version could be the one replaced, and nothing in the
+    /// store chooses between them: the reviewer does.
+    Open(Vec<ViewHash>),
 }
 
 /// The version of the policy in the file is not formal: what it lacks.
@@ -148,41 +161,30 @@ impl Formality {
                 versions.push(version);
             }
         }
-        let holds = holds_on(&versions[0], parts);
 
-        // The least fixed point: a version is formal when it replaces none,
-        // or one found formal already.
-        let mut formal = vec![false; versions.len()];
-        let mut roles = Roles::default();
-        loop {
-            let mut added = false;
-            for index in 0..versions.len() {
-                // PROVISIONAL (#584, open question): a hold in force keeps
-                // the version in the file from being formal, and the stored
-                // versions are judged without the holds. The design keeps a
-                // version that "is formal already" formal under a hold,
-                // which cannot be told without comparing versions in time.
-                if formal[index] || (index == 0 && !holds.is_empty()) {
-                    continue;
-                }
-                let version = &versions[index];
-                let replaces_one = replaced_by(version, &versions, parts)
-                    .into_iter()
-                    .filter(|replaced| replaced.is_none_or(|replaced| formal[replaced]))
-                    .any(|replaced| {
-                        let replaced = replaced.map(|replaced| &versions[replaced]);
-                        missing(version, replaced, parts, &roles).is_empty()
-                    });
-                if replaces_one {
-                    formal[index] = true;
-                    roles.add(version.name.clone(), &version.policy);
-                    added = true;
-                }
-            }
-            if !added {
-                break;
-            }
-        }
+        // What would be formal were there no hold: the tree a hold is read
+        // in, to say which versions the version it names rests on.
+        let free = vec![false; versions.len()];
+        let (without_holds, roles) = fixed_point(&versions, parts, &free);
+        let unheld = Tree {
+            versions: &versions,
+            formal: &without_holds,
+            parts,
+            roles: &roles,
+        };
+        let in_force = holds_in_force(parts);
+        let kept_out: Vec<bool> = (0..versions.len())
+            .map(|index| {
+                in_force.iter().any(|hold| {
+                    versions[index].has_part_of(hold) && !unheld.stays_under(hold).contains(&index)
+                })
+            })
+            .collect();
+        let (formal, roles) = if kept_out.contains(&true) {
+            fixed_point(&versions, parts, &kept_out)
+        } else {
+            (without_holds, roles)
+        };
 
         let tree = Tree {
             versions: &versions,
@@ -191,14 +193,20 @@ impl Formality {
             roles: &roles,
         };
         let replaces = tree.replaces();
+        let holds: Vec<PartHold> = in_force
+            .iter()
+            .filter(|hold| versions[0].has_part_of(hold))
+            .map(|hold| part_hold_of(hold))
+            .collect();
         let not_formal = (!formal[0]).then(|| NotFormal {
             version: versions[0].name.clone(),
             replacing: tree.replacing(),
-            holds,
+            holds: holds.clone(),
         });
         Self {
             roles: Arc::new(roles),
             not_formal,
+            holds,
             replaces: Some(replaces),
         }
     }
@@ -216,11 +224,57 @@ impl Formality {
         self.not_formal.as_ref()
     }
 
-    /// The version the policy in the file replaces, as the records say it;
-    /// `None` in a project without a policy.
+    /// The holds in force on the parts of the version of the policy in the
+    /// file, in record order. A version that was formal when a hold was
+    /// written stays formal, and the hold is reported all the same.
+    #[must_use]
+    pub fn holds(&self) -> &[PartHold] {
+        &self.holds
+    }
+
+    /// The version a record on a part of the policy in the file names, as
+    /// the stored versions and the records say it; `None` in a project
+    /// without a policy.
     #[must_use]
     pub fn replaces(&self) -> Option<&Replaces> {
         self.replaces.as_ref()
+    }
+}
+
+/// The formal versions of `versions`, as a least fixed point from none: a
+/// version is formal when it replaces no version, or one found formal
+/// already, and is not among `kept_out`, those a hold keeps from being
+/// formal. With them, the roles of each.
+fn fixed_point(
+    versions: &[Version],
+    parts: &[PartRecord],
+    kept_out: &[bool],
+) -> (Vec<bool>, Roles) {
+    let mut formal = vec![false; versions.len()];
+    let mut held = Roles::default();
+    loop {
+        let mut added = false;
+        for index in 0..versions.len() {
+            if formal[index] || kept_out[index] {
+                continue;
+            }
+            let version = &versions[index];
+            let replaces_one = replaced_by(version, versions, parts)
+                .into_iter()
+                .filter(|replaced| replaced.is_none_or(|replaced| formal[replaced]))
+                .any(|replaced| {
+                    let replaced = replaced.map(|replaced| &versions[replaced]);
+                    missing(version, replaced, parts, &held).is_empty()
+                });
+            if replaces_one {
+                formal[index] = true;
+                held.add(version.name.clone(), &version.policy);
+                added = true;
+            }
+        }
+        if !added {
+            return (formal, held);
+        }
     }
 }
 
@@ -316,6 +370,9 @@ fn replaced_by(
         }
         let replaced = match record.policy_hash() {
             None => None,
+            // A record on a part of a version that is formal names that
+            // version itself, which says nothing of what it replaces.
+            Some(named) if named == version.name => continue,
             Some(named) => match versions.iter().position(|other| other.name == named) {
                 Some(index) => Some(index),
                 None => continue,
@@ -426,31 +483,34 @@ fn same_reviewer(one: &PartRecord, other: &PartRecord) -> bool {
     }
 }
 
-/// The holds in force on the parts of `version`, in record order: those on
-/// a part it has, with the hash it has it with, that no release refers to.
-/// `hold` and `release` rules select nodes, so on a part every hold counts
-/// and any one release ends it.
-fn holds_on(version: &Version, parts: &[PartRecord]) -> Vec<PartHold> {
+/// The holds on parts that are in force, in record order: those no release
+/// refers to. `hold` and `release` rules select nodes, so on a part every
+/// hold counts and any one release ends it.
+fn holds_in_force(parts: &[PartRecord]) -> Vec<&PartRecord> {
     parts
         .iter()
-        .filter(|record| record.label() == Label::Hold && version.has_part_of(record))
+        .filter(|record| record.label() == Label::Hold)
         .filter(|hold| {
             let id = hold.id();
             !parts
                 .iter()
                 .any(|record| record.label() == Label::Release && record.re() == Some(id))
         })
-        .map(|hold| PartHold {
-            id: hold.id().to_string(),
-            part: hold.part().to_string(),
-            by: Judge {
-                reviewer: hold.reviewer().to_owned(),
-                display_name: hold.signer().map(|signer| signer.display_name().to_owned()),
-                frontend: hold.frontend(),
-            },
-            comment: hold.comment().unwrap_or_default().to_owned(),
-        })
         .collect()
+}
+
+/// The hold on a part `hold`, as it is reported.
+fn part_hold_of(hold: &PartRecord) -> PartHold {
+    PartHold {
+        id: hold.id().to_string(),
+        part: hold.part().to_string(),
+        by: Judge {
+            reviewer: hold.reviewer().to_owned(),
+            display_name: hold.signer().map(|signer| signer.display_name().to_owned()),
+            frontend: hold.frontend(),
+        },
+        comment: hold.comment().unwrap_or_default().to_owned(),
+    }
 }
 
 /// The versions with which of them are formal: what is read to say which
@@ -480,12 +540,43 @@ impl Tree<'_> {
             .collect()
     }
 
+    /// The versions the version `index` rests on: those it replaces, those
+    /// they replace, and so on, each once.
+    fn rests_on(&self, index: usize) -> Vec<usize> {
+        let mut found: Vec<usize> = Vec::new();
+        let mut pending = vec![index];
+        while let Some(next) = pending.pop() {
+            for replaced in self.replaced_by(next).into_iter().flatten() {
+                if replaced != index && !found.contains(&replaced) {
+                    found.push(replaced);
+                    pending.push(replaced);
+                }
+            }
+        }
+        found
+    }
+
+    /// The versions that stay formal under `hold`, a hold in force on a
+    /// part: the version it names, which was formal when it was written,
+    /// and the versions that one rests on. None when it names no version,
+    /// or one that is not formal.
+    fn stays_under(&self, hold: &PartRecord) -> Vec<usize> {
+        let named = hold.policy_hash().and_then(|named| {
+            self.versions
+                .iter()
+                .position(|version| version.name == named)
+        });
+        match named {
+            Some(named) if self.formal[named] => {
+                let mut staying = self.rests_on(named);
+                staying.push(named);
+                staying
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// The formal versions no formal version replaces, as indices.
-    ///
-    /// PROVISIONAL (#584, open question): the design names the version
-    /// that is replaced as the one that was formal in the parent commit,
-    /// which the records alone do not say. From the records, it is a
-    /// formal version that nothing has replaced yet.
     fn tips(&self) -> Vec<usize> {
         let replaced: Vec<usize> = (0..self.versions.len())
             .filter(|&index| self.formal[index])
@@ -497,38 +588,48 @@ impl Tree<'_> {
             .collect()
     }
 
-    /// The version a record written now on a part of the version in the
-    /// file names as replaced: for a version that is formal, the version
-    /// it replaced, and for one that is not, the formal version nothing
-    /// has replaced.
-    ///
-    /// PROVISIONAL (#584, open question): for a version that is formal
-    /// already, the design does not say whether a record written now names
-    /// the version it replaced, as here, or that version itself.
-    fn replaces(&self) -> Replaces {
-        let found: Vec<Option<usize>> = if self.formal[0] {
-            self.replaced_by(0)
-        } else {
-            self.tips().into_iter().map(Some).collect()
+    /// The versions every one of `tips` rests on, of which none rests on
+    /// another: where two branches parted. None with fewer than two.
+    fn common_base(&self, tips: &[usize]) -> Vec<usize> {
+        let [first, others @ ..] = tips else {
+            return Vec::new();
         };
-        let hash = |index: usize| self.versions[index].hash;
-        match found.as_slice() {
-            [] | [None] => Replaces::None,
-            [Some(one)] => Replaces::Version(hash(*one)),
-            _ => Replaces::Open(found.iter().map(|index| index.map(hash)).collect()),
+        if others.is_empty() {
+            return Vec::new();
         }
+        let mut common = self.rests_on(*first);
+        for tip in others {
+            let below = self.rests_on(*tip);
+            common.retain(|version| below.contains(version));
+        }
+        let nearest: Vec<usize> = common
+            .iter()
+            .copied()
+            .filter(|version| {
+                !common
+                    .iter()
+                    .any(|other| self.rests_on(*other).contains(version))
+            })
+            .collect();
+        nearest
     }
 
-    /// What the version in the file, which is not formal, lacks to replace
-    /// each version it could: the formal versions nothing has replaced,
-    /// then each other version — or none — that an acceptance of one of its
-    /// parts names, when none of the first has that part with that hash.
-    /// With no formal version at all, it could replace none: it is a first
-    /// version.
-    fn replacing(&self) -> Vec<Replacing> {
+    /// The versions the version in the file, which is not formal, could
+    /// replace, read from the store alone; `None` among them is no version.
+    ///
+    /// They are the formal versions nothing has replaced; where there is
+    /// more than one, the version their branches parted from, which the
+    /// version in the file may replace as each of them did; and each other
+    /// formal version — or none, for a restart — that an acceptance of one
+    /// of its parts names, when none of the first has that part with that
+    /// hash. With no formal version at all, it could replace none: it is a
+    /// first version. Which of them it was in the parent commit is not
+    /// read here: the check against the history holds a record to that.
+    fn candidates(&self) -> Vec<Option<usize>> {
         let file = &self.versions[0];
         let tips = self.tips();
         let mut candidates: Vec<Option<usize>> = tips.iter().copied().map(Some).collect();
+        candidates.extend(self.common_base(&tips).into_iter().map(Some));
         for record in self.parts {
             if record.label() != Label::Accept || !file.has_part_of(record) {
                 continue;
@@ -560,6 +661,34 @@ impl Tree<'_> {
             candidates.push(None);
         }
         candidates
+    }
+
+    /// The version a record written now on a part of the version in the
+    /// file names: once that version is formal, itself; until then, the
+    /// version it replaces, of those it could. No version is offered beside
+    /// a formal one: a restart is asked for, and not fallen into.
+    fn replaces(&self) -> Replaces {
+        if self.formal[0] {
+            return Replaces::Version(self.versions[0].hash);
+        }
+        let offered: Vec<ViewHash> = self
+            .candidates()
+            .into_iter()
+            .flatten()
+            .map(|index| self.versions[index].hash)
+            .collect();
+        match offered.as_slice() {
+            [] => Replaces::None,
+            [one] => Replaces::Version(*one),
+            _ => Replaces::Open(offered),
+        }
+    }
+
+    /// What the version in the file, which is not formal, lacks to replace
+    /// each version it could ([`Tree::candidates`]).
+    fn replacing(&self) -> Vec<Replacing> {
+        let file = &self.versions[0];
+        self.candidates()
             .into_iter()
             .map(|replaced| {
                 let version = replaced.map(|replaced| &self.versions[replaced]);
@@ -576,9 +705,6 @@ impl Tree<'_> {
 /// each: that the policy is not accepted, then, for each version it could
 /// replace, the parts whose acceptances are missing, then the holds in
 /// force on its parts.
-///
-/// PROVISIONAL (#584, open question): the design says what is reported,
-/// and not in which words.
 #[must_use]
 pub fn not_formal_lines(not_formal: &NotFormal) -> Vec<String> {
     let mut lines = vec![format!(
@@ -603,6 +729,19 @@ pub fn not_formal_lines(not_formal: &NotFormal) -> Vec<String> {
         lines.push(format!("  {}", part_hold(hold)));
     }
     lines
+}
+
+/// What every front end says of the holds in force on parts of a policy
+/// that is formal, one line each: that the policy stays formal, then the
+/// holds. Nothing when there is none.
+#[must_use]
+pub fn formal_holds_lines(holds: &[PartHold]) -> Vec<String> {
+    if holds.is_empty() {
+        return Vec::new();
+    }
+    std::iter::once("the policy stays formal, with parts on hold:".to_owned())
+        .chain(holds.iter().map(|hold| format!("  {}", part_hold(hold))))
+        .collect()
 }
 
 /// One part whose acceptances are missing, as every front end says it: the

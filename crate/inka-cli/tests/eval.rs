@@ -412,8 +412,18 @@ fn a_policy_that_is_not_formal_is_reported_and_the_argument_is_not_established()
         .assert()
         .failure()
         .code(1);
+    let list = |dir: &std::path::Path| {
+        let listed = inka()
+            .args(["review", "--list", "--as", "erin", "--path"])
+            .arg(dir)
+            .assert()
+            .success();
+        String::from_utf8(listed.get_output().stdout.clone()).expect("UTF-8")
+    };
+    let listed = list(dir);
     common::found_policy(dir, "founder");
     let accepted = inka().arg("eval").arg(dir).assert().success();
+    let listed_once_accepted = list(dir);
 
     // Assert: every node is established, and the argument is not, for the
     // policy alone; the parts that lack acceptances are named. Once each
@@ -446,4 +456,14 @@ fn a_policy_that_is_not_formal_is_reported_and_the_argument_is_not_established()
     );
     let accepted = String::from_utf8(accepted.get_output().stdout.clone()).expect("UTF-8");
     assert_eq!(accepted, "established 2/2\n");
+    // `inka review --list` says it in the same lines, after everything
+    // else, and nothing once the policy is formal.
+    let report = human
+        .strip_prefix("established 2/2\n")
+        .expect("the report follows the count");
+    assert!(listed.ends_with(&format!("\n\n{report}")), "{listed}");
+    assert!(
+        !listed_once_accepted.contains("the policy is not accepted"),
+        "{listed_once_accepted}"
+    );
 }

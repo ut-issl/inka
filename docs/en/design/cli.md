@@ -607,8 +607,7 @@ with the reason.
 
 In format 3, while the version of the policy in the file is not formal (`policy-language.md`, Reviewing the
 policy), `inka eval` computes with it all the same, says that the policy is not accepted, and fails: the
-argument is not established, whatever its nodes say. The words below are provisional until the parts of a policy
-are reviewed in the front ends.
+argument is not established, whatever its nodes say.
 
 - The report follows the count, before the blame. Its first line names the version in the file. Then, for each
   version it could replace, the parts whose acceptances are missing, each with the `accept policy` rules of that
@@ -625,10 +624,22 @@ are reviewed in the front ends.
   ```
 
 - A version it could replace is a formal version that no formal version has replaced. When the records hold
-  more than one — two branches that each replaced the same version, merged — each is listed, since nothing
-  compares versions in order. A version, or no version, that an acceptance of a changed part names is listed
-  after them.
+  more than one — two branches that each replaced the same version, merged — each is listed, and after them the
+  version their branches parted from, since nothing compares versions in order. A version, or no version, that
+  an acceptance of a changed part names is listed after those.
 - `--tag` does not narrow the report, which is said of the policy and of no node.
+- `inka review --list` says the same lines, after everything else it lists, and nothing when the policy is
+  formal.
+- A hold on a part of a version that was formal when the hold was written leaves that version formal. `inka eval`
+  then says so after the count, and does not fail for it:
+
+  ```text
+  the policy stays formal, with parts on hold:
+    role:lead: on hold by ? erin in inka review: not yet
+  ```
+
+  `inka eval --json` gives those holds as `policy_holds`, each as in `holds` below; the key is left out when
+  there is none.
 - `inka eval --json` gives it as `policy_not_formal`; the key is left out when the version is formal, and in a
   project without a policy.
 
