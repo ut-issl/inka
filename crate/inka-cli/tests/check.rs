@@ -184,6 +184,75 @@ fn a_project_of_format_3_checks_with_a_warning_that_it_is_experimental() {
         .stderr(predicate::str::contains("error").not());
 }
 
+#[test]
+fn a_project_of_format_3_reports_its_policy_findings_at_their_places_in_the_policy() {
+    // Arrange: the policy asks for a role it does not declare, and selects
+    // nodes by a tag no node carries.
+    let dir = tempfile::TempDir::new().expect("create a temp dir");
+    std::fs::write(
+        dir.path().join("inka.toml"),
+        "[project]\nname = \"demo\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("write inka.toml");
+    std::fs::write(
+        dir.path().join("project.inkapolicy"),
+        "role chief { dave }\n\naccept * #powr {\n    require: role(chef)\n}\n",
+    )
+    .expect("write the policy");
+    std::fs::create_dir(dir.path().join("argument")).expect("create argument/");
+    std::fs::write(
+        dir.path().join("argument/main.inka"),
+        two_blocks("supporters"),
+    )
+    .expect("write the argument");
+
+    // Act
+    let output = inka()
+        .current_dir(dir.path())
+        .args(["--color", "never", "check", "."])
+        .assert()
+        .failure()
+        .code(1)
+        .get_output()
+        .stderr
+        .clone();
+
+    // Assert: the error fails the check, and each finding names the policy
+    // file, the line and the column in its own report.
+    let stderr = String::from_utf8(output).expect("the report is text");
+    for (heading, place) in [
+        (
+            "Error: unknown role `chef` in `role(chef)`; the policy declares `chief`",
+            "./project.inkapolicy:4:14",
+        ),
+        (
+            "Warning: no node carries the tag `#powr`",
+            "./project.inkapolicy:3:10",
+        ),
+        (
+            "Warning: no rule asks for role `chief`",
+            "./project.inkapolicy:1:6",
+        ),
+    ] {
+        assert_eq!(
+            place_of(&stderr, heading),
+            Some(common::with_native_separators(place)),
+            "{stderr}"
+        );
+    }
+}
+
+/// The `file:line:column` the report that opens with `heading` points at:
+/// the bracketed place on the line after the heading.
+fn place_of(stderr: &str, heading: &str) -> Option<String> {
+    let mut lines = stderr.lines();
+    lines.find(|line| *line == heading)?;
+    let place = lines.next()?;
+    let inside = place.split_once('[')?.1.rsplit_once(']')?.0.trim();
+    Some(inside.to_owned())
+}
+
 /// A project written to a temporary directory, not checked in: its argument
 /// is one `inka fmt --check` would list or `inka check` would warn about, and
 /// CI formats every tracked project. `format` of `None` leaves the key out.

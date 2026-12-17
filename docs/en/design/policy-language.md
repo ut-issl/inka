@@ -329,9 +329,14 @@ Errors, each with its position in the file:
 
 Warnings:
 
-- A selector or an `except` pattern that matches no node, or a tag that no node carries (the tag-typo detector).
-- A role no rule uses; a `role(r, n)` with `n` above the number of members; `owner(...)` where no role is in charge
-  of a tag.
+- A selector that matches no node.
+- An `except` pattern that takes out nothing: no node has that id, or the rest of the selector does not select it.
+- A tag that no node carries, in a selector or after `for` in a role (the tag-typo detector), and a tag in
+  `accept policy rule ... #tag` that no rule's selector names. The tags after `held` are those of the node when
+  the hold was recorded, so they are not checked.
+- A role no rule uses: no `role(r)` asks for it, and `owner(...)` does not reach it, since it is in charge of no
+  tag or no rule asks for `owner(...)`. Naming it in `accept policy role r` is no use.
+- A `role(r, n)` with `n` above the number of members; `owner(...)` where no role is in charge of a tag.
 
 ### Whether the policy can still be changed
 
