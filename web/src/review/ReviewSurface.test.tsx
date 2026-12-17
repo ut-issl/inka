@@ -753,6 +753,25 @@ describe('the review of a project of format 2', () => {
     )
   })
 
+  test('leaves a release left out of a failing hold still in force on a node to the panel of that node', () => {
+    const page = format2()
+    page.failing_holds = [failing('sha256:ff', { in_force_on: ['leaf'], lost_at: ['gone'] })]
+    page.left_out = [
+      {
+        id: 'sha256:01',
+        label: 'release',
+        by: unsigned('dave'),
+        target: 'fiat:leaf',
+        hold: 'sha256:ff',
+        rules: [{ rule: 'release *', filters: ['signed'] }],
+      },
+    ]
+    renderAt('/review/hold/sha256%3Aff', page)
+
+    const listed = screen.getByRole('alert', { name: 'Holds that fail the overall result' })
+    expect(listed).not.toHaveTextContent('left out by the rule')
+  })
+
   test('a hold the reviewer abstained on, opened, still takes its operations and says so', () => {
     const page = format2()
     page.failing_holds = [failing('sha256:ff', { abstained: true })]

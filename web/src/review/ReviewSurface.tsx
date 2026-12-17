@@ -456,9 +456,11 @@ function FailingHolds({ holds, leftOut }: { holds: readonly FailingHold[]; leftO
             <span>{neutralize(whyAHoldFails(hold))}</span>
             {hold.abstained ? <span> (you abstained on it)</span> : null}
             {hold.released ? <span> (you released it: it stays in force)</span> : null}
-            {/* A release left out of a hold in force on no node is on no node's panel: it is said here. */}
+            {/* A release left out of a hold in force on no node is on no node's panel: it is said here. One
+                left out of a hold still in force on a node, which fails through a lost branch, is on that
+                node's panel, and is not said twice. */}
             {leftOut
-              .filter((record) => record.hold === hold.id)
+              .filter((record) => hold.in_force_on.length === 0 && record.hold === hold.id)
               .map((record) => (
                 <span key={record.id}>
                   <br />

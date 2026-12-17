@@ -372,6 +372,49 @@ mod tests {
     }
 
     #[test]
+    fn verbose_goes_with_neither_signing_mode() {
+        // Control: `--verbose` is taken by both commands on its own.
+        for args in [
+            vec!["inka", "eval", "--verbose"],
+            vec!["inka", "review", "--as", "alice", "--list", "--verbose"],
+        ] {
+            let parsed = Cli::try_parse_from(&args);
+            assert!(parsed.is_ok(), "{args:?}: {parsed:?}");
+        }
+
+        // Act / Assert: with the check of the signatures of one key, or with
+        // the signing of the holds, it is a usage error, in either order.
+        let fingerprint = "SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8";
+        for args in [
+            vec!["inka", "eval", "--verbose", "--signed-by", fingerprint],
+            vec!["inka", "eval", "--signed-by", fingerprint, "--verbose"],
+            vec![
+                "inka",
+                "review",
+                "--as",
+                "alice",
+                "--verbose",
+                "--sign-holds",
+            ],
+            vec![
+                "inka",
+                "review",
+                "--as",
+                "alice",
+                "--sign-holds",
+                "--verbose",
+            ],
+        ] {
+            let error = Cli::try_parse_from(&args).expect_err("the flags do not go together");
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
     fn always_and_never_ignore_the_environment() {
         // Arrange & Act & Assert: the explicit choices are unconditional.
         assert!(ColorChoice::Always.resolve(true, false));

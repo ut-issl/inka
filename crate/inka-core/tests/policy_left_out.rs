@@ -36,10 +36,41 @@ phases { draft, pdr }
 current pdr
 ";
 
+/// `root` rests on `cell` and `twin`, `#power` fiats that say the same
+/// thing.
+const TWINS: &str = "\
+objective root {
+    ```
+    the claim
+    ```
+    supporters: cell, twin
+}
+
+fiat cell #power {
+    ```
+    the cell
+    ```
+}
+
+fiat twin #power {
+    ```
+    the cell
+    ```
+}
+";
+
 /// A project of format 3 with `ARGUMENT` and the policy of `DECLARATIONS`
 /// and `rules`, every node accepted by `bob` in `inka review`.
 fn accepted(rules: &str) -> Project {
-    let mut project = Project::new(&[ARGUMENT.to_owned()]);
+    let mut project = under(ARGUMENT, rules);
+    project.accept_all("bob");
+    project
+}
+
+/// A project of format 3 with `argument` and the policy of `DECLARATIONS`
+/// and `rules`, with no record yet.
+fn under(argument: &str, rules: &str) -> Project {
+    let project = Project::new(&[argument.to_owned()]);
     fs::write(
         project.dir.path().join("inka.toml"),
         "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
@@ -51,7 +82,6 @@ fn accepted(rules: &str) -> Project {
         format!("{DECLARATIONS}\n{rules}"),
     )
     .expect("the policy writes");
-    project.accept_all("bob");
     project
 }
 
@@ -200,6 +230,77 @@ fn a_hold_a_hold_rule_leaves_out_is_listed_on_each_node_it_is_left_out_on() {
             hold: None,
             rules: vec![rule("hold * #power", &["signed"])],
         }]
+    );
+}
+
+#[test]
+fn a_hold_two_rules_leave_out_on_two_nodes_is_listed_once_a_node_with_both_rules() {
+    // Arrange: `cell` and `twin` say the same thing, and two `hold` rules
+    // select each of them.
+    let mut project = under(
+        TWINS,
+        "hold * #power {\n    only: signed\n}\n\n\
+         hold fiat * {\n    only: frontend(browser)\n}\n",
+    );
+
+    // Act: one hold, which reaches both nodes.
+    let hold = project.hold("sato", "cell", "not shown");
+    let evaluation = project.evaluate();
+
+    // Assert: one entry a node, neither one a record nor one a rule, each
+    // with both rules in the order of the file.
+    let id = hold.id().to_string();
+    let rules = vec![
+        rule("hold * #power", &["signed"]),
+        rule("hold fiat *", &["frontend(browser)"]),
+    ];
+    let entry = |node: &str| LeftOutRecord {
+        id: id.clone(),
+        label: Label::Hold,
+        by: inka_core::judge::Judge::of(&hold),
+        target: "fiat:cell".to_owned(),
+        node: Some(node.to_owned()),
+        hold: None,
+        rules: rules.clone(),
+    };
+    assert_eq!(evaluation.left_out, [entry("cell"), entry("twin")]);
+}
+
+#[test]
+fn a_record_left_out_reaches_the_page_as_the_evaluation_lists_it() {
+    // Arrange: `bob` accepted in `inka review`, which the rule on fiats
+    // leaves out.
+    let project =
+        accepted("accept fiat * {\n    require: any(1)\n    only: frontend(browser), signed\n}\n");
+    let evaluation = project.evaluate();
+
+    // Act
+    let page = inka_core::wire::page(
+        project.dir.path(),
+        None,
+        inka_core::identity::Issuers::shipped(),
+    );
+
+    // Assert: the page of the Web UI carries the record, serialized as a
+    // front end reads it.
+    let inka_core::wire::Page::Argument(snapshot) = page else {
+        panic!("the project presents: {page:?}");
+    };
+    assert_eq!(snapshot.left_out, evaluation.left_out);
+    let id = evaluation.left_out[0].id.clone();
+    assert_eq!(
+        serde_json::to_value(&snapshot).expect("the page serializes")["left_out"],
+        serde_json::json!([{
+            "id": id,
+            "label": "accept",
+            "by": { "reviewer": "bob", "display_name": null, "frontend": "review" },
+            "target": "fiat:cell",
+            "node": "cell",
+            "rules": [{
+                "rule": "accept fiat *",
+                "filters": ["frontend(browser)", "signed"],
+            }],
+        }])
     );
 }
 
