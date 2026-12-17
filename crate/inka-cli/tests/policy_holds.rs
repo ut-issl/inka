@@ -185,3 +185,39 @@ fn a_hold_a_hold_rule_leaves_out_is_listed_with_the_mark_and_stops_nothing() {
     let listed = list(path, "erin");
     assert!(listed.contains(&format!("    {mark}\n")), "{listed}");
 }
+
+#[test]
+fn a_hold_that_fails_the_overall_result_is_listed_with_the_mark_of_the_rule_that_leaves_it_out() {
+    // Arrange: an unsigned hold does not stop a `#power` node. `leaf` is
+    // held while `extra` lists it too, and `extra` is then taken out: the
+    // climb from `leaf` is lost there, and the hold stays in force on
+    // `leaf`, where the rule leaves it out.
+    let dir = project("hold * #power {\n    only: signed\n}\n");
+    let path = dir.path();
+    let argument = path.join("argument").join("arg.inka");
+    let extra =
+        "\nobjective extra {\n    ```\n    another claim\n    ```\n    supporters: leaf\n}\n";
+    fs::write(&argument, format!("{ARGUMENT}{extra}")).expect("the argument writes");
+    let id = hold(path, "sato", "leaf", "not given");
+    fs::write(&argument, ARGUMENT).expect("the argument writes");
+
+    // Act
+    let human = eval(path, &[]);
+    let listed = list(path, "erin");
+
+    // Assert: `inka eval` and the list both say that the hold fails the
+    // overall result and that the rule leaves it out on `leaf`.
+    let mark = "    on leaf: left out by the rule `hold * #power` of the policy: it stops nothing \
+                here\n";
+    let lost = "what listed its node is gone, and the climb from it is lost at extra";
+    assert!(
+        human.contains(&format!("  {id} on fiat:leaf: {lost}\n")),
+        "{human}"
+    );
+    assert!(human.contains(mark), "{human}");
+    assert!(
+        listed.contains("Holds that fail the overall result (1)\n"),
+        "{listed}"
+    );
+    assert!(listed.contains(&format!("    {lost}\n{mark}")), "{listed}");
+}
