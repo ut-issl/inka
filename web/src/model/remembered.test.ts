@@ -10,6 +10,8 @@ import {
   rememberedKey,
   rememberedSearch,
   rememberedViewport,
+  rememberChoice,
+  rememberedChoice,
   rememberExpanded,
   rememberSearch,
   rememberViewport,
@@ -63,6 +65,20 @@ describe('remembered view state', () => {
     rememberSearch('p', '')
 
     expect(window.localStorage.getItem(rememberedKey('p', 'search'))).toBeNull()
+  })
+})
+
+describe('the choice for the queue', () => {
+  test('is restored for its project, without what the page no longer offers', () => {
+    rememberChoice('p', { states: ['on-hold', 'stale'], tags: ['mass', 'gone'], namespaces: ['power'], order: 'sideways' })
+
+    expect(rememberedChoice('p', { tags: ['mass'], namespaces: ['power'] })).toEqual({
+      states: ['on-hold'],
+      tags: ['mass'],
+      namespaces: ['power'],
+      order: 'leaves-up',
+    })
+    expect(rememberedChoice('q', { tags: [], namespaces: [] })).toBeUndefined()
   })
 })
 

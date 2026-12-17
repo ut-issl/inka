@@ -53,7 +53,7 @@ test('accepting records the decision: the target leaves the queue', async ({ pag
   await expect(page.locator('.local__header')).toContainText('Established')
 })
 
-test('a decision is one append: nothing else is ever sent that could change the project', async ({ page }) => {
+test('a decision is one write: nothing else is ever sent that could change the project', async ({ page }) => {
   const writes: string[] = []
   page.on('request', (request) => {
     if (request.method() !== 'GET') writes.push(`${request.method()} ${new URL(request.url()).pathname}`)
@@ -63,5 +63,40 @@ test('a decision is one append: nothing else is ever sent that could change the 
   await page.getByRole('group', { name: 'Decision' }).getByRole('button', { name: 'Accept' }).click()
   await expect(page.getByText('Recorded accept of fiat:rate_sensor_available.')).toBeVisible()
 
-  expect(writes).toEqual(['POST /api/decisions'])
+  // The page computes the decision; the server is asked once to write what
+  // it wrote. This server records unsigned, so nothing is signed.
+  expect(writes).toEqual(['POST /api/write'])
+})
+
+test('the local view beside the graph takes a judgement, and the node stays selected after it', async ({ page }) => {
+  const id = 'fdir_transition_ok'
+  await page.goto(`/#/graph/${id}`)
+  const panel = page.getByRole('region', { name: 'Selected node' })
+  const decision = panel.getByRole('group', { name: 'Decision' })
+
+  // Under the whole local view, as on the review surface.
+  const viewBox = await panel.getByRole('article').boundingBox()
+  const decisionBox = await decision.boundingBox()
+  expect(decisionBox!.y).toBeGreaterThanOrEqual(viewBox!.y + viewBox!.height)
+
+  await decision.getByLabel('Comment').fill('the transition time is not shown')
+  await decision.getByRole('button', { name: 'Place hold' }).click()
+
+  await expect(panel.getByText(`Recorded place hold of fiat:${id}.`)).toBeVisible()
+  await expect(page).toHaveURL(new RegExp(`#/graph/${id}$`))
+  // The page is read again, and the steps offer what the node takes now.
+  await expect(panel.getByRole('heading', { name: 'Your judgement' })).toBeVisible()
+})
+
+test('at the width of a phone, the same steps are taken in the local view over the graph', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const id = 'safemode_power_positive'
+  await page.goto(`/#/graph/${id}`)
+  const dialog = page.getByRole('dialog')
+  const decision = dialog.getByRole('group', { name: 'Decision' })
+
+  await decision.getByRole('button', { name: 'Accept' }).click()
+
+  await expect(dialog.getByText(`Recorded accept of fiat:${id}.`)).toBeVisible()
+  await expect(page).toHaveURL(new RegExp(`#/graph/${id}$`))
 })

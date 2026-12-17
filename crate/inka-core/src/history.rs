@@ -823,12 +823,20 @@ impl fmt::Display for Removed {
 pub struct Checked {
     /// The short id of the commit the range starts after.
     pub since: String,
+    /// The full id of that commit, resolved once for the whole check
+    /// ([`crate::storage::Ends::since_commit`]).
+    pub since_commit: String,
     /// The short id of the commit the range ends with: `HEAD`.
     pub head: String,
     /// Everything a commit of the range lacks of what a parent of it holds:
     /// the commits oldest first, and for each the files, then the lines,
     /// then the parents. Empty when the check holds.
     pub removed: Vec<Removed>,
+    /// The short ids of the commits of the range that change something
+    /// the check reads — under the records directory, or the manifest or a
+    /// policy file a manifest of the range names: the commits a record line
+    /// added in the range was added by are among them.
+    pub commits: BTreeSet<String>,
 }
 
 /// Holds every commit after `since` up to `HEAD` against its parents, as
@@ -862,9 +870,11 @@ pub fn check_since(
     paths.extend(policies.iter().map(PathBuf::as_path));
 
     let mut removed = Vec::new();
+    let mut commits = BTreeSet::new();
     // Each commit is compared as it is read, and only what it removed is
     // kept: the files of the range are never all in memory.
     let mut compare = |step: Step| {
+        commits.insert(step.id.clone());
         let step = &step;
         let mut of_step = Vec::new();
         // What the commit itself holds as a symbolic link, where the check
@@ -956,8 +966,10 @@ pub fn check_since(
     }
     Ok(Checked {
         since: ends.since,
+        since_commit: ends.since_commit,
         head: ends.head,
         removed,
+        commits,
     })
 }
 
@@ -2733,6 +2745,7 @@ mod tests {
             let reading = self.of_range.replace(self.of_range.get() + 1);
             Ok(crate::storage::Ends {
                 since: "0000000".to_owned(),
+                since_commit: "0000000".to_owned(),
                 head: Self::at(self.ends, reading).to_owned(),
             })
         }
@@ -2814,6 +2827,7 @@ mod tests {
                     });
                     Ok(crate::storage::Ends {
                         since: "0000000".to_owned(),
+                        since_commit: "0000000".to_owned(),
                         head: "0000000".to_owned(),
                     })
                 }

@@ -1,0 +1,23 @@
+# The application opened directly in a browser, at https://app.inka-project.org
+# (docs/en/design/web-ui.md): the same bundle `inka serve` serves, built with an
+# absolute base (`npm run build:app` in web/), served by Cloudflare Workers from
+# public/ with the files of this directory beside it. Deployed by
+# .github/workflows/app-deploy.yaml.
+name = "inka-app"
+compatibility_date = "2026-12-01"
+
+# Served at its own domain only: no *.workers.dev address and no preview
+# addresses, so there is one origin that holds the tokens and the key.
+routes = [{ pattern = "app.inka-project.org", custom_domain = true }]
+workers_dev = false
+preview_urls = false
+logpush = false
+
+[assets]
+directory = "./public"
+# A path names a repository and a branch (/<owner>/<repo>/tree/<branch>), not
+# a file: every path that is no file answers the application.
+not_found_handling = "single-page-application"
+
+[observability]
+enabled = false

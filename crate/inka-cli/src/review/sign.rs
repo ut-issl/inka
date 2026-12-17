@@ -621,7 +621,7 @@ mod tests {
         let request = Request {
             approver: approver.to_owned(),
             device,
-            tags: Vec::new(),
+            choice: inka_core::queue::QueueChoice::default(),
             verbose: false,
             action: Action::Single { decision },
         };
@@ -663,7 +663,7 @@ mod tests {
         let request = Request {
             approver: device.signer().reviewer().to_owned(),
             device: Some(device),
-            tags: Vec::new(),
+            choice: inka_core::queue::QueueChoice::default(),
             verbose: false,
             action: Action::SignHolds,
         };
@@ -1096,7 +1096,7 @@ mod tests {
         let request = Request {
             approver: iwata.signer().reviewer().to_owned(),
             device: Some(iwata),
-            tags: Vec::new(),
+            choice: inka_core::queue::QueueChoice::default(),
             verbose: false,
             action: Action::SignHolds,
         };
@@ -1322,7 +1322,7 @@ bind solved {
         let request = Request {
             approver: "iwata".to_owned(),
             device: None,
-            tags: Vec::new(),
+            choice: inka_core::queue::QueueChoice::default(),
             verbose: false,
             action: Action::SignHolds,
         };
@@ -1338,7 +1338,7 @@ bind solved {
         let request = Request {
             approver: "iwata".to_owned(),
             device: Some(iwata()),
-            tags: Vec::new(),
+            choice: inka_core::queue::QueueChoice::default(),
             verbose: false,
             action: Action::SignHolds,
         };

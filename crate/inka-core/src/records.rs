@@ -31,7 +31,7 @@
 //! That is not decided here. [`load`] answers with the records of the store,
 //! and [`crate::counting`] counts them.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -637,9 +637,21 @@ fn write<S: Storage>(
 /// the write itself reports what is wrong with the store.
 #[must_use]
 pub fn file_stem(store: &Path, format: Format, approver: &str) -> String {
+    file_stem_with(store, format, approver, &DiskText)
+}
+
+/// [`file_stem`], with the store listed through `reader`: the storage a
+/// record is written through, so that the file named is the one written.
+#[must_use]
+pub fn file_stem_with(
+    store: &Path,
+    format: Format,
+    approver: &str,
+    reader: &dyn ReadText,
+) -> String {
     match format {
         Format::V2 | Format::V3 => {
-            file_owner(store, approver, &DiskText).unwrap_or_else(|_| approver.to_owned())
+            file_owner(store, approver, reader).unwrap_or_else(|_| approver.to_owned())
         }
     }
 }
@@ -812,6 +824,47 @@ pub fn load_lines_with(
     Ok(records)
 }
 
+/// The records that [`load_lines_with`] would keep from the record store
+/// of a project of `format` that held `files`, each by the path the core
+/// forms for it: the files
+/// directly under `records_dir` named `*.jsonl`, in sorted path order, each
+/// record's first line kept and every later one of the same identifier left
+/// out. A file that would not load is passed over, so that what it holds
+/// counts as not kept; nothing here is an error.
+#[must_use]
+pub fn placed_in(
+    records_dir: &Path,
+    format: Format,
+    files: &BTreeMap<PathBuf, Vec<u8>>,
+    issuers: &Issuers,
+) -> Vec<PlacedLine> {
+    let mut seen: HashSet<RecordId> = HashSet::new();
+    let mut records = Vec::new();
+    for (file, content) in files {
+        if file.parent() != Some(records_dir)
+            || file
+                .extension()
+                .is_none_or(|extension| extension != "jsonl")
+        {
+            continue;
+        }
+        let Ok(parsed) = parse_file(file, format, content, issuers) else {
+            continue;
+        };
+        for (index, (record, source)) in parsed.into_iter().enumerate() {
+            if seen.insert(record.id()) {
+                records.push(PlacedLine {
+                    record,
+                    path: file.clone(),
+                    line: index + 1,
+                    source,
+                });
+            }
+        }
+    }
+    records
+}
+
 /// As [`load_dir_with`], for a caller that goes on to record through
 /// `reader`: the directory of the stored views is listed too, for the state
 /// alone. The write is then conditional on which views are stored, so one
@@ -860,6 +913,16 @@ fn load_file(
         path: path.to_owned(),
         source,
     })?;
+    parse_file(path, format, &content, issuers)
+}
+
+/// As [`load_file`], for the file at `path` holding `content`.
+fn parse_file(
+    path: &Path,
+    format: Format,
+    content: &[u8],
+    issuers: &Issuers,
+) -> Result<Vec<(Recorded, Vec<u8>)>, StoreError> {
     let owner = path
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
@@ -871,7 +934,7 @@ fn load_file(
     // A final newline ends the last line; it does not start an empty one.
     content
         .strip_suffix(b"\n")
-        .unwrap_or(&content)
+        .unwrap_or(content)
         .split(|&byte| byte == b'\n')
         .enumerate()
         .map(|(index, bytes)| {
@@ -1246,6 +1309,39 @@ pub fn load_version_with(
             path,
             message: format!("it is not text: {error}"),
         })
+}
+
+/// Checks that `content` is the stored view the file at `path` is named
+/// after: a file of `views/` whose name is the hash its content has, spelled
+/// as the core spells it. What a page asks to store as a view is held to
+/// this, as what the core stores is.
+///
+/// # Errors
+///
+/// Returns [`StoreError::BrokenView`] when the name is not a view hash as
+/// the core writes it, or the content is not a stored view hashing to it.
+pub fn check_view_file(path: &Path, content: &[u8]) -> Result<(), StoreError> {
+    let broken = |message: String| StoreError::BrokenView {
+        path: path.to_owned(),
+        message,
+    };
+    let stem = path
+        .file_stem()
+        .and_then(std::ffi::OsStr::to_str)
+        .ok_or_else(|| broken("its name is not a view hash".to_owned()))?;
+    let hash: ViewHash = format!("sha256:{stem}")
+        .parse()
+        .map_err(|error| broken(format!("its name is not a view hash: {error}")))?;
+    let spelled = path
+        .parent()
+        .and_then(Path::parent)
+        .map(|records_dir| view_file(records_dir, hash));
+    if spelled.as_deref() != Some(path) {
+        return Err(broken(
+            "its name is not the view hash as the core spells it".to_owned(),
+        ));
+    }
+    existing_view(path, content, hash)
 }
 
 /// Checks that `content`, what the file at `path` holds, is the view `hash`

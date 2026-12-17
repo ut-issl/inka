@@ -1,6 +1,6 @@
 {
   "name": "@inka-project/inka-evidence",
-  "version": "0.0.11",
+  "version": "0.0.13",
   "description": "Emit inka test evidence v1 JSON from JavaScript test adapters",
   "license": "MIT OR Apache-2.0",
   "repository": {
@@ -54,7 +54,7 @@
     "wasm-pack": "0.15.1"
   },
   "dependencies": {
-    "@babel/parser": "8.1.6"
+    "@babel/parser": "8.1.7"
   },
   "bin": {
     "inka-evidence-merge": "dist/merge-cli.js"

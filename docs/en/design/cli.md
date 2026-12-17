@@ -123,7 +123,8 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
   certificate. The directory is `~/.config/inka/` on Linux (`$XDG_CONFIG_HOME/inka/` when `XDG_CONFIG_HOME`
   is an absolute path; a relative one is ignored),
   `~/Library/Application Support/inka/` on macOS and `%APPDATA%\inka\` on Windows; the environment variable
-  `INKA_CONFIG_DIR` names another. `inka auth` puts them there; `inka review` and `inka serve` only read them.
+  `INKA_CONFIG_DIR` names another. `inka auth` puts them there ([Logging in](#logging-in-inka-auth));
+  `inka review` and `inka serve` read them, and write only a renewed certificate ([Renewal](#renewal)).
 - A certificate is valid when it certifies the key beside it, verifies under an issuer key inka ships, has the
   form of a certificate (`spec.md`, Identity) and is valid at the time on the device's clock. On Unix, the key
   file must also be readable and writable by its owner only, as ssh requires of a private key. With a valid
@@ -139,6 +140,8 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
   - `--as` with the certificate's name, in any case, records as the certificate spells it;
   - `--as` with another name is refused before anything is read, and nothing is written:
     `` error: the certificate on this device is for `iwata`; `--as sato` cannot record under another name ``.
+    `inka review --list` records nothing and is not refused: it shows the queue of the reviewer `--as` names,
+    as that reviewer sees it with no certificate on the device.
 - A certificate that cannot be used — expired, not valid yet, not verifying under an issuer key, for another
   key, with a key protected by a passphrase or that others than its owner can read or change, or a file that
   cannot be read — is warned of with the reason, and records are written unsigned under `--as`:
@@ -153,6 +156,136 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
 - A session takes the time of each record from the clock. A record whose time is past the end of the
   certificate's validity — a session that outlived its certificate — is refused and not written, with the
   reason and that `inka auth` gets a new certificate.
+
+## Logging in: `inka auth`
+
+`inka auth` gives the device what it needs to sign: a key, and a certificate for it from the issuer
+(`issuer.md`), after a login with GitHub, or with Google under `--provider google`. It takes the flags
+`--provider <github|google>`, `github` when it is left out, and `--display-name <NAME>`; with `--stop` it stops a key
+instead (Stopping a key, below).
+
+- **The key.** When the configuration directory has no `device_ed25519`, `inka auth` makes the directory if
+  needed and an ed25519 key there, without a passphrase, readable and writable by its owner only on Unix, and
+  says so on standard error: `inka auth: made the device key ~/.config/inka/device_ed25519`. The private key
+  is written there and nowhere else, and only its public key is sent. A key already there is used as it is,
+  under the rules of [Signing](#signing): one others can reach, protected by a passphrase or not ed25519 is
+  refused, and nothing is asked.
+- **The login.** It runs GitHub's device flow with the client id of inka's login app, which is compiled in:
+  `inka auth: open https://github.com/login/device and enter the code WDJB-MJHT`, then
+  `inka auth: waiting for the login on GitHub…`, on standard error, and it waits until the code is entered or
+  expires. The binary holds no secret. GitHub's access token is used for the requests of the command to the
+  issuer and cleared from memory; neither it nor the refresh token GitHub also gives is stored.
+- **The login with Google.** Under `--provider google`, the device flow goes through the issuer, which holds the
+  secret Google requires (`issuer.md`, Login with Google):
+  `inka auth: open https://www.google.com/device and enter the code GQVQ-JKEC`, then
+  `inka auth: waiting for the login on Google…`, on standard error. The reviewer name is then the address of the
+  Google account, which Google must have verified, and the display name, when none is given or remembered, is
+  the address too. Google's access token is used and cleared as GitHub's is; the issuer passes on no other token.
+  Until the issuer offers it, the login ends with
+  `error: the issuer does not offer login with Google yet; log in with GitHub`. A device holds one certificate:
+  logging in with the other provider replaces it, and the device then records under the other reviewer name.
+- **The certificate.** It gets a challenge from the issuer, signs it with the key, and asks for the certificate
+  with the token. The certificate is checked as [Signing](#signing) checks one, written to
+  `device_ed25519-cert.pub`, and replaces the one there. Standard output then says who the device records as,
+  in the words of every front end, and until when:
+
+  ```text
+  this device records as ✓ Iwata Taro <iwata>
+  the certificate is valid until 2027-01-12T09:00:00Z
+  ```
+
+- **A stopped key.** When the issuer answers that the key was stopped, `inka auth` removes the key and its
+  certificate, says so on standard error
+  (`inka auth: the key SHA256:… on this device was stopped; it is removed with its certificate`), makes a new
+  key, and asks for its certificate with the same token: one login is enough.
+- **Writing.** A key and a certificate are each written in full to a
+  file of their own first, then put in place, so neither is ever left half written; a key is never put over one
+  that appeared meanwhile. A certificate is put in place while the lock of the empty file
+  `device_ed25519-cert.pub.lock` is held, so two inka replace it one at a time. If only the display name cannot be
+  remembered, that is warned of, and the login stands.
+- **The display name.** `--display-name` asks for that display name and remembers it on the device, in the file
+  `display-name` of the configuration directory, once the certificate is written. Without the flag, the name
+  remembered is asked for, or, when there is none, the issuer uses the profile name of the GitHub account, or else
+  the login; for a Google account, the address. A display name is 1 to 100 characters with no control character, the
+  whitespace around it dropped; another is refused before anything is asked. To go back to the profile name, delete
+  the file.
+- **The issuer and GitHub are compiled in**: `https://issuer.inka-project.org` and `https://github.com`. A
+  released inka cannot be pointed at another issuer. A build that trusts the test issuer keys, which only the
+  tests make, asks only the issuer and GitHub that the variables `INKA_ISSUER_URL` and `INKA_GITHUB_URL` name,
+  and no other, so a test never reaches the real ones.
+- A failure ends with `error:` and the reason on standard error, and exit code 1: the code expired
+  (`` the code expired before the login; run `inka auth` again ``), the login was cancelled, the issuer refused
+  (`the issuer gave no certificate: it refused: …`, with the issuer's message), or it could not be reached.
+  The certificate on the device is then left as it was.
+
+### Stopping a key: `inka auth --stop`
+
+The owner of a lost or stolen device stops its key, so that the issuer certifies it no more (`issuer.md`,
+Stopping a key). It cannot be undone. `inka auth --stop` logs in as `inka auth` does, on any device, with GitHub or,
+under `--provider google`, with Google, and gets no certificate. It lists and stops the keys of the account it logs
+in to, and of no other.
+
+- **Choosing.** `inka auth --stop` lists the keys certified for the account on standard output, numbered, each
+  with the days of its first and last certificates, and says which is this device's and which are stopped:
+
+  ```text
+  the keys certified for this account:
+    1. SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s  certified 2026-11-02 to 2026-12-01
+    2. SHA256:K3LBypgidbV5WkMq9cGZNArW1jkUP25JwpEVtGCrsoE  certified 2026-12-14 to 2026-12-14, this device
+  ```
+
+  It then asks on standard error for the number of the key to stop; nothing stops none. A key stopped already
+  cannot be chosen. The list has at most 1000 keys, the first certified; when it is that long, a line says so,
+  and a key missing from it is still stopped by naming it.
+- **Naming.** `inka auth --stop SHA256:…` stops that key, without the list.
+- **Confirming.** Either way it asks
+  `stop the key SHA256:…? It is certified no more, and this cannot be undone. Type y to stop it:`, and stops it
+  only on `y`. `--yes` stops it without asking. When the input is not a terminal, a fingerprint and `--yes` are
+  needed, and without them it ends with an error before it asks GitHub or the issuer anything.
+- **Stopped.** Standard output says so, with the row of the public log:
+  `stopped the key SHA256:… on 2026-12-14: the issuer certifies it no more, and its stop is row 17 of the public
+  log`. A key certified for another account, or for none, is not stopped:
+  `` error: no key SHA256:… was certified for the account you logged in with; `inka auth --stop` lists those that
+  were ``.
+- **This device's key.** Stopping the key of this device removes it and its certificate from the configuration
+  directory, so the device signs nothing until `inka auth` makes a new key:
+  `` inka auth: the key of this device and its certificate are removed; it signs nothing until `inka auth` makes
+  a new key ``.
+- The token is used for the list and the stop, and cleared from memory; it is not stored. Records the key signed
+  before are not changed: `inka eval --signed-by` lists them ([Records signed by a key](#records-signed-by-a-key)).
+
+### Renewal
+
+The issuer renews a certificate without GitHub while the login is less than 90 days old (`issuer.md`,
+Renewal). inka asks for it at the start of `inka review` and of a recording `inka serve`, the sessions that
+read the device's certificate, once fewer than 7 days of the certificate are left:
+
+- It asks the issuer with a timeout of 3 seconds for each of its two requests, so a session never waits long.
+  The renewed certificate is written in place of the old one, and the session signs with it. Nothing is said
+  and nothing is asked.
+- The renewed certificate is written only if the one on the device is still the one sent: a login that finished
+  meanwhile is newer, and is kept, and the session reads the device again and signs under it.
+- When it fails — no network, the issuer down, a refusal — the session goes on with the certificate it has,
+  which still signs, and says nothing; once fewer than 2 days are left it warns:
+  `` warning: the certificate on this device expires at 2027-01-12T09:00:00Z, and it could not be renewed:
+  the issuer: it could not be reached: …; `inka auth` gets a new one ``. A certificate that expired while the
+  renewal was tried is not used: the session warns of it as of any expired one ([Signing](#signing)).
+- When the login is 90 days old or more — by the certificate's `logged-in` day, or as the issuer answers — it
+  is not renewed, and every such session warns until the certificate expires:
+  `` warning: the login of the certificate on this device is 90 days old or more, so it is not renewed, and
+  it expires at 2027-01-12T09:00:00Z; run `inka auth` to log in again ``.
+- A certificate that does not say when the login was — as the issuer gave before it wrote the day — is not
+  renewed either, and every such session says so until it expires:
+  `` warning: the certificate on this device does not say when you logged in, so it is not renewed, and it
+  expires at 2027-01-12T09:00:00Z; run `inka auth` to log in again ``.
+- For a certificate of a Google account, these warnings name `inka auth --provider google` in place of
+  `inka auth`, so that the device logs in again as the same reviewer.
+- When the issuer answers that the key was stopped, the certificate is not used, though it is still valid: the
+  session warns of it as of any that cannot be used ([Signing](#signing)),
+  `` warning: the certificate on this device cannot sign: its key was stopped by the owner of the account, and is
+  certified no more; … ``, and `inka auth` makes a new key.
+- An expired certificate is not renewed: it cannot be used ([Signing](#signing)), and `inka auth` gets a new
+  one. With a valid certificate and no network, signing works as ever: it needs no network.
 
 ## The interactive walk
 
@@ -179,18 +312,21 @@ has the `frontend` value `review`.
   and view hash is therefore registered by the hold that is there: the next session writes no second hold
   and prints no line for it. Added under another node, it gets a hold.
 - Only a session registers: `inka review --list` and a decision given on the command line write no such hold.
-  A recording `inka serve` — started with `--as`, or without it on a device with a valid certificate (Signing)
-  — is a session and registers as it starts, once it has its address: a
-  server that cannot listen registers nothing. Started read-only it writes nothing and warns of the
-  defeaters that are not registered.
+  Under a recording `inka serve` — started with `--as`, or without it on a device with a valid certificate
+  (Signing) — the page is the session: when it opens, the core in the browser registers, and the server signs
+  what it wrote when it signs, and writes it (`POST /api/sign`, `POST /api/write`). The server itself writes
+  nothing as it starts, so one that cannot listen registers nothing. A session that signs registers first,
+  and covers on a second start once the registrations are signed and written. Started read-only the server
+  writes nothing and warns of the defeaters that are not registered.
 - After the registrations, a session covers each place a hold stands on, by its text or by its id after an
   edit, and does not reach (`spec.md`, Recording): a hold on the node, under the reviewer of the session, with the comment
   `covers <hold> on <lister>`, and a line for each:
   `covered fiat:twin under structure:right for hold sha256:…: recorded a hold on it in records/alice.jsonl`.
   All of them are written together or not at all, and a session started again writes nothing more.
-  A recording `inka serve` covers as it registers. Started read-only it writes nothing and warns of
+  Under a recording `inka serve` the page covers as it registers. Started read-only the server writes nothing
+  and warns of
   each place: `` warning: hold sha256:… does not cover fiat:twin under structure:right; a read-only server
-  writes nothing: start `inka review`, or `inka serve` with --as, to cover it ``.
+  writes nothing: start `inka review`, or `inka serve` with --as and open its page, to cover it ``.
 - `inka check` fails on each such place and names it:
   `` hold sha256:… does not cover `fiat:twin` under `structure:right`: no hold names it there; start
   `inka review` to cover it ``.
@@ -804,6 +940,79 @@ This is what CI runs over the commits of a pull request, on a full clone:
   push no longer has the commits it had, so what they held is not compared with anything: that is left to
   the branch protection of the hosting service.
 
+### Checking added records online
+
+An evaluation is offline, and the timestamp of a record is what its writer says, so `inka eval` cannot tell
+whether a certificate is valid now (`spec.md`, Identity). `inka eval --since <commit> --online` asks: it is
+the check before a shared branch. `--online` goes with `--since` only, and without it is a usage error, which
+exits with 2.
+
+- The records checked are the signed records the record store loads in the working tree whose lines were
+  not among the records it loaded at `<commit>`, whatever brought them there: a commit of the range, a file
+  moved or renamed into the store, or the working tree alone. Both sides are what the evaluation reads: the
+  `*.jsonl` files directly in the store, and of the lines of one record the first. A line the store held at
+  `<commit>` where it was not read — in another kind of file, or after a line of the same record — is
+  checked when it is read now. The records are compared across the whole store, so one that moved from one
+  file of the store to another is not checked again. Unsigned records are not checked. When no signed record
+  was added, nothing is asked and the network is not used.
+- The issuer's public log is read whole, `GET /log` page by page, and held to its chain from the first row,
+  as the issuer forms it (`issuer.md`, The public log). For each record, three things are confirmed:
+  1. the certificate it carries is in the log, which is what refuses one made with a leaked issuer key;
+  2. its key has not been stopped (Stopping a key: `inka auth --stop`);
+  3. the certificate is valid now, by the clock of the machine the command runs on. A record made under a
+     certificate that has since expired fails, even with a timestamp inside its validity, which
+     `inka eval` accepts.
+- The check runs after the range check and the check of HEAD, and reports in their form: one `error:` line
+  for each record that fails, with its file and line and every reason, in the order of the files and
+  their lines; nothing on
+  standard output; exit code 1.
+  - `error: records/alice.jsonl:3: the certificate is not in the public log of the issuer`
+  - `error: records/alice.jsonl:3: the key SHA256:nThbg6… was stopped on 2026-12-20`
+  - `error: records/alice.jsonl:3: the certificate expired at 2026-12-08T00:00:00Z; the change adds a record
+    under a certificate that has expired: rewrite the unmerged branch so that it no longer adds this record,
+    then record the judgement again under a current certificate`
+- A check that cannot be made fails too, with one `error:` line and exit code 1, so that what was not
+  confirmed does not reach a shared branch; running the command again is the remedy for a network that
+  did not answer:
+  - ``error: the records added since `main` cannot be checked online: the public log of the issuer cannot
+    be read: it could not be reached: …``
+  - ``error: the records added since `main` cannot be checked online: the public log of the issuer is not
+    one chain: row 7 does not follow the row before it``
+  - ``error: the records added since `main` cannot be checked online: what the record store held at `main`
+    cannot be read from the history: …``
+- The commit `<commit>` names is resolved once, for the range check, and the record store is compared with
+  that commit: a branch that moves while the command runs does not change what counts as added. The
+  records are read once too: what is checked online is what is evaluated. A record file that changes
+  between the two — another `inka` appending to it — stops the evaluation, and running the command again
+  checks what is there then:
+  - `error: records/alice.jsonl changed while the records were checked online: what would be evaluated is
+    not what was checked; run the check again`
+- When every record passes, the output and the exit code are those of `inka eval --since <commit>`, with
+  `--json` and `--tag` as there.
+- A pull request that stays open past the 30 days of a certificate fails when the check runs again.
+  Recording the judgement again does not take the expired record out of the range, since records are only
+  appended: the branch, not yet merged, is rewritten so that it no longer adds that record, and the
+  judgement is then recorded again under the certificate the device has by then. What a shared branch
+  already holds is not rewritten.
+
+It runs in CI over the records a pull request adds, on a full clone so that the range can be read:
+
+```yaml
+on: pull_request
+
+jobs:
+  records:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: cargo install --locked inka-cli
+      - run: inka eval --since ${{ github.event.pull_request.base.sha }} --online
+```
+
+A project that does not run it, and `inka eval` on its own, do not stop such records.
+
 ## Records signed by a key
 
 The records a key signed are not invalidated when the key is stopped: they are listed, and people decide
@@ -886,6 +1095,39 @@ listed and walked, and nothing else.
 - The records left out by the policy that are said are those on the nodes listed and the releases of the holds
   listed.
 - `--tag` goes with a list or a walk. With the flag of a decision it is a usage error.
+
+## Narrowing by state and namespace, and the order
+
+`inka review`, for the list and for the interactive walk, also narrows what is listed and walked by review
+state and by namespace, and lets the reviewer choose the order. Each filter and each order is defined once, in
+the core (`queue::QueueChoice`), and the Web UI offers the same ones with the same result (`web-ui.md`, Filters
+and order).
+
+- `--state <state>` leaves the targets in that state: `not-accepted`, `changed` (changed since accepted),
+  `accepted-by-others`, `on-hold` or `blocked`. Several are joined by "or".
+- `--namespace <namespace>` leaves the targets in that namespace or in one under it: `power` takes
+  `power::eps` too. `::` is the root alone. Several are joined by "or".
+- Filters of different kinds are joined by "and"; tags among themselves stay joined by "and", as above.
+- `--order <order>` is `leaves-up` (the default: one subtree at a time, from the leaves up), `roots-down`
+  (every node before everything below it), `file` (the targets of one argument file together, the files in
+  the order of their paths, each in the order it declares its blocks) or `id`. The list keeps its sections by
+  state, and the order applies within each; the walk follows it throughout. The order alone is not a filter
+  and is not said.
+- What is not narrowed is as for `--tag`: the summary line, the count and the exit code are of the whole
+  argument, and the line after the summary, and the first line of a walk, say what is shown:
+  `showing only what is on-hold and is in power: 1 of 3 targets and 1 of 1 holds are listed; the line above is
+  of the whole argument`. The last line of a walk adds how many of what remains are listed:
+  `decisions recorded: 1; targets remaining: 2 (1 of them listed)`; under tags alone it keeps
+  `(… of them with #mass)`.
+- A hold whose node is gone has neither a state nor a namespace: while `--state` or `--namespace` is given it
+  is not listed, and the line above says how many holds there are in all. Under tags alone it is found by the
+  tags of its record, as above.
+- A target that the filters no longer admit when it is to be shown — it was moved to another namespace — is
+  not shown, which is said: `fiat:twin is no longer listed: left out of this walk`.
+- With `--all`, `--state` has no single state to go by for a target already judged, and only the filters by tag
+  and namespace narrow the walk; the order applies.
+- These flags go with a list or a walk, as `--tag` does. With the flag of a decision, or with `--sign-holds`,
+  they are a usage error.
 
 ## Not invariant
 

@@ -2082,3 +2082,73 @@ fn where_formal_versions_name_each_other_beside_an_unrelated_one_nothing_is_chos
     assert_eq!(by_the_chief.policy_hash(), Some(unrelated.as_str()));
     assert!(is_formal(&project));
 }
+
+#[test]
+fn a_page_computed_from_the_files_of_a_project_reads_its_formal_policy_as_the_disk_does() {
+    use inka_core::files;
+    use inka_core::identity::Issuers;
+    use inka_core::queue::QueueChoice;
+    use inka_core::storage::WorkingTree;
+
+    // Arrange: a project whose policy is formal, with its version stored
+    // beside the records that accept its parts.
+    let project = founded(FIRST);
+    let dir = project.dir.path();
+    let stored = format!(
+        "records/policies/{}.inkapolicy",
+        version(&project).trim_start_matches("sha256:")
+    );
+
+    // Act: the files a page under `inka serve` is handed, those a page that
+    // reads a listing fetches, and the pages computed from the files and on
+    // the disk.
+    let snapshot = files::snapshot(&WorkingTree::new(dir), dir).expect("the project reads");
+    let listed: Vec<String> = walked(dir);
+    let wanted = files::wanted(snapshot.get("inka.toml").map(Vec::as_slice), &listed)
+        .expect("the names resolve");
+    let of_files = files::page(&snapshot, None, Issuers::shipped(), &QueueChoice::default())
+        .expect("paths inside the project");
+    let on_disk =
+        inka_core::wire::page_chosen(dir, None, Issuers::shipped(), &QueueChoice::default());
+
+    // Assert: the stored version travels with the records, so the policy
+    // is formal for the page as it is for `inka eval`.
+    assert!(snapshot.contains_key(&stored), "{:?}", snapshot.keys());
+    assert_eq!(wanted, snapshot.keys().cloned().collect::<Vec<_>>());
+    let json =
+        |page: &inka_core::wire::Page| serde_json::to_value(page).expect("a page serializes");
+    assert_eq!(json(&of_files), json(&on_disk));
+    let page = json(&of_files);
+    assert_eq!(page["kind"], "argument", "{page}");
+    assert_eq!(
+        page.get("policy_not_formal"),
+        Some(&serde_json::Value::Null),
+        "{page}"
+    );
+}
+
+/// Every file under `dir`, relative to it and written with `/`, as the
+/// tree of a commit lists them.
+fn walked(dir: &std::path::Path) -> Vec<String> {
+    fn below(root: &std::path::Path, dir: &std::path::Path, found: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).expect("the directory lists") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                below(root, &path, found);
+            } else {
+                let relative = path.strip_prefix(root).expect("under the root");
+                found.push(
+                    relative
+                        .components()
+                        .map(|name| name.as_os_str().to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join("/"),
+                );
+            }
+        }
+    }
+    let mut found = Vec::new();
+    below(dir, dir, &mut found);
+    found.sort();
+    found
+}
