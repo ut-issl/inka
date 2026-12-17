@@ -1,11 +1,13 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
 import type { Snapshot } from '../generated/Snapshot'
 import { viewOf } from '../model/view'
 import type { Surface } from '../paths'
+import { QueueChoiceContext } from '../hooks/useQueueChoice'
+import { DEFAULT_CHOICE } from '../model/queueChoice'
 import { edge, node, snapshot } from '../test/factory'
 import { Sidebar } from './Sidebar'
 
@@ -133,5 +135,50 @@ describe('Sidebar', () => {
 
     expect(screen.getByRole('searchbox')).toHaveValue('star')
     expect(screen.getByRole('navigation', { name: 'Search results' })).toHaveTextContent('1 of 3 nodes match')
+  })
+
+  test('offers filters and an order, and sends only the choice', async () => {
+    const user = userEvent.setup()
+    const choose = vi.fn()
+    const built = page()
+    render(
+      <QueueChoiceContext.Provider value={{ choice: DEFAULT_CHOICE, choose }}>
+        <MemoryRouter>
+          <Sidebar snapshot={built} nodes={viewOf(built).nodes} surface="review" currentId={undefined} />
+        </MemoryRouter>
+      </QueueChoiceContext.Provider>,
+    )
+
+    await user.click(screen.getByText('Filter and order'))
+    await user.click(screen.getByRole('checkbox', { name: 'On hold' }))
+    expect(choose).toHaveBeenLastCalledWith({ ...DEFAULT_CHOICE, states: ['on-hold'] })
+    await user.selectOptions(screen.getByLabelText('Order'), 'roots-down')
+    expect(choose).toHaveBeenLastCalledWith({ ...DEFAULT_CHOICE, order: 'roots-down' })
+    // The namespaces of the page's nodes are offered.
+    expect(screen.getByRole('checkbox', { name: 'pointing' })).toBeInTheDocument()
+  })
+
+  test('while a filter is active, says so with the size of the whole queue, and lists what the page lists', () => {
+    const built = page()
+    built.queue = { walk: ['budget'], groups: [{ state: 'not_accepted', targets: ['budget'] }] }
+    built.order = ['budget', 'sensor']
+    built.listing = {
+      states: [],
+      tags: [],
+      namespaces: ['pointing'],
+      order: 'leaves-up',
+      filters: true,
+      whole_targets: 2,
+      whole_walk: 2,
+    }
+    render(
+      <MemoryRouter>
+        <Sidebar snapshot={built} nodes={viewOf(built).nodes} surface="review" currentId={undefined} />
+      </MemoryRouter>,
+    )
+
+    expect(screen.getByRole('status')).toHaveTextContent('A filter is active: 1 of 2 targets listed.')
+    const all = screen.getByRole('navigation', { name: 'All nodes' })
+    expect(within(all).getByRole('heading')).toHaveTextContent('Nodes listed (2 of 3)')
   })
 })

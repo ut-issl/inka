@@ -159,7 +159,15 @@ fn a_confirmed_login_gets_a_certificate_of_the_settled_form() {
             .map(String::as_str),
         Some(PROFILE_NAME)
     );
-    assert_eq!(certificate.extensions().len(), 1);
+    // The UTC day the login was confirmed: NOW is 2026-12-13T09:00:00Z.
+    assert_eq!(
+        certificate
+            .extensions()
+            .get(inka_issuer::LOGGED_IN_EXTENSION)
+            .map(String::as_str),
+        Some("2026-12-13")
+    );
+    assert_eq!(certificate.extensions().len(), 2);
     assert!(certificate.critical_options().is_empty());
     // Valid from 5 minutes before it was issued, until 30 days after.
     assert_eq!(certificate.valid_after(), NOW - 300);
@@ -442,7 +450,7 @@ fn every_certificate_is_logged_in_a_chain_that_shows_a_rewrite() {
     assert_eq!(rows[0].previous_hash, GENESIS);
     assert!(chained(None, &rows));
     for (row, line) in rows.iter().zip(&lines) {
-        assert_eq!(Some(row.certificate_hash.clone()), certificate::hash(line));
+        assert_eq!(row.certificate_hash.clone(), certificate::hash(line));
     }
     assert_eq!(
         rows.iter().map(|row| row.date.as_str()).collect::<Vec<_>>(),
@@ -553,7 +561,7 @@ fn the_store_holds_the_log_and_the_transformed_account_and_nothing_else() {
     // Both challenges were used, so none is left.
     assert_eq!(store.table("challenges").len(), 0);
 
-    // The log: the sequence number, the certificate hash, the fingerprint,
+    // The log: the sequence number, the kind, the certificate hash, the fingerprint,
     // the day and the previous hash.
     let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
     let line = certificate::line(&certificate).unwrap();
@@ -563,6 +571,7 @@ fn the_store_holds_the_log_and_the_transformed_account_and_nothing_else() {
         log[0],
         [
             "1".to_owned(),
+            "certificate".to_owned(),
             certificate::hash(&line).unwrap(),
             fingerprint.clone(),
             "2026-12-13".to_owned(),
@@ -609,6 +618,8 @@ fn the_issuer_keys_are_public_with_their_slots() {
         json!({
             "current": {"slot": "a", "public_key": issuer_key().public_key_line()},
             "next": null,
+            "renewable": [],
+            "not_renewable": [],
         })
     );
 }
@@ -636,6 +647,13 @@ fn secrets<'a>(slot: &'a str, a: Option<&'a str>, b: Option<&'a str>) -> Secrets
         account_hmac_key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
         github_client_id: CLIENT_ID,
         github_client_secret: CLIENT_SECRET,
+        google_client_id: None,
+        google_client_secret: None,
+        github_web_client_id: None,
+        github_web_client_secret: None,
+        app_origin: None,
+        renewable_issuer_keys: None,
+        unrenewable_issuer_keys: None,
     }
 }
 
@@ -843,5 +861,13 @@ fn a_certificate_is_issued_and_logged_at_the_time_after_github_answered() {
     assert_eq!(certificate.valid_after(), after_github - BACKDATE_SECONDS);
     assert_eq!(certificate.valid_before(), after_github + VALIDITY_SECONDS);
     let log = store.table("log");
-    assert_eq!(log[0][3], "2026-12-14");
+    assert_eq!(log[0][4], "2026-12-14");
+    // The login is of the day GitHub confirmed it on, as the log's row.
+    assert_eq!(
+        certificate
+            .extensions()
+            .get(inka_issuer::LOGGED_IN_EXTENSION)
+            .map(String::as_str),
+        Some("2026-12-14")
+    );
 }
