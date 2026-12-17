@@ -171,12 +171,11 @@ impl Formality {
         let free = vec![false; versions.len()];
         let (without_holds, roles) = fixed_point(&versions, parts, &free);
         let needed = needed_by(&versions, parts, &free, &without_holds);
+        let replaced = replaced_directly(&versions, &without_holds, parts, &roles, &needed);
         let unheld = Unheld {
             versions: &versions,
             formal: &without_holds,
-            parts,
-            roles: &roles,
-            needed: &needed,
+            replaced: &replaced,
         };
         let in_force = holds_in_force(parts);
         // The holds in force that keep the version `index` from being
@@ -323,12 +322,11 @@ impl Standing {
         let free = vec![false; versions.len()];
         let (without_holds, roles) = fixed_point(&versions, parts, &free);
         let needed = needed_by(&versions, parts, &free, &without_holds);
+        let replaced = replaced_directly(&versions, &without_holds, parts, &roles, &needed);
         let unheld = Unheld {
             versions: &versions,
             formal: &without_holds,
-            parts,
-            roles: &roles,
-            needed: &needed,
+            replaced: &replaced,
         };
         let in_force = holds_in_force(parts);
         let kept_out: Vec<bool> = (0..versions.len())
@@ -777,32 +775,41 @@ struct Unheld<'a> {
     /// The version in the file first.
     versions: &'a [Version],
     formal: &'a [bool],
-    parts: &'a [PartRecord],
-    roles: &'a Roles,
-    /// For each version, the versions that are formal only with it
-    /// ([`needed_by`]).
-    needed: &'a [Vec<bool>],
+    /// For each version, the versions it replaced
+    /// ([`replaced_directly`]): read once, and followed by every walk.
+    replaced: &'a [Vec<usize>],
+}
+
+/// For each of `versions`, the versions it replaced, were there no hold:
+/// those its acceptances among `parts` name that are `formal`, and that it
+/// lacks nothing to replace, the reviewers holding the roles `roles` gives
+/// them. A version that is formal only with it (`needed`, [`needed_by`])
+/// is not one of them: it rests on that version, and an acceptance that
+/// names it, of a part that version has, was given to a later version that
+/// took that part back.
+fn replaced_directly(
+    versions: &[Version],
+    formal: &[bool],
+    parts: &[PartRecord],
+    roles: &Roles,
+    needed: &[Vec<bool>],
+) -> Vec<Vec<usize>> {
+    (0..versions.len())
+        .map(|index| {
+            replaced_by(&versions[index], versions, parts)
+                .into_iter()
+                .flatten()
+                .filter(|replaced| formal[*replaced] && !needed[index][*replaced])
+                .filter(|replaced| {
+                    let replaced = Some(&versions[*replaced]);
+                    missing(&versions[index], replaced, parts, roles).is_empty()
+                })
+                .collect()
+        })
+        .collect()
 }
 
 impl Unheld<'_> {
-    /// The versions the version `index` replaced: those its acceptances
-    /// name that are formal, and that it lacks nothing to replace. A
-    /// version that is formal only with `index` is not one of them: it
-    /// rests on `index`, and an acceptance that names it, of a part
-    /// `index` has, was given to a later version that took that part back
-    /// ([`needed_by`]).
-    fn replaced_by(&self, index: usize) -> Vec<usize> {
-        replaced_by(&self.versions[index], self.versions, self.parts)
-            .into_iter()
-            .flatten()
-            .filter(|replaced| self.formal[*replaced] && !self.needed[index][*replaced])
-            .filter(|replaced| {
-                let replaced = Some(&self.versions[*replaced]);
-                missing(&self.versions[index], replaced, self.parts, self.roles).is_empty()
-            })
-            .collect()
-    }
-
     /// The versions the version `index` rests on: those it replaced, those
     /// they replaced, and so on, each once.
     fn rests_on(&self, index: usize) -> Vec<usize> {
@@ -817,7 +824,7 @@ impl Unheld<'_> {
         let mut found: Vec<usize> = Vec::new();
         let mut pending = vec![index];
         while let Some(next) = pending.pop() {
-            for replaced in self.replaced_by(next) {
+            for &replaced in &self.replaced[next] {
                 if replaced != index && followed(replaced) && !found.contains(&replaced) {
                     found.push(replaced);
                     pending.push(replaced);
