@@ -83,6 +83,7 @@ function failing(id: string, overrides: Partial<FailingHold> = {}): FailingHold 
     side: 'pro',
     text: stored('the gone claim'),
     abstained: false,
+    released: false,
     tags: [],
     without_target: true,
     destinations: ['leaf', 'root'],
@@ -653,6 +654,67 @@ describe('the review of a project of format 2', () => {
     const held = await screen.findByRole('region', { name: 'A hold in force on the node' })
     expect(held).toHaveTextContent('by ? iwata in inka serve on fiat:leaf: placed last week')
     expect(held).not.toHaveTextContent('not shown')
+  })
+
+  test('goes on to the queue after a release that does not end a failing hold, which stays listed', async () => {
+    const user = userEvent.setup()
+    const fetcher = answer()
+    const page = format2()
+    page.failing_holds = [failing('sha256:ff')]
+    // The release is recorded and does not meet the `release` rule on the
+    // hold: the hold still fails the overall result.
+    const after = format2()
+    after.failing_holds = [failing('sha256:ff', { released: true, unmet: ['release *'] })]
+    renderAt('/review', [page, after])
+    expect(where()).toBe('/review/hold/sha256%3Aff')
+
+    await user.type(screen.getByLabelText('Comment'), 'no longer an objection')
+    await user.click(screen.getByRole('button', { name: 'Release hold' }))
+
+    await waitFor(() =>
+      expect(sentAll(fetcher)).toEqual([
+        {
+          target: null,
+          view_hash: null,
+          decision: { label: 'release', hold: 'sha256:ff', comment: 'no longer an objection' },
+        },
+      ]),
+    )
+    // The reviewer is not asked about it again: the walk goes on.
+    await waitFor(() => expect(where()).toBe('/review/leaf'))
+    // The hold is still listed, as one the reviewer released.
+    const listed = screen.getByRole('alert', { name: 'Holds that fail the overall result' })
+    expect(listed).toHaveTextContent('sha256:ff')
+    expect(listed).toHaveTextContent('(you released it: it stays in force)')
+  })
+
+  test('a failing hold the reviewer released without ending it is not asked about on a later page read', () => {
+    const page = format2()
+    page.failing_holds = [
+      failing('sha256:ff', { released: true, unmet: ['release *'] }),
+      failing('sha256:gg', { comment: 'too weak' }),
+    ]
+    renderAt('/review', page)
+
+    // The walk starts with the hold that is still to be dealt with.
+    expect(where()).toBe('/review/hold/sha256%3Agg')
+    // Both are listed for information.
+    const listed = screen.getByRole('alert', { name: 'Holds that fail the overall result' })
+    expect(listed).toHaveTextContent('sha256:ff')
+    expect(listed).toHaveTextContent('sha256:gg')
+  })
+
+  test('a hold the reviewer released without ending it, opened, still takes its operations and says so', () => {
+    const page = format2()
+    page.failing_holds = [failing('sha256:ff', { released: true, unmet: ['release *'] })]
+    renderAt('/review/hold/sha256%3Aff', page)
+
+    expect(
+      screen.getByText('You released it, and it stays in force: it stays listed while it stands.'),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Release hold' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Reattach hold' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Abstain' })).toBeInTheDocument()
   })
 
   test('a comment typed for a release goes with the hold to a reattachment, and back', async () => {

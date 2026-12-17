@@ -9,10 +9,11 @@ use inka_core::counting::HoldRuling;
 use inka_core::eval::Evaluation;
 use inka_core::identity::{Device, Issuers, Provider, test_issuer};
 use inka_core::record::Timestamp;
-use inka_core::record::v2::Record;
-use inka_core::records;
-use inka_core::review::{self, Operation, QueueState, derive_queue};
+use inka_core::record::v2::{Frontend, Label, Record};
+use inka_core::records::{self, Records};
+use inka_core::review::{self, Operation, QueueState, Raise, Reviewer, derive_queue};
 use inka_core::sign_again;
+use inka_core::storage::WorkingTree;
 
 mod common;
 use common::format2::{Project, on_hold};
@@ -537,4 +538,402 @@ fn signing_again_does_not_offer_a_hold_its_signed_releases_end() {
 
     // Assert
     assert_eq!(offered, Vec::<Record>::new());
+}
+
+/// `ARGUMENT` with `cell` gone, and `root`, which listed it: `other` rests
+/// on `pack`, a `#thermal` fiat of another text, so a hold placed on `cell`
+/// is in force on no node.
+const REPLACED: &str = "\
+objective other {
+    ```
+    another claim
+    ```
+    supporters: pack
+}
+
+fiat pack #thermal {
+    ```
+    the pack
+    ```
+}
+";
+
+/// The standing of the hold `hold`, which is still listed.
+fn standing<'e>(evaluation: &'e Evaluation, hold: &Record) -> &'e inka_core::eval::HoldStanding {
+    let id = hold.id().to_string();
+    evaluation
+        .holds
+        .iter()
+        .find(|standing| standing.id == id)
+        .unwrap_or_else(|| panic!("the hold {id} is listed: {:?}", evaluation.holds))
+}
+
+#[test]
+fn a_release_rule_is_on_a_hold_in_force_on_no_node_by_the_node_its_record_describes() {
+    // A hold placed on `fiat cell #power`, which is then gone with the node
+    // that listed it: the hold is in force on no node. Each selector
+    // selects the recorded node by one of its kind, its id and its tags.
+    for selector in ["fiat cell", "cell", "* #power", "fiat * #power"] {
+        // Arrange: only the chief releases what the selector selects.
+        let rules = format!("release {selector} {{\n    require: role(chief)\n}}\n");
+        let mut project = accepted(&rules);
+        let hold = project.hold("sato", "cell", "not shown");
+        project.write(&[REPLACED.to_owned()]);
+        assert_eq!(
+            standing(&project.evaluate(), &hold).in_force_on,
+            Vec::<String>::new(),
+            "{selector}"
+        );
+
+        // Act: dave, whom the rule does not allow, releases it, then carol.
+        project.release("dave", &hold);
+        let disallowed = project.evaluate();
+        project.release("carol", &hold);
+        let allowed = project.evaluate();
+
+        // Assert: the rule is on the hold, so dave's release leaves it,
+        // with the rule named, and the chief's ends it.
+        assert!(in_force(&disallowed, &hold), "{selector}");
+        assert_eq!(
+            standing(&disallowed, &hold).unmet,
+            [format!("release {selector}")],
+            "{selector}"
+        );
+        assert!(!in_force(&allowed, &hold), "{selector}");
+    }
+}
+
+#[test]
+fn a_release_rule_that_selects_only_nodes_of_the_argument_now_is_not_on_a_hold_in_force_on_none() {
+    // The recorded node is `fiat cell #power`; these select `other` or
+    // `pack`, nodes the hold is not in force on, by kind, id and tag.
+    for selector in ["objective *", "pack", "* #thermal"] {
+        // Arrange
+        let rules = format!("release {selector} {{\n    require: role(chief)\n}}\n");
+        let mut project = accepted(&rules);
+        let hold = project.hold("sato", "cell", "not shown");
+        project.write(&[REPLACED.to_owned()]);
+
+        // Act
+        project.release("dave", &hold);
+        let evaluation = project.evaluate();
+
+        // Assert: no `release` rule is on the hold, and any one release
+        // ends it.
+        assert!(!in_force(&evaluation, &hold), "{selector}");
+    }
+}
+
+/// `root` rests on `left` and `right`; `left` on `leaf`, and `right` on
+/// `other` and, when `twin`, on a fiat of the same text as `leaf`.
+fn halves(twin: bool) -> String {
+    let (right, more) = if twin {
+        (
+            "other, twin",
+            "\nfiat twin #power {\n    ```\n    taken as given\n    ```\n}\n",
+        )
+    } else {
+        ("other", "")
+    };
+    format!(
+        "objective root {{\n    ```\n    the claim\n    ```\n    supporters: left, right\n}}\n\n\
+         structure left {{\n    ```\n    the left half\n    ```\n    supporters: leaf\n}}\n\n\
+         structure right {{\n    ```\n    the right half\n    ```\n    supporters: {right}\n}}\n\n\
+         fiat leaf #power {{\n    ```\n    taken as given\n    ```\n}}\n\n\
+         fiat other #thermal {{\n    ```\n    something else\n    ```\n}}\n{more}"
+    )
+}
+
+/// Two reviewers release a hold together.
+const TWO_RELEASE: &str = "release * {\n    require: any(2)\n}\n";
+
+#[test]
+fn a_session_covers_a_twin_of_a_hold_released_only_in_part() {
+    // Arrange: sato's hold on `leaf`, released by dave alone where two
+    // reviewers release; then a twin of `leaf` is written under `right`.
+    let mut project = project(&halves(false), TWO_RELEASE);
+    let hold = project.hold("sato", "leaf", "not shown");
+    project.release("dave", &hold);
+    project.write(&[halves(true)]);
+
+    // Act: a session of erin's covers what the hold does not reach.
+    let written = project
+        .apply("erin", Operation::Cover)
+        .expect("the session covers");
+
+    // Assert: the hold is not ended, so its twin is covered: one hold of
+    // erin's on the twin, which names the hold and the lister.
+    assert_eq!(written.len(), 1, "{written:?}");
+    let cover = &written[0];
+    assert_eq!(cover.label(), Label::Hold);
+    assert_eq!(cover.approver(), "erin");
+    assert_eq!(cover.target().to_string(), "fiat:twin");
+    assert_eq!(
+        cover.comment(),
+        Some(format!("covers {} on structure:right", hold.id()).as_str())
+    );
+    assert!(project.records().contains(cover));
+    // Both holds are in force on both nodes of the text, and nothing is
+    // left to cover.
+    let evaluation = project.evaluate();
+    assert_eq!(standing(&evaluation, &hold).in_force_on, ["leaf", "twin"]);
+    assert_eq!(standing(&evaluation, &hold).unmet, ["release *"]);
+    assert_eq!(standing(&evaluation, cover).in_force_on, ["leaf", "twin"]);
+    assert_eq!(
+        project.apply("erin", Operation::Cover).expect("no gap"),
+        Vec::<Record>::new()
+    );
+}
+
+#[test]
+fn a_session_covers_nothing_for_a_hold_its_releases_end() {
+    // Arrange: as above, with the second release the rule asks for.
+    let mut project = project(&halves(false), TWO_RELEASE);
+    let hold = project.hold("sato", "leaf", "not shown");
+    project.release("dave", &hold);
+    project.release("bob", &hold);
+    project.write(&[halves(true)]);
+    let before = project.records();
+
+    // Act
+    let written = project
+        .apply("erin", Operation::Cover)
+        .expect("the session reads");
+
+    // Assert: an ended hold lands nowhere, and has no place to cover.
+    assert_eq!(written, Vec::<Record>::new());
+    assert_eq!(project.records(), before);
+    assert!(!in_force(&project.evaluate(), &hold));
+}
+
+#[test]
+fn a_reattachment_whose_release_does_not_end_the_old_hold_leaves_it_beside_the_new_one() {
+    // Arrange: sato's hold on `cell`, which is then gone with the node that
+    // listed it: the hold fails the overall result. Two reviewers release
+    // a hold.
+    let mut project = accepted(TWO_RELEASE);
+    let old = project.hold("sato", "cell", "not shown");
+    project.write(&[REPLACED.to_owned()]);
+
+    // Act: dave reattaches it to `pack`.
+    let written = project
+        .apply(
+            "dave",
+            Operation::Reattach {
+                hold: old.id(),
+                to: "pack".to_owned(),
+                comment: None,
+            },
+        )
+        .expect("the reattachment is recorded");
+
+    // Assert: a hold of dave's on `pack` that quotes the old one, and a
+    // release of the old one that names it.
+    assert_eq!(written.len(), 2, "{written:?}");
+    let (new, release) = (&written[0], &written[1]);
+    assert_eq!(new.label(), Label::Hold);
+    assert_eq!(new.approver(), "dave");
+    assert_eq!(new.target().to_string(), "fiat:pack");
+    assert_eq!(
+        new.comment(),
+        Some("reattached from the hold of sato on fiat:cell: not shown")
+    );
+    assert_eq!(release.label(), Label::Release);
+    assert_eq!(release.re(), Some(old.id()));
+    assert_eq!(
+        release.comment(),
+        Some(format!("reattached to fiat:pack as {}", new.id()).as_str())
+    );
+    assert!(
+        written
+            .iter()
+            .all(|record| project.records().contains(record))
+    );
+    // The release is one of the two the rule needs: the old hold stays in
+    // force beside the new one, and still fails the overall result.
+    let evaluation = project.evaluate();
+    assert_eq!(standing(&evaluation, &old).unmet, ["release *"]);
+    assert!(standing(&evaluation, &old).fails);
+    assert_eq!(standing(&evaluation, new).in_force_on, ["pack"]);
+    assert_eq!(on_hold(&evaluation), ["pack"]);
+
+    // Act: bob records the other release the rule needs.
+    project.release("bob", &old);
+
+    // Assert: the old hold is ended, and the new one stands.
+    let evaluation = project.evaluate();
+    assert!(!in_force(&evaluation, &old));
+    assert!(in_force(&evaluation, new));
+}
+
+/// Writes the defeater `id` on `cell` from the hold `from`, as `approver`.
+fn turn_into_defeater(
+    project: &Project,
+    approver: &str,
+    from: &Record,
+    id: &str,
+    second: u32,
+) -> Result<Vec<Record>, review::DecideError> {
+    let argument = project.argument();
+    let store = project.store();
+    let storage = WorkingTree::new(project.dir.path());
+    let reviewer = Reviewer {
+        storage: &storage,
+        records_dir: &store,
+        approver,
+        phase: &argument.manifest.phases.current,
+        frontend: Frontend::Review,
+        issuers: Issuers::shipped(),
+        device: None,
+    };
+    review::apply(
+        &reviewer,
+        project.dir.path(),
+        &argument,
+        None,
+        Operation::Raise(Raise {
+            on: "cell".to_owned(),
+            id: id.to_owned(),
+            description: "nothing shows the cell".to_owned(),
+            until: None,
+            from_hold: Some(from.id()),
+        }),
+        instant(second),
+    )
+    .map(|written| match written {
+        Records::V2(records) => records,
+    })
+}
+
+#[test]
+fn a_hold_turned_into_a_defeater_stays_in_force_until_its_releases_meet_the_rule() {
+    // Arrange: sato's hold on `cell`, where two reviewers release a hold.
+    let mut project = accepted(TWO_RELEASE);
+    let old = project.hold("sato", "cell", "not shown");
+
+    // Act: dave turns it into a defeater.
+    let written = turn_into_defeater(&project, "dave", &old, "cell_not_shown", 1)
+        .expect("the defeater is written");
+
+    // Assert: dave's hold on the defeater, and a release of the old hold
+    // that names the defeater.
+    assert_eq!(written.len(), 2, "{written:?}");
+    assert_eq!(written[0].label(), Label::Hold);
+    assert_eq!(written[0].approver(), "dave");
+    assert_eq!(written[0].target().to_string(), "fiat:cell_not_shown");
+    assert_eq!(written[0].comment(), Some("raised in review"));
+    assert_eq!(written[1].label(), Label::Release);
+    assert_eq!(written[1].re(), Some(old.id()));
+    assert_eq!(
+        written[1].comment(),
+        Some("turned into defeater cell_not_shown")
+    );
+    assert!(
+        written
+            .iter()
+            .all(|record| project.records().contains(record))
+    );
+    // The release is one of the two the rule needs: the old hold is still
+    // in force on `cell`, beside the hold on the defeater.
+    let evaluation = project.evaluate();
+    assert_eq!(standing(&evaluation, &old).in_force_on, ["cell"]);
+    assert_eq!(standing(&evaluation, &old).unmet, ["release *"]);
+    assert_eq!(
+        standing(&evaluation, &written[0]).in_force_on,
+        ["cell_not_shown"]
+    );
+
+    // Act: bob turns the hold, which is not ended, into another defeater.
+    let again = turn_into_defeater(&project, "bob", &old, "cell_not_tested", 2)
+        .expect("a hold that is not ended is turned into a defeater");
+
+    // Assert: his release is the second, and the old hold is ended.
+    assert_eq!(again.len(), 2, "{again:?}");
+    assert_eq!(again[1].re(), Some(old.id()));
+    let evaluation = project.evaluate();
+    assert!(!in_force(&evaluation, &old));
+    assert!(in_force(&evaluation, &again[0]));
+}
+
+#[test]
+fn a_hold_whose_only_signed_release_the_rules_do_not_allow_is_signed_again() {
+    // Arrange: only the holder releases; suzuki, who did not place it,
+    // releases sato's unsigned hold signed.
+    let mut project = accepted("release * {\n    require: holder\n}\n");
+    let hold = project.hold("sato", "cell", "not shown");
+    signed(
+        &mut project,
+        &device("suzuki", "2002", 5),
+        release_of(&hold),
+        1,
+    );
+    let iwata = device("iwata", "1001", 4);
+    let before = project.records();
+
+    // Act: iwata signs the hold again.
+    let again = signed(
+        &mut project,
+        &iwata,
+        Operation::SignAgain { hold: hold.id() },
+        2,
+    );
+
+    // Assert: one signed hold of iwata's that says what the unsigned one
+    // says, appended to the records as they were.
+    assert_eq!(again.label(), Label::Hold);
+    assert_eq!(again.approver(), "iwata");
+    assert!(again.signature().is_some());
+    assert_eq!(again.target(), hold.target());
+    assert_eq!(again.view_hash(), hold.view_hash());
+    assert_eq!(again.side(), hold.side());
+    assert_eq!(again.comment(), hold.comment());
+    assert_eq!(again.ancestors(), hold.ancestors());
+    assert_eq!(again.tags(), hold.tags());
+    assert_eq!(again.re(), None);
+    let after = project.records();
+    assert_eq!(after.len(), before.len() + 1);
+    assert!(before.iter().all(|record| after.contains(record)));
+    assert!(after.contains(&again));
+    // Both holds are in force on `cell`; the unsigned one still says which
+    // rule its release does not meet, and iwata is not offered it again.
+    let evaluation = project.evaluate();
+    assert_eq!(standing(&evaluation, &hold).in_force_on, ["cell"]);
+    assert_eq!(standing(&evaluation, &hold).unmet, ["release *"]);
+    assert_eq!(standing(&evaluation, &again).in_force_on, ["cell"]);
+    assert_eq!(standing(&evaluation, &again).unmet, Vec::<String>::new());
+    assert_eq!(offered(&project, &iwata), Vec::<Record>::new());
+}
+
+#[test]
+fn the_page_says_that_its_reviewer_released_a_failing_hold_their_release_did_not_end() {
+    // Arrange: sato's hold on `cell`, which is then gone with the node that
+    // listed it: the hold fails the overall result. Only the holder
+    // releases, and dave releases it.
+    let mut project = accepted("release * {\n    require: holder\n}\n");
+    let hold = project.hold("sato", "cell", "not shown");
+    project.write(&[REPLACED.to_owned()]);
+    project.release("dave", &hold);
+    let failing = |reviewer: Option<&str>| {
+        let page = serde_json::to_value(inka_core::wire::page(
+            project.dir.path(),
+            reviewer,
+            Issuers::shipped(),
+        ))
+        .expect("a page serializes");
+        page["failing_holds"].clone()
+    };
+
+    // Act
+    let for_dave = failing(Some("dave"));
+    let for_bob = failing(Some("bob"));
+    let for_nobody = failing(None);
+
+    // Assert: the hold is listed for each, and marked as released for
+    // dave only, who is not asked about it again.
+    for (listed, released) in [(&for_dave, true), (&for_bob, false), (&for_nobody, false)] {
+        assert_eq!(listed.as_array().map(Vec::len), Some(1), "{listed}");
+        assert_eq!(listed[0]["id"], hold.id().to_string());
+        assert_eq!(listed[0]["unmet"], serde_json::json!(["release *"]));
+        assert_eq!(listed[0]["released"], released, "{listed}");
+    }
 }

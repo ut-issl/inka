@@ -7,8 +7,8 @@
  * from the server; nothing here decides what is queued or in what order.
  *
  * The walk starts with the holds that fail the overall result and that the
- * reviewer has not abstained on, each on a screen of its own, every time the
- * page is read; then come the targets of the queue, one local view at a
+ * reviewer has neither abstained on nor released without ending them, each
+ * on a screen of its own, every time the page is read; then come the targets of the queue, one local view at a
  * time, each taken in the five steps of {@link Steps}. Any target can be
  * opened directly; one the reviewer has judged offers Change decision.
  *
@@ -86,8 +86,10 @@ export function ReviewSurface({
   const { id: requestedId, hold: requestedHold } = useParams()
   const walk = snapshot.queue.walk
   const failing = snapshot.failing_holds
-  // Every page read puts the holds that fail the overall result first.
-  const toAsk = reviewer === null ? [] : failing.filter((hold) => !hold.abstained)
+  // Every page read puts the holds that fail the overall result first. One
+  // the reviewer has abstained on, or has released without ending it, is
+  // not asked about again: it stays listed above.
+  const toAsk = reviewer === null ? [] : failing.filter((hold) => !hold.abstained && !hold.released)
   const [outcome, setOutcome] = useState<Outcome | null>(null)
   const say = useCallback(
     (kind: Outcome['kind'], message: string, note?: string) => setOutcome({ kind, message, note }),
@@ -451,6 +453,7 @@ function FailingHolds({ holds }: { holds: readonly FailingHold[] }) {
             <br />
             <span>{neutralize(whyAHoldFails(hold))}</span>
             {hold.abstained ? <span> (you abstained on it)</span> : null}
+            {hold.released ? <span> (you released it: it stays in force)</span> : null}
           </li>
         ))}
       </ul>
