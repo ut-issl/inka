@@ -315,7 +315,9 @@ has the `frontend` value `review`.
   Under a recording `inka serve` — started with `--as`, or without it on a device with a valid certificate
   (Signing) — the page is the session: when it opens, the core in the browser registers, and the server signs
   what it wrote when it signs, and writes it (`POST /api/sign`, `POST /api/write`). The server itself writes
-  nothing as it starts, so one that cannot listen registers nothing. A session that signs registers first,
+  nothing as it starts, so one that cannot listen registers nothing. Nor does it print a line for a defeater
+  registered or not registered: the page names the defeaters that are not registered (`web-ui.md`, Review
+  surface). A session that signs registers first,
   and covers on a second start once the registrations are signed and written. Started read-only the server
   writes nothing and warns of the defeaters that are not registered.
 - After the registrations, a session covers each place a hold stands on, by its text or by its id after an
