@@ -114,6 +114,9 @@ charge of. A role is declared once.
 - A member is a reviewer name — an identifier, or a double-quoted string when it does not fit the identifier
   grammar, as an email address does not — or an account, `id(<provider>:<number>)`, as in `id(github:583231)`.
   The provider and the number are those a certificate carries (`spec.md`, Identity).
+- A name, written either way, must be one a record can carry as its reviewer name: ASCII letters, digits and `.`,
+  `_`, `-`, `+`, `@`, with no `.` at either end, and not the name of a device on Windows such as `con`. A string
+  such as `"Alice Smith"` matches no record, so it is an error, in a role and in `including(...)` alike.
 - A member named by name is matched by the reviewer name of a record. A login name that was freed can be taken by
   another person, who then holds the role. A member named by `id(...)` is matched only by signed records whose
   certificate names that provider and that number, so it survives a change of name and cannot be taken over.
@@ -383,6 +386,9 @@ Errors, each with its position in the file:
   accepts, which cannot be compared with the current phase of the version that is replaced. `fresh(p)` can be
   used, and is read as on a node. The evaluation reads a rule with such a `fresh` as met by nothing.
 - Two rules with the same heading.
+- A member named by a name that no record can carry as its reviewer name, in a role or in `including(...)`. The
+  error is at the name and gives the record's reason: `` no record can carry the name `"Alice Smith"` as its
+  reviewer: it contains ` `; a name is ASCII letters and digits and `.`, `_`, `-`, `+`, `@` ``.
 - A part of the policy that no one could ever replace (see below).
 
 Warnings:
@@ -429,12 +435,16 @@ before the version becomes formal.
   left with its members named by `id(...)` alone. A rule on the policy that could then not be met is a warning at
   its heading: `` the rule `accept policy role chief` could not be met without `dave`, so a later version could
   change role `chief` only with them ``. A rule that cannot be met at all is the error above, and is not warned
-  of again.
+  of again. A name that no record can carry is an error where it is written, so it is not left out in turn, and
+  neither evaluation says more of the rules that read it.
 - With the same option, a rule on nodes or holds that no set of reviewers can meet other than by `forbidden` is a
   warning: `forbidden` is read as met, since it says on purpose that a target cannot be accepted, and the warning
   gives what stands in the way besides it, in the words of the error: `` no set of reviewers can meet the rule
-  `accept fiat *`: `role(board)` asks for role `board`, which has no member ``. A `hold` rule asks for no
-  reviewer, and a rule whose selector selects no node is warned of as such, so neither is read. Here
+  `accept fiat *`: `role(board)` asks for role `board`, which has no member ``. The nodes a rule selects are
+  those the counting applies it to: an `accept` rule the nodes on the pro side, a `resolved` rule those on the
+  con side, and a `release` rule the nodes of either side, since it selects holds. A node on no single side is an
+  error or a warning of the argument, and is selected by neither an `accept` nor a `resolved` rule. A `hold` rule
+  asks for no reviewer, and a rule that selects no node applies to nothing, so neither is read. Here
   `owner(node)` can be met when some role in charge of a tag that a node the rule selects carries has a member,
   and `owner(hold)` when some role in charge of any tag has a member, since the tags of a hold are known only
   when it is recorded.

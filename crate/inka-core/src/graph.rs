@@ -792,15 +792,17 @@ pub fn check_with(project: &Project, single_points: bool) -> Diagnostics {
         &project.blocks,
         project.manifest.project.format,
     ));
-    // Sides are those of an argument that has them: one whose graph builds
-    // and has no node on both.
     let mut warnings = [project.source_warnings.clone(), warnings].concat();
     // The policy of a project of format 3 is checked against the argument
-    // it applies to.
+    // it applies to. The sides are those the errors of the graph leave
+    // certain: a block on both sides, on none, or with a duplicated id has
+    // none.
     if let Some(policy) = &project.policy {
+        let usable = Graph::build_usable(&project.blocks);
         let found = crate::policy::check::check(
             policy,
             &project.blocks,
+            &|id| usable.side(id),
             &project.manifest.phases,
             single_points,
         );
