@@ -779,7 +779,12 @@ UI alike.
   starts a hold on every defeater in the source that is not registered (see
   [Sides](#sides)), under the reviewer of the session, with the comment
   `registered from source`. On a branch whose author never started a review —
-  an LLM, say — the defeaters are registered under whoever reviews first.
+  an LLM, say — the defeaters are registered under whoever reviews first. A
+  session does not write a registration hold that the `hold` rules of the
+  defeater would leave out — an unsigned one where they keep only signed
+  holds, say — since it would register nothing; it says so, with the rule, and
+  the defeater is registered by a session whose hold the rules keep (see
+  [Policy language](policy-language.md), Holds).
 - A node can be judged from its own local view while its supporters and
   defeaters are still unestablished.
 
@@ -872,7 +877,8 @@ the key on the device, sign records with that key.
   (`only: frontend(...)`), per node and rule. A record a rule leaves out
   counts for nothing under that rule, whatever its label. A `hold` rule can
   leave out holds in the same way; a hold it leaves out stops nothing and
-  registers no defeater. Without such a rule every hold counts, so a project
+  registers no defeater. It is still listed with the holds in force, marked
+  as left out on each node it is left out on. Without such a rule every hold counts, so a project
   that requires signatures and does not want a hold under a mere name to stop
   it writes a `hold` rule as well (see [Policy language](policy-language.md),
   Holds). eval and the review show how many records were left out, and with

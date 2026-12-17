@@ -246,6 +246,22 @@ fn rule_heading_tail(rule: &Rule) -> String {
     text
 }
 
+/// A selector as the heading of a rule writes it, `except` included.
+#[must_use]
+pub fn selector(selector: &Selector) -> String {
+    let mut text = selector_head(selector);
+    if !selector.except.is_empty() {
+        let patterns: Vec<String> = selector
+            .except
+            .iter()
+            .map(|entry| pattern(&entry.value))
+            .collect();
+        text.push_str(" except ");
+        text.push_str(&patterns.join(", "));
+    }
+    text
+}
+
 fn selector_head(selector: &Selector) -> String {
     let mut text = String::new();
     if let Some(mode) = &selector.mode {
@@ -364,7 +380,9 @@ fn operand_in_and(expr: &Expr) -> String {
     }
 }
 
-fn atom(atom: &Atom) -> String {
+/// A predicate as written, such as `role(chief, 2)`.
+#[must_use]
+pub fn atom(atom: &Atom) -> String {
     match atom {
         Atom::Any(count) => format!("any({count})"),
         Atom::Role { name, count: None } => format!("role({name})"),
@@ -411,7 +429,9 @@ pub fn pattern(pattern: &Pattern) -> String {
     }
 }
 
-fn label(label: Label) -> &'static str {
+/// A label as written: `accept`, `resolved`, `release` or `hold`.
+#[must_use]
+pub fn label(label: Label) -> &'static str {
     match label {
         Label::Accept => "accept",
         Label::Resolved => "resolved",
@@ -429,7 +449,9 @@ fn mode(mode: Mode) -> &'static str {
     }
 }
 
-fn compare(compare: Compare) -> &'static str {
+/// A comparison of `when` as written, such as `>=`.
+#[must_use]
+pub fn compare(compare: Compare) -> &'static str {
     match compare {
         Compare::Less => "<",
         Compare::LessEqual => "<=",

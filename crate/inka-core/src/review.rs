@@ -46,7 +46,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::argument::Argument;
-use crate::counting::{self, Reviewing};
+use crate::counting::{self, HoldRuling, Reviewing};
 use crate::eval::{
     EvalError, Evaluation, PhaseOrder, Standing, evaluate, expired_deadline, rule_of,
 };
@@ -56,6 +56,7 @@ use crate::hash::{InterfaceHash, LocalView, LocalViewError, StoredView, ViewHash
 use crate::identity::{Device, Issuers, SignError, SignatureError};
 use crate::judge::{Judge, judges_of};
 use crate::manifest::{Format, PhasesSection};
+use crate::policy::ast::Policy;
 use crate::record::v2::{self, Frontend};
 use crate::record::{InvalidTarget, Timestamp};
 use crate::recording;
@@ -81,8 +82,10 @@ pub enum QueueState {
         by: Vec<Judge>,
     },
     /// Acceptances cover the current content, but none of them is the
-    /// reviewer's own. Evaluation is satisfied; the reviewer has still not
-    /// judged the target.
+    /// reviewer's own. Evaluation is satisfied, or the rules of the policy
+    /// ask for more acceptances than these; the reviewer has still not
+    /// judged the target. Derived for no reviewer, it is the second case
+    /// only.
     AcceptedByOthers {
         /// Who accepted the current content, and where, as judges are
         /// listed.
@@ -226,6 +229,7 @@ pub struct ReviewQueue {
 pub fn derive_queue(
     view: &ArgumentView,
     phases: &PhasesSection,
+    policy: Option<&Policy>,
     records: &Records,
     evidence: &EvidenceSet,
     reviewer: Option<&str>,
@@ -233,6 +237,7 @@ pub fn derive_queue(
     derive_queue_for(
         view,
         phases,
+        policy,
         records,
         evidence,
         reviewer.map(Reviewing::unsigned),
@@ -248,12 +253,13 @@ pub fn derive_queue(
 pub fn derive_queue_for(
     view: &ArgumentView,
     phases: &PhasesSection,
+    policy: Option<&Policy>,
     records: &Records,
     evidence: &EvidenceSet,
     reviewer: Option<Reviewing<'_>>,
 ) -> Result<ReviewQueue, EvalError> {
     let order = PhaseOrder::new(phases)?;
-    let rule = rule_of(view, &order, records, evidence)?;
+    let rule = rule_of(view, &order, policy, records, evidence)?;
     derive_queue_by(view, evidence, reviewer, &rule, &order)
 }
 
@@ -344,6 +350,26 @@ fn derive_queue_by(
                 // of all who accepted are for showing.
                 if let Some(reviewer) = reviewer
                     && !acceptors.iter().any(|acceptor| acceptor.is(reviewer))
+                {
+                    queue.push_item(
+                        node,
+                        current_hash,
+                        QueueState::AcceptedByOthers { by: approvers },
+                        without_evidence.clone(),
+                    );
+                }
+            }
+            // Acceptances count, but the rules of the policy ask for more:
+            // the target waits for another reviewer's acceptance. It stays
+            // with a reviewer who has none that every rule keeps, and
+            // leaves the queue of one who has, as a satisfied target does.
+            Standing::Unmet {
+                approvers,
+                acceptors,
+                ..
+            } => {
+                if !reviewer
+                    .is_some_and(|reviewer| acceptors.iter().any(|acceptor| acceptor.is(reviewer)))
                 {
                     queue.push_item(
                         node,
@@ -629,11 +655,19 @@ pub fn page_for(
         manifest,
         evidence,
         view,
+        policy,
         ..
     } = argument;
     let records = records::load_with(records_dir, view.format, reader, issuers)?;
-    let evaluation = evaluate(view, &manifest.phases, &records, evidence)?;
-    let queue = derive_queue_for(view, &manifest.phases, &records, evidence, reviewer)?;
+    let evaluation = evaluate(view, &manifest.phases, policy.as_ref(), &records, evidence)?;
+    let queue = derive_queue_for(
+        view,
+        &manifest.phases,
+        policy.as_ref(),
+        &records,
+        evidence,
+        reviewer,
+    )?;
     let recorded = reviewed(
         argument,
         &records,
@@ -690,6 +724,9 @@ pub(crate) struct Reviewed {
     pub targets: HashSet<String>,
     /// The unreleased holds the reviewer has abstained on, by identifier.
     pub abstained: HashSet<String>,
+    /// The unreleased holds the reviewer has released, by identifier: their
+    /// releases did not meet the `release` rules on the hold.
+    pub released: HashSet<String>,
     /// Who holds each node a hold is in force on, by its id, as judges are
     /// listed ([`crate::judge::judges_of`]).
     pub holders: HashMap<String, Vec<Judge>>,
@@ -824,9 +861,12 @@ fn reviewed(
             .collect(),
         ..Reviewed::default()
     };
-    found.unregistered =
-        crate::recording::unregistered(&argument.view, &argument.evidence, records);
-    found.uncovered = crate::recording::uncovered(&argument.view, &argument.evidence, records);
+    // The page is read after the evaluation, which reads the policy the
+    // ruling does: it reads here as it read there.
+    if let Ok(ruling) = HoldRuling::of(argument) {
+        found.unregistered = crate::recording::unregistered(&ruling, records);
+        found.uncovered = crate::recording::uncovered(&ruling, records);
+    }
     found.not_stored = found
         .uncovered
         .iter()
@@ -844,8 +884,11 @@ fn reviewed(
         let Some(record) = held.get(&hold.id) else {
             continue;
         };
+        // A hold the `hold` rules of a node leave out holds nothing there.
         for node in &hold.in_force_on {
-            on.entry(node.as_str()).or_default().push(record);
+            if !hold.left_out_on.iter().any(|left| &left.node == node) {
+                on.entry(node.as_str()).or_default().push(record);
+            }
         }
     }
     for (node, holds) in &on {
@@ -875,6 +918,9 @@ fn reviewed(
         }
         if reviewer.is_some_and(|reviewer| counting::abstained_on(records, record.id(), reviewer)) {
             found.abstained.insert(hold.id.clone());
+        }
+        if reviewer.is_some_and(|reviewer| counting::released_by(records, record.id(), reviewer)) {
+            found.released.insert(hold.id.clone());
         }
     }
     let Some(reviewer) = reviewer else {
@@ -1044,6 +1090,10 @@ pub enum DecideError {
     NoPhase,
     #[error(transparent)]
     Store(#[from] StoreError),
+    /// The policy cannot be read for what it says of holds: a rule names a
+    /// phase that is not declared. `inka check` reports it.
+    #[error(transparent)]
+    Policy(EvalError),
     /// The record could not be signed with the key on the device.
     #[error("the record cannot be signed: {0}")]
     Sign(#[from] SignError),
@@ -1185,7 +1235,7 @@ pub(crate) fn ancestors_of(view: &ArgumentView, ids: &[&str]) -> Vec<[String; 2]
 /// The operation is any of those a review is made of ([`Operation`]): the
 /// five labels a record can carry, the hold a release or an abstain refers
 /// to, the reattachment of a hold, and a defeater raised into the source.
-/// It passes through [`recording::apply`], or [`recording::raise`] for a
+/// It passes through [`recording::apply_to`], or [`recording::raise`] for a
 /// defeater, which writes the records it stands for — one, or the two of a
 /// reattachment — or refuses it with the rule that is not met. A refused
 /// operation writes nothing.
@@ -1207,7 +1257,7 @@ pub(crate) fn ancestors_of(view: &ArgumentView, ids: &[&str]) -> Vec<[String; 2]
 /// operation, [`DecideError::UnknownTarget`] when the view has no node the
 /// operation names, [`DecideError::Changed`] when `expected` is not the
 /// current hash, [`DecideError::SideChanged`] when it is not the node's
-/// side, and otherwise whatever [`current_hash`] or [`recording::apply`]
+/// side, and otherwise whatever [`current_hash`] or [`recording::apply_to`]
 /// return.
 pub fn apply<S: Storage>(
     reviewer: &Reviewer<'_, S>,
@@ -1230,28 +1280,10 @@ pub fn apply<S: Storage>(
         )
         .map(Records::V2);
     }
-    judge(
-        reviewer,
-        &argument.view,
-        &argument.evidence,
-        expected.into(),
-        operation,
-        timestamp,
-    )
-}
-
-/// [`apply`] for an operation that records a judgement and leaves the
-/// argument as it is: it is decided on the view and the evidence alone. A
-/// defeater cannot be written through it, and is refused.
-fn judge<S: Storage>(
-    reviewer: &Reviewer<'_, S>,
-    view: &ArgumentView,
-    evidence: &EvidenceSet,
-    expected: Expected,
-    operation: Operation,
-    timestamp: Timestamp,
-) -> Result<Records, DecideError> {
-    recording::apply(reviewer, view, evidence, expected, operation, timestamp).map(Records::V2)
+    // An operation that records a judgement and leaves the argument as it
+    // is: it is decided on the view, the evidence and what the policy says
+    // of holds.
+    recording::apply_to(reviewer, argument, expected.into(), operation, timestamp).map(Records::V2)
 }
 
 #[cfg(test)]
@@ -1386,6 +1418,7 @@ mod tests {
         super::derive_queue(
             view,
             phases,
+            None,
             &Records::V2(records.to_vec()),
             evidence,
             reviewer,
@@ -1895,6 +1928,7 @@ mod tests {
         let evaluation = crate::eval::evaluate(
             &view,
             &phases("M1"),
+            None,
             &Records::V2(records.clone()),
             &EvidenceSet::default(),
         )

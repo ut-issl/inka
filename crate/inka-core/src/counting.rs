@@ -13,23 +13,38 @@
 //! abstain on a hold are about the hold, and neither replace a judgement nor
 //! are one.
 //!
-//! **Where a hold is in force.** A hold is in force from its record until a
-//! release that refers to it, and nothing else ends it. The nodes it is in
-//! force on are worked out by [`place`] from the current argument and what
-//! the record says of the argument it was written in, so that unlisting,
-//! removing or renaming nodes does not shake it off.
+//! **Where a hold is in force.** A hold is in force from its record until the
+//! releases that refer to it end it, and nothing else does: any one release
+//! does, unless the `release` rules of a policy on the hold ask for more
+//! ([`HoldRuling`]). The nodes it is in force on are worked out by [`place`]
+//! from the current argument and what the record says of the argument it
+//! was written in, so that unlisting, removing or renaming nodes does not
+//! shake it off. Of those, it stops each whose `hold` rules it passes.
+//!
+//! Whether the acceptances that count are enough is asked of the policy, in
+//! a project of format 3 that has one ([`crate::policy::count`]): they must
+//! meet every rule that applies to the node. Without a policy, or with no
+//! rule applying, one acceptance from anyone is.
 //!
 //! What a node needs of the nodes it lists is not decided here: that is
 //! evaluation's one rule for the good state of a node.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::eval::{BlameReason, EvalError, HoldStanding, PhaseOrder, Standing, expired_deadline};
+use crate::argument::Argument;
+use crate::eval::{
+    BlameReason, EvalError, HoldStanding, LeftOutOn, LeftOutRecord, PhaseOrder, Standing,
+    expired_deadline,
+};
 use crate::evidence::EvidenceSet;
 use crate::graph::Side;
 use crate::hash::{LocalView, ViewHash};
 use crate::identity::Signer;
 use crate::judge::{Judge, judges_of};
+use crate::manifest::PhasesSection;
+use crate::policy::ast::Policy;
+pub use crate::policy::count::LeftOut;
+use crate::policy::count::{HoldRules, NodeRules};
 use crate::record::v2::{Label, Record, RecordId, same_name};
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
 
@@ -335,6 +350,186 @@ impl<'a> Climb<'a> {
     }
 }
 
+/// Which holds the releases that refer to them end, and which nodes a hold
+/// stops, as the `release` and `hold` rules of a policy say
+/// (`policy-language.md` → Holds).
+///
+/// This is the one place both are decided: the evaluation, the review, the
+/// recording of a release or a reattachment, the registration of defeaters
+/// and the signing again of holds all ask here. Without a policy, any one
+/// release ends a hold, and every hold stops every node it is in force on.
+pub struct HoldRuling<'a> {
+    view: &'a ArgumentView,
+    evidence: &'a EvidenceSet,
+    current: Current,
+    rules: Option<HoldRules<'a>>,
+}
+
+impl<'a> HoldRuling<'a> {
+    /// The ruling on the holds of the argument of `view` under `policy`, in
+    /// the phases `phases`; with no policy, the built-in one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EvalError::LocalView`] when a hand-built view cannot be
+    /// hashed, and an error of the phases when `phases` or a rule of the
+    /// policy names a phase that is not declared.
+    pub fn new(
+        view: &'a ArgumentView,
+        evidence: &'a EvidenceSet,
+        phases: &PhasesSection,
+        policy: Option<&'a Policy>,
+    ) -> Result<Self, EvalError> {
+        let order = match policy {
+            Some(_) => PhaseOrder::new(phases)?,
+            None => PhaseOrder::new(&PhasesSection::default())?,
+        };
+        Self::with_order(view, evidence, &order, policy)
+    }
+
+    /// The ruling on the holds of `argument`, under its policy.
+    ///
+    /// # Errors
+    ///
+    /// As [`HoldRuling::new`].
+    pub fn of(argument: &'a Argument) -> Result<Self, EvalError> {
+        Self::new(
+            &argument.view,
+            &argument.evidence,
+            &argument.manifest.phases,
+            argument.policy.as_ref(),
+        )
+    }
+
+    /// [`HoldRuling::new`] for phases already put in order.
+    pub(crate) fn with_order(
+        view: &'a ArgumentView,
+        evidence: &'a EvidenceSet,
+        phases: &PhaseOrder,
+        policy: Option<&'a Policy>,
+    ) -> Result<Self, EvalError> {
+        let rules = policy
+            .map(|policy| HoldRules::new(policy, phases.clone()))
+            .transpose()?;
+        Ok(Self {
+            view,
+            evidence,
+            current: Current::of(view, evidence)?,
+            rules,
+        })
+    }
+
+    /// The argument the holds are placed in.
+    pub(crate) fn view(&self) -> &'a ArgumentView {
+        self.view
+    }
+
+    /// The evidence the argument is hashed with.
+    pub(crate) fn evidence(&self) -> &'a EvidenceSet {
+        self.evidence
+    }
+
+    /// The current argument as a hold is placed in it.
+    #[must_use]
+    pub fn current(&self) -> &Current {
+        &self.current
+    }
+
+    /// Where `hold` is in force in the current argument ([`place`]).
+    #[must_use]
+    pub fn place(&self, hold: &Record) -> Placement {
+        place(hold, &self.current)
+    }
+
+    /// Whether the releases of `records` that refer to `hold` end it.
+    #[must_use]
+    pub fn ended(&self, hold: &Record, records: &[Record]) -> bool {
+        let releases: Vec<&Record> = records
+            .iter()
+            .filter(|record| record.label() == Label::Release && record.re() == Some(hold.id()))
+            .collect();
+        self.ends(hold, &releases)
+    }
+
+    /// Whether `releases`, releases that refer to `hold`, end it.
+    #[must_use]
+    pub fn ends(&self, hold: &Record, releases: &[&Record]) -> bool {
+        self.unmet(hold, &self.place(hold), releases).is_none()
+    }
+
+    /// What keeps `hold`, placed at `placement`, in force after `releases`,
+    /// the releases that refer to it: `None` when they end it, and
+    /// otherwise the headings of the `release` rules on it they do not
+    /// meet, in the order of the file — none when no release refers to it.
+    ///
+    /// No release, no end. With one or more, the hold ends when they meet
+    /// every `release` rule on it; with none on it, any one ends it.
+    fn unmet(
+        &self,
+        hold: &Record,
+        placement: &Placement,
+        releases: &[&Record],
+    ) -> Option<Vec<String>> {
+        if releases.is_empty() {
+            return Some(Vec::new());
+        }
+        let rules = self.rules.as_ref()?;
+        let nodes = self.nodes(placement);
+        let unmet = rules.release(hold, &nodes, releases);
+        (!unmet.is_empty()).then_some(unmet)
+    }
+
+    /// The releases of `releases`, which refer to `hold`, placed at
+    /// `placement`, that the filters of a `release` rule on it leave out,
+    /// each with every such rule. Without a policy, none.
+    fn releases_left_out<'r>(
+        &self,
+        hold: &Record,
+        placement: &Placement,
+        releases: &[&'r Record],
+    ) -> Vec<(&'r Record, Vec<LeftOut>)> {
+        self.rules
+            .as_ref()
+            .map(|rules| rules.releases_left_out(hold, &self.nodes(placement), releases))
+            .unwrap_or_default()
+    }
+
+    /// The nodes of the view `placement` puts a hold on.
+    fn nodes(&self, placement: &Placement) -> Vec<&'a ViewNode> {
+        placement
+            .in_force_on
+            .iter()
+            .filter_map(|id| self.view.node(id))
+            .collect()
+    }
+
+    /// Whether `hold` stops `node`, a node it is in force on: it passes
+    /// every `hold` rule on the node. With none, or no policy, it does.
+    #[must_use]
+    pub fn stops(&self, hold: &Record, node: &ViewNode) -> bool {
+        self.left_out_by(hold, node).is_empty()
+    }
+
+    /// The `hold` rules on `node` that leave `hold` out, in the order of
+    /// the file: none when it stops the node.
+    #[must_use]
+    pub fn left_out_by(&self, hold: &Record, node: &ViewNode) -> Vec<LeftOut> {
+        self.rules
+            .as_ref()
+            .map(|rules| rules.left_out_by(hold, node))
+            .unwrap_or_default()
+    }
+
+    /// [`HoldRuling::left_out_by`] for the node `id`; a node the view does
+    /// not have leaves out no hold.
+    fn left_out_by_id(&self, hold: &Record, id: &str) -> Vec<LeftOut> {
+        self.view
+            .node(id)
+            .map(|node| self.left_out_by(hold, node))
+            .unwrap_or_default()
+    }
+}
+
 /// Whether two records are from the same approver.
 ///
 /// The one place approvers are compared: the last judgement on a target, and
@@ -448,6 +643,16 @@ pub fn abstained_on(records: &[Record], hold: RecordId, reviewer: Reviewing<'_>)
     })
 }
 
+/// Whether the session `reviewer` has released the hold `hold`. A release
+/// the `release` rules on the hold do not let end it leaves it in force,
+/// and the review does not ask the reviewer about it again.
+#[must_use]
+pub fn released_by(records: &[Record], hold: RecordId, reviewer: Reviewing<'_>) -> bool {
+    records.iter().any(|record| {
+        record.label() == Label::Release && record.re() == Some(hold) && reviewer.owns(record)
+    })
+}
+
 /// The judgement the session `reviewer` has on the text of
 /// `kind` that hashes to `hash`, on a node that is on `side`: the last one
 /// it recorded on that text, in the order of `records`.
@@ -511,10 +716,20 @@ fn is_judgement(record: &Record) -> bool {
     }
 }
 
-/// A hold that has not been released, placed in the current argument.
+/// A hold that the releases that refer to it do not end, placed in the
+/// current argument.
 struct InForce<'a> {
     record: &'a Record,
     placement: Placement,
+    /// The `release` rules on it that the releases that refer to it do not
+    /// meet: none when no release does.
+    unmet: Vec<String>,
+    /// The nodes it is in force on and stops nothing on, each with the
+    /// `hold` rules that leave it out there, in the order of `in_force_on`.
+    left_out: Vec<(String, Vec<LeftOut>)>,
+    /// The releases that refer to it and that the filters of a `release`
+    /// rule on it leave out, each with every such rule, in record order.
+    releases_left_out: Vec<(&'a Record, Vec<LeftOut>)>,
 }
 
 /// The counting rule of format 2 over one argument and one set of records.
@@ -523,55 +738,88 @@ pub(crate) struct Counting<'a> {
     phases: &'a PhaseOrder,
     /// The ids of the view, in its order, for a stable report.
     order: Vec<String>,
-    /// Every hold no release refers to, in record order.
+    /// Every hold the releases that refer to it do not end, in record
+    /// order.
     holds: Vec<InForce<'a>>,
-    /// The holds in force on each node, as indices into `holds`.
+    /// The holds that stop each node, as indices into `holds`: those in
+    /// force on it that pass its `hold` rules.
     on: HashMap<String, Vec<usize>>,
     /// The binds of a project of format 2 whose evidence is not imported:
     /// hashed with their reference, they take no accept and no resolved,
     /// and only a dismissal agrees to one of them, on the con side.
     without_evidence: HashSet<String>,
+    /// The rules of the policy that ask for acceptances of nodes, when the
+    /// project has a policy; `None` asks for one acceptance from anyone.
+    rules: Option<NodeRules<'a>>,
 }
 
 impl<'a> Counting<'a> {
-    /// Places every unreleased hold of `records` in the argument of `view`.
+    /// Places every hold of `records` that is not ended in the argument of
+    /// `view`, and reads the rules of `policy` that ask for acceptances and
+    /// that say which holds end and stop.
     ///
     /// # Errors
     ///
     /// Returns [`EvalError::LocalView`] when a hand-built view cannot be
-    /// hashed.
+    /// hashed, and [`EvalError::UnknownPolicyPhase`] when a rule of the
+    /// policy names a phase that is not declared.
     pub(crate) fn new(
         view: &ArgumentView,
         records: &'a [Record],
         evidence: &EvidenceSet,
         phases: &'a PhaseOrder,
+        policy: Option<&'a Policy>,
     ) -> Result<Self, EvalError> {
-        let current = Current::of(view, evidence)?;
-        // A release ends the hold it names, and only that one. Who may
-        // release is for a policy that does not exist yet: anyone may.
-        let released: HashSet<RecordId> = records
+        let rules = policy
+            .map(|policy| NodeRules::new(policy, phases))
+            .transpose()?;
+        let ruling = HoldRuling::with_order(view, evidence, phases, policy)?;
+        let mut releases: HashMap<RecordId, Vec<&Record>> = HashMap::new();
+        for record in records
             .iter()
             .filter(|record| record.label() == Label::Release)
-            .filter_map(Record::re)
-            .collect();
+        {
+            if let Some(hold) = record.re() {
+                releases.entry(hold).or_default().push(record);
+            }
+        }
+        // A hold stays in force until the releases that refer to it end it.
         let holds: Vec<InForce<'a>> = records
             .iter()
-            .filter(|record| record.label() == Label::Hold && !released.contains(&record.id()))
-            .map(|record| InForce {
-                record,
-                placement: place(record, &current),
+            .filter(|record| record.label() == Label::Hold)
+            .filter_map(|record| {
+                let placement = ruling.place(record);
+                let of_it = releases.get(&record.id()).map_or(&[][..], Vec::as_slice);
+                let unmet = ruling.unmet(record, &placement, of_it)?;
+                let left_out = placement
+                    .in_force_on
+                    .iter()
+                    .map(|id| (id.clone(), ruling.left_out_by_id(record, id)))
+                    .filter(|(_, rules)| !rules.is_empty())
+                    .collect();
+                let releases_left_out = ruling.releases_left_out(record, &placement, of_it);
+                Some(InForce {
+                    record,
+                    placement,
+                    unmet,
+                    left_out,
+                    releases_left_out,
+                })
             })
             .collect();
+        // It stops each node it is in force on whose `hold` rules it passes.
         let mut on: HashMap<String, Vec<usize>> = HashMap::new();
         for (index, hold) in holds.iter().enumerate() {
             for id in &hold.placement.in_force_on {
-                on.entry(id.clone()).or_default().push(index);
+                if !hold.left_out.iter().any(|(node, _)| node == id) {
+                    on.entry(id.clone()).or_default().push(index);
+                }
             }
         }
         Ok(Self {
             records,
             phases,
-            order: current.ids,
+            order: ruling.current.ids.clone(),
             holds,
             on,
             without_evidence: view
@@ -580,16 +828,23 @@ impl<'a> Counting<'a> {
                 .filter(|node| crate::review::without_evidence(node, evidence).is_some())
                 .map(|node| node.id.clone())
                 .collect(),
+            rules,
         })
     }
 
-    /// The holds in force on `node`, in record order.
+    /// The holds that stop `node`, in record order.
     fn holds_on(&self, node: &ViewNode) -> impl Iterator<Item = &Record> {
+        self.stopping(node).map(|hold| hold.record)
+    }
+
+    /// The holds that stop `node`, in record order, with what keeps each
+    /// in force.
+    fn stopping(&self, node: &ViewNode) -> impl Iterator<Item = &InForce<'a>> {
         self.on
             .get(&node.id)
             .into_iter()
             .flatten()
-            .map(|&index| self.holds[index].record)
+            .map(|&index| &self.holds[index])
     }
 
     /// Each approver's last judgement on the target `node` is at `hash`: of
@@ -615,26 +870,58 @@ impl<'a> Counting<'a> {
     }
 }
 
-fn on_hold(hold: &Record) -> BlameReason {
-    BlameReason::OnHold {
-        by: Judge::of(hold),
-        comment: hold
-            .comment()
-            .expect("a hold record carries a comment")
-            .to_owned(),
-        target: hold.target().to_string(),
+/// Who gave each of `acceptances`, as a session is told apart.
+fn acceptors(acceptances: &[&Record]) -> Vec<Acceptor> {
+    acceptances
+        .iter()
+        .map(|record| Acceptor {
+            name: record.approver().to_owned(),
+            signed: record.signature().is_some(),
+            signer: record.signer().cloned(),
+        })
+        .collect()
+}
+
+/// `record`, left out on the node `node` or of the hold `hold` by `rules`.
+fn left_out_record(
+    record: &Record,
+    node: Option<&str>,
+    hold: Option<&str>,
+    rules: Vec<LeftOut>,
+) -> LeftOutRecord {
+    LeftOutRecord {
+        id: record.id().to_string(),
+        label: record.label(),
+        by: Judge::of(record),
+        target: record.target().to_string(),
+        node: node.map(str::to_owned),
+        hold: hold.map(str::to_owned),
+        rules,
     }
 }
 
-impl Counting<'_> {
+fn on_hold(hold: &InForce<'_>) -> BlameReason {
+    BlameReason::OnHold {
+        by: Judge::of(hold.record),
+        comment: hold
+            .record
+            .comment()
+            .expect("a hold record carries a comment")
+            .to_owned(),
+        target: hold.record.target().to_string(),
+        unmet: hold.unmet.clone(),
+    }
+}
+
+impl<'a> Counting<'a> {
     /// How `node` stands, its current view hash being `hash`.
     pub(crate) fn standing(&self, node: &ViewNode, hash: ViewHash) -> Result<Standing, EvalError> {
         // A hold makes the judgement on its node fail, whatever else is
         // recorded on it: no acceptance lifts it.
-        let holds: Vec<&Record> = self.holds_on(node).collect();
+        let holds: Vec<&InForce<'_>> = self.stopping(node).collect();
         if !holds.is_empty() {
             return Ok(Standing::Stopped {
-                by: judges_of(holds.iter().copied()),
+                by: judges_of(holds.iter().map(|hold| hold.record)),
                 reasons: holds.into_iter().map(on_hold).collect(),
                 expired: expired_deadline(node, self.phases)?,
             });
@@ -643,34 +930,33 @@ impl Counting<'_> {
             return Ok(Standing::Expired { until });
         }
 
-        // The label that is an acceptance on this node's side. A node no
-        // objective reaches is on neither, and nothing accepts it. A bind
-        // whose evidence is not imported takes none: only a dismissal, on
-        // the con side, counts for it, as a resolved does for any other
-        // counterclaim. Its text is another once the evidence is. A record
-        // the front ends would have refused — one written by hand or by
-        // another tool — counts for nothing either way.
-        let fitting = if self.without_evidence.contains(&node.id) {
-            (node.side == Some(Side::Con)).then_some(Label::Dismiss)
-        } else {
-            node.side.map(Label::acceptance_on)
-        };
-        let acceptances: Vec<&Record> = self
-            .last_judgements(node, hash)
-            .into_iter()
-            .filter(|record| Some(record.label()) == fitting)
-            .collect();
+        let acceptances = self.acceptances(node, hash);
         if !acceptances.is_empty() {
-            return Ok(Standing::Satisfied {
-                approvers: judges_of(acceptances.iter().copied()),
-                acceptors: acceptances
-                    .iter()
-                    .map(|record| Acceptor {
-                        name: record.approver().to_owned(),
-                        signed: record.signature().is_some(),
-                        signer: record.signer().cloned(),
-                    })
-                    .collect(),
+            let approvers = judges_of(acceptances.iter().copied());
+            // Under a policy the acceptances must meet every rule that
+            // applies to the node; with none applying, one is enough.
+            let verdict = self
+                .rules
+                .as_ref()
+                .map(|rules| rules.judge(node, &acceptances))
+                .filter(|verdict| verdict.applies);
+            let Some(verdict) = verdict else {
+                return Ok(Standing::Satisfied {
+                    approvers,
+                    acceptors: acceptors(&acceptances),
+                });
+            };
+            return Ok(if verdict.unmet.is_empty() {
+                Standing::Satisfied {
+                    approvers,
+                    acceptors: acceptors(&verdict.kept),
+                }
+            } else {
+                Standing::Unmet {
+                    approvers,
+                    acceptors: acceptors(&verdict.kept),
+                    rules: verdict.unmet,
+                }
             });
         }
 
@@ -690,10 +976,91 @@ impl Counting<'_> {
         })
     }
 
+    /// The acceptances of `node`, its current view hash being `hash`: the
+    /// last judgements on it whose label is an acceptance on its side.
+    fn acceptances(&self, node: &ViewNode, hash: ViewHash) -> Vec<&'a Record> {
+        // The label that is an acceptance on this node's side. A node no
+        // objective reaches is on neither, and nothing accepts it. A bind
+        // whose evidence is not imported takes none: only a dismissal, on
+        // the con side, counts for it, as a resolved does for any other
+        // counterclaim. Its text is another once the evidence is. A record
+        // the front ends would have refused — one written by hand or by
+        // another tool — counts for nothing either way.
+        let fitting = if self.without_evidence.contains(&node.id) {
+            (node.side == Some(Side::Con)).then_some(Label::Dismiss)
+        } else {
+            node.side.map(Label::acceptance_on)
+        };
+        self.last_judgements(node, hash)
+            .into_iter()
+            .filter(|record| Some(record.label()) == fitting)
+            .collect()
+    }
+
+    /// The acceptances of `node`, its current view hash being `hash`, that
+    /// the filters of a rule that applies to it leave out, each with every
+    /// such rule. They are found whatever else stands on the node — a hold
+    /// in force, a deadline passed — since what the filters do to a record
+    /// does not hang on those. Without a policy, none.
+    pub(crate) fn acceptances_left_out(
+        &self,
+        node: &ViewNode,
+        hash: ViewHash,
+    ) -> Vec<LeftOutRecord> {
+        let Some(rules) = &self.rules else {
+            return Vec::new();
+        };
+        let acceptances = self.acceptances(node, hash);
+        if acceptances.is_empty() {
+            return Vec::new();
+        }
+        rules
+            .judge(node, &acceptances)
+            .left_out
+            .into_iter()
+            .map(|(record, rules)| left_out_record(record, Some(&node.id), None, rules))
+            .collect()
+    }
+
+    /// The holds on `node` that the `hold` rules there leave out, in record
+    /// order.
+    pub(crate) fn holds_left_out(&self, node: &ViewNode) -> Vec<LeftOutRecord> {
+        self.holds
+            .iter()
+            .filter_map(|hold| {
+                let (_, rules) = hold.left_out.iter().find(|(id, _)| *id == node.id)?;
+                Some(left_out_record(
+                    hold.record,
+                    Some(&node.id),
+                    None,
+                    rules.clone(),
+                ))
+            })
+            .collect()
+    }
+
+    /// The releases of the holds in force that the filters of a `release`
+    /// rule on their hold leave out, in the record order of the holds and
+    /// then of the releases.
+    pub(crate) fn releases_left_out(&self) -> Vec<LeftOutRecord> {
+        self.holds
+            .iter()
+            .flat_map(|hold| {
+                let id = hold.record.id().to_string();
+                hold.releases_left_out
+                    .iter()
+                    .map(move |(record, rules)| {
+                        left_out_record(record, None, Some(&id), rules.clone())
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
     /// What stops `node` whatever its hash is, for a node that has none: a
     /// bind without its evidence cannot be hashed, and can still be on hold.
     pub(crate) fn without_hash(&self, node: &ViewNode) -> Vec<BlameReason> {
-        self.holds_on(node).map(on_hold).collect()
+        self.stopping(node).map(on_hold).collect()
     }
 
     /// Who holds `node`, as judges are listed ([`judges_of`]), whether or
@@ -702,15 +1069,18 @@ impl Counting<'_> {
         judges_of(self.holds_on(node))
     }
 
-    /// Whether a hold is in force on `node` that `reviewer` has yet to deal
-    /// with: one they have not abstained on. A hold that was released is in
-    /// force nowhere.
+    /// Whether a hold stops `node` that `reviewer` has yet to deal with: one
+    /// they have neither released nor abstained on. A hold that is ended is
+    /// in force nowhere; one whose releases do not meet its `release` rules
+    /// waits for others than a reviewer who released it.
     pub(crate) fn holds_to_deal_with(&self, node: &ViewNode, reviewer: Reviewing<'_>) -> bool {
-        self.holds_on(node)
-            .any(|hold| !abstained_on(self.records, hold.id(), reviewer))
+        self.holds_on(node).any(|hold| {
+            !abstained_on(self.records, hold.id(), reviewer)
+                && !released_by(self.records, hold.id(), reviewer)
+        })
     }
 
-    /// Every hold that has not been released, with where it is in force.
+    /// Every hold that is not ended, with where it is in force.
     pub(crate) fn holds(&self) -> Vec<HoldStanding> {
         self.holds
             .iter()
@@ -729,6 +1099,18 @@ impl Counting<'_> {
                     .collect(),
                 lost_at: hold.placement.lost_at.clone(),
                 fails: hold.placement.fails(),
+                left_out_on: self
+                    .order
+                    .iter()
+                    .filter_map(|id| {
+                        let (_, rules) = hold.left_out.iter().find(|(node, _)| node == id)?;
+                        Some(LeftOutOn {
+                            node: id.clone(),
+                            rules: rules.iter().map(|left| left.rule.clone()).collect(),
+                        })
+                    })
+                    .collect(),
+                unmet: hold.unmet.clone(),
             })
             .collect()
     }

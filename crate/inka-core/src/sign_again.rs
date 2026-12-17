@@ -2,9 +2,11 @@
 //! is offered to take over as signed ones (`spec.md`, Identity, Signing
 //! again).
 //!
-//! A hold is offered when it is unsigned and no effective release refers to
-//! it ([`effective_release`]), unless the same person has already signed it
-//! again ([`signs_again`]). Acceptances, resolveds, dismissals, releases and
+//! A hold is offered when it is unsigned and its effective releases
+//! ([`effective_release`]) do not end it under the policy, unless the same
+//! person has already signed it again ([`signs_again`]). A hold released
+//! only in part, or only by someone the `release` rules do not let end it,
+//! is still offered. Acceptances, resolveds, dismissals, releases and
 //! abstains are never offered: an acceptance is given afresh on the local
 //! view.
 //!
@@ -14,22 +16,20 @@
 //! [`crate::recording::Operation::SignAgain`], which asks here whether the
 //! hold may be signed again.
 
-use crate::counting::Reviewing;
+use crate::counting::{HoldRuling, Reviewing};
 use crate::identity::Signer;
 use crate::record::v2::{Label, Record};
 
-/// Whether `release` is an effective release of `hold`: a release that
-/// refers to it and settles it, so that the hold is not offered to be
-/// signed again.
+/// Whether `release` is an effective release of `hold`: a signed release
+/// that refers to it. Whether the effective releases of a hold settle it,
+/// so that it is not offered to be signed again, is for the policy: they
+/// must end it as the counting ends a hold ([`HoldRuling::ends`]), so a
+/// signed release the filters of the `release` rules leave out, or from
+/// someone they do not let release `hold`, settles nothing.
 ///
-/// With no policy, a release is effective when it is signed. An unsigned
-/// release does not settle a hold here, even where unsigned records count:
-/// it may have been recorded freely while a name was all that was needed.
-///
-/// This is the one place the question is answered. When a policy is read
-/// (#587, #588), it is answered here with the policy too: a signed release
-/// the policy leaves out, or that comes from someone the policy does not
-/// let release `hold`, ends nothing, so it is not effective either.
+/// An unsigned release is never effective, even where unsigned records
+/// count: it may have been recorded freely while a name was all that was
+/// needed.
 #[must_use]
 pub fn effective_release(release: &Record, hold: &Record) -> bool {
     release.label() == Label::Release
@@ -61,7 +61,7 @@ pub enum NotOffered {
     NotAHold,
     /// It is signed already.
     Signed,
-    /// An effective release refers to it.
+    /// Its effective releases end it.
     Released,
     /// The signer has signed it again already.
     SignedAgain,
@@ -74,26 +74,32 @@ impl NotOffered {
         match self {
             NotOffered::NotAHold => "it is not a hold",
             NotOffered::Signed => "it is signed already",
-            NotOffered::Released => "a signed release refers to it",
+            NotOffered::Released => "signed releases end it",
             NotOffered::SignedAgain => "it has been signed again under this certificate already",
         }
     }
 }
 
 /// Why `hold`, one of `records`, is not offered to `signer` to be signed
-/// again; `None` when it is offered.
+/// again, under the ruling on holds `ruling`; `None` when it is offered.
 #[must_use]
-pub fn not_offered(records: &[Record], hold: &Record, signer: &Signer) -> Option<NotOffered> {
+pub fn not_offered(
+    ruling: &HoldRuling<'_>,
+    records: &[Record],
+    hold: &Record,
+    signer: &Signer,
+) -> Option<NotOffered> {
     if hold.label() != Label::Hold {
         return Some(NotOffered::NotAHold);
     }
     if hold.signature().is_some() {
         return Some(NotOffered::Signed);
     }
-    if records
+    let effective: Vec<&Record> = records
         .iter()
-        .any(|release| effective_release(release, hold))
-    {
+        .filter(|release| effective_release(release, hold))
+        .collect();
+    if ruling.ends(hold, &effective) {
         return Some(NotOffered::Released);
     }
     if records
@@ -105,13 +111,17 @@ pub fn not_offered(records: &[Record], hold: &Record, signer: &Signer) -> Option
     None
 }
 
-/// The holds of `records` offered to `signer` to be signed again, in the
-/// order of `records`.
+/// The holds of `records` offered to `signer` to be signed again under the
+/// ruling on holds `ruling`, in the order of `records`.
 #[must_use]
-pub fn offered<'r>(records: &'r [Record], signer: &Signer) -> Vec<&'r Record> {
+pub fn offered<'r>(
+    ruling: &HoldRuling<'_>,
+    records: &'r [Record],
+    signer: &Signer,
+) -> Vec<&'r Record> {
     records
         .iter()
-        .filter(|record| not_offered(records, record, signer).is_none())
+        .filter(|record| not_offered(ruling, records, record, signer).is_none())
         .collect()
 }
 
@@ -119,12 +129,37 @@ pub fn offered<'r>(records: &'r [Record], signer: &Signer) -> Vec<&'r Record> {
 mod tests {
     use super::*;
 
+    use crate::evidence::EvidenceSet;
     use crate::graph::Side;
     use crate::hash::ViewHash;
     use crate::identity::test_issuer;
+    use crate::manifest::{Format, PhasesSection};
     use crate::record::Target;
     use crate::record::v2::{Frontend, RecordFields};
-    use crate::view::Mode;
+    use crate::view::{ArgumentView, Mode};
+
+    /// An argument without nodes, under no policy: any one effective
+    /// release settles a hold.
+    const EMPTY: ArgumentView = ArgumentView {
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        roots: Vec::new(),
+        format: Format::V2,
+    };
+
+    fn offered<'r>(records: &'r [Record], signer: &Signer) -> Vec<&'r Record> {
+        let (view, evidence) = (EMPTY, EvidenceSet::default());
+        let ruling = HoldRuling::new(&view, &evidence, &PhasesSection::default(), None)
+            .expect("an empty argument is read");
+        super::offered(&ruling, records, signer)
+    }
+
+    fn not_offered(records: &[Record], hold: &Record, signer: &Signer) -> Option<NotOffered> {
+        let (view, evidence) = (EMPTY, EvidenceSet::default());
+        let ruling = HoldRuling::new(&view, &evidence, &PhasesSection::default(), None)
+            .expect("an empty argument is read");
+        super::not_offered(&ruling, records, hold, signer)
+    }
 
     fn fields(approver: &str, label: Label, comment: Option<&str>, second: u32) -> RecordFields {
         RecordFields {

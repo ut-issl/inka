@@ -33,20 +33,26 @@
 //! never nodes failing solely through what they list. The node that is not
 //! in a good state is the finding; its ancestors are consequences.
 //!
-//! Policy is the built-in default only: every target needs `any(1)`, with
-//! holds on top.
+//! Under a policy, the acceptances that count for a node must meet every
+//! `accept` or `resolved` rule that applies to it
+//! ([`crate::policy::count`]); without one, or with no rule applying, every
+//! target needs `any(1)`. Holds stay on top either way; the `release` and
+//! `hold` rules of a policy say which releases end a hold and which holds
+//! stop a node ([`crate::counting::HoldRuling`]).
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 
 use serde::Serialize;
 
-use crate::counting::Counting;
+use crate::counting::{Counting, LeftOut};
 use crate::evidence::{EvidenceSet, Outcome, TestEvidence};
 use crate::graph::Side;
 use crate::hash::{LocalView, LocalViewError, ViewHash};
 use crate::judge::Judge;
 use crate::manifest::PhasesSection;
+use crate::policy::ast::Policy;
+use crate::record::v2::Label;
 use crate::records::Records;
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
 
@@ -59,6 +65,8 @@ use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
 pub struct PhaseOrder {
     ordinals: HashMap<String, usize>,
     current: usize,
+    /// The name of the current phase; `None` in a project without phases.
+    current_name: Option<String>,
 }
 
 impl PhaseOrder {
@@ -76,6 +84,7 @@ impl PhaseOrder {
             return Ok(Self {
                 ordinals: HashMap::new(),
                 current: 0,
+                current_name: None,
             });
         }
         let ordinals: HashMap<String, usize> = phases
@@ -90,7 +99,28 @@ impl PhaseOrder {
                 .ok_or_else(|| EvalError::CurrentPhaseNotInOrder {
                     current: phases.current.clone(),
                 })?;
-        Ok(Self { ordinals, current })
+        Ok(Self {
+            ordinals,
+            current,
+            current_name: Some(phases.current.clone()),
+        })
+    }
+
+    /// The position of `phase` in the declared order, or `None` when it is
+    /// not a declared phase.
+    pub(crate) fn ordinal(&self, phase: &str) -> Option<usize> {
+        self.ordinals.get(phase).copied()
+    }
+
+    /// The position of the current phase in the declared order, or `None`
+    /// in a project without phases.
+    pub(crate) fn current_ordinal(&self) -> Option<usize> {
+        self.current_name.as_ref().map(|_| self.current)
+    }
+
+    /// The current phase, or `None` in a project without phases.
+    pub(crate) fn current(&self) -> Option<&str> {
+        self.current_name.as_deref()
     }
 
     /// Whether the current phase is past `until`, or `None` when `until` is
@@ -105,14 +135,18 @@ impl PhaseOrder {
 /// How one node stands under the counting rule ([`Counting`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Standing {
-    /// At least one acceptance counts, and nothing stops the node.
+    /// The acceptances that count meet every rule of the policy that
+    /// applies to the node — with none, at least one counts — and nothing
+    /// stops the node.
     Satisfied {
         /// Whose acceptances count, as judges are listed
         /// ([`crate::judge::judges_of`]).
         approvers: Vec<Judge>,
         /// Who gave each counted acceptance, as a review session is told
         /// apart: by name for an unsigned one, by its certificate for a
-        /// signed one.
+        /// signed one. Under a policy, only those every rule applying to
+        /// the node keeps: one its filters leave out is no acceptance of
+        /// the reviewer's under that rule.
         acceptors: Vec<crate::counting::Acceptor>,
     },
     /// A judgement against the node is in force: a hold.
@@ -128,6 +162,17 @@ pub(crate) enum Standing {
     },
     /// The node's `until:` has expired; no acceptance counts any more.
     Expired { until: String },
+    /// Acceptances count, and nothing stops the node, but rules of the
+    /// policy that apply to it are not met by them.
+    Unmet {
+        /// Whose acceptances count, as judges are listed.
+        approvers: Vec<Judge>,
+        /// Who gave each acceptance that every rule applying to the node
+        /// keeps, as a review session is told apart.
+        acceptors: Vec<crate::counting::Acceptor>,
+        /// The headings of the rules not met, in the order of the file.
+        rules: Vec<String>,
+    },
     /// Acceptances exist, but only for earlier content.
     Stale { approvers: Vec<Judge> },
     /// No acceptance was ever given.
@@ -143,11 +188,12 @@ pub(crate) enum Standing {
 pub(crate) fn rule_of<'a>(
     view: &'a ArgumentView,
     phases: &'a PhaseOrder,
+    policy: Option<&'a Policy>,
     records: &'a Records,
     evidence: &EvidenceSet,
 ) -> Result<Counting<'a>, EvalError> {
     let Records::V2(records) = records;
-    Counting::new(view, records, evidence, phases)
+    Counting::new(view, records, evidence, phases, policy)
 }
 
 /// The node's `until:` phase when it has expired, `None` when it has not or
@@ -187,13 +233,23 @@ pub enum BlameReason {
     /// A hold that has not been released is in force on the node. `target`
     /// is where the hold was addressed, `<kind>:<id>`, which is another node
     /// when the hold reached this one through what it was placed on.
+    /// `unmet` names, by their headings in canonical form, the `release`
+    /// rules of the policy that the releases referring to the hold do not
+    /// meet; it is left out when no release refers to it.
     OnHold {
         by: Judge,
         comment: String,
         target: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
+        unmet: Vec<String>,
     },
     /// The node's `until:` has expired; no acceptance counts any more.
     UntilExpired { until: String },
+    /// Acceptances count for the node, but a rule of the policy that applies
+    /// to it is not met by them. `rule` is the rule's heading in canonical
+    /// form, by which a rule is told apart.
+    RuleNotMet { rule: String },
     /// The node is a counterclaim that nothing can defeat as the argument
     /// is written: it lists nothing, and no evidence it rests on fails. It
     /// stands, and stops the node it hangs from, whatever is recorded on it.
@@ -227,11 +283,24 @@ impl fmt::Display for BlameReason {
                 by,
                 comment,
                 target,
-            } => write!(f, "on hold by {by}, placed on {target}: {comment}"),
+                unmet,
+            } => {
+                write!(f, "on hold by {by}, placed on {target}: {comment}")?;
+                for rule in unmet {
+                    write!(f, "; {}", release_not_met(rule))?;
+                }
+                Ok(())
+            }
             BlameReason::UntilExpired { until } => write!(
                 f,
                 "acceptances no longer count: the current phase is past until:{until}"
             ),
+            BlameReason::RuleNotMet { rule } => {
+                write!(
+                    f,
+                    "the acceptances do not meet the rule `{rule}` of the policy"
+                )
+            }
             BlameReason::DefeaterStanding => f.write_str(
                 "the counterclaim stands: it lists nothing that could defeat it, so it stops the \
                  node it hangs from",
@@ -306,6 +375,114 @@ pub struct HoldStanding {
     /// Whether the hold fails the overall result: it is in force on no node,
     /// or a branch was lost.
     pub fails: bool,
+    /// The nodes of `in_force_on` that it stops nothing on, since the
+    /// `hold` rules of the policy on them leave it out, in the view's
+    /// order. Left out when there is none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_out_on: Vec<LeftOutOn>,
+    /// The `release` rules on it that the releases referring to it do not
+    /// meet, by their headings in canonical form. Left out when no release
+    /// refers to it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unmet: Vec<String>,
+}
+
+/// A node a hold is in force on and stops nothing on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LeftOutOn {
+    /// The id of the node.
+    pub node: String,
+    /// The `hold` rules on it that leave the hold out, by their headings in
+    /// canonical form, in the order of the file.
+    pub rules: Vec<String>,
+}
+
+/// A record the filters of a rule of the policy leave out of what counts
+/// under that rule (`policy-language.md` → Filters): an acceptance on a
+/// node, a release of a hold in force, or a hold on a node it is in force
+/// on. It is listed so that none is dropped silently.
+///
+/// A record is listed once for each node, or hold, it is left out on, with
+/// every rule there that leaves it out. Another rule there may keep it, and
+/// it counts under that one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct LeftOutRecord {
+    /// The identifier of the record.
+    pub id: String,
+    /// What it states: an acceptance (`accept`, `resolved`, `dismiss`), a
+    /// `release` or a `hold`.
+    pub label: Label,
+    /// Who recorded it, and where.
+    pub by: Judge,
+    /// Where it was addressed when it was recorded, `<kind>:<id>`.
+    pub target: String,
+    /// The node it is left out on, for an acceptance or a hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub node: Option<String>,
+    /// The identifier of the hold it refers to, for a release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub hold: Option<String>,
+    /// The rules there that leave it out, in the order of the file, each
+    /// with the filters it does not pass.
+    pub rules: Vec<LeftOut>,
+}
+
+/// How many records the filters of the policy leave out, as every front
+/// end says it; `inka eval` and `inka review` add that `--verbose` lists
+/// them.
+#[must_use]
+pub fn left_out_count(count: usize) -> String {
+    format!("records left out by the policy: {count}")
+}
+
+/// One record the filters of the policy leave out, as every front end
+/// words it: what it is, who made it and where, the node it is left out on
+/// or the hold it refers to, and each rule there that leaves it out with
+/// the filters it does not pass, as in `` accept by ? bob in inka review on
+/// cell: left out by the rule `accept fiat *` of the policy: not
+/// frontend(browser), signed ``.
+#[must_use]
+pub fn left_out_entry(record: &LeftOutRecord) -> String {
+    let place = match (&record.node, &record.hold) {
+        (_, Some(hold)) => format!("of hold {hold}"),
+        (Some(node), None) => format!("on {node}"),
+        (None, None) => format!("on {}", record.target),
+    };
+    let rules: Vec<String> = record
+        .rules
+        .iter()
+        .map(|rule| {
+            format!(
+                "left out by the rule `{}` of the policy: not {}",
+                rule.rule,
+                rule.filters.join(", ")
+            )
+        })
+        .collect();
+    format!(
+        "{} by {} {place}: {}",
+        record.label.name(),
+        record.by,
+        rules.join("; ")
+    )
+}
+
+/// What is said of a `release` rule that the releases of a hold do not
+/// meet, by its heading: the words `inka eval`, `inka review` and the page
+/// share.
+#[must_use]
+pub fn release_not_met(rule: &str) -> String {
+    format!("the releases do not meet the rule `{rule}` of the policy")
+}
+
+/// What is said of a `hold` rule that leaves a hold out on a node, by its
+/// heading.
+#[must_use]
+pub fn left_out_by(rule: &str) -> String {
+    format!("left out by the rule `{rule}` of the policy: it stops nothing here")
 }
 
 /// The whole argument, evaluated.
@@ -318,6 +495,12 @@ pub struct Evaluation {
     /// Every hold that has not been released, in record order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub holds: Vec<HoldStanding>,
+    /// Every record the filters of the policy leave out somewhere: the
+    /// acceptances and the holds on each node, in the view's order, then
+    /// the releases of the holds in force, in record order. Empty without
+    /// a policy.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<LeftOutRecord>,
 }
 
 impl Evaluation {
@@ -352,6 +535,8 @@ pub enum EvalError {
     CurrentPhaseNotInOrder { current: String },
     #[error("`{id}` names until:{until}, which phases.order does not list")]
     UnknownUntilPhase { id: String, until: String },
+    #[error("a rule of the policy names the phase `{phase}`, which its `phases` does not list")]
+    UnknownPolicyPhase { phase: String },
     #[error(transparent)]
     LocalView(#[from] LocalViewError),
     #[error("the argument graph has a cycle; run `inka check` first")]
@@ -361,6 +546,11 @@ pub enum EvalError {
 /// Evaluates a whole argument against the records of its project, by the
 /// rule of [`crate::counting`], under which an acceptance is matched by kind
 /// and hash and a hold is in force until it is released.
+///
+/// `policy` is the policy of a project of format 3 that names one: the
+/// acceptances that count for a node must then meet every rule of it that
+/// applies to the node. With `None`, or no rule applying, one acceptance
+/// from anyone is enough.
 ///
 /// Nodes are judged leaves first, so every parent reads settled verdicts.
 /// The result carries every node's verdict and the blame list; the caller
@@ -376,11 +566,12 @@ pub enum EvalError {
 pub fn evaluate(
     view: &ArgumentView,
     phases: &PhasesSection,
+    policy: Option<&Policy>,
     records: &Records,
     evidence: &EvidenceSet,
 ) -> Result<Evaluation, EvalError> {
     let order = PhaseOrder::new(phases)?;
-    let rule = rule_of(view, &order, records, evidence)?;
+    let rule = rule_of(view, &order, policy, records, evidence)?;
     evaluate_by(view, &order, evidence, &rule)
 }
 
@@ -408,9 +599,14 @@ fn evaluate_by(
 
     let mut established: Vec<Option<bool>> = vec![None; view.nodes.len()];
     let mut reasons: Vec<Vec<BlameReason>> = vec![Vec::new(); view.nodes.len()];
+    let mut left_out: Vec<Vec<LeftOutRecord>> = vec![Vec::new(); view.nodes.len()];
     while let Some(index) = queue.pop_front() {
         let node = &view.nodes[index];
         let own = judge(view, node, rule, order, evidence)?;
+        if let Some(hash) = own.hash {
+            left_out[index] = rule.acceptances_left_out(node, hash);
+        }
+        left_out[index].extend(rule.holds_left_out(node));
         let listed: Vec<bool> = listed(node)
             .map(|id| {
                 index_of
@@ -431,7 +627,11 @@ fn evaluate_by(
     if established.iter().any(Option::is_none) {
         return Err(EvalError::Cycle);
     }
-    Ok(assemble(view, &established, reasons, rule.holds()))
+    let mut left_out: Vec<LeftOutRecord> = left_out.into_iter().flatten().collect();
+    left_out.extend(rule.releases_left_out());
+    let mut evaluation = assemble(view, &established, reasons, rule.holds());
+    evaluation.left_out = left_out;
+    Ok(evaluation)
 }
 
 /// What a node says of itself, before what it lists is asked.
@@ -443,6 +643,9 @@ struct Own {
     reasons: Vec<BlameReason>,
     /// The evidence the node rests on; `None` for a node that is not a bind.
     evidence: Option<EvidenceVerdict>,
+    /// The view hash the judgement was made on; `None` when the node has
+    /// none, and no acceptance is matched.
+    hash: Option<ViewHash>,
 }
 
 /// The evidence of a bind, as the one more thing the bind lists.
@@ -575,6 +778,7 @@ fn assemble(
         nodes,
         blame,
         holds,
+        left_out: Vec::new(),
     }
 }
 
@@ -600,6 +804,7 @@ fn judge(
         judgement,
         reasons,
         evidence: None,
+        hash: Some(current_hash),
     })
 }
 
@@ -637,6 +842,7 @@ fn judge_bind(
             reasons: Vec::new(),
             not_there: true,
         }),
+        hash: None,
     };
     let Some(reference) = node.evidence.as_ref() else {
         // Projection always carries a bind's evidence reference; a hand-built
@@ -683,6 +889,7 @@ fn judge_bind(
                     reasons: evidence_blame,
                     not_there: false,
                 }),
+                hash: Some(current_hash),
             })
         }
     }
@@ -727,6 +934,7 @@ fn without_evidence(
             (false, reasons)
         }
         Standing::Expired { until } => (false, vec![BlameReason::UntilExpired { until }]),
+        Standing::Unmet { rules, .. } => (false, not_met(rules)),
         Standing::Stale { .. } | Standing::Missing => (false, Vec::new()),
     };
     // A dismissal that counts sets the evidence aside: the bind is blamed
@@ -749,6 +957,7 @@ fn without_evidence(
             reasons: Vec::new(),
             not_there: true,
         }),
+        hash: Some(hash),
     })
 }
 
@@ -790,7 +999,17 @@ fn acceptance_verdict(standing: Standing) -> (bool, Vec<BlameReason>) {
             vec![BlameReason::ChangedSinceAccepted { by: approvers }],
         ),
         Standing::Missing => (false, vec![BlameReason::MissingAcceptance]),
+        Standing::Unmet { rules, .. } => (false, not_met(rules)),
     }
+}
+
+/// What blame says of the rules of the policy a node's acceptances do not
+/// meet: one reason per rule, in the order of the file.
+fn not_met(rules: Vec<String>) -> Vec<BlameReason> {
+    rules
+        .into_iter()
+        .map(|rule| BlameReason::RuleNotMet { rule })
+        .collect()
 }
 
 #[cfg(test)]
@@ -918,7 +1137,7 @@ mod tests {
         records: &[Record],
         evidence: &EvidenceSet,
     ) -> Result<Evaluation, EvalError> {
-        super::evaluate(view, phases, &Records::V2(records.to_vec()), evidence)
+        super::evaluate(view, phases, None, &Records::V2(records.to_vec()), evidence)
     }
 
     /// objective root → structure branch → fiat leaf.

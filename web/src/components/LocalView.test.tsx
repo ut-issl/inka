@@ -2,6 +2,8 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
 
+import type { HoldData } from '../generated/HoldData'
+import type { LeftOutRecord } from '../generated/LeftOutRecord'
 import type { NodeData } from '../generated/NodeData'
 import { defeater, edge, node, signed, snapshot, unsigned } from '../test/factory'
 import { expectInert, PAYLOADS } from '../test/hostile'
@@ -24,6 +26,50 @@ const page = snapshot([
 const parent = page.nodes.find((candidate) => candidate.id === 'parent')!
 
 describe('LocalView', () => {
+  test('lists the records the policy leaves out on the node, and of a hold in force on it, apart from the contract', () => {
+    // Arrange: an acceptance left out on `parent`, a release of a hold in
+    // force on it, and an acceptance left out on another node.
+    const hold: HoldData = {
+      id: 'sha256:aa',
+      by: unsigned('sato'),
+      comment: 'not given',
+      target: 'structure:parent',
+      text: null,
+      abstained: false,
+      released: false,
+      tags: [],
+      without_target: false,
+      same_as_now: true,
+      remaining_holders: [],
+    }
+    const held = { ...parent, holds: [hold] }
+    const rule = { rule: 'accept structure *', filters: ['signed'] }
+    const target = 'structure:parent'
+    const leftOut: LeftOutRecord[] = [
+      { id: 'sha256:01', label: 'accept', by: unsigned('bob'), target, node: 'parent', rules: [rule] },
+      { id: 'sha256:02', label: 'release', by: unsigned('dave'), target, hold: 'sha256:aa', rules: [rule] },
+      { id: 'sha256:03', label: 'accept', by: unsigned('bob'), target: 'structure:zeta', node: 'zeta', rules: [rule] },
+    ]
+
+    // Act
+    render(<LocalView node={held} leftOut={leftOut} />)
+
+    // Assert
+    const section = screen.getByRole('region', { name: 'Records left out by the policy' })
+    expect(section).toHaveTextContent('records left out by the policy: 2')
+    expect(within(section).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'accept by ? bob in inka serve on parent: left out by the rule `accept structure *` of the policy: not signed',
+      'release by ? dave in inka serve of hold sha256:aa: left out by the rule `accept structure *` of the policy: not signed',
+    ])
+    expect(within(screen.getByRole('region', { name: 'Contract content' })).queryByText(/left out/)).toBeNull()
+  })
+
+  test('shows nothing of records left out when none is on the node', () => {
+    render(<LocalView node={parent} leftOut={[]} />)
+
+    expect(screen.queryByRole('region', { name: 'Records left out by the policy' })).toBeNull()
+  })
+
 
   test.each(PAYLOADS)('shows %s as text wherever the argument or a record can put it', (_name, payload) => {
     // Arrange: the payload in every description, comment, evidence target

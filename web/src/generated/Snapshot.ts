@@ -2,6 +2,7 @@
 import type { Deadlines } from "./Deadlines";
 import type { FailingHold } from "./FailingHold";
 import type { Finding } from "./Finding";
+import type { LeftOutRecord } from "./LeftOutRecord";
 import type { NodeData } from "./NodeData";
 import type { QueueData } from "./QueueData";
 import type { UncoveredPlace } from "./UncoveredPlace";
@@ -59,6 +60,14 @@ uncovered: Array<UncoveredPlace>,
  * a review is told of them here.
  */
 failing_holds: Array<FailingHold>,
+/**
+ * Every record the filters of the policy leave out, as `inka eval`
+ * lists them (`policy-language.md` → Filters): the page shows how
+ * many beside the count of the argument, and each node lists in its
+ * panel those left out on it or of a hold in force on it. Empty
+ * without a policy.
+ */
+left_out: Array<LeftOutRecord>,
 /**
  * Suspicions raised while loading; the argument stands despite them.
  */

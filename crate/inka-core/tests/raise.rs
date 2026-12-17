@@ -295,10 +295,8 @@ fn a_defeater_is_written_after_the_block_it_argues_against_with_the_reviewers_ho
     ) else {
         panic!("the records read");
     };
-    assert_eq!(
-        review::unregistered(&argument.view, &argument.evidence, &recorded),
-        ["doubt"]
-    );
+    let ruling = inka_core::counting::HoldRuling::of(&argument).expect("the holds read");
+    assert_eq!(review::unregistered(&ruling, &recorded), ["doubt"]);
 }
 
 #[test]

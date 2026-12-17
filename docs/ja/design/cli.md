@@ -98,6 +98,9 @@
   `2 holds remain on fiat:doubt: by ? bob on the command line, ? carol in inka review` である。1 つも残っていなければ、そのことと、ノードを消せることを示す。
   `no hold remains on fiat:doubt: it can be removed` である。そのようなノードを、宛先を失った hold を
   残さずに論証から消せるのは、そのノードの hold がすべて解除されてからである。
+- hold を指す release がその hold へのポリシーの `release` 規則を満たさず、解除しても hold が終わらない
+  ときは、もう 1 行で、hold が適用されたままであることと、その理由を示す。
+  `` hold sha256:… stays in force: the releases do not meet the rule `release *` of the policy `` である。
 - セッションが覆った hold(`spec.md` の「記録」)を解除したあとは、それを覆っている hold ごとにもう 1 行で、
   その hold が残ることを示す。独立した hold だからである。
   `hold sha256:… by ? carol in inka review remains on fiat:twin: it was placed to cover the released hold on
@@ -161,6 +164,10 @@
   1 つにつき 1 行を出力する。
   `registered fiat:doubt from source: recorded a hold on it in records/alice.jsonl` である。すべてを 1 回の
   書き込みで書くか、どれも書かない。もう一度セッションを始めても、何も書き足さない。
+- セッションの hold を、その defeater への `hold` 規則が除外する場合は、hold を書かない
+  (`policy-language.md` の「hold」)。理由を 1 行で示す。`` did not register fiat:doubt from source: a hold of
+  this session would be left out by the rule `hold doubt` (only: signed) of the policy, and would register
+  nothing; a session whose hold the rule keeps registers it `` である。
 - 登録されていない defeater には、それぞれ自分の hold を書く。kind とビューハッシュが同じ 2 つの
   defeater でも同じで、hold を 2 つ書き、2 行を出力する。両方があるあいだは、2 つの hold のどちらも
   両方のノードに適用される。そのため、対話的なレビューはどちらのノードでも hold を 2 つ表示し、
@@ -228,7 +235,10 @@
    局所ビューが変わるので、新しい defeater を含めてもう一度出力し、判断をもう一度尋ねる。
 2. hold と abstain は、その場で記録する。
 3. ノードにすでに適用されている hold を 1 つずつ、誰がどこに置いたか、理由、置かれたときのテキストと
-   ともに表示する。選べるのは `re[l]ease hold`、`a[b]stain`、`[t]urn into defeater` である。
+   ともに表示する。その行の下に、release が満たしていない `release` 規則と、その hold を除外するノードの
+   `hold` 規則を、`inka eval` と同じ言葉で示す(「適用されている hold」)。選べるのは `re[l]ease hold`、
+   `a[b]stain`、`[t]urn into defeater` である。レビューする人が解除したのに適用されたままの hold は、
+   もう尋ねない。
 4. hold について選んだ内容は、次の hold を表示する前に記録する。
 5. accept と resolved は、ノードに適用されている hold が残っていないときに記録する。残っていれば何も
    記録せず、そのことを示す。`no accept recorded: 1 hold remains on fiat:leaf` である。これは失敗では
@@ -243,7 +253,10 @@
 - 見出しは、何番目か、対象、立場、状態を示す。`── [1/3] fiat:leaf ── pro ── not accepted ──` である。
   立場は言葉で示し、色はそれを繰り返すだけである。状態はキューの状態で、`web-ui.md` の名前で示す。
   not accepted、changed since accepted、accepted by others、on hold である。`inka review --list` の節の
-  見出しも同じ名前を使う。
+  見出しも同じ名前を使う。受け入れが適用されるポリシーの規則を満たしていない対象は、適用されるすべての規則が
+  残す受け入れを現在の内容に対して持っていない、すべてのレビューする人にとって accepted by others であり、
+  持っている人のキューには入らない。`fresh` などのフィルタに受け入れを除外された人は、もう一度尋ねられる
+  (`web-ui.md` の「レビュー面」を参照)。
 - bind は、証拠がないことだけでは blocked にならない。ほかの点で判断できる bind(立場があり、
   `until:` を過ぎていない bind)は、ほかと同じ対象であり、見出しは状態のあとにそのことを示す。
   `── [2/3] bind:contrary ── con ── on hold ── evidence not there ──` である。見出しの下の 1 行が、
@@ -451,9 +464,12 @@
   `--tag`、判断のフラグを一緒に指定すると、使い方のエラーになる。
 - 対話的なレビューと同じく、端末からしか尋ねない。パイプからの入力は拒否し、何も書かない。開始時の登録も
   被覆もしない。書くのは、選ばれた hold だけである。
-- 示すのは、有効な release が 1 つも参照していない、署名のない hold である。ポリシーがなければ、release は
-  署名があるときに有効である。署名のない release は、署名のないレコードを数える場合でも、ここでは hold を
-  解除したものとして扱わない。署名した人がすでに署名し直した hold、つまり同じレビューする人(レビューする人の
+- 示すのは、有効な release で終わらない、署名のない hold である。release は署名があるときに有効である。
+  署名のない release は、署名のないレコードを数える場合でも、ここでは hold を解除したものとして扱わない。
+  有効な release が hold を終わらせるのは、その hold へのポリシーの `release` 規則を、それぞれのフィルタを
+  通したうえですべて満たすときであり、規則がなければ 1 つあるときである。そのため、署名のある release が、
+  規則が認めないレビューする人のものだけの hold や、規則が除外するフロントエンドで作成されたものだけの hold
+  は示す。署名した人がすでに署名し直した hold、つまり同じレビューする人(レビューする人の
   名前、プロバイダー、アカウントが同じ)の、下の 6 つのフィールドが同じ署名のある hold があるものは、その人には
   もう示さない。ほかのレビューする人には示す。accept、resolved、dismiss、release、abstain は決して示さない。
   hold を示す順は、レコードの保存先の順である。ファイルごとに、各ファイルの行の順に示す。
@@ -505,7 +521,10 @@ hold は、置かれたノードがどうなっても、解除されるまで残
 いる hold をすべて一覧する。
 
 - `inka eval` は、適用されている hold を `holds:` の下に 1 行ずつ出力する。識別子、誰がどこに置いたか、
-  理由、括弧の中に適用されているノードである。全体の結果を不合格にしている hold は、
+  理由、括弧の中に適用されているノードである。その下に字下げして、release が満たしていない `release`
+  規則ごとに `` the releases do not meet the rule `release *` of the policy `` を、除外されたノードごとに
+  `` on leaf: left out by the rule `hold * #power` of the policy: it stops nothing here `` を 1 行ずつ
+  出力する。全体の結果を不合格にしている hold は、
   `holds that fail the overall result:` の下に、不合格にしている理由とともにもう一度出力する。
 - `inka review --list` は、キューのあとの `Holds in force (N)` の下に、同じ形で出力する。全体の結果を
   不合格にしている hold は、別の節 `Holds that fail the overall result (N)` に出力し、最初の節には
@@ -532,8 +551,54 @@ hold は、置かれたノードがどうなっても、解除されるまで残
 | `in_force_on` | いま適用されているノードの id。論証の順に並ぶ。1 つもなければ空である |
 | `lost_at` | 経路の 1 つを失った、記録上のノードの id |
 | `fails` | 全体の結果を不合格にしているか |
+| `left_out_on` | `in_force_on` のうち何も止めていないノードごとに、除外した `hold` 規則の見出しとともに `{"node", "rules"}`。なければ省く |
+| `unmet` | release が満たしていない `release` 規則の見出し。hold を指す release がなければ省く |
 | `without_target` | 置かれたノードが論証からなくなっているか |
 | `text` | hold を置いたときの局所ビュー。レコードの隣に保存したビューを、保存した形のまま出力する。保存されていなければ `null` |
+
+## ポリシーが除外したレコード
+
+規則のフィルタ(`only:`)は、その規則のもとで数えるものからレコードを除外する(`policy-language.md`、
+フィルタ)。`inka eval` と `inka review` は、何も黙って落とさないように除外した数を示し、`--verbose` を
+付けるとそれぞれを理由とともに並べる。
+
+- レコードは、除外されたノードごとに 1 つ、release なら指している hold について 1 つと数える。数えるのは、
+  ノードに適用される `accept` 規則や `resolved` 規則のフィルタが除外した受理、適用されているノードの
+  `hold` 規則が除外した hold、適用されている hold の `release` 規則のフィルタが除外した release である。
+  ある規則が除外し、別の規則が残すレコードも、除外した規則とともに数える。受理は、そのノードにほかに何が
+  あっても数える。適用されている hold があっても、期限が過ぎていても同じである。終わった hold の release
+  は数えない。
+- `--verbose` がなければ、blame と hold のあとの 1 行で数を示す。
+  `records left out by the policy: 3 (--verbose lists them)` である。1 つもなければ何も示さない。
+- `--verbose` を付けると、その行は `records left out by the policy: 3` となり、続けて各レコードを 1 行ずつ
+  字下げして並べる。何のレコードか、誰がどこで記録したか、除外されたノードか指している hold、そこで除外した
+  各規則と通らなかったフィルタである。規則が 2 つあればセミコロンで区切る。
+
+  ```text
+  records left out by the policy: 2
+    accept by ? bob in inka review on cell: left out by the rule `accept fiat *` of the policy: not frontend(browser), signed
+    release by ? dave on the command line of hold sha256:…: left out by the rule `release *` of the policy: not signed
+  ```
+
+- 受理と hold は論証の順にノードごとに並べ、release はそのあとに hold を記録した順に並べる。
+- `inka review --list` は hold のあとに同じことを示す。`--verbose` がなければ上の 1 行、付ければ
+  `Records left out by the policy (N)` という独立した節に、`inka eval --verbose` と同じ形で各レコードを並べる。
+- 対話的なレビューは、開始時に最初の対象の前で、終了時に `decisions recorded: …` のあとで、もう一度、
+  その 1 行を、`--verbose` を付ければ一覧を示す。
+- `--verbose` は `inka eval` と、`inka review` の一覧か対話的なレビューと組み合わせる。判断のフラグ、
+  `--sign-holds`、`--signed-by` と組み合わせるのは、使い方の誤りである。
+- `inka eval --json` は、`--verbose` の有無によらず、除外したレコードをすべて `left_out` として出力する。
+  1 つもなければこのキーを出力しない。各要素は次のオブジェクトである。
+
+| キー | 値 |
+| --- | --- |
+| `id` | レコードの識別子 |
+| `label` | 何を述べるレコードか。`accept`、`resolved`、`dismiss`、`release`、`hold` |
+| `by` | 記録した人と、記録したフロントエンド。`reviewer`、`display_name`、`frontend`(「基盤」を参照) |
+| `target` | 記録したときの対象。`<kind>:<id>` |
+| `node` | 除外されたノード。release では省く |
+| `hold` | release が指している hold の識別子。release 以外では省く |
+| `rules` | そこで除外した各規則。ファイルの順に、見出しと通らなかったフィルタを `{"rule", "filters"}` で示す |
 
 ## レコードと履歴の照合
 
@@ -722,8 +787,9 @@ hold は、置かれたノードがどうなっても、解除されるまで残
   不合格にしている hold として尋ねる。選択肢には `r[e]attach hold` が加わる。
 - 対象になるのは、表示する時点のプロジェクトでタグを持つノードである。セッションの途中でタグを失った
   対象は表示せず、そのことを示す。`fiat:twin no longer carries #mass: left out of this walk` である。
-- `inka eval --json` では、配列 `nodes`、`blame`、`holds` を絞り込み、`established` と `total` は絞り込まない。
-  `filter` がタグを持つ。`{"tags": ["mass"]}` である。タグの指定がなければ、このキーを出力しない。
+- `inka eval --json` では、配列 `nodes`、`blame`、`holds`、`left_out` を絞り込み、`established` と `total` は
+  絞り込まない。`filter` がタグを持つ。`{"tags": ["mass"]}` である。タグの指定がなければ、このキーを出力しない。
+- 示すポリシーが除外したレコードは、一覧に残ったノードのものと、一覧に残った hold の release である。
 - `--tag` は一覧か対話的なレビューと組み合わせる。判断のフラグと組み合わせるのは、使い方の誤りである。
 
 ## 不変条件ではないもの

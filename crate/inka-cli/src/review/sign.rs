@@ -13,6 +13,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use inka_core::argument::{Argument, load_argument_with};
+use inka_core::counting::HoldRuling;
 use inka_core::hash::ViewHash;
 use inka_core::identity::{Issuers, Signer};
 use inka_core::judge::{self, Judge};
@@ -62,7 +63,12 @@ impl Reading {
 
     /// The holds offered to `signer` that this session has not passed by.
     fn offered(&self, signer: &Signer, passed: &HashSet<RecordId>) -> Vec<&Record> {
-        sign_again::offered(&self.records, signer)
+        // The policy is read as the project was: a project whose policy
+        // does not read is not reviewed, and offers nothing.
+        let Ok(ruling) = HoldRuling::of(&self.argument) else {
+            return Vec::new();
+        };
+        sign_again::offered(&ruling, &self.records, signer)
             .into_iter()
             .filter(|hold| !passed.contains(&hold.id()))
             .collect()
@@ -456,6 +462,24 @@ mod tests {
         dir
     }
 
+    /// A project of format 3 whose argument is `ARGUMENT`, under a policy
+    /// with the phase `M0` and `rules`.
+    fn project_under(rules: &str) -> tempfile::TempDir {
+        let dir = project();
+        fs::write(
+            dir.path().join("inka.toml"),
+            "[project]\nname = \"sign\"\nformat = 3\n\n[values]\nfiles = []\n\n[policy]\nfile = \
+             \"project.inkapolicy\"\n",
+        )
+        .expect("the manifest writes");
+        fs::write(
+            dir.path().join("project.inkapolicy"),
+            format!("phases {{ M0 }}\ncurrent M0\n\n{rules}"),
+        )
+        .expect("the policy writes");
+        dir
+    }
+
     /// A clock that never gives the same instant twice.
     fn tick() -> Timestamp {
         static SECONDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -570,6 +594,7 @@ mod tests {
             approver: approver.to_owned(),
             device,
             tags: Vec::new(),
+            verbose: false,
             action: Action::Single { decision },
         };
         let (outcome, out, err) = run_request(dir, &request, "");
@@ -608,6 +633,7 @@ mod tests {
             approver: device.signer().reviewer().to_owned(),
             device: Some(device),
             tags: Vec::new(),
+            verbose: false,
             action: Action::SignHolds,
         };
         run_request(dir, &request, answers)
@@ -708,6 +734,53 @@ mod tests {
 
         assert!(matches!(outcome, Outcome::Ok), "{out}{err}");
         assert_eq!(offered(&out), [left], "{out}");
+    }
+
+    #[test]
+    fn a_hold_whose_only_signed_release_a_release_rule_does_not_allow_is_offered() {
+        // Only the holder releases: suzuki's signed release of sato's hold
+        // ends nothing, and settles nothing.
+        let dir = project_under("release * {\n    require: holder\n}\n");
+        let held = hold(dir.path(), "sato", "leaf", "not given yet");
+        let suzuki = device_in(configured("suzuki", "2002", 7).path());
+        decide(
+            dir.path(),
+            "suzuki",
+            Some(suzuki),
+            Decision::Release {
+                hold: held.clone(),
+                comment: Some("given now".to_owned()),
+            },
+        );
+
+        let (outcome, out, err) = sign_holds(dir.path(), iwata(), "s\n");
+
+        assert!(matches!(outcome, Outcome::Ok), "{out}{err}");
+        assert_eq!(offered(&out), [held], "{out}");
+    }
+
+    #[test]
+    fn a_hold_whose_only_signed_release_was_made_in_a_front_end_left_out_is_offered() {
+        // Releases count when made in the browser; suzuki's was made in
+        // `inka review`.
+        let dir =
+            project_under("release * {\n    require: any(1)\n    only: frontend(browser)\n}\n");
+        let held = hold(dir.path(), "sato", "leaf", "not given yet");
+        let suzuki = device_in(configured("suzuki", "2002", 7).path());
+        decide(
+            dir.path(),
+            "suzuki",
+            Some(suzuki),
+            Decision::Release {
+                hold: held.clone(),
+                comment: Some("given now".to_owned()),
+            },
+        );
+
+        let (outcome, out, err) = sign_holds(dir.path(), iwata(), "s\n");
+
+        assert!(matches!(outcome, Outcome::Ok), "{out}{err}");
+        assert_eq!(offered(&out), [held], "{out}");
     }
 
     #[test]
@@ -869,6 +942,7 @@ mod tests {
             approver: iwata.signer().reviewer().to_owned(),
             device: Some(iwata),
             tags: Vec::new(),
+            verbose: false,
             action: Action::SignHolds,
         };
 
@@ -883,7 +957,7 @@ mod tests {
         // for the change it is.
         assert!(
             out.contains(&format!(
-                "> the hold {released} is not signed again: a signed release refers to it; the \
+                "> the hold {released} is not signed again: signed releases end it; the \
                  records have changed since this hold was shown: showing what is offered as they \
                  read now\n"
             )),
@@ -1094,6 +1168,7 @@ bind solved {
             approver: "iwata".to_owned(),
             device: None,
             tags: Vec::new(),
+            verbose: false,
             action: Action::SignHolds,
         };
         let (outcome, _, err) = run_request(dir.path(), &request, "g\n");
@@ -1109,6 +1184,7 @@ bind solved {
             approver: "iwata".to_owned(),
             device: Some(iwata()),
             tags: Vec::new(),
+            verbose: false,
             action: Action::SignHolds,
         };
         let mut input = Cursor::new(b"g\n".to_vec());

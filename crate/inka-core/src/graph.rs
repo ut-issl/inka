@@ -765,11 +765,20 @@ fn reach(graph: &DiGraph<&Block<RenderedDescription>, EdgeKind>) -> Vec<Reached>
 /// objective, cycles, a node on both sides, unreachable nodes) come back as
 /// one [`Diagnostics`] either way, together with every `until:` naming a
 /// phase the manifest does not declare, every tag a block of format 3 writes
-/// twice, and every warning the sources raised
-/// when they were read. A project with no blocks has no objective, so an empty
+/// twice, every warning the sources raised when they were read, and, for a
+/// project with a policy, what the policy check finds. A project with no
+/// blocks has no objective, so an empty
 /// argument is rejected here too.
 #[must_use]
 pub fn check(project: &Project) -> Diagnostics {
+    check_with(project, false)
+}
+
+/// [`check`], and with `single_points` (`inka check --single-points`) the
+/// warnings of policy parts that hang on one person and of rules no set of
+/// reviewers can meet.
+#[must_use]
+pub fn check_with(project: &Project, single_points: bool) -> Diagnostics {
     let Diagnostics {
         mut errors,
         warnings,
@@ -786,10 +795,22 @@ pub fn check(project: &Project) -> Diagnostics {
     // Sides are those of an argument that has them: one whose graph builds
     // and has no node on both.
     let mut warnings = [project.source_warnings.clone(), warnings].concat();
+    // The policy of a project of format 3 is checked against the argument
+    // it applies to.
+    if let Some(policy) = &project.policy {
+        let found = crate::policy::check::check(
+            policy,
+            &project.blocks,
+            &project.manifest.phases,
+            single_points,
+        );
+        errors.extend(found.errors);
+        warnings.extend(found.warnings);
+    }
     if project.manifest.project.format.is_experimental() {
         warnings.push(Warning::unanchored(
-            "format 3 is experimental: it is built a piece at a time, its records are still those \
-             of format 2, and its policy is read for its phases only",
+            "format 3 is experimental: it is built a piece at a time, and its records are still \
+             those of format 2",
         ));
     }
     Diagnostics { errors, warnings }

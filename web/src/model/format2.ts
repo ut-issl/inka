@@ -14,7 +14,7 @@ import type { HoldData } from '../generated/HoldData'
 import type { NodeData } from '../generated/NodeData'
 import type { Situation } from '../generated/Situation'
 import type { Status } from '../generated/Status'
-import { judge, judges } from './wording'
+import { judge, judges, leftOutBy, releaseNotMet } from './wording'
 
 /** A judgement a node takes, by what it is recorded as. */
 export type Judgement = 'accept' | 'resolved' | 'hold' | 'not_resolved' | 'abstain' | 'dismiss'
@@ -115,6 +115,21 @@ export function holdLine(hold: HoldData | FailingHold): string {
   return `by ${judge(hold.by)} on ${hold.target}: ${hold.comment}`
 }
 
+/**
+ * What is said under a hold beyond its line, as `inka review` says it: each
+ * `release` rule its releases do not meet, and, for a hold listed under a
+ * node, each `hold` rule of that node that leaves it out.
+ */
+export function holdNotes(hold: HoldData | FailingHold): string[] {
+  const leftOut = 'left_out_by' in hold ? (hold.left_out_by ?? []) : []
+  return [...(hold.unmet ?? []).map(releaseNotMet), ...leftOut.map(leftOutBy)]
+}
+
+/** The holds of `node` that stop it: those no `hold` rule of the node leaves out. */
+export function stoppingHolds(node: NodeData): HoldData[] {
+  return node.holds.filter((hold) => (hold.left_out_by ?? []).length === 0)
+}
+
 
 /**
  * What a release of a hold on a defeater that stands leaves on it, as
@@ -124,7 +139,7 @@ export function holdLine(hold: HoldData | FailingHold): string {
  */
 export function remainingHolds(node: NodeData): string | null {
   if (node.status.state !== 'defeater_standing') return null
-  const holds = node.holds
+  const holds = stoppingHolds(node)
   const target = targetOf(node)
   switch (holds.length) {
     case 0:
@@ -152,7 +167,7 @@ export function remainingAfter(
   releasedHere: ReadonlySet<string> = new Set(),
 ): string | null {
   if (node.status.state !== 'defeater_standing') return null
-  const others = node.holds.filter((other) => other.id !== hold.id)
+  const others = stoppingHolds(node).filter((other) => other.id !== hold.id)
   const left = others.filter((other) => !releasedHere.has(other.id))
   const target = targetOf(node)
   const whose = left.length === others.length ? `: by ${judges(hold.remaining_holders)}` : ''
