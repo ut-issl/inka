@@ -611,9 +611,10 @@ policy), `inka eval` computes with it all the same, says that the policy is not 
 argument is not established, whatever its nodes say.
 
 - The report follows the count, before the blame. Its first line names the version in the file. Then, for each
-  version it could replace, the parts whose acceptances are missing, each with the `accept policy` rules of that
-  version its acceptances do not meet, or `no acceptance` when no rule is on the part and no one has accepted
-  it. A first version replaces none, and is listed `under no policy`. The holds in force on its parts come last.
+  version that an acceptance of one of its parts names as the one it replaces, the parts whose acceptances are
+  missing, each with the `accept policy` rules of that version its acceptances do not meet, or `no acceptance`
+  when no rule is on the part and no one has accepted it. A first version and a restart replace none, and are
+  listed `under no policy`. The holds in force on its parts come last.
 
   ```text
   established 4/4
@@ -624,10 +625,24 @@ argument is not established, whatever its nodes say.
     list: on hold by ? erin in inka review: a rule is missing
   ```
 
-- A version it could replace is a formal version that no formal version has replaced. When the records hold
-  more than one — two branches that each replaced the same version, merged — each is listed, and after them the
-  version their branches parted from, since nothing compares versions in order. A version, or no version, that
-  an acceptance of a changed part names is listed after those.
+- Only what the records name is listed, in record order, and no version is put forward. A version is listed
+  when an acceptance of a part names it and it does not have that part with that hash. `under no policy` is
+  listed when an acceptance that names no version is on a part that no formal version has with that hash. While
+  no acceptance names one, the report says so in place of the list:
+
+  ```text
+  the policy is not accepted: its version sha256:… is not formal
+    no acceptance of a part names a version to replace yet
+  ```
+
+- A version named that is not formal itself cannot be replaced. The report says so, with the holds that keep
+  it out, and nothing of what would be missing:
+
+  ```text
+    to replace sha256:…: that version is not formal, kept out by:
+      phases: on hold by ? erin in inka review: wait for the board
+  ```
+
 - `--tag` does not narrow the report, which is said of the policy and of no node.
 - `inka review --list` says the same lines, after everything else it lists, and nothing when the policy is
   formal.
@@ -647,16 +662,20 @@ argument is not established, whatever its nodes say.
 | Key | Value |
 | --- | --- |
 | `version` | The hash of the version in the file |
-| `replacing` | Each version it could replace: `{"replaces", "missing"}` |
+| `replacing` | Each version the acceptances name as replaced: `{"replaces", "formal", "kept_out_by", "missing"}` |
 | `replaces` | In an entry of `replacing`, the hash of that version, or `null` for none |
-| `missing` | In an entry of `replacing`, each part that lacks acceptances: `{"part", "rules"}` |
+| `formal` | In an entry of `replacing`, whether that version is formal; `true` for none |
+| `kept_out_by` | In an entry of `replacing`, each hold in force that keeps that version out, as in `holds` |
+| `missing` | In an entry of `replacing`, each part that lacks acceptances: `{"part", "rules"}`; empty if not `formal` |
 | `part` | The part, as a record names it: `role:<name>`, `phases`, `current`, `list` or `rule:<heading>` |
 | `rules` | The headings of the rules not met; empty when one acceptance from anyone is missing |
 | `holds` | Each hold in force on a part: `{"id", "part", "by", "comment"}` |
 
 - The LSP server says it in one lens on the first line of every file of the argument, above the verdicts
   of the blocks: `✗ the policy is not accepted: acceptances are missing of role:chief, current`, and
-  `; on hold: list` after it when a part is held.
+  `; on hold: list` after it when a part is held. While no acceptance names a version, it says
+  `: no acceptance of a part names a version to replace yet` instead, and `; a version named as replaced is not
+  formal` when one is not.
 
 ## Records against the history
 
