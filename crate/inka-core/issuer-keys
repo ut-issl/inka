@@ -1,7 +1,13 @@
 # The issuer keys inka trusts, compiled into every build: one OpenSSH public
 # key per line, past keys kept, so a record certified under a key that has
 # since been replaced still verifies. Lines starting with `#` and blank lines
-# are passed over.
+# are passed over. A key that was ever current stays here for good; only a
+# next key that was never promoted may be removed (docs/en/design/issuer.md).
 #
-# None yet: the issuer does not exist yet (#437). Until a key is here, no
-# signed record verifies.
+# Made by the `setup` run of issuer-keys.yaml on 2026-12-13, and served by
+# https://issuer.inka-project.org/issuer-key.
+
+# Slot a: current since 2026-12-13.
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFhl27GOIVmnt0tcKo6ItHoCkigJjGIiCLDj5faIE9k8
+# Slot b: next, not yet current.
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMZCNETXDlgYZXfBRoInoUGbP6G8NnUe0IYiEgZFc9Zf

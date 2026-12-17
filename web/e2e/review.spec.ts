@@ -84,3 +84,25 @@ test('a newly opened target is read from its top, wherever the last one was scro
   await expect(page.getByRole('heading', { level: 2 })).toHaveText('structure:safe_mode_ok')
   expect(await pane.evaluate((element) => element.scrollTop)).toBe(0)
 })
+
+test('a filter chosen in the sidebar narrows the queue the server lists, says so, and stays after a reload', async ({
+  page,
+}) => {
+  await page.goto('/')
+  const queue = page.getByRole('navigation', { name: 'Review queue' })
+  await expect(queue.getByRole('heading').first()).toContainText('Not accepted')
+
+  await page.getByText('Filter and order').click()
+  await page.getByRole('checkbox', { name: '#safety' }).check()
+
+  const notice = page.getByText(/^A filter is active: \d+ of \d+ targets? listed\./)
+  await expect(notice).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'All nodes' }).getByRole('heading')).toContainText('Nodes listed')
+  // The count in the masthead is still the whole argument's.
+  await expect(page.getByText(/^established \d+\/17$/)).toBeVisible()
+
+  await page.reload()
+  await expect(notice).toBeVisible()
+  await page.getByRole('button', { name: 'Clear filters' }).click()
+  await expect(notice).toBeHidden()
+})

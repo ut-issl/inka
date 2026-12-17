@@ -296,6 +296,34 @@ a.reference:hover {
   font-weight: 600;
 }
 
+/* The filters and the order of the queue: what the viewer chose, sent with
+   the request for the page. */
+.queue-controls {
+  margin: 0 4px 10px;
+  font-size: 13px;
+}
+
+.queue-controls > summary {
+  cursor: pointer;
+}
+
+.queue-controls__group {
+  margin: 6px 0;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.queue-controls__option {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.queue__filtered {
+  margin: 0 4px 10px;
+  font-size: 13px;
+}
+
 .queue__heading {
   margin: 12px 4px 4px;
   font-size: 12px;
@@ -733,6 +761,31 @@ a.reference:hover {
   max-width: none;
 }
 
+/* A decision is taken here on the local view shown in full, at any width the
+   pane is dragged to: the pane scrolls as a whole, a long word breaks, and
+   whitespace is kept as each part has it — the rules of a narrow screen. */
+.graph-surface__local .local,
+.graph-surface__local .local *,
+.graph-surface__local .hold,
+.graph-surface__local .hold *,
+.graph-surface__local .steps,
+.graph-surface__local .steps * {
+  overflow-wrap: anywhere;
+}
+
+.graph-surface__local .local pre,
+.graph-surface__local .hold pre {
+  white-space: pre-wrap;
+}
+
+.graph-surface__local .local .pill {
+  white-space: normal;
+}
+
+.graph-surface__local .decision__actions {
+  flex-wrap: wrap;
+}
+
 .divider {
   flex: none;
   width: 12px;
@@ -996,7 +1049,8 @@ a.reference:hover {
      judgement's, Change decision's, the form of a defeater's and the
      reattaching's. One step is on screen at a time, so one row is. The
      comment, the hints and the fields of a form stay in the flow. */
-  .review .decision__actions--step {
+  .review .decision__actions--step,
+  .graph-surface__overlay .decision__actions--step {
     position: fixed;
     inset: auto 0 0 0;
     z-index: 10;
@@ -1063,6 +1117,8 @@ a.reference:hover {
     z-index: 15;
     overflow: auto;
     padding: 8px;
+    /* Room below the content, so its end can be scrolled above the operations. */
+    padding-bottom: 140px;
     background: var(--surface-soft);
   }
 

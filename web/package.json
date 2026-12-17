@@ -1,13 +1,15 @@
 {
   "name": "inka-web",
-  "version": "0.0.11",
+  "version": "0.0.13",
   "license": "MIT OR Apache-2.0",
   "private": true,
   "type": "module",
   "description": "Web UI for an inka argument, served by `inka serve`.",
   "scripts": {
     "dev": "vite",
+    "core": "npm --prefix ../crate/inka-core-wasm ci && npm --prefix ../crate/inka-core-wasm run build && npm --prefix ../crate/inka-core-wasm run build:test",
     "build": "tsc --build && vite build",
+    "build:app": "tsc --build && vite build --base / --outDir ../app/public --emptyOutDir && node scripts/app-files.mjs",
     "preview": "vite preview",
     "typecheck": "tsc --build --force",
     "test": "vitest run",
@@ -28,7 +30,7 @@
     "react-router": "^8.0.0"
   },
   "devDependencies": {
-    "@playwright/test": "1.65.2",
+    "@playwright/test": "1.66.0",
     "@testing-library/dom": "10.4.2",
     "@testing-library/jest-dom": "8.0.0",
     "@testing-library/react": "16.3.3",
@@ -38,9 +40,9 @@
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.1",
     "@vitest/coverage-v8": "5.1.2",
-    "jsdom": "31.1.0",
+    "jsdom": "31.3.0",
     "typescript": "7.0.2",
-    "vite": "8.4.2",
+    "vite": "8.4.3",
     "vitest": "5.1.2"
   }
 }
