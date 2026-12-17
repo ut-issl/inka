@@ -444,18 +444,29 @@ followed by one that trusts the new key before the issuer signs with it:
 2. Add the line to `crate/inka-core/issuer-keys` by a pull request, below the keys already there. Keep the old keys:
    records certified under them still verify.
 3. Release inka ([RELEASING.md](https://github.com/ut-issl/inka/blob/main/RELEASING.md)), and say in the release
-   notes that it trusts a new issuer key.
+   notes that it trusts a new issuer key. Run `app-deploy.yaml` on `main` too: the application opened directly is
+   built with the issuer keys of the commit it is deployed from, and serves them at
+   `https://app.inka-project.org/issuer-keys`.
 4. Give people time to update: an inka older than the release does not trust what the new key signs.
 5. Run `issuer-keys.yaml` with `promote`, giving the public key as `next-public-key`. The run checks that the
-   Worker's next key is that key and that the latest release ships it, lists the old key in
-   `RENEWABLE_ISSUER_KEYS`, then makes the new key current.
-6. Check that `GET /issuer-key` shows it as `current`, and the old key in `renewable`. The old key stays in the other
+   Worker's next key is that key, that the latest release ships it and that the application opened directly serves
+   it among its issuer keys, lists the old key in `RENEWABLE_ISSUER_KEYS`, then makes the new key current. The
+   check of the application is not skipped, even when only the command line is in use: the application opened
+   directly is part of what inka deploys, and while it is unreachable or serves older keys, `promote` is refused and
+   the old key keeps signing; deploy it with `app-deploy.yaml` and run `promote` again. A `promote` and a deploy
+   of the application never run at once (the one waits for the other), so the keys the check read are those
+   served when the key is made current. `emergency` does not check it, and takes no group of the application's
+   deploy.
+6. Tell the users of the application opened directly to reload its tabs: a tab opened before the deploy of step 3
+   keeps the core it loaded, which does not trust the new key. Such a tab says to reload when it meets a
+   certificate under the new key, and deletes nothing.
+7. Check that `GET /issuer-key` shows it as `current`, and the old key in `renewable`. The old key stays in the other
    slot as `next`, and signs nothing; the certificates it signed are renewed under the new key, so no one logs in
    again for the change. To make a new next key, run `make-next` with `replace-next-public-key` set to that old key, as
    `GET /issuer-key` shows it: `make-next` does not overwrite a next key that is not named.
 
 A key that was ever current stays in `crate/inka-core/issuer-keys` for good: records certified under it must keep
-verifying, and inka trusts only the keys of that file. The key that `make-next` replaces in step 6 is such a key.
+verifying, and inka trusts only the keys of that file. The key that `make-next` replaces in step 7 is such a key.
 Only a next key that was never promoted may be removed from the file, when `make-next` replaces it before any
 `promote`: it never signed, and a release that shipped it shipped a key that will never be used.
 
@@ -476,8 +487,11 @@ any certificate is relied on. Since that release ships the next key too, the fir
 
 ### When the current key may be known to others
 
-1. Run `issuer-keys.yaml` with `emergency`. The old key is listed in `UNRENEWABLE_ISSUER_KEYS` first, so no
-   certificate under it is renewed; then the issuer signs with a new key at once, and the old key signs nothing more.
+1. If a run of `issuer-keys.yaml` with `promote` is waiting for a deploy of the application, cancel it first: the
+   operations of that workflow run one at a time, so the emergency would wait behind it, and a promotion that
+   waits has changed nothing yet. Then run `issuer-keys.yaml` with `emergency`. The old key is listed in
+   `UNRENEWABLE_ISSUER_KEYS` first, so no certificate under it is renewed; then the issuer signs with a new key at
+   once, and the old key signs nothing more.
    Check that `GET /issuer-key` shows the old key in `not_renewable` and not in `renewable`. Its devices log in again
    with `inka auth`.
 
@@ -488,7 +502,12 @@ any certificate is relied on. Since that release ships the next key too, the fir
    the old key yet, nothing was changed. Either way, check again that `current` is a new key, that `not_renewable`
    lists the old one, and that `renewable` does not.
 2. Add the new public key to `crate/inka-core/issuer-keys` by a pull request and release inka at once. Until people
-   update, their inka does not trust the certificates the issuer gives.
+   update, their inka does not trust the certificates the issuer gives. Once the pull request is merged, run
+   `app-deploy.yaml` at once too: until it is deployed, the application opened directly does not trust them either,
+   and a browser renewing its certificate keeps the one it holds, which it uses to its end. Deploying an older
+   bundle again does not help, since the issuer signs with the new key only. Then tell the users to reload the
+   application's tabs: a tab opened before the deploy keeps its core, and says to reload when it meets a
+   certificate under the new key.
 3. Keep the old key in `issuer-keys`, so that records certified under it still verify. Decide, in an issue, what to
    do about certificates under it: those the issuer logged were issued by the issuer, and one under the old key that
    is not in the public log was not.
@@ -502,10 +521,11 @@ Worker built from that commit. A release of inka does not deploy the issuer.
 The privacy policy and the terms of service that cover the issuer are on the site
 `https://inka-project.org/privacy/` and `/terms/` (and `/ja/privacy/`, `/ja/terms/`), whose pages are in
 `homepage/public`. The site is a Worker of its own, `inka-site`, that serves those files and
-nothing else, deployed by the workflow `site-deploy.yaml` in the same way: by hand, on `main`, in the environment
-`issuer`. A change to what the issuer receives or stores changes the policy in the same pull request, and once it
-is merged, `site-deploy.yaml` is run as well as `issuer-deploy.yaml`, so that the published policy is that of the
-issuer deployed.
+nothing else, deployed by the workflow `site-deploy.yaml` by hand, on `main`, in the environment `site`, as the
+application opened directly is by `app-deploy.yaml`: the two static Workers are deployed with a token of their
+own, without the D1 permission ([Setting up](#setting-up), step 11). A change to what the issuer
+receives or stores changes the policy in the same pull request, and once it is merged, `site-deploy.yaml` is run as
+well as `issuer-deploy.yaml`, so that the published policy is that of the issuer deployed.
 
 ## Who can change the issuer
 
@@ -515,7 +535,16 @@ settings are those who can release inka:
 
 - the code and `wrangler.toml` are changed only through pull requests to `main`, which is protected;
 - the keys and the deploys go through `issuer-keys.yaml` and `issuer-deploy.yaml`, which run only in the environment
-  `issuer`, whose required reviewers are those who can release inka, and which holds the only Cloudflare API token;
+  `issuer`, whose required reviewers are those who can release inka, and which holds the only Cloudflare API token
+  that reaches the D1 database;
+- the static Workers (the site and the application opened directly) are deployed in the environment `site`, whose
+  required reviewers are the same, with a token without the D1 permission, so that it cannot reach the D1 database
+  through Cloudflare's API. Cloudflare grants *Workers Scripts: Edit* for a whole account, not for one Worker, so
+  that token could still replace the issuer Worker's code and change its secrets, and a Worker so replaced would run
+  with the issuer's database and keys. The separate token keeps a leak of it from reaching the database directly;
+  the required reviewers of `site` guard the rest, as those of `issuer` do. What code served from the application
+  could do with the GitHub tokens and the key a browser holds there, and how putting it right starts if it was
+  not reviewed, is in `web-ui.md` (Deploying and operating the application);
 - the Cloudflare account that runs the Worker has as members only those who can release inka;
 - the GitHub login app belongs to the organization inka-project, and is managed by its owners;
 - the Google login client belongs to a Google Cloud project whose owners are those who can release inka.
@@ -585,3 +614,20 @@ Done once by a maintainer who can release inka, in this order:
     3. Once the pull request is merged, run `issuer-deploy.yaml`; then run `issuer-keys.yaml` with
        `github-web-client-secret`, and delete the environment secret `INKA_GITHUB_WEB_CLIENT_SECRET`, which is no
        longer needed.
+11. **The static Workers.** The site (`site-deploy.yaml`) and the application opened directly (`app-deploy.yaml`)
+    are deployed with a token of their own, not the issuer's, which has no permission on the D1 database.
+    1. In the Cloudflare dashboard, under My Profile → API Tokens, create a token for that account only, with the
+       permissions *Workers Scripts: Edit* and, for the zone `inka-project.org`, *Workers Routes: Edit* and
+       *DNS: Edit* (a custom domain makes its own DNS record). Give it no other permission: no *D1*, so that it
+       cannot read or change the D1 database, which holds the public log and the keys of the accounts, through
+       Cloudflare's API. Cloudflare grants *Workers Scripts: Edit* for the whole account, so this token could still
+       replace the issuer Worker's code and change its secrets
+       ([Who can change the issuer](#who-can-change-the-issuer)).
+    2. In GitHub's Settings → Environments, create `site`, with the same required reviewers as `issuer` and its
+       deployment branches limited to `main`. Store the token as the environment secret
+       `CLOUDFLARE_STATIC_API_TOKEN`, and the Cloudflare account id as the environment variable
+       `CLOUDFLARE_ACCOUNT_ID`.
+    3. Check that `github_client_id` in `app/app-config.json` is the client ID of the review app of step 10, which
+       the issuer has as `GITHUB_WEB_CLIENT_ID`: the browser asks GitHub for a login with the one, and the issuer
+       exchanges its code with the other. Change it by a pull request, if it is not, and merge it first.
+    4. Run `site-deploy.yaml` and `app-deploy.yaml`.

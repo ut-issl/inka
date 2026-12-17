@@ -1,0 +1,98 @@
+# Deploy the application opened directly in a browser, at
+# https://app.inka-project.org, from main: the web bundle built with an
+# absolute base, with app/_headers and app/app-config.json beside it, which
+# `npm run build:app` puts there. Nothing refuses a deploy. Once deployed,
+# the origin itself is asked, and the run fails unless it answers with those
+# headers and settings, and with issuer keys that list the key the issuer
+# signs with.
+#
+# A promotion of an issuer key (issuer-keys.yaml, `promote`) reads what this
+# workflow deployed, so the two never run at once: the promotion's job takes
+# this workflow's concurrency group.
+#
+# Run it with workflow_dispatch from the Actions tab, on main. It runs in the
+# environment `site`, which requires a maintainer's approval and holds the
+# Cloudflare API token of the static Workers, CLOUDFLARE_STATIC_API_TOKEN: not
+# the issuer's, so that it has no access to the issuer's D1 database
+# (docs/en/design/issuer.md, Setting up).
+
+name: App deploy
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: app-deploy
+  cancel-in-progress: false
+
+jobs:
+
+  deploy:
+    name: Deploy the application
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: site
+      url: https://app.inka-project.org/
+    permissions:
+      contents: read
+
+    env:
+      WRANGLER: wrangler@4.173.1
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      WRANGLER_SEND_METRICS: "false"
+
+    steps:
+      - name: Checkout the main repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+
+      # The page computes with the core built as Wasm (crate/inka-core-wasm).
+      - name: Set up Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          # A deploy is built from the commit and its lockfile alone.
+          cache: false
+
+      - name: Install the web dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Build the core as Wasm
+        working-directory: web
+        run: npm run core
+
+      - name: Build the bundle
+        working-directory: web
+        run: npm run build:app
+
+      # The issuer keys the core was built with, served so that a promotion
+      # of an issuer key (issuer-keys.yaml) can check the application trusts
+      # it before the issuer signs with it. The build has put the headers and
+      # the settings there already.
+      - name: Put the issuer keys beside the bundle
+        working-directory: app
+        run: cp ../crate/inka-core/issuer-keys public/issuer-keys
+
+      - name: Deploy the Worker
+        working-directory: app
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_STATIC_API_TOKEN }}
+        run: npx --yes "${WRANGLER}" deploy
+
+      # What a browser is given, not what the build made: the page with every
+      # header of app/_headers, the Content-Security-Policy among them, the
+      # settings, and the issuer keys, which must list the key the issuer
+      # signs with now. The deploy is done by then: a failure here says what
+      # is served is not right yet, and takes nothing back.
+      - name: Check what the origin serves
+        run: python3 scripts/app_served.py https://app.inka-project.org https://issuer.inka-project.org/issuer-key

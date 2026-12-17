@@ -11,3 +11,7 @@
 
 /app-config.json
   Cache-Control: no-store
+
+/issuer-keys
+  Cache-Control: no-store
+  Content-Type: text/plain; charset=utf-8

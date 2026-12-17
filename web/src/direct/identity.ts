@@ -96,12 +96,41 @@ async function proof(core: Core, key: BrowserKey, namespace: string, text: strin
 }
 
 /**
+ * The page's core is older than a certificate: one under an issuer key the
+ * core does not trust, which the issuer began to sign with after this page
+ * was loaded. Nothing is deleted for it; a reload loads the core the
+ * application serves now, which trusts the key once the application is
+ * deployed with it.
+ */
+export class CoreTooOld extends Error {
+  constructor() {
+    super('the certificate is under an issuer key newer than this page; reload the page')
+    this.name = 'CoreTooOld'
+  }
+}
+
+/**
+ * Whether `error`, of the core reading a certificate, says its signer is
+ * none of the issuer keys the core ships: the core names that error so
+ * (`certificateSummary`). A certificate that names a key the core ships and
+ * does not verify, as one with an empty validity, is not such an error: no
+ * newer core reads it.
+ */
+const untrustedIssuer = (error: unknown) => error instanceof Error && error.name === 'UnknownIssuerKey'
+
+/**
  * `certificate` with what is read of it.
  *
- * @throws When the core does not hold it to an issuer key it trusts.
+ * @throws `CoreTooOld` when its signer is none of the issuer keys the core
+ * ships, and the core's own error when it does not hold for another reason,
+ * or does not read as a certificate at all.
  */
 export function held(core: Core, certificate: string): Held {
-  return { certificate, summary: JSON.parse(core.certificateSummary(certificate)) as Summary }
+  try {
+    return { certificate, summary: JSON.parse(core.certificateSummary(certificate)) as Summary }
+  } catch (error) {
+    throw untrustedIssuer(error) ? new CoreTooOld() : error
+  }
 }
 
 /** The account a certificate is of, as a login's record names it. */
@@ -172,6 +201,9 @@ export function due(summary: Summary, now: number): Due {
  * issuer has answered.
  *
  * @throws `LoginChanged` when the login is no longer the one `session` shows.
+ * @throws `CoreTooOld` when the certificate held, which a newer page wrote,
+ * is under an issuer key this page's core does not trust, or when the one
+ * held has ended and its renewal is under such a key: a reload reads it.
  */
 export async function renewIfDue(of: Browser, session: SessionAt): Promise<Held | undefined> {
   const login = await session.login()
@@ -179,7 +211,8 @@ export async function renewIfDue(of: Browser, session: SessionAt): Promise<Held 
   let latest: Held
   try {
     latest = held(of.core, login.certificate)
-  } catch {
+  } catch (error) {
+    if (error instanceof CoreTooOld) throw error
     return undefined
   }
   const need = due(latest.summary, seconds(of))
@@ -206,11 +239,16 @@ export async function renewIfDue(of: Browser, session: SessionAt): Promise<Held 
     ) {
       throw new Error('the issuer renewed another certificate')
     }
-  } catch {
+  } catch (error) {
     // Not when the login changed while the issuer was asked: the certificate
     // read before is then another login's, or no one's.
     await session.login()
-    return toItsEnd()
+    const still = toItsEnd()
+    // Renewed under an issuer key newer than this page: not written, and
+    // what is held is used to its end; past it, a reload renews with the
+    // core that trusts the key.
+    if (still === undefined && error instanceof CoreTooOld) throw error
+    return still
   }
   // Only the certificate is changed, in the login held when it is written.
   // Two tabs that renew at once each write a certificate that holds; the

@@ -15,7 +15,16 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { core } from '../model/core'
 import type { DirectConfig } from './config'
-import { browser, logOut, LogoutRefused, network, seconds, SESSION_CHANNEL, type Stop } from './identity'
+import {
+  browser,
+  CoreTooOld,
+  logOut,
+  LogoutRefused,
+  network,
+  seconds,
+  SESSION_CHANNEL,
+  type Stop,
+} from './identity'
 import { beginLogin, finishLogin, isCallback, type LoginState, openingState, signedInAt } from './login'
 import { hasEd25519 } from './key'
 import { browserStore, LoginChanged, SessionAt, type Store } from './store'
@@ -76,6 +85,9 @@ const showFailure =
   (error: unknown) => {
     if (error instanceof LogoutRefused) setView({ shown: { status: 'changed', stop: error.stop } })
     else if (error instanceof LoginChanged) setView(CHANGED)
+    // A login whose certificate this page's core cannot read yet: nothing
+    // was written, and a reload has the core that reads it.
+    else if (error instanceof CoreTooOld) setView({ shown: { status: 'reload' }, generation })
     else setView({ shown: { status: 'failed', message: `${prefix}${messageOf(error)}` }, generation })
   }
 
@@ -302,6 +314,21 @@ export function DirectApp({ config, store: given }: Props) {
             {new Date(shown.validAfter * 1000).toISOString()}. Set the clock right and open the page again; nothing
             is signed until then.
           </p>
+          {clearButton}
+        </section>
+      )}
+      {shown.status === 'reload' && (
+        <section aria-label="Login">
+          <p className="notice" role="alert">
+            A certificate of your login is signed with an issuer key this page does not trust. Reload the page
+            to go on; nothing was deleted. If this shows again after a reload, log in with GitHub again, which
+            keeps what this browser holds; if that shows it too, the application has not been updated for the
+            issuer&apos;s key yet, so try again later.
+          </p>
+          <button type="button" onClick={() => window.location.reload()}>
+            Reload
+          </button>
+          {loginButton}
           {clearButton}
         </section>
       )}

@@ -21,8 +21,9 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vi
 import type { Core } from '../model/core'
 import { FakeIndexedDB } from '../test/fakeIndexedDB'
 import { CONFIG, noLock, oneAtATime, Tab, World, type Asked } from '../test/loginWorld'
+import { reissued } from '../test/reissue'
 import { CERTIFICATE, testCore } from '../test/testCore'
-import { accountOfSummary, held, logOut, LogoutRefused } from './identity'
+import { accountOfSummary, CoreTooOld, held, logOut, LogoutRefused } from './identity'
 import { fingerprintOf } from './key'
 import { openingState } from './login'
 import { browserStore, LoginChanged, type Session, SESSION, SessionAt } from './store'
@@ -160,7 +161,7 @@ describe('L1: the browser holds no login or one, written whole', () => {
   test('a certificate the core does not hold to an issuer key it trusts is not written', async () => {
     const a = await tab('A')
     world.signerSeed = 0x77
-    await expect(a.logIn(1001)).rejects.toThrow()
+    await expect(a.logIn(1001)).rejects.toBeInstanceOf(CoreTooOld)
     expect(await session()).toEqual({ generation: 0, login: null })
   })
 })
@@ -616,7 +617,6 @@ describe('the certificate of the login', () => {
         }
       },
     ],
-    ['the renewed one is under no issuer key the core trusts', (w) => void (w.signerSeed = 0x77)],
     ['the renewed one is for another account', (w) => void (w.forgedAccount = 2002)],
   ])('is used to its end, and replaced by nothing, when %s', async (_why, arrange) => {
     const a = await tab('A')
@@ -630,6 +630,79 @@ describe('the certificate of the login', () => {
     world.now += 6 * DAY_MS
     expect(await a.renewCertificate()).toBeUndefined()
     expect(await session()).toEqual(before)
+    expect(await openingState(a.of, new SessionAt(a.store, a.generation))).toMatchObject({ status: 'login-again' })
+  })
+
+  test('renewed under an issuer key newer than the page, is used to its end, then asks for a reload', async () => {
+    const a = await tab('A')
+    await a.logIn(1001)
+    const before = await session()
+    world.signerSeed = 0x77
+    world.now += 25 * DAY_MS
+    expect((await a.renewCertificate())?.certificate).toBe(before.login?.certificate)
+    expect(await session()).toEqual(before)
+    // Past its end, a reload has the core that reads the renewed one; nothing is deleted.
+    world.now += 6 * DAY_MS
+    await expect(a.renewCertificate()).rejects.toBeInstanceOf(CoreTooOld)
+    expect(await session()).toEqual(before)
+    expect(await openingState(a.of, new SessionAt(a.store, a.generation))).toEqual({ status: 'reload' })
+    expect(await session()).toEqual(before)
+  })
+
+  test('written by a newer page under an issuer key this page does not trust, asks for a reload', async () => {
+    const a = await tab('A')
+    await a.logIn(1001)
+    // A tab with the newer core renewed: its certificate is in the login.
+    world.signerSeed = 0x77
+    world.now += 25 * DAY_MS
+    const login = (await session()).login!
+    const newer = await world.renewed(login.certificate)
+    await browserStore().commit(a.generation, (now) => now && { ...now, certificate: newer })
+    const before = await session()
+    await expect(a.renewCertificate()).rejects.toBeInstanceOf(CoreTooOld)
+    expect(await openingState(a.of, new SessionAt(a.store, a.generation))).toEqual({ status: 'reload' })
+    expect(await session()).toEqual(before)
+  })
+
+  test('of an issuer key the core trusts that does not verify asks for a login again, not a reload', async () => {
+    const a = await tab('A')
+    await a.logIn(1001)
+    const login = (await session()).login!
+    // An inverted validity fails in the core as an unknown issuer does, by the same message.
+    const from = Math.floor(world.now / 1000)
+    const invalid = await reissued(CERTIFICATE, login.key.publicKey, login.account, { validity: [from, from - 1] })
+    expect(() => core.certificateSummary(invalid)).toThrow(/under any of the issuer keys inka trusts/)
+    await browserStore().commit(a.generation, (now) => now && { ...now, certificate: invalid })
+    expect(await a.renewCertificate()).toBeUndefined()
+    expect(await openingState(a.of, new SessionAt(a.store, a.generation))).toMatchObject({ status: 'login-again' })
+  })
+
+  test('the core names the failure of an unknown issuer key, and no other', async () => {
+    const a = await tab('A')
+    await a.logIn(1001)
+    const login = (await session()).login!
+    const nameOf = (certificate: string) => {
+      try {
+        core.certificateSummary(certificate)
+        return 'none'
+      } catch (error) {
+        return (error as Error).name
+      }
+    }
+    const unknown = await reissued(CERTIFICATE, login.key.publicKey, login.account, { signerSeed: 0x77 })
+    const from = Math.floor(world.now / 1000)
+    const invalid = await reissued(CERTIFICATE, login.key.publicKey, login.account, { validity: [from, from - 1] })
+    expect(nameOf(login.certificate)).toBe('none')
+    expect(nameOf(unknown)).toBe('UnknownIssuerKey')
+    expect(nameOf(invalid)).toBe('Error')
+    expect(nameOf('not a certificate')).toBe('Error')
+  })
+
+  test('that does not read as a certificate at all asks for a login again, not a reload', async () => {
+    const a = await tab('A')
+    await a.logIn(1001)
+    await browserStore().commit(a.generation, (now) => now && { ...now, certificate: 'not a certificate' })
+    expect(await a.renewCertificate()).toBeUndefined()
     expect(await openingState(a.of, new SessionAt(a.store, a.generation))).toMatchObject({ status: 'login-again' })
   })
 

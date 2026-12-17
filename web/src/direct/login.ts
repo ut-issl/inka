@@ -8,6 +8,7 @@ import {
   accountOfSummary,
   type Browser,
   certify,
+  CoreTooOld,
   type Held,
   held,
   renewIfDue,
@@ -35,6 +36,12 @@ export type LoginState =
    * then behind: nothing is signed until it is. The login is kept.
    */
   | { status: 'clock-behind'; validAfter: number }
+  /**
+   * A certificate of the login is under an issuer key newer than this page's
+   * core: the page is reloaded to have the core that trusts it. Nothing is
+   * deleted.
+   */
+  | { status: 'reload' }
 
 /**
  * Sends the user to GitHub to log in, and back to where they are afterwards.
@@ -97,6 +104,8 @@ export interface Finished {
  * @throws `LoginChanged` when a logout or another login came, in any tab,
  * since this login started: nothing is written, and the code is not even
  * exchanged when it came before GitHub sent the user back.
+ * @throws `CoreTooOld` when the issuer signed the certificate with a key
+ * newer than this page's core: nothing is written.
  * @throws An `Error` saying why, when the redirect is not one this tab asked
  * for, or GitHub or the issuer refused.
  */
@@ -155,7 +164,13 @@ export async function openingState(of: Browser, session: SessionAt): Promise<Log
   if (login.tokens.refreshExpiresAt <= of.now()) {
     return { status: 'login-again', reason: 'the login to GitHub has expired' }
   }
-  const current = await renewIfDue(of, session)
+  let current: Held | undefined
+  try {
+    current = await renewIfDue(of, session)
+  } catch (error) {
+    if (error instanceof CoreTooOld) return { status: 'reload' }
+    throw error
+  }
   if (current === undefined) {
     return { status: 'login-again', reason: 'the certificate has expired or cannot be read' }
   }
