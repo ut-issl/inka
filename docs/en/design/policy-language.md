@@ -385,10 +385,12 @@ acceptance of the whole file would invite accepting without reading.
     P: P has not been replaced in the parent, and the pull request passes.
   - *A record on a part.* An added line fails when the version it names has been replaced in the parent. The
     acceptances that replace P by Q name P, which has not been replaced in the parent, and pass. A record on a part
-    of a formal version names that version itself, and passes. An acceptance that names P and arrives after Q is
-    formal in the parent fails, and is recorded again with a version that has not been replaced. So someone who has
-    left a role cannot state the version in which they held it as the one a new change replaces: the evaluation
-    alone would count their acceptance, and this step fails.
+    of a formal version names that version itself, and passes only when no parent marks that version as replaced:
+    being formal is not enough, since a version that Q replaced stays formal as a stored version, and a new record
+    on a part of it fails. An acceptance that names P and arrives after Q is formal in the parent fails, and is
+    recorded again with a version that has not been replaced. So someone who has left a role cannot state the
+    version in which they held it as the one a new change replaces: the evaluation alone would count their
+    acceptance, and this step fails.
   - *A restart.* A step fails when the version in the file of the commit is formal, the parent has a formal
     version, and the version in the file is not formal in the parent and rests on no version that is formal in the
     parent. A first version passes, since the parent has no formal version. The holds are counted on both sides, so
@@ -397,7 +399,7 @@ acceptance of the whole file would invite accepting without reading.
   - *A version put back.* A step fails when the version in the file of the commit is formal and has been replaced
     in the parent.
   - *A removed policy.* A step fails when it takes the policy away where the parent has a policy and a formal
-    version: its manifest names no policy, or it goes back to format 2.
+    version: it has no manifest, its manifest names no policy, or it goes back to format 2.
   - *After a restart.* In a state whose version in the file is formal, a version that is formal by its acceptances
     and has nothing in common with the version in the file counts as replaced: neither rests on the other, and
     they rest on no same version. Such a version was formal before the restart. So a record added later that names
