@@ -1224,6 +1224,7 @@ dependencies = [
  "js-sys",
  "serde",
  "serde_json",
+ "ssh-key",
  "wasm-bindgen",
 ]
 

@@ -15,6 +15,11 @@
 //!   [`inka_core::files::decide`] gives it. A fixture with no such target
 //!   has no decision.
 //!
+//! - `<fixture>/decide-keyed/…`: the same decision made by a session that
+//!   holds the key of [`certificate`] itself, so its records are signed: what
+//!   a key held outside the core, signing the drafts of `decide-signed`, must
+//!   make byte for byte. The key is `device_key(3)`, of the seed of 32 bytes
+//!   `3`.
 //! - `<fixture>/page-iwata-signed.json`: the page of the session that signs
 //!   under [`certificate`], whose line is in `certificate`;
 //! - `<fixture>/page-chosen.json`: the page of `e2e` with the queue as
@@ -28,6 +33,12 @@
 //!   session of `e2e` at [`TIMESTAMP`], as [`inka_core::files::start`]
 //!   gives it, and `<fixture>/start-signed/…` the start of the session
 //!   under [`certificate`].
+//!
+//! Besides, `<out>/files/certificate-untrusted` certifies the key of
+//! [`certificate`] under a key that is no issuer key, and
+//! `<out>/files/certificate-expired` under the test issuer key but no longer
+//! valid at [`TIMESTAMP`]: a record drafted under either must not be
+//! completed, though the key's signature over it verifies.
 //!
 //! Besides the fixtures of the repository, [`NEW_DEFEATER`] is written
 //! under `<out>/files/` and computed as the others: `format-2` with a
@@ -90,6 +101,37 @@ fn certificate() -> String {
     .issue(key.public_key(), &test_issuer::current());
     certificate.set_comment("");
     certificate.to_openssh().expect("a certificate line")
+}
+
+/// A certificate of the key of [`certificate`] for [`SIGNER`], valid from
+/// `valid_after` to `valid_before`, issued by `issuer`, as one OpenSSH line.
+fn certificate_by(issuer: &ssh_key::PrivateKey, valid_after: u64, valid_before: u64) -> String {
+    let key = test_issuer::device_key(3);
+    let mut certificate = Grant {
+        reviewer: SIGNER,
+        provider: Provider::GitHub,
+        account: "1001",
+        display_name: "Iwata Satoru",
+        valid_after,
+        valid_before,
+    }
+    .issue(key.public_key(), issuer);
+    certificate.set_comment("");
+    certificate.to_openssh().expect("a certificate line")
+}
+
+/// The device of [`SIGNER`] that holds the key of [`certificate`] itself,
+/// held valid at [`TIMESTAMP`].
+fn keyed() -> Device {
+    Device::new(
+        test_issuer::device_key(3),
+        inka_core::identity::certificate_of(&certificate(), Issuers::shipped())
+            .expect("the certificate holds"),
+        Issuers::shipped(),
+        // 2026-12-15T09:00:00Z.
+        1_797_325_200,
+    )
+    .expect("valid")
 }
 
 /// The device of [`SIGNER`] that holds the certificate alone, held valid
@@ -231,9 +273,24 @@ fn new_defeater(out: &Path) -> String {
     }
 }
 
+/// Writes the certificates under which a drafted record must not be
+/// completed: one by a key of no issuer, and one by the test issuer key that
+/// expired an hour before the decisions (2026-12-15T08:00:00Z).
+fn refused_certificates(out: &Path) {
+    write(
+        &out.join("files").join("certificate-untrusted"),
+        certificate_by(&test_issuer::device_key(99), 0, u64::MAX).as_bytes(),
+    );
+    write(
+        &out.join("files").join("certificate-expired"),
+        certificate_by(&test_issuer::current(), 0, 1_797_321_600).as_bytes(),
+    );
+}
+
 fn main() {
     let out = PathBuf::from(std::env::args().nth(1).expect("the directory to write to"));
     let made = new_defeater(&out);
+    refused_certificates(&out);
     let fixtures = FIXTURES
         .iter()
         .map(|fixture| (*fixture).to_owned())
@@ -312,6 +369,12 @@ fn main() {
                 &request.to_string(),
                 &dir.join("decide-signed"),
                 Some(&certified),
+            );
+            decide(
+                &files,
+                &request.to_string(),
+                &dir.join("decide-keyed"),
+                Some(&keyed()),
             );
             let mut outdated = request;
             outdated["view_hash"] = json!(format!("sha256:{}", "0".repeat(64)));

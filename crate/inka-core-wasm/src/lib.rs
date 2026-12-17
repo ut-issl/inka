@@ -19,9 +19,10 @@ use std::collections::BTreeMap;
 
 use inka_core::counting::Reviewing;
 use inka_core::files::{self, Files};
-use inka_core::identity::{self, Device, Issuers, Signer};
+use inka_core::identity::{self, Device, Issuers, Signer, outside};
 use inka_core::queue::{QueueChoice, QueueOrder, StateFilter};
 use inka_core::record::Timestamp;
+use inka_core::record::v2::Record;
 use inka_core::wire::{DecisionRequest, PreviewRequest};
 use serde::Deserialize;
 use wasm_bindgen::JsCast;
@@ -344,6 +345,86 @@ fn device_of(certificate: &str, timestamp: &str) -> Result<Device, JsValue> {
     }
     let now = u64::try_from(instant.as_second()).map_err(|_| error("a timestamp before 1970"))?;
     Device::certified(certificate, Issuers::shipped(), now).map_err(|failure| held(&failure))
+}
+
+/// The OpenSSH line, without a comment, of the ed25519 public key whose 32
+/// bytes are `raw`: as a browser exports the public half of a key it holds.
+///
+/// # Errors
+///
+/// Throws an `Error` when `raw` is not 32 bytes.
+#[wasm_bindgen(js_name = publicKeyLine)]
+pub fn public_key_line(raw: &[u8]) -> Result<String, JsValue> {
+    outside::public_key(raw)
+        .map_err(|failure| error(&failure.to_string()))?
+        .to_openssh()
+        .map_err(|failure| error(&failure.to_string()))
+}
+
+/// The bytes an ed25519 key signs, raw, for the sshsig of `message` under
+/// `namespace`: what a page has the key it holds sign before [`sshsig`].
+///
+/// # Errors
+///
+/// Throws an `Error` for an empty namespace.
+#[wasm_bindgen(js_name = signedData)]
+pub fn signed_data(namespace: &str, message: &[u8]) -> Result<Vec<u8>, JsValue> {
+    outside::signed_data(namespace, message).map_err(|failure| error(&failure.to_string()))
+}
+
+/// The sshsig, base64 of its binary form as the issuer reads it, that the
+/// raw ed25519 `signature` of the key `public_key` (32 bytes) makes over
+/// `message` under `namespace`.
+///
+/// # Errors
+///
+/// Throws an `Error` when the key is not 32 bytes, or the signature is not
+/// 64 bytes or does not verify.
+#[wasm_bindgen]
+pub fn sshsig(
+    public_key: &[u8],
+    namespace: &str,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<String, JsValue> {
+    let fail = |failure: &dyn std::fmt::Display| error(&failure.to_string());
+    let key = outside::public_key(public_key).map_err(|failure| fail(&failure))?;
+    let sshsig =
+        outside::sshsig(&key, namespace, message, signature).map_err(|failure| fail(&failure))?;
+    outside::encoded(&sshsig).map_err(|failure| fail(&failure))
+}
+
+/// The bytes the key of a record's certificate signs, raw, for `line`: a
+/// record a session that signs drafted, its `sig` `-`.
+///
+/// # Errors
+///
+/// Throws an `Error` when `line` is not a record that waits for its
+/// signature.
+#[wasm_bindgen(js_name = recordToSign)]
+pub fn record_to_sign(line: &str) -> Result<Vec<u8>, JsValue> {
+    let record = Record::from_line(line).map_err(|failure| error(&failure.to_string()))?;
+    outside::record_signed_data(&record).map_err(|failure| error(&failure.to_string()))
+}
+
+/// `line`, a drafted record, with the raw ed25519 `signature` of its
+/// certificate's key filled in, as the JSON line the store holds: the line
+/// a session whose key the core held would have written. The signed record
+/// must verify under an issuer key inka ships.
+///
+/// # Errors
+///
+/// Throws an `Error` when `line` is not a record that waits for its
+/// signature, or the signed record does not verify.
+#[wasm_bindgen(js_name = recordWithSignature)]
+pub fn record_with_signature(line: &str, signature: &[u8]) -> Result<String, JsValue> {
+    let fail = |failure: &dyn std::fmt::Display| error(&failure.to_string());
+    let record = Record::from_line(line).map_err(|failure| fail(&failure))?;
+    let signed = outside::with_signature(&record, signature)
+        .map_err(|failure| fail(&failure))?
+        .verified(Issuers::shipped())
+        .map_err(|failure| error(&format!("the signed record does not verify: {failure}")))?;
+    serde_json::to_string(&signed).map_err(|failure| fail(&failure))
 }
 
 /// Replays one vector of `tests/golden/hash/v2/`, given as its text.

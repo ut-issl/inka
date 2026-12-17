@@ -1,0 +1,436 @@
+//! Signing with an ed25519 key held outside the core.
+//!
+//! The application opened directly in a browser keeps its key in the
+//! browser, where it cannot be read out: the browser signs raw bytes and
+//! gives back the 64 bytes of an ed25519 signature, and nothing else. The
+//! core builds what is signed and wraps what comes back, so that the format
+//! of an sshsig and of a signed record lives here alone:
+//!
+//! - [`signed_data`] is what the key signs for an sshsig over a message under
+//!   a namespace, with SHA-512, as `ssh-keygen -Y sign` signs it;
+//! - [`sshsig`] wraps the raw signature into that sshsig, and checks it;
+//! - [`record_signed_data`] and [`with_signature`] do the same for a record
+//!   a certificate-only [`Device`](super::Device) wrote with `sig` left
+//!   [`UNSIGNED_SIG`], whose identifier is already the signed record's.
+//!
+//! What comes out is byte for byte what a key held by the core makes
+//! ([`super::sign`]): an ed25519 signature is deterministic.
+
+use ssh_key::encoding::Encode;
+use ssh_key::encoding::base64::{Base64, Encoding};
+use ssh_key::public::{Ed25519PublicKey, KeyData};
+use ssh_key::{Algorithm, Certificate, HashAlg, PublicKey, Signature, SshSig};
+
+use super::{NAMESPACE, SignError, UNSIGNED_SIG};
+use crate::record::v2::{Record, RecordFields, Signature as RecordSignature};
+
+/// The bytes of an ed25519 signature.
+pub const SIGNATURE_BYTES: usize = 64;
+
+/// The bytes of an ed25519 public key.
+pub const PUBLIC_KEY_BYTES: usize = 32;
+
+/// The bytes an ed25519 key signs to make the sshsig of `message` under
+/// `namespace`, with SHA-512.
+///
+/// # Errors
+///
+/// Returns [`SignError::Signing`] for an empty namespace.
+pub fn signed_data(namespace: &str, message: &[u8]) -> Result<Vec<u8>, SignError> {
+    if namespace.is_empty() {
+        return Err(SignError::Signing("an empty namespace".to_owned()));
+    }
+    SshSig::signed_data(namespace, HashAlg::Sha512, message)
+        .map_err(|error| SignError::Signing(error.to_string()))
+}
+
+/// The ed25519 public key of the 32 bytes `raw`.
+///
+/// # Errors
+///
+/// Returns [`SignError::NotEd25519`] for bytes that are not 32.
+pub fn public_key(raw: &[u8]) -> Result<PublicKey, SignError> {
+    let bytes: [u8; PUBLIC_KEY_BYTES] = raw.try_into().map_err(|_| SignError::NotEd25519)?;
+    Ok(PublicKey::from(KeyData::Ed25519(Ed25519PublicKey(bytes))))
+}
+
+/// The sshsig of `message` under `namespace` that the raw ed25519
+/// `signature` of the key `key` makes, checked to verify.
+///
+/// # Errors
+///
+/// Returns [`SignError::NotEd25519`] when `key` is not an ed25519 key and
+/// [`SignError::Signing`] when `signature` is not 64 bytes or does not
+/// verify.
+pub fn sshsig(
+    key: &PublicKey,
+    namespace: &str,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<SshSig, SignError> {
+    if key.algorithm() != Algorithm::Ed25519 {
+        return Err(SignError::NotEd25519);
+    }
+    if signature.len() != SIGNATURE_BYTES {
+        return Err(SignError::Signing(format!(
+            "an ed25519 signature is {SIGNATURE_BYTES} bytes, not {}",
+            signature.len()
+        )));
+    }
+    let signature = Signature::new(Algorithm::Ed25519, signature.to_vec())
+        .map_err(|error| SignError::Signing(error.to_string()))?;
+    let sshsig = SshSig::new(
+        key.key_data().clone(),
+        namespace,
+        HashAlg::Sha512,
+        signature,
+    )
+    .map_err(|error| SignError::Signing(error.to_string()))?;
+    key.verify(namespace, message, &sshsig)
+        .map_err(|_| SignError::Signing("the signature does not verify".to_owned()))?;
+    Ok(sshsig)
+}
+
+/// `sshsig` as base64 of its binary form: how a request to the issuer, and
+/// a record's `sig`, carry one.
+///
+/// # Errors
+///
+/// Returns [`SignError::Signing`] when it cannot be encoded.
+pub fn encoded(sshsig: &SshSig) -> Result<String, SignError> {
+    let blob = sshsig
+        .encode_vec()
+        .map_err(|error| SignError::Signing(error.to_string()))?;
+    Ok(Base64::encode_string(&blob))
+}
+
+/// The signature `record` waits for: the one a certificate-only device
+/// wrote, with `sig` [`UNSIGNED_SIG`].
+fn awaited(record: &Record) -> Result<(&RecordSignature, Certificate), SignError> {
+    let signature = record
+        .signature()
+        .filter(|signature| signature.sig == UNSIGNED_SIG)
+        .ok_or_else(|| {
+            SignError::Signing(format!(
+                "only a record whose `sig` is `{UNSIGNED_SIG}` is signed here"
+            ))
+        })?;
+    let certificate = Certificate::from_openssh(&signature.cert)
+        .map_err(|error| SignError::Certificate(error.to_string()))?;
+    let key = PublicKey::from(certificate.public_key().clone());
+    if key.algorithm() != Algorithm::Ed25519 {
+        return Err(SignError::NotEd25519);
+    }
+    if key.fingerprint(HashAlg::Sha256).to_string() != signature.key_id {
+        return Err(SignError::AnotherKey);
+    }
+    Ok((signature, certificate))
+}
+
+/// The bytes the key of `record`'s certificate signs for the record: the
+/// sshsig data over its canonical bytes under [`NAMESPACE`].
+///
+/// # Errors
+///
+/// Returns [`SignError::Signing`] when `record` does not wait for a
+/// signature, [`SignError::Certificate`] when its certificate cannot be
+/// read, and [`SignError::AnotherKey`] when its key id is not the
+/// certificate's key.
+pub fn record_signed_data(record: &Record) -> Result<Vec<u8>, SignError> {
+    awaited(record)?;
+    signed_data(NAMESPACE, &record.canonical_bytes())
+}
+
+/// `record` with the raw ed25519 `signature` of its certificate's key
+/// filled in: the record [`super::sign`] writes with that key.
+///
+/// The record is not verified against issuer keys: whether its certificate
+/// holds is for [`Record::verified`] to say.
+///
+/// # Errors
+///
+/// As [`record_signed_data`], and [`SignError::Signing`] when `signature`
+/// does not verify over the record.
+pub fn with_signature(record: &Record, signature: &[u8]) -> Result<Record, SignError> {
+    let (awaited, certificate) = awaited(record)?;
+    let key = PublicKey::from(certificate.public_key().clone());
+    let sshsig = sshsig(&key, NAMESPACE, &record.canonical_bytes(), signature)?;
+    Ok(Record::new(RecordFields {
+        signature: Some(RecordSignature {
+            key_id: awaited.key_id.clone(),
+            sig: encoded(&sshsig)?,
+            cert: awaited.cert.clone(),
+        }),
+        ..record.fields()
+    })?)
+}
+
+#[cfg(test)]
+mod tests {
+    use ssh_key::HashAlg;
+
+    use super::{public_key, record_signed_data, signed_data, sshsig, with_signature};
+    use crate::graph::Side;
+    use crate::identity::test_issuer::{self, Grant, device_key};
+    use crate::identity::{Device, NAMESPACE, Provider, SignError, UNSIGNED_SIG, sign};
+    use crate::record::Target;
+    use crate::record::v2::{Frontend, Label, Record, RecordFields};
+    use crate::view::Mode;
+
+    /// 2026-12-07T08:30:00Z.
+    const AT: u64 = 1_796_632_200;
+
+    /// The raw ed25519 signature `key` makes over the sshsig data of
+    /// `message` under `namespace`, as a browser gives it: the signature
+    /// inside the sshsig the key makes natively.
+    fn raw(key: &ssh_key::PrivateKey, namespace: &str, message: &[u8]) -> Vec<u8> {
+        key.sign(namespace, HashAlg::Sha512, message)
+            .expect("a native sshsig")
+            .signature_bytes()
+            .to_vec()
+    }
+
+    #[test]
+    fn an_sshsig_from_a_raw_signature_is_the_one_the_key_makes() {
+        let key = device_key(7);
+        let message = b"challenge-1234";
+        let namespace = "certificate-request@inka-project.org";
+        let made = sshsig(
+            key.public_key(),
+            namespace,
+            message,
+            &raw(&key, namespace, message),
+        )
+        .expect("verifies");
+        let native = key
+            .sign(namespace, HashAlg::Sha512, message)
+            .expect("a native sshsig");
+        assert_eq!(made, native);
+        // What the raw signature is over is the sshsig data.
+        assert!(
+            signed_data(namespace, message)
+                .expect("the data")
+                .starts_with(b"SSHSIG")
+        );
+        // Over another message, by another key, or not 64 bytes: refused.
+        assert!(matches!(
+            sshsig(
+                key.public_key(),
+                namespace,
+                b"other",
+                &raw(&key, namespace, message)
+            ),
+            Err(SignError::Signing(_))
+        ));
+        assert!(matches!(
+            sshsig(
+                device_key(8).public_key(),
+                namespace,
+                message,
+                &raw(&key, namespace, message)
+            ),
+            Err(SignError::Signing(_))
+        ));
+        assert!(matches!(
+            sshsig(key.public_key(), namespace, message, &[0; 63]),
+            Err(SignError::Signing(_))
+        ));
+        assert!(matches!(
+            signed_data("", message),
+            Err(SignError::Signing(_))
+        ));
+    }
+
+    #[test]
+    fn the_public_key_of_raw_bytes_is_the_key() {
+        let key = device_key(7);
+        let raw = key.public_key().key_data().ed25519().expect("ed25519").0;
+        assert_eq!(&public_key(&raw).expect("a key"), key.public_key());
+        assert!(matches!(public_key(&raw[..31]), Err(SignError::NotEd25519)));
+    }
+
+    fn fields() -> RecordFields {
+        RecordFields {
+            target: Target::new(Mode::Fiat, "mass_margin").expect("a valid target"),
+            view_hash: "sha256:46cfe84b61664b78e7a65838113d1969e348a105508d33931c5aacf59dcbff29"
+                .parse()
+                .expect("a valid digest"),
+            side: Side::Pro,
+            label: Label::Accept,
+            comment: None,
+            re: None,
+            ancestors: vec![["root".to_owned(), "mass_margin".to_owned()]],
+            tags: Vec::new(),
+            approver: "iwata".to_owned(),
+            timestamp: "2026-12-07T08:30:00Z".parse().expect("a valid timestamp"),
+            phase: "M3".to_owned(),
+            until: None,
+            policy_hash: None,
+            frontend: Frontend::Browser,
+            signature: None,
+        }
+    }
+
+    /// The record a certificate-only device of `device_key(seed)` drafts,
+    /// the record that key signs natively, and the key.
+    fn drafted_and_native(seed: u8) -> (Record, Record, ssh_key::PrivateKey) {
+        let key = device_key(seed);
+        let certificate = Grant {
+            reviewer: "iwata",
+            provider: Provider::GitHub,
+            account: "1001",
+            display_name: "Iwata Satoru",
+            valid_after: AT - 86_400,
+            valid_before: AT + 86_400,
+        }
+        .issue(key.public_key(), &test_issuer::current());
+        let native = sign(fields(), &key, &certificate).expect("signed natively");
+        let device = Device::certified(certificate, &test_issuer::issuers(), AT)
+            .expect("a certificate-only device");
+        let drafted = device.sign(fields()).expect("drafted");
+        (drafted, native, key)
+    }
+
+    #[test]
+    fn a_record_signed_outside_is_the_record_the_key_signs_natively() {
+        let (drafted, native, key) = drafted_and_native(9);
+        assert_eq!(drafted.signature().expect("a signature").sig, UNSIGNED_SIG);
+        let data = record_signed_data(&drafted).expect("the data");
+        assert_eq!(
+            data,
+            signed_data(NAMESPACE, &drafted.canonical_bytes()).expect("the data")
+        );
+        let signed = with_signature(&drafted, &raw(&key, NAMESPACE, &drafted.canonical_bytes()))
+            .expect("signed");
+        assert_eq!(
+            serde_json::to_string(&signed).unwrap(),
+            serde_json::to_string(&native).unwrap()
+        );
+        assert_eq!(signed.id(), drafted.id());
+        signed
+            .verified(&test_issuer::issuers())
+            .expect("the record verifies");
+    }
+
+    #[test]
+    fn only_a_record_waiting_for_its_signature_is_signed_outside() {
+        let (drafted, native, key) = drafted_and_native(10);
+        // Signed already.
+        assert!(matches!(
+            record_signed_data(&native),
+            Err(SignError::Signing(_))
+        ));
+        // Unsigned altogether.
+        let bare = Record::new(RecordFields {
+            signature: None,
+            ..drafted.fields()
+        })
+        .expect("a record");
+        assert!(matches!(
+            record_signed_data(&bare),
+            Err(SignError::Signing(_))
+        ));
+        // A signature by another key, or over other bytes, is refused.
+        let canonical = drafted.canonical_bytes();
+        assert!(matches!(
+            with_signature(&drafted, &raw(&device_key(11), NAMESPACE, &canonical)),
+            Err(SignError::Signing(_))
+        ));
+        assert!(matches!(
+            with_signature(&drafted, &raw(&key, NAMESPACE, b"other bytes")),
+            Err(SignError::Signing(_))
+        ));
+    }
+
+    /// An ECDSA (NIST P-256) key, of another algorithm than ed25519, made
+    /// from a fixed scalar.
+    fn ecdsa_key() -> ssh_key::PrivateKey {
+        use p256::elliptic_curve::sec1::ToSec1Point;
+        use ssh_key::private::{EcdsaKeypair, EcdsaPrivateKey};
+        let secret = p256::SecretKey::from_slice(&[0x17; 32]).expect("a valid scalar");
+        let public = secret.public_key().to_sec1_point(false);
+        ssh_key::PrivateKey::from(EcdsaKeypair::NistP256 {
+            public,
+            private: EcdsaPrivateKey::from(secret),
+        })
+    }
+
+    /// `drafted` with the parts of its awaited signature `change` makes.
+    fn drafted_with(
+        drafted: &Record,
+        change: impl FnOnce(&mut crate::record::v2::Signature),
+    ) -> Record {
+        let mut signature = drafted.signature().expect("a signature").clone();
+        change(&mut signature);
+        Record::new(RecordFields {
+            signature: Some(signature),
+            ..drafted.fields()
+        })
+        .expect("a record")
+    }
+
+    /// What both helpers that read the awaited signature say of `record`:
+    /// they read it in the same place, so they refuse it alike.
+    fn both_refuse(record: &Record, key: &ssh_key::PrivateKey) -> [SignError; 2] {
+        let data = record_signed_data(record).expect_err("the data is refused");
+        let signed = with_signature(record, &raw(key, NAMESPACE, &record.canonical_bytes()))
+            .expect_err("the signature is refused");
+        [data, signed]
+    }
+
+    #[test]
+    fn a_draft_whose_certificate_cannot_be_read_is_refused() {
+        let (drafted, _, key) = drafted_and_native(12);
+        let record = drafted_with(&drafted, |signature| {
+            signature.cert = "ssh-ed25519-cert-v01@openssh.com AAAA not a certificate".to_owned();
+        });
+        for error in both_refuse(&record, &key) {
+            assert!(matches!(error, SignError::Certificate(_)), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn a_draft_whose_certificate_is_not_of_an_ed25519_key_is_refused() {
+        let (drafted, _, key) = drafted_and_native(13);
+        let ecdsa = ecdsa_key();
+        let certificate = Grant {
+            reviewer: "iwata",
+            provider: Provider::GitHub,
+            account: "1001",
+            display_name: "Iwata Satoru",
+            valid_after: AT - 86_400,
+            valid_before: AT + 86_400,
+        }
+        .issue(ecdsa.public_key(), &test_issuer::current());
+        let record = drafted_with(&drafted, |signature| {
+            signature.key_id = ecdsa.fingerprint(HashAlg::Sha256).to_string();
+            signature.cert = certificate.to_openssh().expect("a line");
+        });
+        for error in both_refuse(&record, &key) {
+            assert!(matches!(error, SignError::NotEd25519), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn a_draft_whose_key_id_is_not_its_certificates_key_is_refused() {
+        let (drafted, _, key) = drafted_and_native(14);
+        let record = drafted_with(&drafted, |signature| {
+            signature.key_id = device_key(15).fingerprint(HashAlg::Sha256).to_string();
+        });
+        for error in both_refuse(&record, &key) {
+            assert!(matches!(error, SignError::AnotherKey), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn an_sshsig_for_a_key_other_than_ed25519_is_refused() {
+        let ecdsa = ecdsa_key();
+        let message = b"challenge-1234";
+        let namespace = "certificate-request@inka-project.org";
+        let signature = raw(&device_key(7), namespace, message);
+        assert!(matches!(
+            sshsig(ecdsa.public_key(), namespace, message, &signature),
+            Err(SignError::NotEd25519)
+        ));
+    }
+}
