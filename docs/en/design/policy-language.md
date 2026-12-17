@@ -307,6 +307,18 @@ acceptance of the whole file would invite accepting without reading.
   version only when a restart is asked for. With no formal version, the policy in the file is a first version
   and replaces none. The evaluation reads no history to find the candidates: the check against the history below
   is what holds the version a record names to the one that was formal in the parent commit.
+- **A part taken back.** A later version may take a part back as an earlier version had it, with another
+  change. The acceptance of that part names the version being replaced, and is also on a part of the earlier
+  version, so it could be read as the earlier version replacing the later one: two versions that replaced each
+  other, neither of which nothing has replaced. It is not read so. A version does not replace a version that is
+  formal only with it: with the earlier version taken away the later one would not be formal, so the later one
+  rests on the earlier, and the acceptance changes neither which versions are formal nor the candidates. It
+  counts as before for the version it was given to. The records hold no order, so this is all that tells the two
+  directions apart: where each of two versions is formal without the other — one of them was also accepted under
+  no policy — and each has the acceptances to replace the other, both are read as replaced. Then no formal
+  version is left that nothing has replaced, every formal version is a candidate, and the reviewer chooses. A
+  record names no version only for a restart or while no version is formal, never because no candidate was
+  found.
 - **What counts for a part.** Of the judgements on a part that name the replaced version, each reviewer's last one
   counts, when it is an accept. A later judgement of the same reviewer that names another version does not take
   back an acceptance that names this one. A stored version whose text does not read as a policy is never formal,
@@ -321,6 +333,14 @@ acceptance of the whole file would invite accepting without reading.
   one that is not formal, keeps every version that has the part from being formal. Nothing here compares
   versions in time. `hold` and `release` rules select nodes, so on a part every hold counts and any one counting
   release ends it.
+- **Two holds on one part.** Each hold in force is read alone, and a version that one hold lets stay is still
+  kept out by another that does not. Two branches that each adopted a version and each placed a hold on the same
+  unchanged part therefore keep out, once merged, each other's version: neither is formal, the version both
+  replaced stays formal, and the records that name either hold no role until a release. Eval reports the policy
+  as not accepted and names both holds; releasing one makes the version the other names formal again. Stopping
+  wins because a hold is ended only by a release. Nothing orders two holds from two branches, so neither can be
+  said to have been placed after the version the other names was formal. And if staying won, a hold could be
+  undone without a release, by placing a second hold that names the version it stops.
 - **Rules from now, roles from then.** What a target needs is read from the policy in the file. The roles an
   reviewer holds are read from the version named by the `policy_hash` of their record. An acceptance by someone who
   was the chief stays the chief's acceptance after they leave the role, and an acceptance given before joining a role

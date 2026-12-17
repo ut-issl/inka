@@ -1840,8 +1840,8 @@ pub enum PartOperation {
 pub enum Replaced {
     /// The version the store says: the one the policy in the file
     /// replaces, or the version in the file itself once it is formal; none
-    /// while no version is formal, as for a first version. Refused when
-    /// the policy in the file could replace more than one.
+    /// only while no version is formal, as for a first version. Refused
+    /// when the policy in the file could replace more than one.
     AsRecorded,
     /// The version the reviewer chose among those the policy in the file
     /// could replace. Refused when it is not one of them.

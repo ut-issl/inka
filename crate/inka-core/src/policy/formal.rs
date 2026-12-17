@@ -26,7 +26,15 @@
 //! written. That version, and the versions it rests on, stay formal; every
 //! other version that has the part with that hash is kept from being
 //! formal until the hold is released. That too needs no order: which
-//! versions a version rests on is read from the tree.
+//! versions a version rests on is read from the tree. A version one hold
+//! lets stay is still kept out by another hold that does not: stopping
+//! wins, and nothing says which of two holds from two branches came after
+//! the version the other names was formal.
+//!
+//! In the tree, a version does not replace one that is formal only with
+//! it ([`needed_by`]): an acceptance of a part taken back as an earlier
+//! version had it would otherwise read as that earlier version replacing
+//! the later one.
 //!
 //! The roles of a reviewer are read from the formal versions
 //! ([`Formality::roles`]): "rules from now, roles from then".
@@ -166,11 +174,13 @@ impl Formality {
         // in, to say which versions the version it names rests on.
         let free = vec![false; versions.len()];
         let (without_holds, roles) = fixed_point(&versions, parts, &free);
+        let needed = needed_by(&versions, parts, &free, &without_holds);
         let unheld = Tree {
             versions: &versions,
             formal: &without_holds,
             parts,
             roles: &roles,
+            needed: &needed,
         };
         let in_force = holds_in_force(parts);
         let kept_out: Vec<bool> = (0..versions.len())
@@ -180,10 +190,12 @@ impl Formality {
                 })
             })
             .collect();
-        let (formal, roles) = if kept_out.contains(&true) {
-            fixed_point(&versions, parts, &kept_out)
+        let (formal, roles, needed) = if kept_out.contains(&true) {
+            let (formal, roles) = fixed_point(&versions, parts, &kept_out);
+            let needed = needed_by(&versions, parts, &kept_out, &formal);
+            (formal, roles, needed)
         } else {
-            (without_holds, roles)
+            (without_holds, roles, needed)
         };
 
         let tree = Tree {
@@ -191,6 +203,7 @@ impl Formality {
             formal: &formal,
             parts,
             roles: &roles,
+            needed: &needed,
         };
         let replaces = tree.replaces();
         let holds: Vec<PartHold> = in_force
@@ -276,6 +289,39 @@ fn fixed_point(
             return (formal, held);
         }
     }
+}
+
+/// For each version, the formal versions that are formal only with it: a
+/// version `n` is among those of `v` when, `v` taken away, `n` is no longer
+/// found formal. Such a version rests on `v` whatever else the records
+/// say, so `v` cannot be the one that replaced it.
+///
+/// This is what tells the two edges of a circle apart without an order. A
+/// later version may take back a part as an earlier version had it, and
+/// the acceptance of that part, which names the version being replaced,
+/// then reads as the earlier version replacing the later one too. The
+/// earlier one is formal without the later, and the later is not without
+/// the earlier. Where each of two versions is formal without the other,
+/// nothing here says which edge came second, and both are read.
+fn needed_by(
+    versions: &[Version],
+    parts: &[PartRecord],
+    kept_out: &[bool],
+    formal: &[bool],
+) -> Vec<Vec<bool>> {
+    (0..versions.len())
+        .map(|taken| {
+            if !formal[taken] {
+                return vec![false; versions.len()];
+            }
+            let mut without = kept_out.to_vec();
+            without[taken] = true;
+            let (still, _) = fixed_point(versions, parts, &without);
+            (0..versions.len())
+                .map(|other| other != taken && formal[other] && !still[other])
+                .collect()
+        })
+        .collect()
 }
 
 /// One version of the policy, as it is read to decide what is formal.
@@ -522,6 +568,9 @@ struct Tree<'a> {
     formal: &'a [bool],
     parts: &'a [PartRecord],
     roles: &'a Roles,
+    /// For each version, the versions that are formal only with it
+    /// ([`needed_by`]).
+    needed: &'a [Vec<bool>],
 }
 
 impl Tree<'_> {
@@ -533,10 +582,15 @@ impl Tree<'_> {
 
     /// The versions the version `index` replaces: those its acceptances
     /// name that are formal, or none, and that it lacks nothing to replace.
+    /// A version that is formal only with `index` is not one of them: it
+    /// rests on `index`, and an acceptance that names it, of a part
+    /// `index` has, was given to a later version that took that part
+    /// back. Read otherwise, the two would have replaced each other.
     fn replaced_by(&self, index: usize) -> Vec<Option<usize>> {
         replaced_by(&self.versions[index], self.versions, self.parts)
             .into_iter()
             .filter(|replaced| replaced.is_none_or(|replaced| self.formal[replaced]))
+            .filter(|replaced| replaced.is_none_or(|replaced| !self.needed[index][replaced]))
             .filter(|replaced| self.replaces_it(index, *replaced))
             .collect()
     }
@@ -626,11 +680,24 @@ impl Tree<'_> {
     /// hash. With no formal version at all, it could replace none: it is a
     /// first version. Which of them it was in the parent commit is not
     /// read here: the check against the history holds a record to that.
+    ///
+    /// Where versions are formal and each has been replaced by another —
+    /// versions that replaced each other, each formal without the other,
+    /// so that nothing says which came last — every formal version is one
+    /// it could replace: the reviewer chooses, and no version is never the
+    /// answer while one is formal.
     fn candidates(&self) -> Vec<Option<usize>> {
         let file = &self.versions[0];
         let tips = self.tips();
         let mut candidates: Vec<Option<usize>> = tips.iter().copied().map(Some).collect();
         candidates.extend(self.common_base(&tips).into_iter().map(Some));
+        if tips.is_empty() {
+            candidates.extend(
+                (0..self.versions.len())
+                    .filter(|index| self.formal[*index])
+                    .map(Some),
+            );
+        }
         for record in self.parts {
             if record.label() != Label::Accept || !file.has_part_of(record) {
                 continue;
