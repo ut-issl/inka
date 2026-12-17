@@ -404,41 +404,39 @@ fn a_policy_that_is_not_formal_is_reported_and_the_argument_is_not_established()
         .expect("a policy")
         .version;
 
-    // Act
-    let human = inka().arg("eval").arg(dir).assert().failure().code(1);
-    let json = inka()
-        .args(["eval", "--json"])
-        .arg(dir)
-        .assert()
-        .failure()
-        .code(1);
-    let list = |dir: &std::path::Path| {
-        let listed = inka()
-            .args(["review", "--list", "--as", "erin", "--path"])
-            .arg(dir)
-            .assert()
-            .success();
-        String::from_utf8(listed.get_output().stdout.clone()).expect("UTF-8")
-    };
-    let listed = list(dir);
+    // Act: before any part is accepted, with one accepted under no policy,
+    // and with each.
+    let (unnamed, unnamed_json, listed_unnamed) = not_accepted(dir);
+    common::found_parts(dir, "erin", 1);
+    let (human, report, listed) = not_accepted(dir);
     common::found_policy(dir, "founder");
     let accepted = inka().arg("eval").arg(dir).assert().success();
-    let listed_once_accepted = list(dir);
+    let listed_once_accepted = review_list(dir);
 
     // Assert: every node is established, and the argument is not, for the
-    // policy alone; the parts that lack acceptances are named. Once each
-    // is accepted, nothing is said of the policy.
-    let human = String::from_utf8(human.get_output().stdout.clone()).expect("UTF-8");
+    // policy alone. Before any acceptance, no version is named as the one
+    // replaced, and none is put forward.
+    assert_eq!(
+        unnamed,
+        format!(
+            "established 2/2\nthe policy is not accepted: its version {version} is not formal\n  \
+             no acceptance of a part names a version to replace yet\n"
+        )
+    );
+    assert_eq!(
+        unnamed_json["policy_not_formal"],
+        serde_json::json!({"version": version.to_string(), "replacing": [], "holds": []})
+    );
+    // With one part accepted under no policy, the parts that lack
+    // acceptances are named. Once each is accepted, nothing is said of the
+    // policy.
     assert_eq!(
         human,
         format!(
             "established 2/2\nthe policy is not accepted: its version {version} is not formal\n  \
-             under no policy, acceptances are missing of:\n    role:chief: no acceptance\n    \
-             list: no acceptance\n"
+             under no policy, acceptances are missing of:\n    list: no acceptance\n"
         )
     );
-    let report: serde_json::Value =
-        serde_json::from_slice(&json.get_output().stdout).expect("a JSON report");
     assert_eq!(report["established"], 2);
     assert_eq!(
         report["policy_not_formal"],
@@ -446,10 +444,9 @@ fn a_policy_that_is_not_formal_is_reported_and_the_argument_is_not_established()
             "version": version.to_string(),
             "replacing": [{
                 "replaces": null,
-                "missing": [
-                    {"part": "role:chief", "rules": []},
-                    {"part": "list", "rules": []},
-                ],
+                "formal": true,
+                "kept_out_by": [],
+                "missing": [{"part": "list", "rules": []}],
             }],
             "holds": [],
         })
@@ -458,12 +455,41 @@ fn a_policy_that_is_not_formal_is_reported_and_the_argument_is_not_established()
     assert_eq!(accepted, "established 2/2\n");
     // `inka review --list` says it in the same lines, after everything
     // else, and nothing once the policy is formal.
-    let report = human
-        .strip_prefix("established 2/2\n")
-        .expect("the report follows the count");
-    assert!(listed.ends_with(&format!("\n\n{report}")), "{listed}");
+    for (human, listed) in [(&unnamed, &listed_unnamed), (&human, &listed)] {
+        let report = human
+            .strip_prefix("established 2/2\n")
+            .expect("the report follows the count");
+        assert!(listed.ends_with(&format!("\n\n{report}")), "{listed}");
+    }
     assert!(
         !listed_once_accepted.contains("the policy is not accepted"),
         "{listed_once_accepted}"
     );
+}
+
+/// What `inka eval`, `inka eval --json` and `inka review --list` say of the
+/// project at `dir`, whose policy is not accepted: eval fails for it.
+fn not_accepted(dir: &std::path::Path) -> (String, serde_json::Value, String) {
+    let human = inka().arg("eval").arg(dir).assert().failure().code(1);
+    let json = inka()
+        .args(["eval", "--json"])
+        .arg(dir)
+        .assert()
+        .failure()
+        .code(1);
+    (
+        String::from_utf8(human.get_output().stdout.clone()).expect("UTF-8"),
+        serde_json::from_slice(&json.get_output().stdout).expect("a JSON report"),
+        review_list(dir),
+    )
+}
+
+/// What `inka review --list` says of the project at `dir` to `erin`.
+fn review_list(dir: &std::path::Path) -> String {
+    let listed = inka()
+        .args(["review", "--list", "--as", "erin", "--path"])
+        .arg(dir)
+        .assert()
+        .success();
+    String::from_utf8(listed.get_output().stdout.clone()).expect("UTF-8")
 }

@@ -135,6 +135,14 @@ pub fn valid_device(reviewer: &str) -> tempfile::TempDir {
 /// not accepted, and no record gives its reviewer a role.
 #[allow(dead_code)]
 pub fn found_policy(dir: &Path, founder: &str) {
+    found_parts(dir, founder, usize::MAX);
+}
+
+/// Accepts the first `count` parts of the policy of the project of format 3
+/// at `dir` as `founder`, under no policy: a first version on its way to
+/// being formal.
+#[allow(dead_code)]
+pub fn found_parts(dir: &Path, founder: &str, count: usize) {
     use inka_core::recording::{PartOperation, Replaced, apply_on_part};
 
     let argument = inka_core::argument::load_argument(dir)
@@ -155,7 +163,7 @@ pub fn found_policy(dir: &Path, founder: &str) {
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,
     };
-    for (part, second) in policy.parts.iter().zip(0..) {
+    for (part, second) in policy.parts.iter().zip(0..).take(count) {
         let timestamp = format!("2026-12-01T00:00:{second:02}Z")
             .parse()
             .expect("a valid timestamp");
@@ -163,7 +171,7 @@ pub fn found_policy(dir: &Path, founder: &str) {
             part: part.name.clone(),
             comment: None,
         };
-        apply_on_part(&reviewer, operation, Replaced::AsRecorded, timestamp)
+        apply_on_part(&reviewer, operation, Replaced::None, timestamp)
             .unwrap_or_else(|error| panic!("{founder} accepts {}: {error}", part.name));
     }
 }

@@ -891,7 +891,8 @@ fn a_policy_that_is_not_formal_is_one_lens_above_the_verdicts() {
     let client = Client::start();
     let uri = uri_of(&a);
 
-    // Act: before and after each part of the policy is accepted.
+    // Act: before any part of the policy is accepted, after the first, and
+    // after each.
     let before = request_lenses(&client, 2, &uri);
     let argument = inka_core::argument::load_argument(temp.path()).expect("the project loads");
     let policy = argument.policy_canonical.as_ref().expect("a policy");
@@ -907,19 +908,23 @@ fn a_policy_that_is_not_formal_is_one_lens_above_the_verdicts() {
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,
     };
-    for part in &policy.parts {
+    let mut after_the_first = Vec::new();
+    for (part, id) in policy.parts.iter().zip(3..) {
         inka_core::recording::apply_on_part(
             &reviewer,
             inka_core::recording::PartOperation::Accept {
                 part: part.name.clone(),
                 comment: None,
             },
-            inka_core::recording::Replaced::AsRecorded,
+            inka_core::recording::Replaced::None,
             "2026-12-01T00:00:00Z".parse().expect("valid timestamp"),
         )
         .expect("the part is accepted");
+        if after_the_first.is_empty() {
+            after_the_first = request_lenses(&client, id, &uri);
+        }
     }
-    let after = request_lenses(&client, 3, &uri);
+    let after = request_lenses(&client, 9, &uri);
 
     // Assert: the notice is pinned to the first line, and the verdict of
     // the block is still given below it.
@@ -927,7 +932,14 @@ fn a_policy_that_is_not_formal_is_one_lens_above_the_verdicts() {
     assert_eq!(
         titles(&before),
         [
-            "✗ the policy is not accepted: acceptances are missing of role:chief, list",
+            "✗ the policy is not accepted: no acceptance of a part names a version to replace yet",
+            "✗ no acceptance covers the current content"
+        ]
+    );
+    assert_eq!(
+        titles(&after_the_first),
+        [
+            "✗ the policy is not accepted: acceptances are missing of list",
             "✗ no acceptance covers the current content"
         ]
     );
@@ -1256,7 +1268,7 @@ fn found_policy(root: &Path, founder: &str) {
                 part: part.name.clone(),
                 comment: None,
             },
-            inka_core::recording::Replaced::AsRecorded,
+            inka_core::recording::Replaced::None,
             format!("2026-12-01T00:00:{second:02}Z")
                 .parse()
                 .expect("valid timestamp"),

@@ -11,8 +11,9 @@ export type NotFormal = {
  */
 version: string,
 /**
- * Each version it could replace, with the parts whose acceptances are
- * missing to replace that one.
+ * Each version that an acceptance of one of its parts names as the one
+ * it replaces, in record order, with what it lacks to replace that
+ * one. Empty when no acceptance names one yet.
  */
 replacing: Array<Replacing>,
 /**
