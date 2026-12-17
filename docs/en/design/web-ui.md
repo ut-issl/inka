@@ -93,8 +93,10 @@ The local view is the unit both surfaces present a node in. It is what an accept
   it, are listed after the contract content and apart from it, under `records left out by the policy: N`, each
   in the words of `inka eval --verbose` (`cli.md`, Records left out by the policy): `` accept by ? bob in inka
   review on cell: left out by the rule `accept fiat *` of the policy: not frontend(browser), signed ``. Nothing
-  is shown when there is none. A release left out of a hold that fails the overall result, which is in force on
-  no node, is said under that hold where the page lists it.
+  is shown when there is none. A release left out of a hold that is in force on no node is in no node's local
+  view: it is said under that hold where the page lists the holds that fail the overall result. A release left
+  out of a hold in force on a node is listed in that node's local view, also when the hold fails the overall
+  result through a lost branch.
 - A node the reviewer accepted in an earlier version shows what has changed since the text they accepted.
 - Everything that enters the view hash is on screen without a hover, a click or a scroll inside a nested box:
   no contract content is reachable only through an interaction. The one exception is the exact spacing of a

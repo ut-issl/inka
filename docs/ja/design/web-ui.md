@@ -89,9 +89,10 @@ Web UI が保つ不変条件。Web UI は 2 つの面を持つ 1 つのアプリ
   release は、契約内容のあとに、契約内容から区別して、`records left out by the policy: N` の下に並べる。
   それぞれの文言は `inka eval --verbose` と同じである(`cli.md`、ポリシーが除外したレコード)。
   `` accept by ? bob in inka review on cell: left out by the rule `accept fiat *` of the policy: not
-  frontend(browser), signed `` である。1 つもなければ何も示さない。全体の結果を不合格にしている hold は
-  どのノードにも適用されていないので、その hold について除外した release は、ページがその hold を並べる
-  ところで、その hold の下に示す。
+  frontend(browser), signed `` である。1 つもなければ何も示さない。どのノードにも適用されていない hold に
+  ついて除外した release は、どのノードの局所ビューにも出ない。ページが全体の結果を不合格にしている hold を
+  並べるところで、その hold の下に示す。ノードに適用されている hold について除外した release は、その hold が
+  経路の 1 つを失って全体の結果を不合格にしている場合も、そのノードの局所ビューに並べる。
 - レビューする人が以前の文面を受け入れたノードには、受け入れた文面からの変更を示す。
 - ビューハッシュに入るものはすべて、ホバーもクリックも入れ子の枠内のスクロールもなしに画面に出ている:
   操作を介してしか読めない契約内容を作らない。唯一の例外は description の正確な字面(Markdown として
