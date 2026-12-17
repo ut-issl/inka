@@ -6,8 +6,8 @@
  *
  * A visitor who has not logged in reads public repositories, read-only. A
  * user who logged in records: each judgement is signed with the browser's
- * key and held in the browser until it is sent ({@link HeldPanel}), and can
- * be undone before.
+ * key and held in the browser until it is sent, as one commit
+ * ({@link HeldPanel}, {@link SentNotice}), and can be undone before.
  *
  * A page shows the login it loaded, and acts on that login only. When the
  * login changes in another tab, the page does not follow it: it says so and
@@ -19,7 +19,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { App } from '../App'
 import { core } from '../model/core'
 import { projectChanged, readFrom } from '../model/project'
-import { BranchSource, type Checked, type HeldState, type Recording } from './branchSource'
+import { BranchSource, type Checked, type HeldState, type Recording, type SentHeld } from './branchSource'
 import type { DirectConfig } from './config'
 import { anonymous, HEADERS, type Opened, openedBy, type Requesting } from './github'
 import { type HeldItem, heldEverywhere } from './held'
@@ -37,6 +37,7 @@ import {
 import { beginLogin, finishLogin, isCallback, type LoginState, openingState, signedInAt } from './login'
 import { hasEd25519 } from './key'
 import { browserStore, LoginChanged, SessionAt, type Store } from './store'
+import type { Delivered } from './send'
 import { hasWebLocks, TokenKeeper } from './tokens'
 
 interface Props {
@@ -292,18 +293,19 @@ export function DirectApp({ config, store: given }: Props) {
 
   const opened = openedBy(window.location.pathname)
   // GitHub is asked with the token of the login this page shows, and of no other.
-  const request = useMemo<Requesting>(
+  const tokens = useMemo(
     () =>
       shown.status === 'signed-in' && view.generation !== undefined
-        ? withToken(new TokenKeeper(new SessionAt(store, view.generation), config.issuer))
-        : anonymous,
+        ? new TokenKeeper(new SessionAt(store, view.generation), config.issuer)
+        : null,
     [shown.status, view.generation, store, config.issuer],
   )
+  const request = useMemo<Requesting>(() => (tokens === null ? anonymous : withToken(tokens)), [tokens])
   // What a judgement is signed and held with: the login this page shows.
   const signedIn = shown.status === 'signed-in' ? shown.held : undefined
   const recording = useMemo<Recording | null>(
     () =>
-      signedIn !== undefined && view.generation !== undefined
+      signedIn !== undefined && view.generation !== undefined && tokens !== null
         ? {
             held: signedIn,
             session: new SessionAt(store, view.generation),
@@ -312,9 +314,10 @@ export function DirectApp({ config, store: given }: Props) {
               setView((before) =>
                 before.busy === 'leaving' || before.shown.status !== 'signed-in' ? before : CHANGED,
               ),
+            bound: oneToken(tokens),
           }
         : null,
-    [signedIn, view.generation, store],
+    [signedIn, view.generation, store, tokens],
   )
   // A page whose login changed shows nothing but the reload, and a page
   // that is logging out offers nothing else: no judgement, no undo.
@@ -498,6 +501,8 @@ export function Branch({
   const [checked, setChecked] = useState<Checked | null>(null)
   const [held, setHeld] = useState<HeldState>({ work: undefined, affected: [] })
   const [undoFailure, setUndoFailure] = useState<string | null>(null)
+  const [sending, setSending] = useState(false)
+  const [sent, setSent] = useState<SentHeld | null>(null)
   // Made without a side effect: React may call an initializer twice and keep
   // the first result, so the instance kept is the one registered below.
   const [source] = useState(() => new BranchSource(opened, core, request, setChecked, undefined, recording, setHeld))
@@ -513,10 +518,28 @@ export function Branch({
     setUndoFailure(failure)
     if (failure === null) projectChanged()
   }
+  const sendHeld = async (shown: readonly string[]) => {
+    // One sending at a time from this page, whose button is not offered while one runs; the lock of
+    // the work says so for the other tabs.
+    setSending(true)
+    setSent(null)
+    setUndoFailure(null)
+    try {
+      setSent(await source.send(shown))
+    } finally {
+      setSending(false)
+      // Sent, the branch is read again with the work on it; moved, it is read
+      // again and the judgements whose target changed are named.
+      projectChanged()
+    }
+  }
   return (
     <>
       <HistoryNotice checked={checked} />
-      {recording !== null && <HeldPanel state={held} onUndo={(item) => void undo(item)} />}
+      {sent !== null && <SentNotice sent={sent} />}
+      {recording !== null && (
+        <HeldPanel state={held} onUndo={(item) => void undo(item)} onSend={(shown) => void sendHeld(shown)} sending={sending} />
+      )}
       {undoFailure !== null && <p role="alert">{undoFailure}</p>}
       {registered === source && <App />}
     </>
@@ -528,7 +551,18 @@ export function Branch({
  * undone with what was held after it, and those on targets whose content
  * changed on the branch since.
  */
-export function HeldPanel({ state, onUndo }: { state: HeldState; onUndo: (item: HeldItem) => void }) {
+export function HeldPanel({
+  state,
+  onUndo,
+  onSend = () => {},
+  sending = false,
+}: {
+  state: HeldState
+  onUndo: (item: HeldItem) => void
+  /** Asked to send the items listed, by their ids: what the reviewer saw. */
+  onSend?: (shown: readonly string[]) => void
+  sending?: boolean
+}) {
   const items = state.work?.items ?? []
   if (items.length === 0) return null
   const affected = new Set(state.affected.map((item) => item.id))
@@ -551,14 +585,127 @@ export function HeldPanel({ state, onUndo }: { state: HeldState; onUndo: (item: 
               {item.target === null ? '' : ` on ${item.target}`}
               {affected.has(item.id) ? ' (changed on the branch)' : ''}
             </span>{' '}
-            <button type="button" onClick={() => onUndo(item)}>
+            {/* What is being sent cannot be taken back from GitHub by undoing it. */}
+            <button type="button" onClick={() => onUndo(item)} disabled={sending}>
               Undo
             </button>
           </li>
         ))}
       </ul>
+      <button type="button" onClick={() => onSend(items.map((item) => item.id))} disabled={sending}>
+        {sending ? 'Sending…' : 'Send as one commit'}
+      </button>
     </section>
   )
+}
+
+/** Where work that is on GitHub went: the branch, and its pull request when one carries it. */
+function Where({ sent }: { sent: Delivered }) {
+  if (sent.outcome === 'unopened') {
+    return (
+      <>
+        The commit <code>{sent.commit.slice(0, 7)}</code> of {sent.items} held item{sent.items === 1 ? '' : 's'} is on{' '}
+        <code>{sent.branch}</code>, but its pull request into <code>{sent.base}</code> was not
+        opened: {sent.message}. Open it on GitHub:{' '}
+        <a href={sent.compare}>
+          open a pull request from <code>{sent.branch}</code>
+        </a>
+        . This page does not open it later, and a later sending does not add to that branch while no pull request
+        from it into <code>{sent.base}</code> is open.
+      </>
+    )
+  }
+  return (
+    <>
+      {sent.outcome === 'already' ? (
+        <>
+          Nothing new to commit: <code>{sent.branch}</code> already holds the work
+        </>
+      ) : (
+        <>
+          Sent {sent.items} held item{sent.items === 1 ? '' : 's'} as one commit, <code>{sent.commit.slice(0, 7)}</code>,
+          onto <code>{sent.branch}</code>
+        </>
+      )}
+      {sent.pull === undefined ? (
+        '.'
+      ) : (
+        <>
+          {sent.pull.opened ? ', and a pull request was opened: ' : ', in its pull request: '}
+          <a href={sent.pull.url}>#{sent.pull.number}</a>.
+        </>
+      )}
+    </>
+  )
+}
+
+/** What became of the last sending. */
+export function SentNotice({ sent }: { sent: SentHeld }) {
+  switch (sent.outcome) {
+    case 'sent':
+    case 'already':
+      return (
+        <p className="notice" role="status">
+          <Where sent={sent} />
+        </p>
+      )
+    case 'unopened':
+      return (
+        <p className="notice notice--stale" role="alert">
+          <Where sent={sent} />
+        </p>
+      )
+    case 'unforgotten':
+      return (
+        <p className="notice notice--stale" role="alert">
+          <Where sent={sent.sent} /> This browser could not forget the work ({sent.message}), so it is still listed
+          here. It is on GitHub: sending it again adds nothing to the branch that holds it.
+        </p>
+      )
+    case 'elsewhere':
+      return (
+        <p className="notice notice--stale" role="alert">
+          Nothing was sent: your open pull request <a href={sent.pull.url}>#{sent.pull.number}</a> (
+          <code>{sent.branch}</code>) already changes <code>{sent.path}</code>, which a held item changes too. Undo
+          that item and make it on the pull request, <a href={sent.page}>opened here</a>, or merge or close the pull
+          request first.
+        </p>
+      )
+    case 'moved':
+      return (
+        <p className="notice notice--stale" role="alert">
+          The branch moved since it was read: nothing was committed. It is read again; the held judgements on targets
+          whose content changed are marked.
+        </p>
+      )
+    case 'unknown':
+      return (
+        <p className="notice notice--error" role="alert">
+          It is not known whether the work was sent: {sent.message}. It may still arrive. The work is still held
+          here. Look at <code>{sent.branch}</code> on GitHub; sending again is safe, since a record already on a
+          branch is not added to it twice.
+        </p>
+      )
+    case 'changed':
+      return (
+        <p className="notice notice--stale" role="alert">
+          Nothing was sent: what is held changed in another tab since this page listed it. The list below is what
+          is held now; send again to send that.
+        </p>
+      )
+    case 'busy':
+      return (
+        <p className="notice notice--stale" role="alert">
+          Nothing was sent: this work is being sent or changed in another tab. Try again once that has ended.
+        </p>
+      )
+    case 'failed':
+      return (
+        <p className="notice notice--error" role="alert">
+          Nothing was sent: {sent.message}.
+        </p>
+      )
+  }
 }
 
 /** What the check of one step found, when it found something or could not be made. */
@@ -588,17 +735,29 @@ function HistoryNotice({ checked }: { checked: Checked | null }) {
   )
 }
 
+/**
+ * What a sending asks GitHub with: requests that all carry one token, taken
+ * from `tokens` once, as the sending starts, and never renewed in its course.
+ */
+export function oneToken(tokens: Pick<TokenKeeper, 'access'>): () => Promise<Requesting> {
+  return async () => withOneToken(await tokens.access())
+}
+
+/** A request of GitHub's API made with `token`. */
+function withOneToken(token: string): Requesting {
+  return (url, init) =>
+    fetch(url, {
+      ...init,
+      headers: {
+        ...HEADERS,
+        ...(init?.body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        Authorization: `Bearer ${token}`,
+      },
+    })
+}
+
 /** Requests of GitHub's API made with the review app's token held in this browser. */
 function withToken(tokens: TokenKeeper): Requesting {
   return (url, init) =>
-    tokens.authorized((token) =>
-      fetch(url, {
-        ...init,
-        headers: {
-          ...HEADERS,
-          ...(init?.body === undefined ? {} : { 'Content-Type': 'application/json' }),
-          Authorization: `Bearer ${token}`,
-        },
-      }),
-    )
+    tokens.authorized((token) => withOneToken(token)(url, init))
 }

@@ -16,7 +16,10 @@
  *   rest on it — a judgement of a defeater a raise wrote — so they are
  *   undone with it.
  *
- * Sending makes one commit of all of it (#450, `send.ts`).
+ * Sending makes one commit of all of it (#450, `send.ts`). While the work
+ * kept under one name is being sent, nothing else in this browser changes
+ * it: a sending, an undo and a judgement each run holding the one Web Lock
+ * of that name ({@link alone}), and one that finds it held does nothing.
  */
 
 import type { DecisionRequest } from '../generated/DecisionRequest'
@@ -26,6 +29,7 @@ import type { Side } from '../generated/Side'
 import type { Core } from '../model/core'
 import type { BrowserKey } from './key'
 import type { SessionAt, Store } from './store'
+import { hasWebLocks, NoWebLocks } from './tokens'
 
 /** One decision, or one start of a session, as it is held. */
 export interface HeldItem {
@@ -74,6 +78,30 @@ export const HELD_PREFIX = 'held:'
  */
 export function heldName(project: string, account: string): string {
   return `${HELD_PREFIX}${project}:${account}`
+}
+
+/**
+ * Runs `act` holding the lock `name` when no one holds it, and answers what
+ * it did; `null`, running nothing, when someone does.
+ */
+export type Trying = <T>(name: string, act: () => Promise<T>) => Promise<{ done: T } | null>
+
+/** The browser's Web Locks, asked without waiting; refused with `NoWebLocks` where there are none. */
+export const tryWebLock: Trying = <T>(name: string, act: () => Promise<T>) =>
+  hasWebLocks()
+    ? (navigator.locks.request(name, { ifAvailable: true }, async (lock) =>
+        lock === null ? null : { done: await act() },
+      ) as Promise<{ done: T } | null>)
+    : Promise.reject(new NoWebLocks())
+
+/**
+ * Runs `act` as the only thing in this browser that changes the work kept
+ * under `name` (S5): holding the Web Lock of that name, which a sending holds
+ * from its start to its end, and which the browser releases when the tab that
+ * holds it is closed. `null`, running nothing, while another holds it.
+ */
+export function alone<T>(trying: Trying, name: string, act: () => Promise<T>): Promise<{ done: T } | null> {
+  return trying(`inka-${name}`, act)
 }
 
 /** A record file of the store, not a stored view. */
@@ -292,6 +320,25 @@ export async function undo(session: SessionAt, name: string, id: string): Promis
       const at = work.items.findIndex((item) => item.id === id)
       if (at < 0) return kept
       return at === 0 ? undefined : { base: work.base, items: work.items.slice(0, at) }
+    }),
+  )
+}
+
+/**
+ * Forgets the items `ids`, sent and on the branch, and returns what is held
+ * then: the items held since stay held.
+ *
+ * @throws `LoginChanged` when the login is no longer the one `session` shows: nothing is forgotten.
+ */
+export async function forget(session: SessionAt, name: string, ids: readonly string[]): Promise<HeldWork | undefined> {
+  const sent = new Set(ids)
+  return workOf(
+    await session.keep<HeldWork>(name, (kept) => {
+      const work = workOf(kept)
+      if (work === undefined) return kept
+      const items = work.items.filter((item) => !sent.has(item.id))
+      if (items.length === work.items.length) return kept
+      return items.length === 0 ? undefined : { base: work.base, items }
     }),
   )
 }

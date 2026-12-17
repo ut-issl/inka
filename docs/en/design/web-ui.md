@@ -539,14 +539,17 @@ with GitHub.
   - Logging out with work held asks first, since it deletes it. What holds of the work held, whatever the tabs
     of the browser do, is under [The work held in the browser](#the-work-held-in-the-browser).
 - **Sending is a commit.** Sending makes one commit of what is held, with the user's own token: onto the
-  branch, when a pull request's branch was open; onto a new branch with a pull request, when `main` was open.
-  The checks of the repository run as they would for a push.
-- **Not onto a branch that moved.** If the branch has advanced past the commit that was read, nothing is
+  branch read, when it heads an open pull request and is not the repository's default branch; otherwise — the
+  default branch, whatever is open from it, or a branch no pull request is open from — onto a branch of the
+  reviewer's made for it, with a pull request into the branch read. The checks of the repository run as they
+  would for a push. What a sending holds to, and what it does not prevent, is under
+  [Sending the work held](#sending-the-work-held).
+- **Not onto a branch that moved.** If the branch is no longer at the commit that was read, nothing is
   committed: the page reads the latest content and shows which held judgements are on targets whose content
   changed.
-- **One open pull request per reviewer.** Of the pull requests made by sending from `main`, at most one per
-  reviewer is open; a later sending adds a commit to it. Records are appended to one file per reviewer, so two
-  such pull requests would always conflict.
+- **One open pull request per reviewer.** While the pull request a sending opened for a branch is open, a later
+  sending from that branch adds a commit to it. Records are appended to one file per reviewer, so two such pull
+  requests would always conflict.
 - **Provided by the inka project.** The inka project provides one set of the application, the login function
   and the GitHub App, and a project uses that set. Running a set of one's own is not offered: the login
   function is the issuer of certificates, and eval trusts only the issuer keys that ship with inka, so the
@@ -707,6 +710,94 @@ What is not prevented:
   Naming it otherwise later is a change to what the store holds (P6).
 - What an account holds stays in a shared browser while another account uses it (H3), readable by the code
   served (P3), until someone logs out or clears the browser.
+
+### Sending the work held
+
+What sending the held work as one commit holds to, under the premises of
+[The login in the browser](#the-login-in-the-browser). A sending promises only what GitHub does in one step, or
+what the browser does in one: nothing ties the move of a branch to the state of a pull request, to the
+repository's settings, to the login or to what the browser stores, so nothing is promised across them.
+
+What holds:
+
+- **S1. The branch moves only from the tip read.** The commit is made on the tip the page read, as its one
+  parent, and the branch is moved to it only from that tip, in one step and never forced (GitHub's `updateRefs`
+  with the tip as the value before). A branch that is anywhere else by then — advanced, or moved back — is not
+  moved: nothing is committed, and the page reads the branch again and marks the held judgements whose target
+  changed. A reviewer's branch that is added to (S2) is not the branch the page read: the sending reads its tip
+  as it starts, makes the commit on that tip, and moves the branch only from it, in the same way.
+- **S2. A reviewer's branch is only made.** The branch a sending makes is `inka/<reviewer>` for the default
+  branch and `inka/<reviewer>-on-<branch>` for another, each name spelled so that two branches never share one.
+  It is made only where no branch has the name, which GitHub refuses otherwise. A branch that is there is never
+  replaced and never taken up: a name held by a branch with no open pull request into the branch read is
+  passed over for the next (`…-2`, `…-3`), whoever made it, up to twenty names; when all are taken the sending
+  says so, and the reviewer deletes those left without an open pull request. A branch that has such a pull
+  request open, from this repository and not from a fork, is added to, by S1.
+- **S3. No record line twice on a branch.** A record line the branch committed onto already holds is not added
+  again, and a file held whole that the branch already holds as it is held is left. A sending that would change
+  nothing makes no commit, and says so.
+- **S4. The default branch is not chosen.** The application commits onto the branch read only while it heads an
+  open pull request and is not the default branch, and never takes the default branch for a reviewer's branch,
+  whatever it is named. The default branch is the one the repository named when the sending began.
+- **S5. One thing at a time changes the work, in one browser.** A sending holds one Web Lock, named for the work
+  — the branch, the directory and the reviewer — from its start to its end. An undo, a judgement and a second
+  sending ask for the same lock without waiting, and do nothing when it is held: the page says the work is being
+  sent. The browser gives the lock up when the tab that holds it is closed. Every page that changes held work
+  asks for the lock: holding work, undoing it and sending it are served together for the first time (P6). A
+  sending sends the items its page
+  listed, and no others: holding the lock, it sends nothing when what is held is no longer that list — another
+  tab held or undid work meanwhile — and the page lists what is held now and asks again, as a judgement is held
+  only on what its page was computed with (H2).
+- **S6. Forgotten only once it is on the branch.** The browser forgets the work when GitHub answered that the
+  branch was moved or made, or, without an answer, when the branch read again holds the commit; and when the
+  sending found that the branch already holds all of it (S3), so that there was nothing to commit. Until then
+  the work stays held, whatever else went wrong.
+
+What is done as well as it can be, and how it shows:
+
+- **No answer to the move of the branch.** No answer, an answer that says neither that the branch moved nor why
+  not, and an answer that GitHub failed (a status of 500 or more) are the same: the branch is read again, once.
+  When it holds the commit, at its tip or under commits added since, the work was sent. Otherwise — the branch
+  is still where it was, or could not be read — the page says that it is not known: a branch still where it was
+  does not say that the write will not land. The work stays held. Sending it again is safe: by S3 nothing is
+  added twice to a branch, and a record line that two branches hold is one record wherever they are merged
+  (`spec.md`, Records: lines with the same identifier are one record). A line that was committed twice must
+  then stay twice: taking one copy out later is a record line removed, which the history check reports
+  (`cli.md`, Records against the history).
+- **The pull request could not be opened.** The commit is on the reviewer's branch, and the page names the
+  branch and links to GitHub's page for opening the pull request from it. The page never opens it later, and by
+  S2 a later sending does not add to that branch while it has no open pull request. When it was GitHub's answer
+  that was lost, GitHub's page shows the pull request that is already open.
+- **A logout, or another login, during a sending.** A sending is made with one token, taken as it starts. The
+  login is asked for once more, just before the branch is moved or made: when it is no longer the one the tab
+  shows, nothing is committed, and the page asks for a reload (L3). What was uploaded before — files, a tree, a
+  commit no branch holds — is not taken back. A logout after the branch moved leaves the commit on GitHub, as
+  any push would be.
+- **GitHub refuses the move.** When the branch is still at the tip read, the refusal is a rule of the
+  repository's, and the page gives GitHub's reason. The work stays held.
+- **The reviewer's pull request already changes the file.** A defeater raised on the branch read, while the
+  reviewer's open pull request for that branch already changes the same argument file, is not committed onto
+  that pull request: the item was made on a file that is not the one the pull request holds. Nothing is sent,
+  and the page links to the pull request opened in the application, where the item is made instead; or the pull
+  request is merged or closed first.
+
+What is not prevented:
+
+- A pull request closed, or the repository's default branch changed, between the moment a sending chose its
+  branch and the moment it moved it. The commit then goes where it was going. A repository that must not take
+  commits on a branch protects that branch with a ruleset, which GitHub applies to this application as to any
+  push.
+- A branch someone else rewrites, or replaces, within the seconds of a sending (P5): a branch rewritten between
+  the moment a sending read it and found all of the work on it, and the moment the work is forgotten; and a
+  reviewer's branch replaced between its making and the opening of its pull request, which then shows what
+  replaced it. The page names the branch and the commit, so that the reviewer can look.
+- Two devices of one reviewer sending for the same branch at the same moment can each make a reviewer's branch
+  and open a pull request. Both hold valid judgements: merge both, or close one.
+- A tab closed in the middle of a sending may leave the commit on GitHub and the work in the browser. Undoing
+  it then removes the browser's copy only; sending it again adds nothing to the branch that holds it.
+- The branch read moving while the commit for a new reviewer's branch is being made. The branch read is asked
+  for once, as the sending starts; the commit rests on the tip read all the same (S1), and its pull request
+  shows it against the branch as it is.
 
 ### Deploying and operating the application
 

@@ -1,6 +1,8 @@
 import '@testing-library/jest-dom/vitest'
 import { afterEach, vi } from 'vitest'
 
+import { Locks } from './locks'
+
 // The surfaces are tested on what the page holds and what they send: the
 // data layer is played by a stand-in that asks a stubbed `fetch` for what the
 // core in the browser computes (see `server.ts`).
@@ -29,11 +31,13 @@ if (!globalThis.ResizeObserver) {
 }
 
 // Nor has it Web Locks, which the login of the application opened directly
-// needs. A stand-in that runs each act at once is true to one tab alone; a
-// test of tabs at once hands in a lock of its own.
+// and the sending of its held work need: a stand-in that gives each name to
+// one holder at a time, as the tabs of an origin share them (see `locks.ts`).
+// A test of tabs at once hands in locks of its own.
 if (!('locks' in navigator)) {
+  const locks = new Locks()
   Object.defineProperty(navigator, 'locks', {
     configurable: true,
-    value: { request: (_name: string, act: () => Promise<unknown>) => act() },
+    value: { request: locks.request.bind(locks) },
   })
 }
