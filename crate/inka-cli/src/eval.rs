@@ -26,6 +26,7 @@ use std::collections::HashSet;
 use inka_core::eval::{Blame, Evaluation, HoldStanding, LeftOutRecord, NodeStatus, evaluate};
 use inka_core::hash::StoredView;
 use inka_core::history;
+use inka_core::identity::Issuers;
 use inka_core::policy::formal::{NotFormal, PartHold};
 use inka_core::records;
 use inka_core::shell;
@@ -158,18 +159,19 @@ fn over_the_range(
     let Some(since) = since else {
         return Ok(Ok(None));
     };
-    let errors: Vec<String> = match history::check_since(project_dir, &DiskText, since) {
-        Ok(checked) if checked.removed.is_empty() => {
-            return Ok(Ok(Some(HistoryRange {
-                since: checked.since,
-                head: checked.head,
-            })));
-        }
-        Ok(checked) => checked.removed.iter().map(ToString::to_string).collect(),
-        Err(reason) => vec![format!(
-            "the records cannot be checked since `{since}`: {reason}"
-        )],
-    };
+    let errors: Vec<String> =
+        match history::check_since(project_dir, &DiskText, Issuers::shipped(), since) {
+            Ok(checked) if checked.removed.is_empty() => {
+                return Ok(Ok(Some(HistoryRange {
+                    since: checked.since,
+                    head: checked.head,
+                })));
+            }
+            Ok(checked) => checked.removed.iter().map(ToString::to_string).collect(),
+            Err(reason) => vec![format!(
+                "the records cannot be checked since `{since}`: {reason}"
+            )],
+        };
     let diagnostics = Diagnostics {
         errors: errors.into_iter().map(Error::unanchored).collect(),
         warnings: Vec::new(),
@@ -194,7 +196,9 @@ enum HistoryCheck {
 /// What is said once after the errors, when every one of them is a file the
 /// working tree has with CRLF line endings: what is wrong, the `inka fmt`
 /// of the project at `project_dir`, which gives the files their LF line
-/// endings back, and the lines that keep git from converting them again.
+/// endings back, and the lines that keep git from converting them again:
+/// with the one for the stored versions of the policy when `with_versions`,
+/// one of the files being one.
 ///
 /// It names no command that stages, commits, deletes or checks out. Which of
 /// those is safe depends on how git is set up and on what in `records/` is
@@ -202,15 +206,20 @@ enum HistoryCheck {
 /// record. `inka fmt` runs git only to read `HEAD`, stages and commits
 /// nothing, and rewrites the files in place, those git does not track or
 /// ignores among them.
-fn line_endings_help(project_dir: &Path) -> String {
+fn line_endings_help(project_dir: &Path, with_versions: bool) -> String {
+    let (count, versions) = if with_versions {
+        ("three", "      records/policies/** -text\n")
+    } else {
+        ("two", "")
+    };
     format!(
         "\
 help: nothing is missing from these files. They have CRLF line endings in the working tree where HEAD has LF, which git's line-ending conversion writes.
   {} to give the record files LF line endings again, in place. Do not stage or commit a record before that, and do not delete `records/`.
-  So that git does not convert them again, add these two lines to `.gitattributes` in the project directory:
+  So that git does not convert them again, add these {count} lines to `.gitattributes` in the project directory:
       records/*.jsonl -text
       records/views/** -text
-",
+{versions}",
         fmt_command(project_dir)
     )
 }
@@ -260,13 +269,18 @@ fn against_the_history(
         warnings: Vec::new(),
     };
     let mut help = None;
-    let check = match history::check(project_dir, &DiskText) {
+    let check = match history::check(project_dir, &DiskText, Issuers::shipped()) {
         Ok(missing) => {
             let of_line_endings =
                 |missing: &history::Missing| missing.what == history::What::LineEndings;
             if missing.iter().any(of_line_endings) {
                 help = Some(if missing.iter().all(of_line_endings) {
-                    line_endings_help(project_dir)
+                    let versions = records::store_dir(project_dir, inka_core::manifest::Format::V3)
+                        .join(records::POLICIES_DIR);
+                    let with_versions = missing
+                        .iter()
+                        .any(|missing| missing.path.starts_with(&versions));
+                    line_endings_help(project_dir, with_versions)
                 } else {
                     LINE_ENDINGS_AND_MORE_HELP.to_owned()
                 });
@@ -806,7 +820,13 @@ mod tests {
             assert_eq!(shell::word(".", windows), ".");
             assert_eq!(shell::word("../my-argument", windows), "../my-argument");
         }
-        assert!(line_endings_help(Path::new("my-argument")).contains("`inka fmt my-argument`"));
+        assert!(
+            line_endings_help(Path::new("my-argument"), false).contains("`inka fmt my-argument`")
+        );
+        // With a stored version of the policy among the files, its
+        // attribute line is given too.
+        assert!(!line_endings_help(Path::new("p"), false).contains("records/policies/** -text"));
+        assert!(line_endings_help(Path::new("p"), true).contains("records/policies/** -text"));
 
         // Act / Assert: quoted when it has a space or a quote in it.
         assert_eq!(shell::word("my argument", false), "'my argument'");
@@ -828,7 +848,7 @@ mod tests {
 
     #[test]
     fn a_project_that_starts_with_a_dash_is_named_after_the_end_of_the_options() {
-        assert!(line_endings_help(Path::new("-proj")).contains("`inka fmt -- -proj`"));
+        assert!(line_endings_help(Path::new("-proj"), false).contains("`inka fmt -- -proj`"));
     }
 
     #[cfg(unix)]
@@ -841,7 +861,7 @@ mod tests {
         let path = Path::new(OsStr::from_bytes(b"argued\xff"));
 
         // Act
-        let help = line_endings_help(path);
+        let help = line_endings_help(path, false);
 
         // Assert: no command with another path in it.
         assert!(

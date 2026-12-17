@@ -135,8 +135,28 @@ pub fn valid_device(reviewer: &str) -> tempfile::TempDir {
 /// not accepted, and no record gives its reviewer a role.
 #[allow(dead_code)]
 pub fn found_policy(dir: &Path, founder: &str) {
-    use inka_core::recording::{PartOperation, Replaced, apply_on_part};
+    accept_parts(
+        dir,
+        founder,
+        &[],
+        inka_core::recording::Replaced::AsRecorded,
+    );
+}
 
+/// `reviewer` accepts the parts `parts` of the policy in the file of the
+/// project of format 3 at `dir`, every part when none is named: to replace
+/// the version the records say is replaced (`Replaced::AsRecorded`), or
+/// under no policy, as a restart (`Replaced::Restart`).
+#[allow(dead_code)]
+pub fn accept_parts(
+    dir: &Path,
+    reviewer: &str,
+    parts: &[&str],
+    replaced: inka_core::recording::Replaced,
+) {
+    use inka_core::recording::{PartOperation, apply_on_part};
+
+    let founder = reviewer;
     let argument = inka_core::argument::load_argument(dir)
         .unwrap_or_else(|rejected| panic!("the project loads: {:?}", rejected.diagnostics));
     let policy = argument
@@ -155,7 +175,11 @@ pub fn found_policy(dir: &Path, founder: &str) {
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,
     };
-    for (part, second) in policy.parts.iter().zip(0..) {
+    let accepted = policy
+        .parts
+        .iter()
+        .filter(|part| parts.is_empty() || parts.contains(&part.name.as_str()));
+    for (part, second) in accepted.zip(0..) {
         let timestamp = format!("2026-12-01T00:00:{second:02}Z")
             .parse()
             .expect("a valid timestamp");
@@ -163,7 +187,7 @@ pub fn found_policy(dir: &Path, founder: &str) {
             part: part.name.clone(),
             comment: None,
         };
-        apply_on_part(&reviewer, operation, Replaced::AsRecorded, timestamp)
+        apply_on_part(&reviewer, operation, replaced, timestamp)
             .unwrap_or_else(|error| panic!("{founder} accepts {}: {error}", part.name));
     }
 }

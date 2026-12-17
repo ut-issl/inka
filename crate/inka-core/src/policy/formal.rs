@@ -152,39 +152,9 @@ impl Formality {
             return Self::default();
         };
         let parts = records.on_parts();
-        // The version in the file first, then the stored ones.
-        let mut versions = vec![file];
-        for (hash, text) in records.versions() {
-            if versions.iter().all(|version| version.hash != *hash)
-                && let Some(version) = Version::read(*hash, text)
-            {
-                versions.push(version);
-            }
-        }
-
-        // What would be formal were there no hold: the tree a hold is read
-        // in, to say which versions the version it names rests on.
-        let free = vec![false; versions.len()];
-        let (without_holds, roles) = fixed_point(&versions, parts, &free);
-        let unheld = Tree {
-            versions: &versions,
-            formal: &without_holds,
-            parts,
-            roles: &roles,
-        };
+        let versions = versions_of(Some(file), records);
         let in_force = holds_in_force(parts);
-        let kept_out: Vec<bool> = (0..versions.len())
-            .map(|index| {
-                in_force.iter().any(|hold| {
-                    versions[index].has_part_of(hold) && !unheld.stays_under(hold).contains(&index)
-                })
-            })
-            .collect();
-        let (formal, roles) = if kept_out.contains(&true) {
-            fixed_point(&versions, parts, &kept_out)
-        } else {
-            (without_holds, roles)
-        };
+        let (_, (formal, roles)) = formal_of(&versions, parts, &in_force);
 
         let tree = Tree {
             versions: &versions,
@@ -239,6 +209,165 @@ impl Formality {
     pub fn replaces(&self) -> Option<&Replaces> {
         self.replaces.as_ref()
     }
+}
+
+/// How the versions of the policy stand in one commit: what the check
+/// against the history reads of it ([`crate::history`]).
+///
+/// The evaluation reads no history to say which version is formal. The
+/// check against the history reads the same of each commit, and compares
+/// what a commit says with what its parents say.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Standing {
+    file: Option<String>,
+    file_is_formal: bool,
+    formal: Vec<String>,
+    rests_on: Vec<(String, String)>,
+}
+
+impl Standing {
+    /// How the versions stand with `policy`, the text of the policy file,
+    /// and `records`. A text that does not read as a policy is no version,
+    /// as no file is: what is formal is then read from the stored versions
+    /// alone.
+    #[must_use]
+    pub fn of(policy: Option<&str>, records: &Records) -> Self {
+        let file = policy.and_then(|text| {
+            let mut map = SourceMap::new();
+            let file = map.add_file("policy.inkapolicy".into(), text.to_owned());
+            let parse = super::parse(file, text);
+            parse.errors.is_empty().then(|| Version::of(&parse.policy))
+        });
+        let has_file = file.is_some();
+        let parts = records.on_parts();
+        let versions = versions_of(file, records);
+        let in_force = holds_in_force(parts);
+        let ((without_holds, unheld_roles), (formal, roles)) =
+            formal_of(&versions, parts, &in_force);
+        let tree = Tree {
+            versions: &versions,
+            formal: &formal,
+            parts,
+            roles: &roles,
+        };
+        let now: Vec<usize> = if !has_file {
+            tree.tips()
+        } else if formal[0] {
+            vec![0]
+        } else {
+            tree.candidates().into_iter().flatten().collect()
+        };
+        // The order is read without the holds: a hold keeps a version from
+        // being formal, and does not make an older version a newer one.
+        let unheld = Tree {
+            versions: &versions,
+            formal: &without_holds,
+            parts,
+            roles: &unheld_roles,
+        };
+        let rests_on = (0..versions.len())
+            .filter(|index| without_holds[*index])
+            .flat_map(|index| {
+                let newer = &versions[index].name;
+                unheld
+                    .rests_on(index)
+                    .into_iter()
+                    .map(|older| (versions[older].name.clone(), newer.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        Self {
+            file: has_file.then(|| versions[0].name.clone()),
+            file_is_formal: has_file && without_holds[0],
+            formal: now
+                .into_iter()
+                .map(|index| versions[index].name.clone())
+                .collect(),
+            rests_on,
+        }
+    }
+
+    /// The version of the policy in the file, by its hash as a record
+    /// spells it; `None` without a policy that reads.
+    #[must_use]
+    pub fn file(&self) -> Option<&str> {
+        self.file.as_deref()
+    }
+
+    /// Whether the version in the file is formal by its acceptances,
+    /// whatever hold is in force on a part of it: a hold does not make a
+    /// restart less of one.
+    #[must_use]
+    pub fn file_is_formal(&self) -> bool {
+        self.file_is_formal
+    }
+
+    /// The version that is formal: the one in the file once it is formal;
+    /// until then the versions it could replace, which are the formal
+    /// versions no formal version has replaced, and where there is more
+    /// than one of those, the candidates a reviewer chooses among
+    /// ([`Replaces`]). With no policy that reads, the formal versions no
+    /// formal version has replaced. Empty when no version is formal.
+    #[must_use]
+    pub fn formal(&self) -> &[String] {
+        &self.formal
+    }
+
+    /// Whether the version `newer` replaced the version `older`, directly
+    /// or through other versions. The only order there is between two
+    /// versions: nothing compares them by time.
+    #[must_use]
+    pub fn replaced(&self, older: &str, newer: &str) -> bool {
+        self.rests_on
+            .iter()
+            .any(|(below, above)| below == older && above == newer)
+    }
+}
+
+/// The version in the file, when there is one, and after it the versions
+/// stored beside `records`, each once, those that read as a policy.
+fn versions_of(file: Option<Version>, records: &Records) -> Vec<Version> {
+    let mut versions: Vec<Version> = file.into_iter().collect();
+    for (hash, text) in records.versions() {
+        if versions.iter().all(|version| version.hash != *hash)
+            && let Some(version) = Version::read(*hash, text)
+        {
+            versions.push(version);
+        }
+    }
+    versions
+}
+
+/// Which of `versions` are formal, with the roles of each: first what
+/// would be formal were there no hold — the tree a hold is read in, to say
+/// which versions the version it names rests on — and then what is formal
+/// under `in_force`, the holds in force.
+fn formal_of(
+    versions: &[Version],
+    parts: &[PartRecord],
+    in_force: &[&PartRecord],
+) -> ((Vec<bool>, Roles), (Vec<bool>, Roles)) {
+    let free = vec![false; versions.len()];
+    let (without_holds, roles) = fixed_point(versions, parts, &free);
+    let unheld = Tree {
+        versions,
+        formal: &without_holds,
+        parts,
+        roles: &roles,
+    };
+    let kept_out: Vec<bool> = (0..versions.len())
+        .map(|index| {
+            in_force.iter().any(|hold| {
+                versions[index].has_part_of(hold) && !unheld.stays_under(hold).contains(&index)
+            })
+        })
+        .collect();
+    let held = if kept_out.contains(&true) {
+        fixed_point(versions, parts, &kept_out)
+    } else {
+        (without_holds.clone(), roles.clone())
+    };
+    ((without_holds, roles), held)
 }
 
 /// The formal versions of `versions`, as a least fixed point from none: a

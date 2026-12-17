@@ -58,11 +58,11 @@ const SELECTING: [&str; 17] = [
     "GIT_NO_REPLACE_OBJECTS",
 ];
 
-/// The files under `dir`, a directory inside the project at `project`, in
-/// `HEAD` and in each of its parents: what [`super::ReadText::committed`]
-/// returns for a working tree.
-pub(super) fn committed(project: &Path, dir: &Path) -> Result<Committed, Unread> {
-    let place = Place::of(project, dir)?;
+/// The files at or under each of `paths`, paths inside the project at
+/// `project`, in `HEAD` and in each of its parents: what
+/// [`super::ReadText::committed`] returns for a working tree.
+pub(super) fn committed(project: &Path, paths: &[&Path]) -> Result<Committed, Unread> {
+    let place = Place::of(project, paths)?;
     // A repository without a commit has nothing to compare.
     match place.head()? {
         Some(head) => place.step(&head, Unread::Head),
@@ -70,17 +70,17 @@ pub(super) fn committed(project: &Path, dir: &Path) -> Result<Committed, Unread>
     }
 }
 
-/// The commits after `since` up to `HEAD` that change something under
-/// `dir`, a directory inside the project at `project`, oldest first, each
+/// The commits after `since` up to `HEAD` that change something at or under
+/// one of `paths`, paths inside the project at `project`, oldest first, each
 /// with its parents: what [`super::ReadText::committed_since`] returns for a
 /// working tree.
 pub(super) fn committed_since(
     project: &Path,
-    dir: &Path,
+    paths: &[&Path],
     since: &str,
     each: &mut dyn FnMut(Step),
 ) -> Result<Ends, RangeError> {
-    let place = Place::of(project, dir)?;
+    let place = Place::of(project, paths)?;
     let head = place.head()?.ok_or(RangeError::NoCommit)?;
     // What follows `--end-of-options` is a revision, whatever it starts
     // with.
@@ -124,23 +124,29 @@ pub(super) fn committed_since(
         return Err(RangeError::Commit(place.short(cut)?));
     }
 
-    // Every commit of the range that differs from one of its parents under
-    // the directory: a merge that drops what one side added is the same as
-    // its other parent, and must be seen.
-    let listed = place.git(&[
+    // Every commit of the range that differs from one of its parents at
+    // one of the paths: a merge that drops what one side added is the same
+    // as its other parent, and must be seen. With no path, no commit does.
+    let mut listing = vec![
         OsStr::new("rev-list"),
         OsStr::new("--topo-order"),
         OsStr::new("--reverse"),
         OsStr::new("--full-history"),
         OsStr::new(&range),
         OsStr::new("--"),
-        // From the project directory, where git runs.
-        place.inside.as_os_str(),
-    ])?;
-    if !listed.status.success() {
-        return Err(Unread::Head.into());
-    }
-    for commit in String::from_utf8_lossy(&listed.stdout).lines() {
+    ];
+    // From the project directory, where git runs.
+    listing.extend(place.spots.iter().map(|spot| spot.inside.as_os_str()));
+    let listed = if place.spots.is_empty() {
+        Vec::new()
+    } else {
+        let listed = place.git(&listing)?;
+        if !listed.status.success() {
+            return Err(Unread::Head.into());
+        }
+        listed.stdout
+    };
+    for commit in String::from_utf8_lossy(&listed).lines() {
         let id = place.short(commit)?;
         let committed = place
             .step(commit, Unread::Parent)
@@ -162,11 +168,12 @@ pub(super) fn committed_since(
 pub(super) fn added_lines(project: &Path, file: &Path) -> Result<Vec<AddedLine>, Unread> {
     // The file is named as a directory would be: its path from the top of
     // the repository, and a final `/` that is taken off again.
-    let place = Place::of(project, file)?;
+    let place = Place::of(project, &[file])?;
+    let spot = &place.spots[0];
     let Some(head) = place.head()? else {
         return Ok(Vec::new());
     };
-    let at = os_of(&place.tree[..place.tree.len() - 1])?;
+    let at = os_of(&spot.tree[..spot.tree.len() - 1])?;
     // What `HEAD` holds at the path: a file of its own, or nothing to give.
     let listed = place.git(&[
         OsStr::new("ls-tree"),
@@ -204,7 +211,7 @@ pub(super) fn added_lines(project: &Path, file: &Path) -> Result<Vec<AddedLine>,
         OsStr::new("--"),
         // From the project directory, where git runs: the path of `blame`
         // is not read from the top of the repository.
-        place.inside.as_os_str(),
+        spot.inside.as_os_str(),
     ])?;
     if !blamed.status.success() {
         return Err(Unread::Earlier);
@@ -258,22 +265,30 @@ fn porcelain(output: &[u8]) -> Option<Vec<(&str, &[u8])>> {
     commit.is_none().then_some(lines)
 }
 
-/// Where a directory of a project is in the project's repository.
+/// Where the history is read: a project directory, and the paths inside it
+/// that are asked for.
 struct Place {
     /// The project directory, where git runs.
     project: PathBuf,
-    /// The directory as the core names it: the project directory joined with
+    /// The paths that are asked for, each once.
+    spots: Vec<Spot>,
+}
+
+/// One path inside the project: a directory, with everything under it, or
+/// one file.
+struct Spot {
+    /// The path as the core names it: the project directory joined with
     /// the path inside it.
     dir: PathBuf,
-    /// The directory from the top of the repository, as git writes a path:
-    /// with `/`, and a final `/`.
+    /// The path from the top of the repository, as git writes one: with
+    /// `/`, and a final `/`.
     tree: Vec<u8>,
-    /// The directory from the project directory.
+    /// The path from the project directory.
     inside: PathBuf,
 }
 
 impl Place {
-    fn of(project: &Path, dir: &Path) -> Result<Self, Unread> {
+    fn of(project: &Path, paths: &[&Path]) -> Result<Self, Unread> {
         // An empty path is the current directory, as everywhere in the core.
         let project = if project.as_os_str().is_empty() {
             PathBuf::from(".")
@@ -293,20 +308,30 @@ impl Place {
         if !shown.status.success() {
             return Err(Unread::NoRepository);
         }
-        let mut tree = line(&shown.stdout).to_vec();
-        for name in dir.components() {
-            let Component::Normal(name) = name else {
+        let prefix = line(&shown.stdout);
+        let mut spots: Vec<Spot> = Vec::new();
+        for path in paths {
+            let mut tree = prefix.to_vec();
+            for name in path.components() {
+                let Component::Normal(name) = name else {
+                    return Err(Unread::Path);
+                };
+                tree.extend_from_slice(&bytes_of(name)?);
+                tree.push(b'/');
+            }
+            // The project directory itself is not a path inside it.
+            if tree.is_empty() {
                 return Err(Unread::Path);
-            };
-            tree.extend_from_slice(&bytes_of(name)?);
-            tree.push(b'/');
+            }
+            if spots.iter().all(|spot| spot.tree != tree) {
+                spots.push(Spot {
+                    dir: project.join(path),
+                    inside: (*path).to_owned(),
+                    tree,
+                });
+            }
         }
-        Ok(Self {
-            dir: project.join(dir),
-            inside: dir.to_owned(),
-            project,
-            tree,
-        })
+        Ok(Self { project, spots })
     }
 
     fn git(&self, arguments: &[&OsStr]) -> Result<Output, Unread> {
@@ -365,7 +390,7 @@ impl Place {
         }
     }
 
-    /// What `commit` and each of its parents hold under the directory.
+    /// What `commit` and each of its parents hold at the paths.
     /// `unread` is the reason to give when `commit` itself cannot be read.
     fn step(&self, commit: &str, unread: Unread) -> Result<Committed, Unread> {
         // The commit as it is stored names its parents whether they are in
@@ -438,30 +463,37 @@ impl Place {
         })
     }
 
-    /// What `commit` holds at the directory and under it: each file by the
+    /// What `commit` holds at the paths and under them: each file by the
     /// path the core forms for it, with the id of its content, and the paths
     /// that are symbolic links.
     ///
     /// A link is not among the files: what a commit holds of it is where it
-    /// leads, not the content read through it. The directory itself may be
-    /// one.
+    /// leads, not the content read through it. A path that is asked for may
+    /// itself be one.
     fn listed(&self, commit: &str) -> Result<Listed, Unread> {
-        // Without the final `/`, the path names the directory and what is
+        let mut listed = Listed::default();
+        // Git lists a whole commit when it is given no path.
+        if self.spots.is_empty() {
+            return Ok(listed);
+        }
+        // Without the final `/`, a path names the directory and what is
         // under it, or whatever else the commit has there.
-        let at = &self.tree[..self.tree.len() - 1];
-        let output = self.git(&[
-            OsStr::new("ls-tree"),
-            OsStr::new("-r"),
-            OsStr::new("-z"),
-            OsStr::new("--full-tree"),
-            OsStr::new(commit),
-            OsStr::new("--"),
-            &os_of(at)?,
-        ])?;
+        let mut arguments = vec![
+            OsString::from("ls-tree"),
+            OsString::from("-r"),
+            OsString::from("-z"),
+            OsString::from("--full-tree"),
+            OsString::from(commit),
+            OsString::from("--"),
+        ];
+        for spot in &self.spots {
+            arguments.push(os_of(&spot.tree[..spot.tree.len() - 1])?);
+        }
+        let arguments: Vec<&OsStr> = arguments.iter().map(OsString::as_os_str).collect();
+        let output = self.git(&arguments)?;
         if !output.status.success() {
             return Err(Unread::Parent);
         }
-        let mut listed = Listed::default();
         for entry in output.stdout.split(|&byte| byte == 0) {
             if entry.is_empty() {
                 continue;
@@ -482,19 +514,29 @@ impl Place {
                 continue;
             }
             let named = &entry[tab + 1..];
-            let mut path = self.dir.clone();
-            if named != at {
-                let below = named
-                    .strip_prefix(self.tree.as_slice())
-                    .ok_or(Unread::Parent)?;
-                for name in below.split(|&byte| byte == b'/') {
-                    path.push(os_of(name)?);
+            // Every path that was asked for and has the entry at it or
+            // under it: the same file is given once, by one path.
+            let mut found = false;
+            for spot in &self.spots {
+                let at = &spot.tree[..spot.tree.len() - 1];
+                let mut path = spot.dir.clone();
+                if named != at {
+                    let Some(below) = named.strip_prefix(spot.tree.as_slice()) else {
+                        continue;
+                    };
+                    for name in below.split(|&byte| byte == b'/') {
+                        path.push(os_of(name)?);
+                    }
+                }
+                found = true;
+                if mode == "120000" {
+                    listed.links.insert(path);
+                } else {
+                    listed.files.insert(path, blob.to_owned());
                 }
             }
-            if mode == "120000" {
-                listed.links.insert(path);
-            } else if named != at {
-                listed.files.insert(path, blob.to_owned());
+            if !found {
+                return Err(Unread::Parent);
             }
         }
         Ok(listed)
@@ -618,7 +660,7 @@ impl Place {
     }
 }
 
-/// What a commit holds at a directory and under it.
+/// What a commit holds at the paths asked for and under them.
 #[derive(Default)]
 struct Listed {
     /// Each file, with the id of its content.

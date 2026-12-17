@@ -971,8 +971,10 @@ record can be written.
   implementations, one that reads and writes the working tree and one that
   calls the GitHub API. The check of record lines against the history goes
   through the interface too: the interface gives what HEAD and each parent
-  commit of HEAD hold under the directory of the records, and the core
-  compares. The working-tree implementation reads them by running `git` in
+  commit of HEAD hold under the directory of the records — and, for the
+  versions of the policy in format 3, the manifest and the policy file it
+  names — and the core compares. The working-tree implementation reads them
+  by running `git` in
   the project directory: the history is that of the repository the project
   is in, whatever the directory of the records is in the working tree and
   whatever the environment points git at. It reads objects that are in the
@@ -1179,6 +1181,31 @@ record can be written.
     stops the evaluation as a missing line does. In format 3 the same holds
     for the stored versions of the policy under `records/policies/`, since
     the roles of a record are read from them.
+  - Versions of the policy. In format 3 a commit is also held to the
+    versions of the policy against its parents (see
+    [Policy language](policy-language.md), Reviewing the policy): HEAD
+    against its parents, and under `--since` every commit of the range. The
+    working tree is not held to them: a line that is in no commit is not
+    checked. A line is added by a commit when no parent of the commit has
+    it, so a line a merge takes from one of its parents is checked in the
+    step that wrote it. Three things stop the evaluation: an added record on
+    a node that names an older version than the policy in the file of the
+    commit or of the parent; an added record on a part of the policy that
+    names an older version than the one that was formal in the parent; and a
+    policy that is formal in the commit and cannot be reached from the
+    version that was formal in the parent — it is neither that version nor
+    one that replaced it — which is a restart. A record is named by the
+    path, the number of the line and the commit, and a restart by the policy
+    file and the commit. A version is older than another when the other
+    replaced it, directly or through other versions, as the commit or a
+    parent of it shows; nothing compares versions by time. Which version is
+    formal in a commit is read from its policy file, its stored versions and
+    its records on parts, as the evaluation reads it from the working tree;
+    while the policy in the file is not formal, it is the versions that
+    policy could replace. A record that names no version is held to none. A
+    commit of a range whose record lines or stored versions cannot be read
+    is reported with its `records/`, and its versions are not checked; of
+    HEAD, the evaluation that follows names the line.
   - What is reported. Everything that is missing, in the order of the files
     and of the lines: the path, the number of the line in the file of the
     commit that has it, and that commit — HEAD for what is missing from the
@@ -1241,9 +1268,10 @@ record can be written.
     its parents, every parent of a merge; the given commit itself is not
     checked. It must be an ancestor of HEAD. Only the commits that change
     something under `records/` are read, since no other can have removed
-    anything — and, in format 3, the commits that change the policy file or
-    `inka.toml`, so that a restart of the policy is checked at the step that
-    makes it; but every commit of the range must have its parents in the
+    anything — and the commits that change `inka.toml` or, in format 3, the
+    policy file it names, so that a restart of the policy is checked at the
+    step that makes it; but every commit of the range must have its parents
+    in the
     repository, since one that is not there may have.
   - What is reported. Every commit of the range that lacks what a parent of
     it holds, oldest first, with what is missing as the check of one step

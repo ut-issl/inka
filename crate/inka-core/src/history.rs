@@ -1,4 +1,4 @@
-//! The check of the records of a project of format 2 against the history.
+//! The check of the records of a project against the history.
 //!
 //! A record line, once it is in a commit, is never changed or removed, and
 //! neither is a stored view. Nothing in the file can show that its last line
@@ -11,7 +11,8 @@
 //!   allowed — two branches that appended to one file merge that way — so
 //!   the earlier lines are a subsequence of the file's, not a prefix of it.
 //!   A file that is gone has none of its lines;
-//! - every stored view of the earlier one must be there with the same bytes.
+//! - every stored view of the earlier one must be there with the same bytes,
+//!   and so must every stored version of the policy.
 //!
 //! A line is compared as bytes, without the line feed that ends it and
 //! nothing else: a carriage return is part of the line. What no commit holds
@@ -22,18 +23,56 @@
 //! removed several commits ago is seen: what a shared branch runs on the
 //! commits of a pull request.
 //!
+//! In a project of format 3 the same steps are held to the versions of the
+//! policy (`docs/en/design/policy-language.md` → Reviewing the policy, the
+//! check against the history). From one commit alone, a record that names
+//! an old version because it is old cannot be told from one written today
+//! under that name by someone who has left a role; a step can tell, since
+//! it has the line in the commit and not in a parent of it. For each commit
+//! against its parents — never for the working tree, whose lines no commit
+//! holds yet:
+//!
+//! - a record line on a node the commit adds must not name an older version
+//!   than the policy in the file of the commit or of the parent;
+//! - a record line on a part of the policy the commit adds must not name an
+//!   older version than the one that was formal in the parent;
+//! - the policy in the file of the commit, once it is formal, must be
+//!   reached from the version that was formal in the parent: it is that
+//!   version, or it replaced it, directly or through other versions. A
+//!   policy that is not is a restart, and fails the one step that makes it.
+//!
+//! A version is older than another when the other replaced it, directly or
+//! through other versions ([`Standing::replaced`]); nothing compares two
+//! versions by time. Which version is formal in a commit is read from the
+//! policy file, the stored versions and the records on parts of that commit
+//! ([`Standing`]), as the evaluation reads it from the working tree.
+//!
 //! The history is read through the storage interface
 //! ([`ReadText::committed`], [`ReadText::committed_since`]); this module only
 //! compares.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
-use crate::records::{RECORDS_DIR, VIEWS_DIR, without_carriage_returns};
-use crate::storage::{RangeError, ReadText, Step, Unread};
+use crate::identity::Issuers;
+use crate::manifest::{Format, parse_manifest};
+use crate::policy::canonical;
+use crate::policy::formal::Standing;
+use crate::record::v3::Recorded;
+use crate::records::{
+    POLICIES_DIR, POLICY_EXTENSION, RECORDS_DIR, Records, VIEWS_DIR, version_file,
+    without_carriage_returns,
+};
+use crate::storage::{Committed, RangeError, ReadText, Step, Unread};
 
-/// One thing a commit holds that is not as it was in what follows it.
+/// The manifest of a project, by its path inside the project.
+const MANIFEST: &str = "inka.toml";
+
+/// One thing a commit holds that is not as it was in what follows it; or,
+/// in format 3, one thing `HEAD` adds or changes that the versions of the
+/// policy do not allow ([`What::OlderOnNode`], [`What::OlderOnPart`],
+/// [`What::Restart`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Missing {
     /// The file, by the path the core forms for it.
@@ -78,6 +117,9 @@ pub enum What {
     Line(usize),
     /// A stored view: the file is gone, or its bytes differ.
     View,
+    /// A stored version of the policy: the file is gone, or its bytes
+    /// differ.
+    Version,
     /// The whole file, which the working tree has with CRLF line endings
     /// where `HEAD` has LF: what `HEAD` has is all there once the carriage
     /// returns are dropped. Said once for the file, in place of every line.
@@ -86,14 +128,71 @@ pub enum What {
     /// file or a stored view goes: the commit has where the link leads, and
     /// not the records, so there is nothing to compare.
     Link,
-    /// The same for the directory of the records or of the stored views.
+    /// The same for the directory of the records, of the stored views or
+    /// of the stored versions of the policy.
     LinkedDirectory,
+    /// A line of a record file the commit adds, by its number in the
+    /// commit's file, from 1: a record on a node that names an older
+    /// version of the policy than the policy in the file of the commit and
+    /// of every parent of it.
+    OlderOnNode(usize),
+    /// The same for a record on a part of the policy, which names an older
+    /// version than the one that was formal in every parent of the commit.
+    OlderOnPart(usize),
+    /// The policy file of the commit, whose version is formal and cannot be
+    /// reached from the version that was formal in a parent of the commit:
+    /// a restart of the policy.
+    Restart,
+    /// The directory of the records of the commit, whose record lines or
+    /// stored versions do not read: the versions they name were not
+    /// checked. Said of a commit of a range; of `HEAD` in the check of one
+    /// step the evaluation that follows says it, with the line.
+    Unreadable,
+}
+
+impl What {
+    /// What is said of a commit that is not held to the versions of the
+    /// policy, `commit` being how it is named and `parents` how its parents
+    /// are; `None` for what is said of a file that is missing or changed.
+    ///
+    /// The path, the line number in the commit, and the commit: never the
+    /// text of the line.
+    fn of_versions(self, path: &Path, commit: &str, parents: &str) -> Option<String> {
+        let path = path.display();
+        Some(match self {
+            What::OlderOnNode(line) => format!(
+                "{path}: line {line}, which {commit} adds, names an older version of the policy \
+                 than the policy in the file of {commit} and of {parents}: a record names the \
+                 version it is written under"
+            ),
+            What::OlderOnPart(line) => format!(
+                "{path}: line {line}, which {commit} adds, is on a part of the policy and names \
+                 an older version than the one that was formal in {parents}"
+            ),
+            What::Restart => format!(
+                "{path}: the policy of {commit} cannot be reached from the version that was \
+                 formal in {parents}: it is a restart of the policy, which fails the check of \
+                 the step that makes it"
+            ),
+            What::Unreadable => format!(
+                "{path}: the records of {commit} cannot be read, so the versions of the policy \
+                 they name were not checked against the history"
+            ),
+            _ => return None,
+        })
+    }
 }
 
 impl fmt::Display for Missing {
     /// The path, the line number in the commit, and the commit: never the
     /// text of the line.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(said) = self
+            .what
+            .of_versions(&self.path, "HEAD", "every parent commit of HEAD")
+        {
+            return f.write_str(&said);
+        }
         write!(f, "{}: ", self.path.display())?;
         let commit = match &self.held_by {
             Holder::Head => "HEAD".to_owned(),
@@ -102,6 +201,7 @@ impl fmt::Display for Missing {
         match self.what {
             What::Line(line) => write!(f, "line {line} of ")?,
             What::View => write!(f, "the stored view of ")?,
+            What::Version => write!(f, "the stored version of the policy of ")?,
             What::LineEndings => {
                 return write!(
                     f,
@@ -117,6 +217,10 @@ impl fmt::Display for Missing {
                      cannot be checked against the history; commit the file itself"
                 );
             }
+            // Said above.
+            What::OlderOnNode(_) | What::OlderOnPart(_) | What::Restart | What::Unreadable => {
+                return Ok(());
+            }
             What::LinkedDirectory => {
                 return write!(
                     f,
@@ -127,7 +231,7 @@ impl fmt::Display for Missing {
             }
         }
         let (missing, place) = match self.what {
-            What::View => ("is removed or changed", "in"),
+            What::View | What::Version => ("is removed or changed", "in"),
             _ => ("is missing", "from"),
         };
         match &self.held_by {
@@ -147,9 +251,11 @@ impl fmt::Display for Missing {
 }
 
 /// Holds what the commits have under the records directory of the project
-/// of format 2 at `project_dir` against what follows them: each parent
+/// at `project_dir` against what follows them: each parent
 /// commit of `HEAD` against `HEAD`, and `HEAD` against the working tree, all
-/// read through `reader`.
+/// read through `reader`. In format 3, `HEAD` is held to the versions of the
+/// policy against its parents as well, the signed records on parts verified
+/// under `issuers`.
 ///
 /// Returns everything that is missing, in the order of the files, then of
 /// the lines, then of the commits, `HEAD` last; nothing when the check
@@ -163,9 +269,13 @@ impl fmt::Display for Missing {
 ///
 /// Returns the reason the history cannot be read; the check is then not
 /// made.
-pub fn check(project_dir: &Path, reader: &dyn ReadText) -> Result<Vec<Missing>, Unread> {
+pub fn check(
+    project_dir: &Path,
+    reader: &dyn ReadText,
+    issuers: &Issuers,
+) -> Result<Vec<Missing>, Unread> {
     let records_dir = project_dir.join(RECORDS_DIR);
-    let committed = reader.committed(project_dir, Path::new(RECORDS_DIR))?;
+    let committed = committed_with_policies(project_dir, reader)?;
     // What the working tree has at a path the history names. Only a regular
     // file is opened: a pipe in the place of a record file would be waited
     // on for ever. Anything else there counts as gone, as a file that
@@ -176,28 +286,7 @@ pub fn check(project_dir: &Path, reader: &dyn ReadText) -> Result<Vec<Missing>, 
             .then(|| reader.read(path).ok())
             .flatten()
     };
-    let mut missing = Vec::new();
-    // What a commit holds as a symbolic link, where the check looks.
-    let holders = committed
-        .parents
-        .iter()
-        .map(|parent| (Holder::Parent(parent.id.clone()), &parent.links))
-        .chain([(Holder::Head, &committed.links)]);
-    for (order, (held_by, links)) in holders.enumerate() {
-        for path in links {
-            if let Some(what) = link_of(&records_dir, path) {
-                missing.push((
-                    order,
-                    Missing {
-                        path: path.clone(),
-                        what,
-                        held_by: held_by.clone(),
-                        from_working_tree: FromWorkingTree::No,
-                    },
-                ));
-            }
-        }
-    }
+    let mut missing = links_held(&records_dir, &committed);
     for (order, parent) in committed.parents.iter().enumerate() {
         for (path, before) in &parent.files {
             // Before anything of the working tree is read.
@@ -206,10 +295,10 @@ pub fn check(project_dir: &Path, reader: &dyn ReadText) -> Result<Vec<Missing>, 
             };
             let head = committed.head.get(path).map(Vec::as_slice);
             let found = match kind {
-                Kind::View if head == Some(before) => Vec::new(),
-                Kind::View => {
+                Kind::View | Kind::Version if head == Some(before) => Vec::new(),
+                Kind::View | Kind::Version => {
                     let lacking = in_tree(path).as_deref() != Some(before);
-                    vec![(What::View, from_working_tree(lacking))]
+                    vec![(kind.stored(), from_working_tree(lacking))]
                 }
                 Kind::Records => {
                     let before = lines(before);
@@ -242,13 +331,15 @@ pub fn check(project_dir: &Path, reader: &dyn ReadText) -> Result<Vec<Missing>, 
         let tree = in_tree(path);
         let tree = tree.as_deref();
         let found: Vec<What> = match kind {
-            Kind::View if tree == Some(before) => Vec::new(),
+            Kind::View | Kind::Version if tree == Some(before) => Vec::new(),
             // The same bytes but for a carriage return before each line
             // feed.
-            Kind::View if tree.map(without_carriage_returns).as_deref() == Some(before) => {
+            Kind::View | Kind::Version
+                if tree.map(without_carriage_returns).as_deref() == Some(before) =>
+            {
                 vec![What::LineEndings]
             }
-            Kind::View => vec![What::View],
+            Kind::View | Kind::Version => vec![kind.stored()],
             Kind::Records => lost_to_the_working_tree(&lines(before), tree.unwrap_or_default()),
         };
         missing.extend(found.into_iter().map(|what| {
@@ -263,10 +354,83 @@ pub fn check(project_dir: &Path, reader: &dyn ReadText) -> Result<Vec<Missing>, 
             )
         }));
     }
+    let parents: Vec<&Files> = committed
+        .parents
+        .iter()
+        .map(|parent| &parent.files)
+        .collect();
+    let of_versions = versions_held(project_dir, &committed.head, &parents, issuers)
+        .into_iter()
+        // Records of `HEAD` that do not read are in the working tree as
+        // well, or are reported as missing from it: the evaluation that
+        // follows says which line does not read, and why.
+        .filter(|(_, what)| *what != What::Unreadable);
+    missing.extend(of_versions.map(|(path, what)| {
+        let found = Missing {
+            path,
+            what,
+            held_by: Holder::Head,
+            from_working_tree: FromWorkingTree::No,
+        };
+        (committed.parents.len(), found)
+    }));
     missing.sort_by(|(left_order, left), (right_order, right)| {
         (&left.path, left.what, left_order).cmp(&(&right.path, right.what, right_order))
     });
     Ok(missing.into_iter().map(|(_, missing)| missing).collect())
+}
+
+/// What `committed` and its parents hold as a symbolic link, where the
+/// check looks, each with the place of its commit among them, `HEAD` last.
+fn links_held(records_dir: &Path, committed: &Committed) -> Vec<(usize, Missing)> {
+    let mut missing = Vec::new();
+    // What a commit holds as a symbolic link, where the check looks.
+    let holders = committed
+        .parents
+        .iter()
+        .map(|parent| (Holder::Parent(parent.id.clone()), &parent.links))
+        .chain([(Holder::Head, &committed.links)]);
+    for (order, (held_by, links)) in holders.enumerate() {
+        for path in links {
+            if let Some(what) = link_of(records_dir, path) {
+                missing.push((
+                    order,
+                    Missing {
+                        path: path.clone(),
+                        what,
+                        held_by: held_by.clone(),
+                        from_working_tree: FromWorkingTree::No,
+                    },
+                ));
+            }
+        }
+    }
+    missing
+}
+
+/// What `HEAD` and each of its parents hold of what the check reads in the
+/// project at `project_dir`: everything under the records directory, the
+/// manifest, and the policy file the manifest of each names.
+fn committed_with_policies(project_dir: &Path, reader: &dyn ReadText) -> Result<Committed, Unread> {
+    let mut committed =
+        reader.committed(project_dir, &[Path::new(RECORDS_DIR), Path::new(MANIFEST)])?;
+    // The policy file of each commit, which its manifest names: read once
+    // the manifests are, and only where there is one.
+    let mut policies = BTreeSet::new();
+    policies_named(project_dir, &committed, &mut policies);
+    if !policies.is_empty() {
+        let policies: Vec<&Path> = policies.iter().map(PathBuf::as_path).collect();
+        let read = reader.committed(project_dir, &policies)?;
+        committed.head.extend(read.head);
+        // A `HEAD` that moved between the two readings has other parents:
+        // each is given what was read of it, and nothing of another.
+        for parent in &mut committed.parents {
+            if let Some(same) = read.parents.iter().find(|other| other.id == parent.id) {
+                parent.files.extend(same.files.clone());
+            }
+        }
+    }
+    Ok(committed)
 }
 
 /// What of `before`, the lines `HEAD` has in a record file, the working
@@ -305,7 +469,10 @@ fn lost_to_the_working_tree(before: &[&[u8]], now: &[u8]) -> Vec<What> {
 /// What a symbolic link at `path` stands in the place of, for a path the
 /// check covers: a record file, a stored view, or one of their directories.
 fn link_of(records_dir: &Path, path: &Path) -> Option<What> {
-    if path == records_dir || path == records_dir.join(VIEWS_DIR) {
+    if path == records_dir
+        || path == records_dir.join(VIEWS_DIR)
+        || path == records_dir.join(POLICIES_DIR)
+    {
         Some(What::LinkedDirectory)
     } else {
         kind_of(records_dir, path).map(|_| What::Link)
@@ -353,7 +520,9 @@ fn lost_to_both(
 }
 
 /// One thing a parent of a commit of a range holds that the commit does
-/// not, or a symbolic link the commit holds where the check looks.
+/// not, a symbolic link the commit holds where the check looks, or, in
+/// format 3, one thing the commit adds or changes that the versions of the
+/// policy do not allow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Removed {
     /// The short id of the commit that lacks it.
@@ -363,7 +532,9 @@ pub struct Removed {
     /// What of the file it is, a line by its number in the parent's file.
     pub what: What,
     /// The short id of the parent commit that holds it. Empty for a
-    /// symbolic link, which is the commit's own.
+    /// symbolic link, which is the commit's own. For what the commit adds
+    /// that is not held to the versions of the policy, the short ids of the
+    /// parents it was held against, with `, ` between them.
     pub parent: String,
 }
 
@@ -371,6 +542,15 @@ impl fmt::Display for Removed {
     /// As a [`Missing`] of a parent commit, with the commit where that one
     /// has `HEAD`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let parents = match self.parent.as_str() {
+            "" => format!("every parent commit of commit {}", self.commit),
+            one if !one.contains(", ") => format!("its parent commit {one}"),
+            several => format!("its parent commits {several}"),
+        };
+        let named = format!("commit {}", self.commit);
+        if let Some(said) = self.what.of_versions(&self.path, &named, &parents) {
+            return f.write_str(&said);
+        }
         let (path, parent, commit) = (self.path.display(), &self.parent, &self.commit);
         match self.what {
             What::Line(line) => write!(
@@ -382,6 +562,15 @@ impl fmt::Display for Removed {
                 "{path}: the stored view of parent commit {parent} is removed or changed in \
                  commit {commit}"
             ),
+            What::Version => write!(
+                f,
+                "{path}: the stored version of the policy of parent commit {parent} is removed \
+                 or changed in commit {commit}"
+            ),
+            // Said above.
+            What::OlderOnNode(_) | What::OlderOnPart(_) | What::Restart | What::Unreadable => {
+                Ok(())
+            }
             What::Link => write!(
                 f,
                 "{path}: a symbolic link in commit {commit}: a record file committed as a \
@@ -414,8 +603,14 @@ pub struct Checked {
 
 /// Holds every commit after `since` up to `HEAD` against its parents, as
 /// [`check`] holds `HEAD` against its own, for what they have under
-/// the records directory of the project of format 2 at `project_dir`.
-/// `since` itself is not checked, and neither is the working tree.
+/// the records directory of the project at `project_dir`, and in format 3
+/// for the versions of the policy. `since` itself is not checked, and
+/// neither is the working tree.
+///
+/// The commits that are read are those that change something under the
+/// records directory, the manifest, or a policy file a manifest of the
+/// range names: no other can have removed a record, added one, or changed
+/// the policy.
 ///
 /// # Errors
 ///
@@ -425,9 +620,23 @@ pub struct Checked {
 pub fn check_since(
     project_dir: &Path,
     reader: &dyn ReadText,
+    issuers: &Issuers,
     since: &str,
 ) -> Result<Checked, RangeError> {
     let records_dir = project_dir.join(RECORDS_DIR);
+    // Which policy files the manifests of the range name. A commit of the
+    // range has the manifest of `HEAD`, or a commit after it changes the
+    // manifest and has it as a parent's: so the manifests of `HEAD` and of
+    // the commits that change it, with their parents', are all there are.
+    let mut policies = BTreeSet::new();
+    reader.committed_since(project_dir, &[Path::new(MANIFEST)], since, &mut |step| {
+        policies_named(project_dir, &step.committed, &mut policies);
+    })?;
+    let at_head = reader.committed(project_dir, &[Path::new(MANIFEST)])?;
+    policies_named(project_dir, &at_head, &mut policies);
+    let mut paths = vec![Path::new(RECORDS_DIR), Path::new(MANIFEST)];
+    paths.extend(policies.iter().map(PathBuf::as_path));
+
     let mut removed = Vec::new();
     // Each commit is compared as it is read, and only what it removed is
     // kept: the files of the range are never all in memory.
@@ -456,8 +665,8 @@ pub fn check_since(
                 };
                 let after = step.committed.head.get(path).map(Vec::as_slice);
                 let found: Vec<What> = match kind {
-                    Kind::View if after == Some(before) => Vec::new(),
-                    Kind::View => vec![What::View],
+                    Kind::View | Kind::Version if after == Some(before) => Vec::new(),
+                    Kind::View | Kind::Version => vec![kind.stored()],
                     Kind::Records => {
                         let before = lines(before);
                         let lost = lost(&before, &lines(after.unwrap_or_default()));
@@ -480,6 +689,30 @@ pub fn check_since(
                 }));
             }
         }
+        let parents: Vec<&Files> = step
+            .committed
+            .parents
+            .iter()
+            .map(|parent| &parent.files)
+            .collect();
+        let ids: Vec<&str> = step
+            .committed
+            .parents
+            .iter()
+            .map(|parent| parent.id.as_str())
+            .collect();
+        let of_versions = versions_held(project_dir, &step.committed.head, &parents, issuers);
+        of_step.extend(of_versions.into_iter().map(|(path, what)| {
+            (
+                step.committed.parents.len(),
+                Removed {
+                    commit: step.id.clone(),
+                    path,
+                    what,
+                    parent: ids.join(", "),
+                },
+            )
+        }));
         of_step.sort_by(|(left_order, left), (right_order, right)| {
             (&left.path, left.what, left_order).cmp(&(&right.path, right.what, right_order))
         });
@@ -487,7 +720,7 @@ pub fn check_since(
     };
     // An error on the way leaves what was found so far unsaid: a range that
     // cannot be read is reported as that, and as nothing else.
-    let ends = reader.committed_since(project_dir, Path::new(RECORDS_DIR), since, &mut compare)?;
+    let ends = reader.committed_since(project_dir, &paths, since, &mut compare)?;
     Ok(Checked {
         since: ends.since,
         head: ends.head,
@@ -495,13 +728,245 @@ pub fn check_since(
     })
 }
 
+/// The files of one commit, each by the path the core forms for it.
+type Files = BTreeMap<PathBuf, Vec<u8>>;
+
+/// The policy file the manifest among `files` names, by its path inside
+/// the project at `project_dir`; `None` when the commit is not of format 3,
+/// has no policy, or has a manifest that does not read.
+///
+/// A policy file outside the project directory is not one the history of
+/// the project is asked for, and is read as none.
+fn policy_named(project_dir: &Path, files: &Files) -> Option<PathBuf> {
+    let manifest = std::str::from_utf8(files.get(&project_dir.join(MANIFEST))?).ok()?;
+    let manifest = parse_manifest(manifest).ok()?;
+    let mut inside = PathBuf::new();
+    for name in manifest.policy?.file.components() {
+        match name {
+            Component::Normal(name) => inside.push(name),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    (!inside.as_os_str().is_empty()).then_some(inside)
+}
+
+/// Adds to `policies` the policy files the manifests of `committed` name:
+/// that of the commit and those of its parents.
+fn policies_named(project_dir: &Path, committed: &Committed, policies: &mut BTreeSet<PathBuf>) {
+    let commits = committed
+        .parents
+        .iter()
+        .map(|parent| &parent.files)
+        .chain([&committed.head]);
+    policies.extend(commits.filter_map(|files| policy_named(project_dir, files)));
+}
+
+/// How the versions of the policy stand in the commit that holds `files`,
+/// in the project at `project_dir`: `None` when the commit is not of format
+/// 3, and an error when its record lines or its stored versions do not
+/// read.
+///
+/// Only the records on parts are read, and verified under `issuers`: which
+/// version is formal is read from them and from the stored versions.
+fn standing_of(
+    project_dir: &Path,
+    files: &Files,
+    issuers: &Issuers,
+) -> Option<Result<Standing, ()>> {
+    let manifest = std::str::from_utf8(files.get(&project_dir.join(MANIFEST))?).ok()?;
+    if parse_manifest(manifest).ok()?.project.format != Format::V3 {
+        return None;
+    }
+    let policy = policy_named(project_dir, files)
+        .and_then(|inside| files.get(&project_dir.join(inside)))
+        .and_then(|text| std::str::from_utf8(text).ok());
+    Some(read_store(project_dir, files, issuers).map(|records| Standing::of(policy, &records)))
+}
+
+/// The records on parts and the stored versions among `files`, as the store
+/// of a project of format 3 is read: each record once, in the order of the
+/// files and of their lines.
+fn read_store(project_dir: &Path, files: &Files, issuers: &Issuers) -> Result<Records, ()> {
+    let records_dir = project_dir.join(RECORDS_DIR);
+    let mut seen = HashSet::new();
+    let mut parts = Vec::new();
+    let mut versions = Vec::new();
+    for (path, content) in files {
+        match kind_of(&records_dir, path) {
+            Some(Kind::Records) => {
+                for line in lines(content) {
+                    let line = std::str::from_utf8(line).map_err(|_| ())?;
+                    if let Recorded::Part(record) = Recorded::from_line(line).map_err(|_| ())?
+                        && seen.insert(record.id())
+                    {
+                        parts.push(record.verified(issuers).map_err(|_| ())?);
+                    }
+                }
+            }
+            Some(Kind::Version)
+                if path.parent() == Some(&records_dir.join(POLICIES_DIR))
+                    && path
+                        .extension()
+                        .is_some_and(|extension| extension == POLICY_EXTENSION) =>
+            {
+                let text = std::str::from_utf8(content).map_err(|_| ())?;
+                let hash = canonical::version_hash(text);
+                if version_file(&records_dir, hash) != *path {
+                    return Err(());
+                }
+                versions.push((hash, text.to_owned()));
+            }
+            _ => {}
+        }
+    }
+    Ok(Records::V3 {
+        nodes: Vec::new(),
+        parts,
+        versions,
+    })
+}
+
+/// What the commit that holds `head` adds or changes that the versions of
+/// the policy do not allow, held against `parents`, what each of its parent
+/// commits holds: each with the file it is in. Nothing when the commit is
+/// not of format 3.
+fn versions_held(
+    project_dir: &Path,
+    head: &Files,
+    parents: &[&Files],
+    issuers: &Issuers,
+) -> Vec<(PathBuf, What)> {
+    let records_dir = project_dir.join(RECORDS_DIR);
+    let standing = match standing_of(project_dir, head, issuers) {
+        None => return Vec::new(),
+        Some(Err(())) => return vec![(records_dir, What::Unreadable)],
+        Some(Ok(standing)) => standing,
+    };
+    // A parent that is not of format 3, or does not read, has no version
+    // that is formal.
+    let before: Vec<Option<Standing>> = parents
+        .iter()
+        .map(|files| standing_of(project_dir, files, issuers).and_then(Result::ok))
+        .collect();
+    // A replacement is one whichever of the commits shows it: an
+    // acceptance taken back in the commit does not make an old version a
+    // new one.
+    let older = |older: &str, newer: &str| {
+        standing.replaced(older, newer)
+            || before
+                .iter()
+                .flatten()
+                .any(|parent| parent.replaced(older, newer))
+    };
+    // Whether `named` is older than what is formal in a commit: than every
+    // version a record written there on a part could name.
+    let older_than = |named: &str, commit: &Standing| {
+        !commit.formal().is_empty() && commit.formal().iter().all(|formal| older(named, formal))
+    };
+    // PROVISIONAL (#585, open question): the design speaks of "the parent"
+    // of a commit, and does not say which parent of a merge counts. Until
+    // it does, a merge fails only what every one of its parents fails,
+    // which is the least that can be asked: one parent that allows a line,
+    // or the policy, lets it through.
+    let older_than_every_parent = |named: &str| {
+        before.iter().all(|parent| {
+            parent
+                .as_ref()
+                .is_some_and(|parent| older_than(named, parent))
+        })
+    };
+
+    let mut found = Vec::new();
+    for (path, content) in head {
+        if !matches!(kind_of(&records_dir, path), Some(Kind::Records)) {
+            continue;
+        }
+        let lines = lines(content);
+        // A line is added by the commit when no parent has it: a line that
+        // a merge takes from one of its parents was added, and checked, in
+        // the step that wrote it.
+        let mut added = vec![true; lines.len()];
+        for parent in parents {
+            let theirs = parent.get(path).map(Vec::as_slice).unwrap_or_default();
+            let new = lost(&lines, &self::lines(theirs));
+            for (added, new) in added.iter_mut().zip(new) {
+                *added &= new;
+            }
+        }
+        for (index, line) in lines.iter().enumerate() {
+            if !added[index] {
+                continue;
+            }
+            let Some(record) = std::str::from_utf8(line)
+                .ok()
+                .and_then(|line| Recorded::from_line(line).ok())
+            else {
+                continue;
+            };
+            // A record that names no version claims the roles of none.
+            let what = match &record {
+                Recorded::Node(record) => record.policy_hash().and_then(|named| {
+                    (older_than(named, &standing) && older_than_every_parent(named))
+                        .then_some(What::OlderOnNode(index + 1))
+                }),
+                Recorded::Part(record) => record.policy_hash().and_then(|named| {
+                    (!before.is_empty() && older_than_every_parent(named))
+                        .then_some(What::OlderOnPart(index + 1))
+                }),
+            };
+            found.extend(what.map(|what| (path.clone(), what)));
+        }
+    }
+
+    // The policy in the file is formal, by acceptances that reach back to
+    // nothing that was formal in a parent: neither that version nor one
+    // that replaced it. A policy that is not formal yet is a proposal, and
+    // a first version has no formal version before it.
+    if let Some(version) = standing.file()
+        && standing.file_is_formal()
+        && !before.is_empty()
+        && before.iter().all(|parent| {
+            parent.as_ref().is_some_and(|parent| {
+                !parent.formal().is_empty()
+                    && !parent
+                        .formal()
+                        .iter()
+                        .any(|formal| formal == version || older(formal, version))
+            })
+        })
+    {
+        let policy = policy_named(project_dir, head).map_or_else(
+            || project_dir.join(MANIFEST),
+            |inside| project_dir.join(inside),
+        );
+        found.push((policy, What::Restart));
+    }
+    found
+}
+
 /// What a file under the records directory is to the check.
+#[derive(Clone, Copy)]
 enum Kind {
     /// One approver's records: a file directly in the directory, named
     /// `<approver>.jsonl`.
     Records,
     /// A stored view: any file under the directory of the views.
     View,
+    /// A stored version of the policy: any file under the directory of the
+    /// versions.
+    Version,
+}
+
+impl Kind {
+    /// What a stored file of the kind is named as, when it is removed or
+    /// changed.
+    const fn stored(self) -> What {
+        match self {
+            Kind::Version => What::Version,
+            Kind::Records | Kind::View => What::View,
+        }
+    }
 }
 
 fn kind_of(records_dir: &Path, path: &Path) -> Option<Kind> {
@@ -513,6 +978,8 @@ fn kind_of(records_dir: &Path, path: &Path) -> Option<Kind> {
             .extension()
             .is_some_and(|extension| extension == "jsonl"))
         .then_some(Kind::Records)
+    } else if first.as_os_str() == POLICIES_DIR {
+        Some(Kind::Version)
     } else {
         (first.as_os_str() == VIEWS_DIR).then_some(Kind::View)
     }
@@ -707,7 +1174,7 @@ mod tests {
     }
 
     fn checked(storage: &InMemory) -> Vec<String> {
-        check(Path::new("project"), storage)
+        check(Path::new("project"), storage, &Issuers::default())
             .expect("the history is read")
             .iter()
             .map(|missing| missing.to_string().replace('\\', "/"))
@@ -900,8 +1367,8 @@ mod tests {
             self.0.list(dir)
         }
 
-        fn committed(&self, project: &Path, dir: &Path) -> Result<Committed, Unread> {
-            self.0.committed(project, dir)
+        fn committed(&self, project: &Path, paths: &[&Path]) -> Result<Committed, Unread> {
+            self.0.committed(project, paths)
         }
     }
 
@@ -917,7 +1384,12 @@ mod tests {
         let storage = project(vec![parent("1111111", &held)], &held, &[(ALICE, "one\n")]);
 
         // Act / Assert
-        let missing = check(Path::new("project"), &OnlyRecords(&storage)).expect("it is read");
+        let missing = check(
+            Path::new("project"),
+            &OnlyRecords(&storage),
+            &Issuers::default(),
+        )
+        .expect("it is read");
         assert_eq!(missing, []);
     }
 
@@ -996,8 +1468,8 @@ mod tests {
             false
         }
 
-        fn committed(&self, project: &Path, dir: &Path) -> Result<Committed, Unread> {
-            self.0.committed(project, dir)
+        fn committed(&self, project: &Path, paths: &[&Path]) -> Result<Committed, Unread> {
+            self.0.committed(project, paths)
         }
     }
 
@@ -1013,11 +1485,15 @@ mod tests {
         );
 
         // Act
-        let missing: Vec<String> = check(Path::new("project"), &NoRegularFile(&storage))
-            .expect("the history is read")
-            .iter()
-            .map(|missing| missing.to_string().replace('\\', "/"))
-            .collect();
+        let missing: Vec<String> = check(
+            Path::new("project"),
+            &NoRegularFile(&storage),
+            &Issuers::default(),
+        )
+        .expect("the history is read")
+        .iter()
+        .map(|missing| missing.to_string().replace('\\', "/"))
+        .collect();
 
         // Assert
         assert_eq!(
@@ -1361,9 +1837,15 @@ mod tests {
         let storage = InMemory::new();
 
         // Act / Assert: no history was given, then one that cannot be read.
-        assert_eq!(check(Path::new("project"), &storage), Err(Unread::NotKept));
+        assert_eq!(
+            check(Path::new("project"), &storage, &Issuers::default()),
+            Err(Unread::NotKept)
+        );
         storage.set_history(Err(Unread::Parent));
-        assert_eq!(check(Path::new("project"), &storage), Err(Unread::Parent));
+        assert_eq!(
+            check(Path::new("project"), &storage, &Issuers::default()),
+            Err(Unread::Parent)
+        );
     }
 
     fn step(id: &str, parents: Vec<Parent>, held: &[(&str, &str)]) -> Step {
@@ -1384,8 +1866,10 @@ mod tests {
             head: "9999999".to_owned(),
             steps,
         }));
-        let checked =
-            check_since(Path::new("project"), &storage, "base").expect("the range is read");
+        // What `HEAD` holds is read for its manifest alone.
+        storage.set_history(Ok(Committed::default()));
+        let checked = check_since(Path::new("project"), &storage, &Issuers::default(), "base")
+            .expect("the range is read");
         assert_eq!(checked.since, "0000000");
         assert_eq!(checked.head, "9999999");
         checked
@@ -1509,7 +1993,7 @@ mod tests {
     fn a_range_that_cannot_be_read_is_an_error_with_its_reason() {
         // Arrange
         let storage = InMemory::new();
-        let check = || check_since(Path::new("project"), &storage, "base");
+        let check = || check_since(Path::new("project"), &storage, &Issuers::default(), "base");
 
         // Act / Assert
         assert_eq!(check(), Err(RangeError::Unread(Unread::NotKept)));

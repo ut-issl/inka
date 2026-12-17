@@ -120,13 +120,14 @@ pub trait ReadText {
         Ok(path.to_owned())
     }
 
-    /// What the history of the project at `project` holds under `dir`, a
-    /// directory named by its path inside the project: the files of `HEAD`,
-    /// and the files of each parent commit of `HEAD`. Each file is given by
-    /// the path the core forms for it, `project` joined with `dir` and the
-    /// path below it.
+    /// What the history of the project at `project` holds at each of
+    /// `paths`, paths inside the project: the files of `HEAD`, and the files
+    /// of each parent commit of `HEAD`. A path names a directory, with
+    /// every file under it, or one file. Each file is given by the path the
+    /// core forms for it, `project` joined with its path inside the
+    /// project. With no path, nothing is held.
     ///
-    /// The history is that of the project directory, whatever `dir` is in
+    /// The history is that of the project directory, whatever a path is in
     /// the working tree: a directory, a link to somewhere else, or gone.
     /// The index is not part of it, and neither is the working tree. A
     /// history without a commit holds nothing, and a `HEAD` without a parent
@@ -137,15 +138,15 @@ pub trait ReadText {
     /// Returns the reason the history cannot be read ([`Unread`]). An
     /// implementation that keeps no history returns [`Unread::NotKept`],
     /// which is what this default does.
-    fn committed(&self, project: &Path, dir: &Path) -> Result<Committed, Unread> {
-        let _ = (project, dir);
+    fn committed(&self, project: &Path, paths: &[&Path]) -> Result<Committed, Unread> {
+        let _ = (project, paths);
         Err(Unread::NotKept)
     }
 
-    /// What the history of the project at `project` holds under `dir`, a
-    /// directory named by its path inside the project, in the commits after
+    /// What the history of the project at `project` holds at each of
+    /// `paths`, paths inside the project, in the commits after
     /// `since` up to `HEAD`: each commit of that range that changes
-    /// something under the directory, oldest first, with its parents, as
+    /// something at one of the paths, oldest first, with its parents, as
     /// [`ReadText::committed`] gives `HEAD` with its own. `since` is a
     /// commit as the history names one, and is itself not part of the
     /// range.
@@ -154,7 +155,7 @@ pub trait ReadText {
     /// that a caller that keeps nothing of a commit holds one at a time.
     /// What is returned is the two ends of the range. Every commit of the
     /// range must have its parents in the history, whether it changes
-    /// something under the directory or not: a range with a commit whose
+    /// something at the paths or not: a range with a commit whose
     /// parent is missing is not a range that can be read.
     ///
     /// # Errors
@@ -165,11 +166,11 @@ pub trait ReadText {
     fn committed_since(
         &self,
         project: &Path,
-        dir: &Path,
+        paths: &[&Path],
         since: &str,
         each: &mut dyn FnMut(Step),
     ) -> Result<Ends, RangeError> {
-        let _ = (project, dir, since, each);
+        let _ = (project, paths, since, each);
         Err(Unread::NotKept.into())
     }
 
@@ -220,8 +221,8 @@ pub struct Range {
     pub since: String,
     /// The short id of the commit the range ends with: `HEAD`.
     pub head: String,
-    /// The commits of the range that change something under the directory,
-    /// oldest first.
+    /// The commits of the range that change something at the paths asked
+    /// for, oldest first.
     pub steps: Vec<Step>,
 }
 
@@ -230,7 +231,7 @@ pub struct Range {
 pub struct Step {
     /// The commit's short id.
     pub id: String,
-    /// What the commit holds under the directory, as [`Committed::head`],
+    /// What the commit holds at the paths asked for, as [`Committed::head`],
     /// and what each of its parents holds.
     pub committed: Committed,
 }
@@ -253,7 +254,7 @@ pub enum RangeError {
     Commit(String),
 }
 
-/// What the history holds under one directory ([`ReadText::committed`]).
+/// What the history holds at the paths asked for ([`ReadText::committed`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Committed {
     /// The files `HEAD` holds under the directory, each by the path the core
@@ -488,18 +489,18 @@ impl<S: Storage> ReadText for Pinned<'_, S> {
         self.storage.real_path(path)
     }
 
-    fn committed(&self, project: &Path, dir: &Path) -> Result<Committed, Unread> {
-        self.storage.committed(project, dir)
+    fn committed(&self, project: &Path, paths: &[&Path]) -> Result<Committed, Unread> {
+        self.storage.committed(project, paths)
     }
 
     fn committed_since(
         &self,
         project: &Path,
-        dir: &Path,
+        paths: &[&Path],
         since: &str,
         each: &mut dyn FnMut(Step),
     ) -> Result<Ends, RangeError> {
-        self.storage.committed_since(project, dir, since, each)
+        self.storage.committed_since(project, paths, since, each)
     }
 
     fn added_lines(&self, project: &Path, file: &Path) -> Result<Vec<AddedLine>, Unread> {
@@ -878,18 +879,18 @@ impl ReadText for DiskText {
         destination_of(path)
     }
 
-    fn committed(&self, project: &Path, dir: &Path) -> Result<Committed, Unread> {
-        git::committed(project, dir)
+    fn committed(&self, project: &Path, paths: &[&Path]) -> Result<Committed, Unread> {
+        git::committed(project, paths)
     }
 
     fn committed_since(
         &self,
         project: &Path,
-        dir: &Path,
+        paths: &[&Path],
         since: &str,
         each: &mut dyn FnMut(Step),
     ) -> Result<Ends, RangeError> {
-        git::committed_since(project, dir, since, each)
+        git::committed_since(project, paths, since, each)
     }
 
     fn added_lines(&self, project: &Path, file: &Path) -> Result<Vec<AddedLine>, Unread> {
@@ -1076,18 +1077,18 @@ impl ReadText for WorkingTree {
         destination_of(path)
     }
 
-    fn committed(&self, project: &Path, dir: &Path) -> Result<Committed, Unread> {
-        git::committed(project, dir)
+    fn committed(&self, project: &Path, paths: &[&Path]) -> Result<Committed, Unread> {
+        git::committed(project, paths)
     }
 
     fn committed_since(
         &self,
         project: &Path,
-        dir: &Path,
+        paths: &[&Path],
         since: &str,
         each: &mut dyn FnMut(Step),
     ) -> Result<Ends, RangeError> {
-        git::committed_since(project, dir, since, each)
+        git::committed_since(project, paths, since, each)
     }
 
     fn added_lines(&self, project: &Path, file: &Path) -> Result<Vec<AddedLine>, Unread> {
@@ -1923,29 +1924,30 @@ impl ReadText for InMemory {
         outcome
     }
 
-    /// The files of the given history that are under `dir` in `project`.
-    fn committed(&self, project: &Path, dir: &Path) -> Result<Committed, Unread> {
-        let dir = &project.join(dir);
+    /// The files of the given history that are at or under one of `paths`
+    /// in `project`.
+    fn committed(&self, project: &Path, paths: &[&Path]) -> Result<Committed, Unread> {
+        let paths: Vec<PathBuf> = paths.iter().map(|path| project.join(path)).collect();
         let history = self
             .history
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
             .unwrap_or(Err(Unread::NotKept))?;
-        Ok(under(dir, history))
+        Ok(under(&paths, history))
     }
 
-    /// The commits of the given range, with their files that are under
-    /// `dir` in `project`.
+    /// The commits of the given range, with their files that are at or
+    /// under one of `paths` in `project`.
     fn committed_since(
         &self,
         project: &Path,
-        dir: &Path,
+        paths: &[&Path],
         since: &str,
         each: &mut dyn FnMut(Step),
     ) -> Result<Ends, RangeError> {
         let _ = since;
-        let dir = &project.join(dir);
+        let paths: Vec<PathBuf> = paths.iter().map(|path| project.join(path)).collect();
         let range = self
             .range
             .lock()
@@ -1955,7 +1957,7 @@ impl ReadText for InMemory {
         for step in range.steps {
             each(Step {
                 id: step.id,
-                committed: under(dir, step.committed),
+                committed: under(&paths, step.committed),
             });
         }
         Ok(Ends {
@@ -1976,21 +1978,14 @@ impl ReadText for InMemory {
     }
 }
 
-/// `committed`, with the files and the links that are at `dir` or under it
-/// and no others.
-fn under(dir: &Path, committed: Committed) -> Committed {
+/// `committed`, with the files and the links that are at one of `paths` or
+/// under it and no others.
+fn under(paths: &[PathBuf], committed: Committed) -> Committed {
+    let asked = |path: &Path| paths.iter().any(|asked| path.starts_with(asked));
     let files = |files: BTreeMap<PathBuf, Vec<u8>>| {
-        files
-            .into_iter()
-            .filter(|(path, _)| path.starts_with(dir))
-            .collect()
+        files.into_iter().filter(|(path, _)| asked(path)).collect()
     };
-    let links = |links: BTreeSet<PathBuf>| {
-        links
-            .into_iter()
-            .filter(|path| path.starts_with(dir))
-            .collect()
-    };
+    let links = |links: BTreeSet<PathBuf>| links.into_iter().filter(|path| asked(path)).collect();
     Committed {
         head: files(committed.head),
         links: links(committed.links),
@@ -4204,6 +4199,37 @@ mod tests {
     const LINKS_OF_ONE: [&str; 2] = ["one/records", "one/records/bob.jsonl"];
 
     #[test]
+    fn the_history_in_memory_is_given_for_each_path_asked_for_and_for_none_without_one() {
+        // Arrange
+        let storage = InMemory::new();
+        storage.set_history(Ok(commit_with_a_parent("head")));
+        let project = Path::new("one");
+
+        // Act: one file and one directory; then no path.
+        let both = storage
+            .committed(
+                project,
+                &[Path::new("records/alice.jsonl"), Path::new("records/views")],
+            )
+            .expect("the history is read");
+        let none = storage
+            .committed(project, &[])
+            .expect("the history is read");
+
+        // Assert
+        assert_eq!(
+            paths_of(&both),
+            [
+                FILES_OF_ONE.map(str::to_owned).to_vec(),
+                Vec::new(),
+                FILES_OF_ONE.map(str::to_owned).to_vec(),
+                Vec::new(),
+            ]
+        );
+        assert!(paths_of(&none).iter().all(Vec::is_empty));
+    }
+
+    #[test]
     fn the_history_in_memory_is_given_for_one_directory_of_one_project() {
         // Arrange
         let storage = InMemory::new();
@@ -4211,7 +4237,7 @@ mod tests {
 
         // Act
         let committed = storage
-            .committed(Path::new("one"), Path::new("records"))
+            .committed(Path::new("one"), &[Path::new("records")])
             .expect("the history is read");
 
         // Assert: the files and the links at the directory or under it, of
@@ -4257,7 +4283,7 @@ mod tests {
         let ends = storage
             .committed_since(
                 Path::new("one"),
-                Path::new("records"),
+                &[Path::new("records")],
                 "base",
                 &mut |step| {
                     given.push(step);
@@ -4307,7 +4333,7 @@ mod tests {
             }],
         }));
         let pinned = Pinned::new(&storage);
-        let (project, dir) = (Path::new("one"), Path::new("records"));
+        let (project, dir) = (Path::new("one"), &[Path::new("records")][..]);
 
         // Act / Assert: the same answers as the storage gives.
         assert_eq!(
@@ -4348,7 +4374,7 @@ mod tests {
                 Err(io::Error::new(io::ErrorKind::NotFound, "no such directory"))
             }
         }
-        let (project, dir) = (Path::new("one"), Path::new("records"));
+        let (project, dir) = (Path::new("one"), &[Path::new("records")][..]);
 
         // Act / Assert
         let mut given = Vec::new();

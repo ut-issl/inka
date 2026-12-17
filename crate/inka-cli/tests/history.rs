@@ -1,5 +1,6 @@
 //! Subprocess tests for the check of record lines against the git history,
-//! which `inka eval` makes in a project of format 2.
+//! which `inka eval` makes, and of the versions of the policy with them in
+//! a project of format 3.
 //!
 //! Each test builds its own git repository in a temporary directory. The
 //! repository is made with an identity of its own and with none of the
@@ -2509,4 +2510,177 @@ fn signed_by_lists_nothing_when_a_line_of_the_store_is_malformed() {
 
     // Act / Assert
     refused_listing(&sandbox, "records/noda.jsonl:2");
+}
+
+/// The first version of the policy of the tests of format 3: `carol` is
+/// the chief, whom every change of the policy asks for, and `alice` the
+/// lead.
+const FIRST_POLICY: &str = "\
+role chief { carol }
+role lead { alice }
+phases { M0 }
+current M0
+
+accept policy {
+    require: role(chief)
+}
+";
+
+/// Writes the policy file of the project of format 3 at `project`.
+fn write_policy(project: &Path, policy: &str) {
+    fs::write(project.join("project.inkapolicy"), policy).expect("the policy writes");
+}
+
+/// A repository with one commit: the project in format 3, whose policy
+/// `FIRST_POLICY` is formal as a first version.
+fn committed_with_a_policy() -> Sandbox {
+    let sandbox = Sandbox::new();
+    let project = sandbox.project();
+    write_project(&project);
+    fs::write(
+        project.join("inka.toml"),
+        "[project]\nname = \"argued\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("the manifest writes");
+    write_policy(&project, FIRST_POLICY);
+    common::found_policy(&project, "founder");
+    sandbox.commit("the project, with its first policy");
+    sandbox
+}
+
+#[test]
+fn a_record_that_names_the_version_before_its_reviewer_left_a_role_fails_eval_and_eval_since() {
+    // Arrange: the second version, in which alice is not the lead, is
+    // formal by the chief's acceptances. Alice then accepts `leaf` with the
+    // first version in the policy file, and the file is put back.
+    let sandbox = committed_with_a_policy();
+    let project = sandbox.project();
+    let base = sandbox.git(&sandbox.repo(), &["rev-parse", "--short", "HEAD"]);
+    let second = FIRST_POLICY.replace("{ alice }", "{ bob }");
+    write_policy(&project, &second);
+    common::accept_parts(
+        &project,
+        "carol",
+        &["role:lead"],
+        inka_core::recording::Replaced::AsRecorded,
+    );
+    let replaced = sandbox.commit("alice is no longer the lead");
+    let clean = sandbox.evaluated_with(&project, &["--since", &base]);
+    write_policy(&project, FIRST_POLICY);
+    sandbox.accept(&project, "alice", "leaf");
+    write_policy(&project, &second);
+    let added = sandbox.commit("an acceptance of alice");
+
+    // Act
+    let by_eval = sandbox.evaluated();
+    let since = sandbox.evaluated_with(&project, &["--since", &base]);
+
+    // Assert: the range held before the line was added; with it, both
+    // name the line by its file, its number and its commit, and stop.
+    assert!(clean.completed(), "{clean:?}");
+    assert_eq!(
+        by_eval.stderr,
+        with_native_separators(
+            "error: ./records/alice.jsonl: line 1, which HEAD adds, names an older version of \
+             the policy than the policy in the file of HEAD and of every parent commit of HEAD: \
+             a record names the version it is written under\n"
+        )
+    );
+    assert_eq!((by_eval.stdout.as_str(), by_eval.code), ("", Some(1)));
+    assert_eq!(
+        since.stderr,
+        with_native_separators(&format!(
+            "error: ./records/alice.jsonl: line 1, which commit {added} adds, names an older \
+             version of the policy than the policy in the file of commit {added} and of its \
+             parent commit {replaced}: a record names the version it is written under\n"
+        ))
+    );
+    assert_eq!((since.stdout.as_str(), since.code), ("", Some(1)));
+}
+
+#[test]
+fn since_fails_on_the_step_that_restarts_the_policy_and_not_on_the_steps_after_it() {
+    // Arrange: the chief has left. A commit has a policy with a new chief,
+    // accepted again under no policy; the next has a record; the last puts
+    // the first version back in the file, and changes nothing else.
+    let sandbox = committed_with_a_policy();
+    let project = sandbox.project();
+    let base = sandbox.git(&sandbox.repo(), &["rev-parse", "--short", "HEAD"]);
+    write_policy(&project, &FIRST_POLICY.replace("{ carol }", "{ dave }"));
+    common::accept_parts(
+        &project,
+        "dave",
+        &["role:chief"],
+        inka_core::recording::Replaced::Restart,
+    );
+    let restarted = sandbox.commit("a restart of the policy");
+    let at_the_restart = sandbox.evaluated();
+    sandbox.accept(&project, "alice", "leaf");
+    let after = sandbox.commit("a record after the restart");
+
+    // Act
+    let over_the_restart = sandbox.evaluated_with(&project, &["--since", &base]);
+    let after_it = sandbox.evaluated_with(&project, &["--since", &restarted]);
+    let by_eval = sandbox.evaluated();
+    write_policy(&project, FIRST_POLICY);
+    let back = sandbox.commit("the first version again");
+    let put_back = sandbox.evaluated_with(&project, &["--since", &after]);
+
+    // Assert: the restart fails its own step, in `eval` at that commit and
+    // in a range that has it, and no step after it; a step that only puts
+    // an older version back in the file is read, and fails in its turn.
+    let restart = |commit: &str, parents: &str| {
+        with_native_separators(&format!(
+            "error: ./project.inkapolicy: the policy of {commit} cannot be reached from the \
+             version that was formal in {parents}: it is a restart of the policy, which fails \
+             the check of the step that makes it\n"
+        ))
+    };
+    assert_eq!(
+        at_the_restart.stderr,
+        restart("HEAD", "every parent commit of HEAD")
+    );
+    assert_eq!(
+        over_the_restart.stderr,
+        restart(
+            &format!("commit {restarted}"),
+            &format!("its parent commit {base}")
+        )
+    );
+    assert_eq!(over_the_restart.code, Some(1));
+    assert!(after_it.completed(), "{after_it:?}");
+    assert!(by_eval.completed(), "{by_eval:?}");
+    assert_eq!(
+        put_back.stderr,
+        restart(
+            &format!("commit {back}"),
+            &format!("its parent commit {after}")
+        )
+    );
+}
+
+#[test]
+fn outside_a_repository_the_versions_are_reported_as_not_checked_and_the_evaluation_completes() {
+    // Arrange: a project of format 3 with a formal policy, in no
+    // repository.
+    let sandbox = committed_with_a_policy();
+    let outside = sandbox.root().join("plain");
+    write_project(&outside);
+    for name in ["inka.toml", "project.inkapolicy"] {
+        fs::copy(sandbox.project().join(name), outside.join(name)).expect("copies");
+    }
+    common::found_policy(&outside, "founder");
+
+    // Act
+    let evaluated = sandbox.evaluated_with(&outside, &[]);
+
+    // Assert: the check is said not to be made, and the report follows.
+    assert!(
+        evaluated.stderr.contains(&format!(
+            "{NOT_CHECKED}: the project is not in a git repository\n"
+        )),
+        "{evaluated:?}"
+    );
+    assert!(evaluated.completed(), "{evaluated:?}");
 }
