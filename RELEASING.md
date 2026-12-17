@@ -6,9 +6,10 @@ This document describes how to cut an inka release ([日本語](RELEASING.ja.md)
 
 - Every package in the repository carries one version: the Cargo workspace (all crates), the issuer's Cargo workspace
   (`issuer/`, which is not published), the Python projects (`pyproject.toml` and `crate/inka-evidence-py`), and the
-  npm packages (`web`, `editors/vscode`, and `crate/inka-evidence-wasm`). `Cargo.toml`'s `[workspace.package]`
-  version is the reference, and the `[workspace.dependencies]` entries that point at a workspace member by `path` carry
-  it as their version requirement, because `cargo publish` replaces the path with that requirement.
+  npm packages (`web`, `editors/vscode`, `crate/inka-evidence-wasm`, and `crate/inka-core-wasm`, which is not
+  published). `Cargo.toml`'s `[workspace.package]` version is the reference, and the `[workspace.dependencies]`
+  entries that point at a workspace member by `path` carry it as their version requirement, because `cargo publish`
+  replaces the path with that requirement.
 - Versions follow [Semantic Versioning](https://semver.org) as plain `MAJOR.MINOR.PATCH`, without pre-release or build
   suffixes. While the major version is `0`, a release that breaks compatibility bumps the minor version, and any other
   release bumps the patch version.
@@ -30,6 +31,7 @@ assets attached (each with a build provenance attestation, and all listed in `SH
 | `inka-vscode-v<version>-<platform>.vsix` | the VS Code extension with `inka-lsp` bundled, one per platform |
 | `inka_evidence-<version>-*.whl`, `inka_evidence-<version>.tar.gz` | the Python package `inka-evidence` and its sdist |
 | `inka-project-inka-evidence-<version>.tgz` | the npm package `@inka-project/inka-evidence` |
+| `inka-core-<version>.tar.gz` | the core built as Wasm, served at `app.inka-project.org/core/<version>/` |
 
 The platforms are x86_64 and aarch64 Linux (static musl binaries), x86_64 and aarch64 macOS, and x86_64 Windows.
 

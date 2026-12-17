@@ -15,10 +15,13 @@ pub mod account;
 pub mod body;
 pub mod certificate;
 pub mod challenge;
+pub mod cors;
 pub mod error;
 pub mod hex;
+pub mod keys;
 pub mod log;
 pub mod provider;
+pub mod renewal;
 pub mod request;
 pub mod route;
 pub mod service;
@@ -26,10 +29,12 @@ pub mod store;
 
 pub use account::AccountKey;
 pub use body::{Chunks, Whole};
-pub use certificate::{IssuerKey, IssuerKeys, Slot};
+pub use certificate::{Holder, IssuerKey, IssuerKeys, Slot};
 pub use error::Error;
-pub use log::LogRow;
-pub use provider::{GitHubApp, Http, HttpRequest, HttpResponse};
+pub use keys::{CertifiedKey, MAX_KEYS_LISTED};
+pub use log::{Kind, LogRow};
+pub use provider::{GitHubApp, GoogleApp, Http, HttpRequest, HttpResponse, WebApp};
+pub use renewal::RenewalKeys;
 pub use route::Route;
 pub use service::{Clock, Context, Issuer, Limited, RateLimiter, Secrets};
 pub use store::Store;
@@ -39,9 +44,24 @@ pub use store::Store;
 /// record, a git commit — can stand in for it.
 pub const REQUEST_NAMESPACE: &str = "certificate-request@inka-project.org";
 
+/// The sshsig namespace of the signature a device key makes over a
+/// challenge to have its certificate renewed (`POST /renew`): apart from
+/// [`REQUEST_NAMESPACE`], so that each proof is good for its own route only.
+pub const RENEWAL_NAMESPACE: &str = "certificate-renewal@inka-project.org";
+
 /// The certificate extension that holds the display name, as inka-core
 /// reads it.
 pub const DISPLAY_NAME_EXTENSION: &str = "display-name@inka-project.org";
+
+/// The certificate extension that holds the UTC day the issuer confirmed
+/// the login with the provider, as an RFC 3339 `full-date` (`YYYY-MM-DD`).
+/// A renewal carries it over unchanged.
+pub const LOGGED_IN_EXTENSION: &str = "logged-in@inka-project.org";
+
+/// For how many days after the UTC day of the login a certificate can be
+/// renewed: 90. A certificate whose `logged-in` day is `D` is renewed up to
+/// the end of the UTC day `D + 89`, and refused from the start of `D + 90`.
+pub const LOGIN_DAYS: u64 = 90;
 
 /// How long after the moment it is issued a certificate stops being valid:
 /// 30 days. Its `valid before` is the issue time plus this.

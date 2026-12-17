@@ -22,8 +22,11 @@
  * node the page no longer has is dropped from what is remembered; a new one
  * is collapsed, as on a fresh graph.
  *
- * Nothing here records anything; any node can be opened in the review
- * surface, which is where decisions are taken.
+ * On a page that records, the local view beside the graph takes the same
+ * steps as the review surface, under it, drawn by the same component
+ * ({@link Steps}). After a decision the page is read again and the node stays
+ * selected: the graph has no walk, and does not move on. A card records
+ * nothing. Open in review stays, for the walk from that node on.
  */
 
 import { type KeyboardEvent as KeyEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
@@ -34,21 +37,30 @@ import { LocalView } from '../components/LocalView'
 import { NodeReference } from '../components/NodeReference'
 import { Sidebar } from '../components/Sidebar'
 import type { NodeData } from '../generated/NodeData'
+import type { ReviewerSession } from '../generated/ReviewerSession'
 import type { Snapshot } from '../generated/Snapshot'
 import { useDrawer } from '../hooks/useDrawer'
 import { useNarrow } from '../hooks/useNarrow'
 import { DISCHARGE_MODES } from '../model/modes'
 import { rememberedExpanded, rememberExpanded } from '../model/remembered'
 import { graphPath, reviewPath } from '../paths'
+import { LeftLine, OutcomeLine, useLeftJudgement, useOutcome, useRecord, useReleasedNote } from '../review/deciding'
+import { Steps } from '../review/Steps'
 import { CardGraph } from './CardGraph'
 import { allExpanded, graphRoots, revealing, toggled, visibleNodes } from './visibility'
 
 interface Props {
   readonly snapshot: Snapshot
   readonly nodes: ReadonlyMap<string, NodeData>
+  /** Who the page records as; `null` on a page that records nothing. */
+  readonly reviewer?: ReviewerSession | null
+  /** Asks for the page again, after something was decided. */
+  readonly onReload?: (() => void) | undefined
+  /** How many readings of the page have failed, which the steps wait on. */
+  readonly failedReads?: number
 }
 
-export function GraphSurface({ snapshot, nodes }: Props) {
+export function GraphSurface({ snapshot, nodes, reviewer = null, onReload, failedReads = 0 }: Props) {
   const params = useParams()
   const navigate = useNavigate()
   const roots = useMemo(() => graphRoots(snapshot), [snapshot])
@@ -71,6 +83,63 @@ export function GraphSurface({ snapshot, nodes }: Props) {
   const toggle = useCallback((id: string) => setExpanded((current) => toggled(current, id)), [])
   const select = useCallback((id: string) => void navigate(graphPath(id)), [navigate])
   const clear = useCallback(() => void navigate('/graph'), [navigate])
+
+  // Deciding beside the graph: what came of a step, and a judgement dropped
+  // when its node is left, are said as on the review surface. The steps are
+  // drawn in another tree on a narrow screen, so a change of layout leaves
+  // them too, and a judgement waiting there is said to be dropped.
+  const layout = useNarrow() ? 'narrow' : 'wide'
+  const { outcome, setOutcome, say } = useOutcome()
+  const { left, waiting: waitingOn } = useLeftJudgement(`node:${selectedId ?? ''} ${layout}`)
+  const waiting = useCallback(
+    (id: string, target: string, judgement: string | null) => waitingOn(`${id} ${layout}`, target, judgement),
+    [waitingOn, layout],
+  )
+  useEffect(() => setOutcome(null), [selectedId, setOutcome])
+  const record = useRecord(snapshot, reviewer)
+  const released = useReleasedNote(snapshot, nodes, setOutcome)
+  // A step that wrote asks for the page again; the steps start again on the
+  // page that replaces it, so they offer what the node takes now, and wait
+  // for it, showing nothing to choose, while it is read.
+  // What is read when a reading is asked for is the page in hand then, and
+  // the count of readings that failed: a callback made on an earlier page
+  // still names the page on screen.
+  const snapshotNow = useRef(snapshot)
+  snapshotNow.current = snapshot
+  const failedNow = useRef(failedReads)
+  failedNow.current = failedReads
+  const readAgainFrom = useRef<{ readonly before: Snapshot; readonly failures: number } | null>(null)
+  const reload = useCallback(() => {
+    readAgainFrom.current = { before: snapshotNow.current, failures: failedNow.current }
+    onReload?.()
+  }, [onReload])
+  const [visit, setVisit] = useState<{ readonly id: string | undefined; readonly count: number }>({
+    id: undefined,
+    count: 0,
+  })
+  const [waitingFor, setWaitingFor] = useState<{ readonly before: Snapshot; readonly failures: number } | null>(
+    null,
+  )
+  const again = useCallback(() => {
+    const asked = readAgainFrom.current
+    readAgainFrom.current = null
+    // Only a reading still to come is waited for: one asked on the page in
+    // hand, with no reading failed since. A step that asked for none, or
+    // whose reading has already been answered either way, starts again now.
+    const pending =
+      asked !== null && asked.before === snapshotNow.current && asked.failures === failedNow.current
+    if (pending) setWaitingFor(asked)
+    else setVisit((last) => ({ id: selectedId, count: last.id === selectedId ? last.count + 1 : 1 }))
+  }, [selectedId])
+  useEffect(() => {
+    if (waitingFor === null || waitingFor.before === snapshot) return
+    setWaitingFor(null)
+    setVisit((last) => ({ id: selectedId, count: last.id === selectedId ? last.count + 1 : 1 }))
+  }, [waitingFor, snapshot, selectedId])
+  useEffect(() => setWaitingFor(null), [selectedId])
+  // The steps take the keyboard when they start again on the same node, not
+  // when another card is chosen.
+  const restarted = visit.id === selectedId ? visit.count : 0
 
   // The widths are kept per arrangement: with and without a local view open.
   const panelIds = selected ? ['sidebar', 'graph', 'local'] : ['sidebar', 'graph']
@@ -185,6 +254,34 @@ export function GraphSurface({ snapshot, nodes }: Props) {
           </>
         }
       />
+      <OutcomeLine outcome={outcome} />
+      {/* While a dialog covers the graph, a dropped judgement is said in it. */}
+      {narrow ? <LeftLine left={left} /> : null}
+      {reviewer !== null && waitingFor !== null ? (
+        <p className="notice" role="status">
+          {failedReads !== waitingFor.failures
+            ? 'The project could not be read again: it is read again when the window comes back.'
+            : 'Reading the project again…'}
+        </p>
+      ) : null}
+      {reviewer !== null && waitingFor === null ? (
+        <Steps
+          key={`${selected.id}:${restarted}`}
+          snapshot={snapshot}
+          node={selected}
+          id={selected.id}
+          reviewer={reviewer}
+          record={record}
+          reload={reload}
+          say={say}
+          next={again}
+          waiting={waiting}
+          released={released}
+          failedReads={failedReads}
+          // A card chosen keeps the keyboard; the steps started again after a decision take it.
+          focusFirst={restarted > 0}
+        />
+      ) : null}
     </section>
   ) : null
 
@@ -202,7 +299,10 @@ export function GraphSurface({ snapshot, nodes }: Props) {
           <Sidebar snapshot={snapshot} nodes={nodes} surface="graph" currentId={selectedId} />
         </div>
         <div className="graph-surface__main" inert={covering}>
-          {bar}
+          <div className="graph-surface__head">
+            {bar}
+            {covering ? null : <LeftLine left={left} />}
+          </div>
           {graph}
         </div>
         {local && selected ? (
@@ -237,7 +337,11 @@ export function GraphSurface({ snapshot, nodes }: Props) {
       </Panel>
       <Separator className="divider" aria-label="Resize the sidebar" />
       <Panel id="graph" className="graph-surface__main" minSize={280}>
-        {bar}
+        {/* The bar and a dropped judgement share the first row: the canvas keeps the rest. */}
+        <div className="graph-surface__head">
+          {bar}
+          <LeftLine left={left} />
+        </div>
         {graph}
       </Panel>
       {local ? (
