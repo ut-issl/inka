@@ -397,6 +397,15 @@ impl PartRecord {
         self.policy_hash.as_deref()
     }
 
+    /// The version the record replaces, as a digest: what a version is
+    /// looked up and compared by. The spelling of a record may write its
+    /// hex digits in either case, and the record keeps it as it was
+    /// signed.
+    #[must_use]
+    pub fn policy_version(&self) -> Option<ViewHash> {
+        self.policy_hash.as_deref()?.parse().ok()
+    }
+
     #[must_use]
     pub fn frontend(&self) -> Frontend {
         self.frontend

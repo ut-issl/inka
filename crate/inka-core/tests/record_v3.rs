@@ -473,6 +473,33 @@ fn a_stored_version_that_is_not_its_name_stops_the_write_and_check_reports_it() 
 }
 
 #[test]
+fn a_stored_version_that_is_not_text_stops_the_load_and_the_error_names_the_file() {
+    // Arrange: a file among the stored versions holds a byte that is not
+    // UTF-8, under the name of a version.
+    let project = format_3(Some(POLICY));
+    let policy = argument(&project).policy_canonical.expect("a policy");
+    let hex = policy.version.to_string()["sha256:".len()..].to_owned();
+    let dir = project.store().join(POLICIES_DIR);
+    fs::create_dir_all(&dir).expect("the directory");
+    let path = dir.join(format!("{hex}.inkapolicy"));
+    fs::write(&path, b"role chief { carol }\n\xff").expect("the file writes");
+
+    // Act
+    let loaded = records::load(&project.store(), Format::V3, Issuers::shipped());
+
+    // Assert
+    let Err(StoreError::BrokenVersion {
+        path: named,
+        message,
+    }) = loaded
+    else {
+        panic!("a broken version: {loaded:?}");
+    };
+    assert_eq!(named, path);
+    assert!(message.starts_with("it is not text"), "{message}");
+}
+
+#[test]
 fn a_record_v2_in_a_project_of_format_3_is_an_error_that_names_the_version() {
     // Arrange: a well-formed record v2 in the store of a project of format 3.
     let project = format_3(Some(POLICY));
