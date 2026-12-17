@@ -499,6 +499,14 @@ with GitHub.
   the branch, and reads the files again only when it has moved. A branch or repository the account cannot read,
   or that is not there, a directory without `inka.toml`, a tree too large for GitHub to list at once, and GitHub's
   limit on requests are each said as such, in place of the page.
+- **The core of the version the project names.** A project that names a version of inka in `[project] inka-version`
+  is computed with the core of that version, as that inka computes it (`spec.md`, The version). Every release
+  attaches its core built as Wasm, `inka-core-<version>.tar.gz`, and the deploy of the application puts the core of
+  every released version at `https://app.inka-project.org/core/<version>/`, checked against the release's
+  `SHA256SUMS`; a release's core never changes once it is served. The page loads it from there, from its own
+  origin. When no core of the version is served and the bundle's own core is of it, the bundle's is used; otherwise
+  the page says that the core of that version is not served, and computes nothing. A project that names no version
+  is computed with the bundle's core. Releases made before the core was a release asset have none.
 - **The record lines checked against the parent commits.** Each new tip is checked as `inka eval` checks a checkout
   (`cli.md`, Records against the history): the record lines and stored views each parent commit of the tip holds
   must be in the tip, and what the tip holds must be in what the page computes with. The core makes the check, on

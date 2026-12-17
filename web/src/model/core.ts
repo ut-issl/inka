@@ -54,6 +54,10 @@ export interface Core {
     head: { files: Map<string, Uint8Array>; links: string[] },
     parents: { id: string; files: Map<string, Uint8Array>; links: string[] }[],
   ): string[]
+  /** The version of inka the core is built from, as in `0.1.2`. */
+  coreVersion(): string
+  /** The version of inka `inka.toml` names in `[project] inka-version`, if it names one. */
+  projectVersion(manifest: Uint8Array): string | undefined
 }
 
 let loaded: Promise<Core> | null = null
@@ -81,4 +85,103 @@ export function core(): Promise<Core> {
  */
 export function provideCore(instantiated: Core): void {
   loaded = Promise.resolve(instantiated)
+}
+
+/** Where the cores of released versions are served, on the application's origin. */
+export const CORES = '/core/'
+
+/**
+ * A version as `[project] inka-version` writes it, by the rule of the core's
+ * manifest: three numbers without leading zeros, and an optional pre-release
+ * tag of letters, digits, dots and hyphens. No `/` can be in it, so it makes
+ * one segment of a path and nothing else.
+ */
+const VERSION = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$/
+
+/**
+ * The versions whose glue failed to import, with the number of attempts. A
+ * browser may keep a module load that failed in the page's module map, so a
+ * retry imports the glue under a URL that load has not recorded.
+ */
+const failedImports = new Map<string, number>()
+
+/** The cores of other versions, loaded once each. */
+const versioned = new Map<string, Promise<Core>>()
+
+/** Raised when no core of the version a project names can be had. */
+export class CoreMissing extends Error {
+  override readonly name = 'CoreMissing'
+}
+
+/** Imports the module of a core's glue; a test hands in its own. */
+export type Importing = (url: string) => Promise<{ default: (init: { module_or_path: BufferSource }) => Promise<unknown> }>
+
+const importing: Importing = (url) => import(/* @vite-ignore */ url) as ReturnType<Importing>
+
+/**
+ * The core a project naming `version` in `[project] inka-version` is
+ * computed with: the core of that version of inka, as the release of it
+ * serves it at `/core/<version>/` on the application's origin, so that the
+ * page is the one that inka computes. Without a version, or when no core of
+ * it is served but the bundle's own core is of it, the bundle's core.
+ *
+ * @throws {CoreMissing} when the version is not one, or no core of it is
+ * served and the bundle's is of another.
+ */
+export async function coreOfVersion(
+  version: string | undefined,
+  fetcher: typeof fetch = fetch,
+  importer: Importing = importing,
+): Promise<Core> {
+  const bundled = await core()
+  if (version === undefined) return bundled
+  if (!VERSION.test(version)) throw new CoreMissing(`\`${version}\` is not a version of inka`)
+  let loading = versioned.get(version)
+  if (loading === undefined) {
+    loading = (async () => {
+      const base = `${CORES}${version}/`
+      let wasmResponse: Response | null = null
+      try {
+        wasmResponse = await fetcher(`${base}inka_core_wasm_bg.wasm`)
+      } catch {
+        wasmResponse = null
+      }
+      // A name the application does not serve answers its page: only
+      // WebAssembly is a core.
+      const served =
+        wasmResponse !== null &&
+        wasmResponse.ok &&
+        (wasmResponse.headers.get('Content-Type') ?? '').includes('application/wasm')
+      if (!served) {
+        if (bundled.coreVersion() === version) return bundled
+        throw new CoreMissing(
+          `this project names inka ${version}, and the core of inka ${version} is not served here; ` +
+            `the application computes with the core of the version a project names, as that inka does`,
+        )
+      }
+      const attempt = failedImports.get(version) ?? 0
+      const glueUrl = attempt === 0 ? `${base}inka_core_wasm.js` : `${base}inka_core_wasm.js?attempt=${attempt}`
+      let glue: Awaited<ReturnType<Importing>>
+      try {
+        glue = await importer(glueUrl)
+      } catch (error) {
+        failedImports.set(version, attempt + 1)
+        throw error
+      }
+      await glue.default({ module_or_path: await (wasmResponse as Response).arrayBuffer() })
+      return glue as unknown as Core
+    })()
+    versioned.set(version, loading)
+    // A load that failed is not kept: it is tried again the next time.
+    loading.catch(() => {
+      if (versioned.get(version) === loading) versioned.delete(version)
+    })
+  }
+  return loading
+}
+
+/** Forgets the cores of other versions: for tests, which start afresh. */
+export function forgetVersions(): void {
+  versioned.clear()
+  failedImports.clear()
 }

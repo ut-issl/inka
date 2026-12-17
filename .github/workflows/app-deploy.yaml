@@ -1,8 +1,9 @@
 # Deploy the application opened directly in a browser, at
 # https://app.inka-project.org, from main: the web bundle built with an
 # absolute base, with app/_headers and app/app-config.json beside it, which
-# `npm run build:app` puts there. Nothing refuses a deploy. Once deployed,
-# the origin itself is asked, and the run fails unless it answers with those
+# `npm run build:app` puts there, and the core of every released version of
+# inka under /core/<version>/. Nothing refuses a deploy. Once deployed, the
+# origin itself is asked, and the run fails unless it answers with those
 # headers and settings, and with issuer keys that list the key the issuer
 # signs with.
 #
@@ -82,6 +83,42 @@ jobs:
       - name: Put the issuer keys beside the bundle
         working-directory: app
         run: cp ../crate/inka-core/issuer-keys public/issuer-keys
+
+      # A project is computed with the core of the version of inka it names:
+      # the core every release attached (inka-core-<version>.tar.gz, made by
+      # release.yaml) is served at /core/<version>/. A release's assets do
+      # not change, and each is checked against the release's SHA256SUMS.
+      - name: Put the cores of the released versions beside the bundle
+        working-directory: app
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p public/core downloads
+          gh release list --repo "${REPOSITORY}" --limit 1000 --json tagName --jq '.[].tagName' > tags
+          while read -r tag; do
+            dir="downloads/${tag}"
+            mkdir -p "${dir}"
+            if ! gh release download "${tag}" --repo "${REPOSITORY}" --dir "${dir}" \
+                --pattern 'inka-core-*.tar.gz' --pattern SHA256SUMS 2> "${dir}/error"; then
+              # A release made before the core was a release asset has none, and
+              # one may have no assets at all.
+              grep -q -e 'no assets match' -e 'no assets to download' "${dir}/error" && continue
+              cat "${dir}/error" >&2
+              exit 1
+            fi
+            for archive in "${dir}"/inka-core-*.tar.gz; do
+              [ -e "${archive}" ] || continue
+              (cd "${dir}" && grep " $(basename "${archive}")\$" SHA256SUMS | sha256sum --check --strict)
+              version="$(basename "${archive}" .tar.gz)"
+              version="${version#inka-core-}"
+              mkdir -p "public/core/${version}"
+              tar -xzf "${archive}" -C "public/core/${version}" inka_core_wasm.js inka_core_wasm_bg.wasm
+              echo "core ${version} from ${tag}"
+            done
+          done < tags
+          rm -rf downloads tags
 
       - name: Deploy the Worker
         working-directory: app
