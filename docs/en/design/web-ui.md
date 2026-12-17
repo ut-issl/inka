@@ -266,7 +266,9 @@ The reviewer can narrow the queue and choose its order, with the same result as 
 - A server started without an reviewer shows everything a recording one shows and offers no operation, and
   says in one sentence that it was started without `--as`.
 - The defeaters of the source that no hold registers yet are named on the page, with what registers them: a
-  review session, when it starts.
+  review session, when it starts. A session that signs has only the certificate in the core, and its hold is
+  judged as the record its key will sign, so it registers a defeater whose `hold` rules keep only signed holds;
+  a defeater whose rules would leave the session's hold out stays named here (`spec.md`, Recording).
 - So are the places a hold stands on, by its text or by its id after an edit, and does not reach (`spec.md`,
   Recording), a line for each node and text, with what covers them: a review session, or `inka serve` with
   `--as`, when it starts. A line reads `hold <id> does not cover <kind>:<id> under <kind>:<id>`; when the hold
