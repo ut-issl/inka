@@ -304,6 +304,43 @@ impl Record {
         Ok(record)
     }
 
+    /// The fields the record was built from: [`Record::new`] of them gives
+    /// the record back. With the signature left out, they are what a key
+    /// signs to make the signed record of the same judgement.
+    #[must_use]
+    pub fn fields(&self) -> RecordFields {
+        RecordFields {
+            target: self.target.clone(),
+            view_hash: self.view_hash,
+            side: self.side,
+            label: self.label,
+            comment: self.comment.clone(),
+            re: self.re,
+            ancestors: self.ancestors.clone(),
+            tags: self.tags.clone(),
+            approver: self.approver.clone(),
+            timestamp: self.timestamp.clone(),
+            phase: self.phase.clone(),
+            until: self.until.clone(),
+            policy_hash: self.policy_hash.clone(),
+            frontend: self.frontend,
+            signature: self.signature.0.clone(),
+        }
+    }
+
+    /// The record as it reads once the key `signer`'s certificate certifies
+    /// has signed it: what the rules of a policy are asked about for a
+    /// draft under a certificate alone ([`crate::identity::Device::sign`]),
+    /// which is no one's until then. Nothing here verifies; it is for
+    /// asking, and what is written is the draft.
+    #[must_use]
+    pub(crate) fn as_signed_by(&self, signer: &Signer) -> Self {
+        Self {
+            signer: Verified(Some(signer.clone())),
+            ..self.clone()
+        }
+    }
+
     /// The one place every record invariant is spelled: construction and
     /// deserialization both end here.
     fn validate(&self) -> Result<(), RecordError> {

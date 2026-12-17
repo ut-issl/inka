@@ -1,7 +1,8 @@
 /**
  * What the Web UI remembers of what the reader did, in the browser's
  * `localStorage`: the nodes expanded on the graph surface and the canvas's
- * viewport, the sidebar's search, and the draft comment of a decision.
+ * viewport, the sidebar's search, what was chosen for the review queue, and
+ * the draft comment of a decision.
  *
  * It is view state only. Nothing here is sent to the server, and nothing the
  * server answers depends on it. Every key is scoped by the identifier of the
@@ -16,6 +17,7 @@
  */
 
 import type { NodeData } from '../generated/NodeData'
+import { DEFAULT_CHOICE, ORDERS, type QueueChoice, STATES } from './queueChoice'
 
 const PREFIX = 'inka'
 
@@ -48,6 +50,7 @@ const EXPANDED = 'graph.expanded'
 const VIEWPORT = 'graph.viewport'
 const SEARCH = 'search'
 const DRAFTS = 'drafts'
+const CHOICE = 'queue.choice'
 
 /**
  * The nodes expanded on the graph surface when it was last left, without the
@@ -93,6 +96,35 @@ export function rememberedSearch(project: string | undefined): string {
 
 export function rememberSearch(project: string | undefined, search: string) {
   store(project, SEARCH, search === '' ? undefined : search)
+}
+
+/**
+ * What was chosen for the review queue when it was last changed, with what
+ * the page no longer offers dropped: a state or an order of another
+ * version, a tag or a namespace no node carries any more.
+ */
+export function rememberedChoice(
+  project: string | undefined,
+  offered: { readonly tags: readonly string[]; readonly namespaces: readonly string[] },
+): QueueChoice | undefined {
+  const value = load(project, CHOICE)
+  if (typeof value !== 'object' || value === null) return undefined
+  const { states, tags, namespaces, order } = value as Record<string, unknown>
+  const strings = (list: unknown, known: readonly string[]) =>
+    Array.isArray(list) ? list.filter((item): item is string => typeof item === 'string' && known.includes(item)) : []
+  return {
+    states: strings(
+      states,
+      STATES.map((state) => state.name),
+    ),
+    tags: strings(tags, offered.tags),
+    namespaces: strings(namespaces, offered.namespaces),
+    order: typeof order === 'string' && ORDERS.some((known) => known.name === order) ? order : DEFAULT_CHOICE.order,
+  }
+}
+
+export function rememberChoice(project: string | undefined, choice: QueueChoice) {
+  store(project, CHOICE, choice)
 }
 
 /** A comment being written for a decision on a target, under the view hash it was written for. */

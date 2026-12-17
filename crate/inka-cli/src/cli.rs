@@ -20,6 +20,44 @@ pub struct Cli {
     pub command: Command,
 }
 
+/// The arguments of `inka auth`.
+#[derive(Debug, clap::Args)]
+pub struct AuthArgs {
+    /// The provider of the account to log in with: a GitHub account, whose
+    /// login is the reviewer name, or a Google account, whose verified email
+    /// address is.
+    #[arg(long, value_enum, default_value = "github")]
+    pub provider: LoginProvider,
+    /// The name shown beside the reviewer name in what this device signs;
+    /// remembered on this device. Without it, the one remembered is used, or
+    /// else the profile name of the GitHub account, or the email address of
+    /// the Google account.
+    #[arg(long, value_name = "NAME", conflicts_with = "stop")]
+    pub display_name: Option<String>,
+    /// Log in and stop a key certified for the account, such as that of a
+    /// lost device, so that the issuer certifies it no more; this cannot be
+    /// undone. Without a fingerprint, the keys of the account are listed to
+    /// choose from. Stopping the key of this device removes it and its
+    /// certificate. Nothing gets a certificate.
+    // Three cases: no --stop, --stop alone, and --stop with a fingerprint.
+    #[allow(clippy::option_option)]
+    #[arg(long, value_name = "FINGERPRINT", num_args = 0..=1)]
+    pub stop: Option<Option<String>>,
+    /// Stop the key without asking to confirm; needed when the input is not
+    /// a terminal.
+    #[arg(long, requires = "stop")]
+    pub yes: bool,
+}
+
+/// The provider of the account `inka auth` logs in with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum LoginProvider {
+    /// A GitHub account.
+    Github,
+    /// A Google account.
+    Google,
+}
+
 /// A top-level `inka` subcommand.
 #[derive(Debug, Subcommand)]
 pub enum Command {
@@ -37,6 +75,11 @@ pub enum Command {
         #[arg(long, value_delimiter = ',', num_args = 1.., default_value = "M0")]
         phases: Vec<String>,
     },
+    /// Log in with GitHub, or Google with --provider google, and receive a
+    /// certificate for this device's key, so that `inka review` and `inka
+    /// serve` write signed records. The key is made when the device has
+    /// none, or when its key was stopped.
+    Auth(AuthArgs),
     /// Load a project and report every structural problem in its argument.
     Check {
         /// Project directory holding `inka.toml`; defaults to the current
@@ -73,6 +116,13 @@ pub enum Command {
         /// commit that added it.
         #[arg(long, value_name = "FINGERPRINT", value_parser = fingerprint, conflicts_with_all = ["tags", "since"])]
         signed_by: Option<String>,
+        /// With --since, also ask the issuer about each signed record added
+        /// since that commit: its certificate must be in the issuer's public
+        /// log, its key must not be stopped, and it must be valid now. The
+        /// check before a shared branch; it needs the network only when a
+        /// signed record was added.
+        #[arg(long, requires = "since")]
+        online: bool,
     },
     /// Review the targets: list the queue, walk it interactively, record
     /// one decision on one target, or sign unsigned holds again.
@@ -87,7 +137,9 @@ pub enum Command {
         path: PathBuf,
         /// Who is reviewing; records append to `records/<reviewer>.jsonl`.
         /// Required unless this device has a valid certificate, whose
-        /// reviewer signs every record and which this may only repeat.
+        /// reviewer signs every record and which this may only repeat; with
+        /// --list, which records nothing, it may name another reviewer, whose
+        /// queue is then shown unsigned.
         #[arg(long = "as", value_name = "REVIEWER")]
         approver: Option<String>,
         /// Show the review queue and exit.
@@ -113,6 +165,21 @@ pub enum Command {
         /// rule and the filters it does not pass, instead of only how many.
         #[arg(long, conflicts_with_all = ["sign_holds", "target", "decision", "on", "to", "comment"])]
         verbose: bool,
+        /// List and walk only the targets in this review state:
+        /// not-accepted, changed, accepted-by-others, on-hold or blocked.
+        /// Several are joined by "or". What remains to review stays that of
+        /// the whole argument.
+        #[arg(long = "state", value_name = "STATE", conflicts_with_all = ["sign_holds", "target", "decision", "on", "to", "comment"], value_parser = clap::value_parser!(inka_core::queue::StateFilter))]
+        states: Vec<inka_core::queue::StateFilter>,
+        /// List and walk only the targets in this namespace or one under it;
+        /// `::` is the root alone. Several are joined by "or". What remains
+        /// to review stays that of the whole argument.
+        #[arg(long = "namespace", value_name = "NAMESPACE", conflicts_with_all = ["sign_holds", "target", "decision", "on", "to", "comment"], value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        namespaces: Vec<String>,
+        /// The order targets are listed in within each state, and walked in:
+        /// leaves-up (the default), roots-down, file or id.
+        #[arg(long, value_name = "ORDER", default_value = "leaves-up", conflicts_with_all = ["sign_holds", "target", "decision", "on", "to", "comment"], value_parser = clap::value_parser!(inka_core::queue::QueueOrder))]
+        order: inka_core::queue::QueueOrder,
         #[command(flatten)]
         decision: ReviewFlags,
     },
@@ -499,6 +566,70 @@ mod tests {
                 clap::error::ErrorKind::ArgumentConflict,
                 "{args:?}"
             );
+        }
+    }
+
+    #[test]
+    fn review_takes_states_namespaces_and_an_order_for_a_list_or_a_walk() {
+        use inka_core::queue::{QueueOrder, StateFilter};
+
+        // Act: several states and namespaces, and an order, on a list.
+        let parsed = Cli::try_parse_from([
+            "inka",
+            "review",
+            "--list",
+            "--state",
+            "on-hold",
+            "--state",
+            "blocked",
+            "--namespace",
+            "power",
+            "--namespace",
+            "::",
+            "--order",
+            "roots-down",
+        ])
+        .expect("it parses");
+
+        // Assert
+        let Command::Review {
+            states,
+            namespaces,
+            order,
+            ..
+        } = parsed.command
+        else {
+            panic!("a review");
+        };
+        assert_eq!(states, [StateFilter::OnHold, StateFilter::Blocked]);
+        assert_eq!(namespaces, ["power", "::"]);
+        assert_eq!(order, QueueOrder::RootsDown);
+
+        // Without `--order`, the queue's own order; and the flags go with a walk.
+        let Command::Review { order, .. } =
+            Cli::try_parse_from(["inka", "review", "--state", "changed"])
+                .expect("a walk parses")
+                .command
+        else {
+            panic!("a review");
+        };
+        assert_eq!(order, QueueOrder::LeavesUp);
+    }
+
+    #[test]
+    fn review_refuses_an_unknown_state_or_order_and_the_flags_with_a_decision_or_sign_holds() {
+        for args in [
+            vec!["inka", "review", "--state", "stale"],
+            vec!["inka", "review", "--order", "top-down"],
+            vec!["inka", "review", "--namespace", ""],
+            vec!["inka", "review", "leaf", "--accept", "--state", "on-hold"],
+            vec!["inka", "review", "leaf", "--accept", "--namespace", "power"],
+            vec!["inka", "review", "leaf", "--accept", "--order", "id"],
+            vec!["inka", "review", "--sign-holds", "--state", "on-hold"],
+            vec!["inka", "review", "--sign-holds", "--namespace", "power"],
+            vec!["inka", "review", "--sign-holds", "--order", "id"],
+        ] {
+            assert!(Cli::try_parse_from(&args).is_err(), "{args:?}");
         }
     }
 }

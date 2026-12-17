@@ -7,7 +7,7 @@ use ssh_key::encoding::{Decode, Decoder};
 use ssh_key::{Algorithm, PublicKey, SshSig};
 
 use crate::challenge::Challenge;
-use crate::provider::{Account, Login};
+use crate::provider::{Account, Login, Provider};
 use crate::{Error, MAX_BODY_BYTES, REQUEST_NAMESPACE};
 
 /// The longest display name, in characters.
@@ -55,23 +55,34 @@ impl CertificateRequest {
     /// [`Error::BadRequest`] when it is not such JSON. The message says
     /// where the JSON is wrong, but quotes nothing of it.
     pub fn parse(body: &[u8]) -> Result<Self, Error> {
-        if body.len() > MAX_BODY_BYTES {
-            return Err(Error::TooLarge);
-        }
-        serde_json::from_slice(body).map_err(|error| {
-            Error::BadRequest(format!(
-                "the body is not a certificate request: a JSON {} error at line {}, column {}",
-                match error.classify() {
-                    serde_json::error::Category::Io => "read",
-                    serde_json::error::Category::Syntax => "syntax",
-                    serde_json::error::Category::Data => "field",
-                    serde_json::error::Category::Eof => "truncation",
-                },
-                error.line(),
-                error.column()
-            ))
-        })
+        parse_json(body, "a certificate request")
     }
+}
+
+/// The JSON of `body`, a request of the kind `what` names.
+///
+/// # Errors
+///
+/// Returns [`Error::TooLarge`] for a body over [`MAX_BODY_BYTES`] and
+/// [`Error::BadRequest`] when it is not such JSON. The message says where
+/// the JSON is wrong, but quotes nothing of it.
+pub fn parse_json<T: serde::de::DeserializeOwned>(body: &[u8], what: &str) -> Result<T, Error> {
+    if body.len() > MAX_BODY_BYTES {
+        return Err(Error::TooLarge);
+    }
+    serde_json::from_slice(body).map_err(|error| {
+        Error::BadRequest(format!(
+            "the body is not {what}: a JSON {} error at line {}, column {}",
+            match error.classify() {
+                serde_json::error::Category::Io => "read",
+                serde_json::error::Category::Syntax => "syntax",
+                serde_json::error::Category::Data => "field",
+                serde_json::error::Category::Eof => "truncation",
+            },
+            error.line(),
+            error.column()
+        ))
+    })
 }
 
 /// The device key `line` names: an ed25519 key, as inka signs records with.
@@ -103,36 +114,112 @@ pub fn check_proof(
     challenge: &Challenge,
     signature: &str,
 ) -> Result<(), Error> {
+    check_signature(device, challenge, signature, REQUEST_NAMESPACE)
+}
+
+/// Checks that `signature` is an sshsig by `device` over `challenge`, under
+/// `namespace`.
+///
+/// # Errors
+///
+/// Returns [`Error::Signature`] naming what does not hold.
+pub fn check_signature(
+    device: &PublicKey,
+    challenge: &Challenge,
+    signature: &str,
+    namespace: &str,
+) -> Result<(), Error> {
     let unreadable = || Error::Signature("`signature` is not an sshsig blob in base64".to_owned());
     let bytes = Base64::decode_vec(signature.trim()).map_err(|_| unreadable())?;
     let mut decoder = Decoder::from_bytes(&bytes).map_err(|_| unreadable())?;
     let sig = SshSig::decode(&mut decoder).map_err(|_| unreadable())?;
     decoder.finish(()).map_err(|_| unreadable())?;
-    if sig.namespace() != REQUEST_NAMESPACE {
+    if sig.namespace() != namespace {
         return Err(Error::Signature(format!(
-            "`signature` is not made under the namespace `{REQUEST_NAMESPACE}`"
+            "`signature` is not made under the namespace `{namespace}`"
         )));
     }
     if sig.public_key() != device.key_data() {
         return Err(Error::Signature(
-            "`signature` is made by another key than `public_key`".to_owned(),
+            "`signature` is made by another key than the device key".to_owned(),
         ));
     }
     device
-        .verify(REQUEST_NAMESPACE, challenge.as_str().as_bytes(), &sig)
+        .verify(namespace, challenge.as_str().as_bytes(), &sig)
         .map_err(|_| Error::Signature("`signature` does not match the challenge".to_owned()))
 }
 
 /// Checks that the account name can be the reviewer name of a signed record
-/// in inka: a GitHub login (ASCII letters, digits and `-`, up to 39) that is
-/// not a device name of Windows (`CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`,
-/// `LPT0`–`LPT9`, in any case), which inka refuses as a reviewer name.
+/// in inka.
+///
+/// - A GitHub login: ASCII letters, digits and `-`, up to 39, that is not a
+///   device name of Windows (`CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`,
+///   `LPT0`–`LPT9`, in any case), which inka refuses as a reviewer name.
+/// - A Google email address: one `@`, up to [`MAX_EMAIL_BYTES`] characters, of what inka
+///   takes in a reviewer name — ASCII letters, digits, `.`, `_`, `-`, `+` and
+///   `@` — not starting or ending with `.`, and whose part before the first
+///   `.` is not a device name of Windows. An address with any other
+///   character, as some may have, is refused rather than changed.
 ///
 /// # Errors
 ///
 /// Returns [`Error::ReviewerName`] saying why it cannot.
 pub fn reviewer_name(account: &Account) -> Result<(), Error> {
-    let name = account.name.as_str();
+    match account.provider {
+        Provider::GitHub => github_login(&account.name),
+        Provider::Google => email_address(&account.name),
+    }
+}
+
+/// Whether `name`, up to its first `.`, is a device name of Windows.
+fn is_windows_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit())
+}
+
+/// The longest Google email address the issuer certifies, in bytes. The
+/// reviewer's records are kept in `records/<name>.jsonl`, and a file name is
+/// at most 255 bytes on the file systems inka runs on; the staging files
+/// inka writes beside it have short names of their own. An address may be
+/// up to 254 bytes, so the few longer than this are refused.
+pub const MAX_EMAIL_BYTES: usize = 255 - ".jsonl".len();
+
+fn email_address(name: &str) -> Result<(), Error> {
+    let refuse = |why: &str| Err(Error::ReviewerName(why.to_owned()));
+    if name.is_empty() || name.len() > MAX_EMAIL_BYTES {
+        return refuse(&format!(
+            "the email address is not 1 to {MAX_EMAIL_BYTES} characters long, so that the file \
+             of its records, `<address>.jsonl`, has a name a file system takes"
+        ));
+    }
+    if !name.bytes().all(|byte| {
+        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'+' | b'@')
+    }) {
+        return refuse(
+            "the email address has a character other than ASCII letters, digits, `.`, `_`, `-`, \
+             `+` and `@`",
+        );
+    }
+    let mut parts = name.split('@');
+    let (Some(local), Some(domain), None) = (parts.next(), parts.next(), parts.next()) else {
+        return refuse("it is not an email address with one `@`");
+    };
+    if local.is_empty() || domain.is_empty() {
+        return refuse("it is not an email address with one `@`");
+    }
+    if name.starts_with('.') || name.ends_with('.') {
+        return refuse("the email address starts or ends with `.`");
+    }
+    if is_windows_device(name) {
+        return refuse("the email address starts with a device name of Windows");
+    }
+    Ok(())
+}
+
+fn github_login(name: &str) -> Result<(), Error> {
     if name.is_empty() || name.len() > 39 {
         return Err(Error::ReviewerName(
             "it is not 1 to 39 characters long".to_owned(),
@@ -146,12 +233,8 @@ pub fn reviewer_name(account: &Account) -> Result<(), Error> {
             "it has a character other than ASCII letters, digits and `-`".to_owned(),
         ));
     }
-    let upper = name.to_ascii_uppercase();
-    let device = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (upper.len() == 4
-            && (upper.starts_with("COM") || upper.starts_with("LPT"))
-            && upper.as_bytes()[3].is_ascii_digit());
-    if device {
+    // A login has no `.`, so the whole of it is held to the device names.
+    if is_windows_device(name) {
         return Err(Error::ReviewerName(
             "it is a device name of Windows".to_owned(),
         ));
@@ -207,7 +290,7 @@ mod tests {
     fn account(name: &str, profile_name: Option<&str>) -> Account {
         Account {
             provider: Provider::GitHub,
-            number: 42,
+            id: "42".to_owned(),
             name: name.to_owned(),
             profile_name: profile_name.map(str::to_owned),
         }
@@ -299,6 +382,35 @@ mod tests {
         assert_eq!(reviewer_name(&account("Com10", None)), Ok(()));
         for name in ["", "a.b", "con", "Nul", "COM1", "lpt9", &"a".repeat(40)] {
             assert!(reviewer_name(&account(name, None)).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_google_reviewer_name_is_an_email_address_inka_takes() {
+        let google = |name: &str| Account {
+            provider: Provider::Google,
+            id: "1234567890".to_owned(),
+            name: name.to_owned(),
+            profile_name: None,
+        };
+        for name in ["iwata.taro@example.com", "a+b_c-d@ex.co.jp", "Con1@x.org"] {
+            assert_eq!(reviewer_name(&google(name)), Ok(()), "{name}");
+        }
+        for name in [
+            "",
+            "iwata",
+            "a@b@c",
+            "@example.com",
+            "iwata@",
+            "i wata@example.com",
+            "iwata'@example.com",
+            "岩田@example.com",
+            ".iwata@example.com",
+            "iwata@example.com.",
+            "nul.x@example.com",
+            &format!("{}@example.com", "a".repeat(250)),
+        ] {
+            assert!(reviewer_name(&google(name)).is_err(), "{name}");
         }
     }
 

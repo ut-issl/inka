@@ -60,7 +60,7 @@ CARGO_LOCK = "Cargo.lock"
 # because it builds for wasm32 only (docs/en/design/issuer.md).
 CARGO_WORKSPACES = (".", "issuer")
 PYTHON_PROJECTS = (".", "crate/inka-evidence-py")
-NPM_PACKAGES = ("web", "editors/vscode", "crate/inka-evidence-wasm")
+NPM_PACKAGES = ("web", "editors/vscode", "crate/inka-evidence-wasm", "crate/inka-core-wasm")
 CHANGELOGS = ("CHANGELOG.md", "CHANGELOG.ja.md")
 BASE_BRANCH = "main"
 # Opens the comment that marks a changelog section as an unedited draft.

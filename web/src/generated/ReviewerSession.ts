@@ -15,4 +15,11 @@ display_name: string | null,
  * Proof that a request comes from a page this server served for this
  * run; sent back with every decision.
  */
-token: string, };
+token: string,
+/**
+ * The certificate the server signs under, as one OpenSSH line: a page
+ * that computes presents the session that signs under it, and writes
+ * its records for the server's key to sign. `null` when it records
+ * unsigned.
+ */
+certificate: string | null, };

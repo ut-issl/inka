@@ -87,8 +87,9 @@ test('the page is served under a policy that allows no inline script and no othe
 
   const policy = response?.headers()['content-security-policy'] ?? ''
   expect(policy).toContain("default-src 'none'")
-  expect(policy).toContain("script-src 'self'")
-  expect(policy).not.toContain('unsafe')
+  // The core is compiled as WebAssembly: that, and no other evaluation.
+  expect(policy).toContain("script-src 'self' 'wasm-unsafe-eval';")
+  expect(policy.replace("'wasm-unsafe-eval'", '')).not.toContain('unsafe')
   expect(policy).not.toMatch(/https?:|\*|data:|blob:/)
 })
 

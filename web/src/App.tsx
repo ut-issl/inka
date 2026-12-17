@@ -11,7 +11,7 @@
  * argument, the values, the evidence, or an existing record.
  */
 
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { HashRouter, Navigate, NavLink, Route, Routes } from 'react-router'
 
 import { PAGE_URL, SESSION_URL } from './config'
@@ -19,7 +19,9 @@ import type { Finding } from './generated/Finding'
 import type { ReviewerSession } from './generated/ReviewerSession'
 import type { Snapshot } from './generated/Snapshot'
 import { GraphSurface } from './graph/GraphSurface'
+import { pageUrl } from './model/queueChoice'
 import { pruneDrafts } from './model/remembered'
+import { QueueChoiceContext, useChoiceState } from './hooks/useQueueChoice'
 import { useSessionState } from './hooks/useSession'
 import { usePage } from './hooks/useView'
 import { leftOutCount, person } from './model/wording'
@@ -27,7 +29,15 @@ import { neutralize } from './text/neutralize'
 import { ReviewSurface } from './review/ReviewSurface'
 
 export function App() {
-  const { state, reload, readFailure, failedReads } = usePage(PAGE_URL)
+  // What the viewer chose for the queue is sent with the request for the
+  // page: the core narrows and orders it. The first page is the default
+  // one, which names the project the remembered choice is read for.
+  const [inHand, setInHand] = useState<Snapshot | undefined>(undefined)
+  const choosing = useChoiceState(inHand)
+  const { state, reload, readFailure, startFailure, failedReads } = usePage(pageUrl(PAGE_URL, choosing.choice))
+  useEffect(() => {
+    if (state.status === 'ready') setInHand(state.snapshot)
+  }, [state])
   const { reviewer, known: sessionKnown } = useSessionState(SESSION_URL)
   // A draft comment is offered only under the content it was written for:
   // every page read forgets those whose target reads otherwise now.
@@ -52,39 +62,59 @@ export function App() {
   // The hash carries the route, so the bundle works wherever it is mounted
   // and the server needs to know nothing about the surfaces.
   return (
-    <HashRouter>
-      <div className={`shell${readFailure === null ? '' : ' shell--stale'}`}>
-        <Masthead snapshot={state.snapshot} reviewer={reviewer} sessionKnown={sessionKnown} />
-        {/* A page is kept when it cannot be read again. */}
-        {readFailure === null ? null : (
-          <p className="notice notice--stale" role="alert">
-            The page could not be read again: {readFailure.replace(/\.$/, '')}. It is read again when the window comes
-            back.
-          </p>
-        )}
-        {/* Another project at the same address starts from its own remembered state. */}
-        <Routes key={state.snapshot.project ?? ''}>
-          {['/review/hold/:hold', '/review/:id?'].map((path) => (
+    <QueueChoiceContext.Provider value={choosing}>
+      <HashRouter>
+        <div className={`shell${readFailure === null ? '' : ' shell--stale'}`}>
+          <Masthead snapshot={state.snapshot} reviewer={reviewer} sessionKnown={sessionKnown} />
+          {/* A page is kept when it cannot be read again. */}
+          {readFailure === null ? null : (
+            <p className="notice notice--stale" role="alert">
+              The page could not be read again: {readFailure.replace(/\.$/, '')}. It is read again when the window comes
+              back.
+            </p>
+          )}
+          {/* The page is fresh, but the session that records on it did not start. */}
+          {startFailure === null ? null : (
+            <p className="notice notice--stale" role="alert">
+              The review session did not start: {startFailure.replace(/\.$/, '')}. It is started again when the page is
+              read again.
+            </p>
+          )}
+          {/* Another project at the same address starts from its own remembered state. */}
+          <Routes key={state.snapshot.project ?? ''}>
+            {['/review/hold/:hold', '/review/:id?'].map((path) => (
+              <Route
+                key={path}
+                path={path}
+                element={
+                  <ReviewSurface
+                    snapshot={state.snapshot}
+                    nodes={state.view.nodes}
+                    reviewer={reviewer}
+                    onReload={reload}
+                    failedReads={failedReads}
+                    sessionKnown={sessionKnown}
+                  />
+                }
+              />
+            ))}
             <Route
-              key={path}
-              path={path}
+              path="/graph/:id?"
               element={
-                <ReviewSurface
+                <GraphSurface
                   snapshot={state.snapshot}
                   nodes={state.view.nodes}
                   reviewer={reviewer}
                   onReload={reload}
                   failedReads={failedReads}
-                  sessionKnown={sessionKnown}
                 />
               }
             />
-          ))}
-          <Route path="/graph/:id?" element={<GraphSurface snapshot={state.snapshot} nodes={state.view.nodes} />} />
-          <Route path="*" element={<Navigate to="/review" replace />} />
-        </Routes>
-      </div>
-    </HashRouter>
+            <Route path="*" element={<Navigate to="/review" replace />} />
+          </Routes>
+        </div>
+      </HashRouter>
+    </QueueChoiceContext.Provider>
   )
 }
 
