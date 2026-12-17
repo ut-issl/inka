@@ -417,6 +417,68 @@ test('H4: keeping the work after a stop that failed says the key could not be st
   expect(screen.getByText(/Recording as ✓/)).toBeInTheDocument()
 })
 
+test('H4: how the stop went stays said when a later logout of the same login is given up too', async () => {
+  await signedIn()
+  await leaveWhileMoreIsHeld(false)
+  expect(await screen.findByText(/the key was stopped at the issuer\s+already/)).toBeInTheDocument()
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Log out' })).toBeEnabled())
+  // A plain logout, asked about the work held, and given up.
+  vi.spyOn(window, 'confirm').mockReturnValue(false)
+  fireEvent.click(screen.getByRole('button', { name: 'Log out' }))
+  await waitFor(() => expect(window.confirm).toHaveBeenCalledTimes(3))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Log out' })).toBeEnabled())
+  expect(screen.getByText(/the key was stopped at the issuer\s+already/)).toBeInTheDocument()
+  expect(screen.getByText(/Recording as ✓/)).toBeInTheDocument()
+})
+
+test('H4: a stop that failed is still said when a later, plain logout of the same login goes through', async () => {
+  await signedIn()
+  world.certified.clear()
+  await leaveWhileMoreIsHeld(false)
+  expect(await screen.findByText(/You did not log out.*The key could not be stopped: not_your_key/)).toBeInTheDocument()
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Log out' })).toBeEnabled())
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
+  fireEvent.click(screen.getByRole('button', { name: 'Log out' }))
+  expect(await screen.findByText(/You are logged out.*but the key could not\s+be stopped: not_your_key/)).toBeInTheDocument()
+  expect(stops()).toHaveLength(1)
+  expect([...store.values.keys()]).toEqual([SESSION])
+})
+
+test('H4: a stop that failed is still said when a later logout of the same login fails', async () => {
+  await signedIn()
+  world.certified.clear()
+  await leaveWhileMoreIsHeld(false)
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Log out' })).toBeEnabled())
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
+  store.failNextCommit(new Error('the storage is full'))
+  fireEvent.click(screen.getByRole('button', { name: 'Log out' }))
+  expect(await screen.findByText(/Logging out failed: the storage is full/)).toBeInTheDocument()
+  expect(screen.getByText(/The key could not be stopped: not_your_key/)).toBeInTheDocument()
+  expect(stops()).toHaveLength(1)
+})
+
+test('H4: the issuer is not asked to stop the key again by a later logout of the same login', async () => {
+  await signedIn()
+  await leaveWhileMoreIsHeld(false)
+  await waitFor(() => expect(screen.getByRole('button', { name: /not my device/ })).toBeEnabled())
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
+  fireEvent.click(screen.getByRole('button', { name: /not my device/ }))
+  expect(await screen.findByText(/Log in with GitHub to record your judgements/)).toBeInTheDocument()
+  expect(stops()).toHaveLength(1)
+  expect(screen.queryByText(/could not be stopped/)).not.toBeInTheDocument()
+})
+
+test('H4: how the stop went stays said beside the reload when the login changes in another tab afterwards', async () => {
+  await signedIn()
+  await leaveWhileMoreIsHeld(false)
+  expect(await screen.findByText(/the key was stopped at the issuer\s+already/)).toBeInTheDocument()
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Log out' })).toBeEnabled())
+  other.postMessage(2)
+  expect(await screen.findByText(/The login changed in another tab/)).toBeInTheDocument()
+  expect(screen.getByText(/the key was stopped at the issuer before the login\s+changed/)).toBeInTheDocument()
+  expect(actions()).toEqual(['Reload'])
+})
+
 test('L3: declining the question after the login changed in another tab shows the reload, not the old login', async () => {
   await signedIn()
   store.values.set(FEATURE, { base: 'tip', items: [heldItem('a', 'x')] })

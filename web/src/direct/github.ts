@@ -112,6 +112,19 @@ export interface BranchRead extends ProjectRead {
   readonly tip: Tip
 }
 
+/** Whether `a` and `b` name the same branch, the same way. */
+function sameBranch(a: Branch, b: Branch): boolean {
+  return (
+    a.owner === b.owner &&
+    a.repo === b.repo &&
+    a.branch === b.branch &&
+    a.dir === b.dir &&
+    a.pull === b.pull &&
+    a.headRepo === b.headRepo &&
+    a.headUnknown === b.headUnknown
+  )
+}
+
 /** How many blobs are fetched at once. */
 const AT_ONCE = 8
 
@@ -138,9 +151,11 @@ export async function readBranch(
   const api = new Api(opened.owner, opened.repo, request)
   signal?.throwIfAborted()
   const located = await locate(opened, api)
-  // A commit does not change: the tip read last time is handed back.
+  // A commit does not change: what was read of the tip last time is handed
+  // back. What names the branch can change meanwhile, though — the repository
+  // a pull request is from can go — so the branch is the one located now.
   if (previous !== null && previous.tip.commit === located.commit && previous.branch.dir === located.branch.dir) {
-    return previous
+    return sameBranch(previous.branch, located.branch) ? previous : { ...previous, branch: located.branch }
   }
   signal?.throwIfAborted()
   const tip = await api.tip(located.commit)

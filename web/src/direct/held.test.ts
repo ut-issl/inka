@@ -582,6 +582,33 @@ describe('a judgement held in the browser', () => {
     expect(countHeld(await store.kept())).toBe(1)
   })
 
+  test('a pull request whose repository goes while its tip stays is no longer recorded on, nor undone on', async () => {
+    // Arrange: a pull request from a branch GitHub names the repository of, with a judgement held on it.
+    const github = repositoryOf('review-loop')
+    const pull = { number: 7, head: 'main', base: 'main', title: 'a pull request', state: 'open' as const, headGone: false }
+    github.pulls.push(pull)
+    const { source, store, told } = await openAsIwata(github, memoryStore(), undefined, '/owner/repo/pull/7')
+    const shown = await page()
+    const first = offered(shown)
+    expect((await accept(shown, first)).outcome).toBe('recorded')
+    const held = (await heldIn(store, iwataName()))?.items ?? []
+    expect(held.length).toBeGreaterThan(0)
+    const before = await store.kept()
+
+    // Act: the repository of its branch is deleted; the head commit is the same, and the page reads again.
+    pull.headGone = true
+    const again = await page()
+    const outcome = await accept(again, offered(again, [first.id]))
+    const undone = await source.undo((held.at(-1) as HeldItem).id)
+
+    // Assert: the reading is of the branch alone, and what was held is neither added to nor undone.
+    expect(told.at(-1)).toEqual({ work: undefined, affected: [] })
+    expect(again.nodes.find((candidate) => candidate.id === first.id)?.review?.state).toBe('not_accepted')
+    expect(outcome).toEqual({ outcome: 'failed', message: HEAD_UNKNOWN })
+    expect(undone).toContain(HEAD_UNKNOWN)
+    expect(await store.kept()).toEqual(before)
+  })
+
   test('a core that does not name the browser in what it drafts holds nothing, and nothing is signed', async () => {
     // Arrange: the core the project names is one from before recording in the browser: it takes no front end.
     const older = new Proxy(core, {

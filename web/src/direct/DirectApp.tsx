@@ -71,10 +71,12 @@ interface View {
    */
   busy?: 'leaving' | 'starting'
   /**
-   * What the page goes on saying beside what it shows: how a stop of the key
-   * went that the issuer was asked for before the user gave the logout up.
+   * How a stop of the key of this login went, that the issuer was asked for
+   * before the user gave the logout up: the page goes on saying so, and a
+   * later logout of this login starts from it. It is of this view's
+   * generation, and goes with the view.
    */
-  notice?: string
+  stop?: Stop | undefined
 }
 
 const CHANGED: View = { shown: { status: 'changed' } }
@@ -90,6 +92,8 @@ function changedFrom(before: View): View {
   if (shown.status === 'logged-out' && shown.stopFailure !== undefined) {
     return { shown: { status: 'changed', stop: { failure: shown.stopFailure }, cleared: true } }
   }
+  // A stop asked for before a logout the user gave up: nothing was cleared.
+  if (before.stop !== undefined) return { shown: { status: 'changed', stop: before.stop } }
   return CHANGED
 }
 
@@ -225,8 +229,9 @@ export function DirectApp({ config, store: given }: Props) {
     if (generation === undefined || view.busy !== undefined) return
     setView({ ...view, busy: 'leaving' })
     // How a stop went that the issuer was asked for before the logout was
-    // refused for work held meanwhile: it is not asked for twice.
-    let stopped: Stop | undefined
+    // refused for work held meanwhile, in this logout or in one of this
+    // login the user gave up before: it is not asked for twice.
+    let stopped: Stop | undefined = view.stop
     try {
       for (;;) {
         // What is held and not sent goes with the logout, for every branch
@@ -238,10 +243,8 @@ export function DirectApp({ config, store: given }: Props) {
           // still the browser's: a login that changed meanwhile asks for a reload.
           if ((await store.session()).generation !== generation) {
             setView({ shown: { status: 'changed', stop: stopped } })
-          } else if (stopped === undefined) {
-            setView({ shown, generation })
           } else {
-            setView({ shown, generation, notice: keptAfterStop(stopped) })
+            setView({ shown, generation, stop: stopped })
           }
           return
         }
@@ -262,7 +265,17 @@ export function DirectApp({ config, store: given }: Props) {
         }
       }
     } catch (error) {
-      showFailure(setView, generation, 'Logging out failed: ')(error)
+      // What failed leaves how the stop went said: with the failure, of the
+      // same login, or with the reload, when the login changed.
+      const keeping = (next: View) =>
+        setView(
+          stopped === undefined
+            ? next
+            : next.shown.status === 'changed'
+              ? { ...next, shown: { ...next.shown, stop: next.shown.stop ?? stopped } }
+              : { ...next, stop: stopped },
+        )
+      showFailure(keeping, generation, 'Logging out failed: ')(error)
     }
   }
 
@@ -320,9 +333,9 @@ export function DirectApp({ config, store: given }: Props) {
           Logging out…
         </p>
       )}
-      {view.notice !== undefined && (
+      {view.stop !== undefined && shown.status !== 'changed' && shown.status !== 'logged-out' && (
         <p className="notice notice--error" role="alert">
-          {view.notice}
+          {keptAfterStop(view.stop)}
         </p>
       )}
       {shown.status === 'unsupported' && (

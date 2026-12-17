@@ -533,8 +533,9 @@ with GitHub.
     project that names a version of inka from before recording in the browser is read, and a judgement on it is
     refused with that reason: its records would say they were made under `inka serve`.
   - A pull request whose branch GitHub names no repository for (a fork that was deleted) is read, and nothing is
-    recorded on it: there is no branch to hold the work under, and it is not held under the repository the pull
-    request is made to, where a branch of the same name may be.
+    recorded on it, from the reading on that finds it so, though the tip is the one read before: there is no
+    branch to hold the work under, and it is not held under the repository the pull request is made to, where a
+    branch of the same name may be.
   - Logging out with work held asks first, since it deletes it. What holds of the work held, whatever the tabs
     of the browser do, is under [The work held in the browser](#the-work-held-in-the-browser).
 - **Sending is a commit.** Sending makes one commit of what is held, with the user's own token: onto the
@@ -694,7 +695,9 @@ What is not prevented:
 
 - Work held in another tab while the issuer is being asked to stop the key stops the logout after the key was
   stopped. Nothing is cleared, and the page asks again; when the user then keeps the work, the page shows the
-  login as before, and says that the key is stopped already, or that it could not be.
+  login as before, and says that the key is stopped already, or that it could not be. It goes on saying so
+  while it shows that login: a later logout of it starts from how the stop went, does not ask the issuer again,
+  and says it still when it is given up, fails, goes through, or finds the login changed.
 - Undoing an item undoes every item held after it, those another tab of the same account held meanwhile
   included.
 - What an account holds stays in a shared browser while another account uses it (H3), readable by the code
