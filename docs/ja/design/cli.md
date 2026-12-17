@@ -372,7 +372,10 @@
 - 見出しは、何番目か、対象、立場、状態を示す。`── [1/3] fiat:leaf ── pro ── not accepted ──` である。
   立場は言葉で示し、色はそれを繰り返すだけである。状態はキューの状態で、`web-ui.md` の名前で示す。
   not accepted、changed since accepted、accepted by others、on hold である。`inka review --list` の節の
-  見出しも同じ名前を使う。
+  見出しも同じ名前を使う。受け入れが適用されるポリシーの規則を満たしていない対象は、適用されるすべての規則が
+  残す受け入れを現在の内容に対して持っていない、すべてのレビューする人にとって accepted by others であり、
+  持っている人のキューには入らない。`fresh` などのフィルタに受け入れを除外された人は、もう一度尋ねられる
+  (`web-ui.md` の「レビュー面」を参照)。
 - bind は、証拠がないことだけでは blocked にならない。ほかの点で判断できる bind(立場があり、
   `until:` を過ぎていない bind)は、ほかと同じ対象であり、見出しは状態のあとにそのことを示す。
   `── [2/3] bind:contrary ── con ── on hold ── evidence not there ──` である。見出しの下の 1 行が、

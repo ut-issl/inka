@@ -206,7 +206,8 @@ label.
 
 `until:` and `fresh` both speak of phases, from opposite ends. `until:` is written bottom-up, in the argument, on
 one node: this is provisional, and stops counting after the phase named. `fresh(p)` is written top-down, in the
-policy, over every node selected: each has been confirmed at `p` or later.
+policy, over every node selected: each has been confirmed at `p` or later. A record whose phase `phases` no longer
+lists, as after a phase was renamed or removed, cannot be shown to be at `p` or later, so `fresh(p)` leaves it out.
 
 Which records count is decided per node and rule, not once for the whole project. eval and the review show how
 many records the filters left out; with `--verbose` they list each, with the reason. Leaving records out only

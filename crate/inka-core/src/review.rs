@@ -56,6 +56,7 @@ use crate::hash::{InterfaceHash, LocalView, LocalViewError, StoredView, ViewHash
 use crate::identity::{Device, Issuers, SignError, SignatureError};
 use crate::judge::{Judge, judges_of};
 use crate::manifest::{Format, PhasesSection};
+use crate::policy::ast::Policy;
 use crate::record::v2::{self, Frontend};
 use crate::record::{InvalidTarget, Timestamp};
 use crate::recording;
@@ -81,8 +82,10 @@ pub enum QueueState {
         by: Vec<Judge>,
     },
     /// Acceptances cover the current content, but none of them is the
-    /// reviewer's own. Evaluation is satisfied; the reviewer has still not
-    /// judged the target.
+    /// reviewer's own. Evaluation is satisfied, or the rules of the policy
+    /// ask for more acceptances than these; the reviewer has still not
+    /// judged the target. Derived for no reviewer, it is the second case
+    /// only.
     AcceptedByOthers {
         /// Who accepted the current content, and where, as judges are
         /// listed.
@@ -226,6 +229,7 @@ pub struct ReviewQueue {
 pub fn derive_queue(
     view: &ArgumentView,
     phases: &PhasesSection,
+    policy: Option<&Policy>,
     records: &Records,
     evidence: &EvidenceSet,
     reviewer: Option<&str>,
@@ -233,6 +237,7 @@ pub fn derive_queue(
     derive_queue_for(
         view,
         phases,
+        policy,
         records,
         evidence,
         reviewer.map(Reviewing::unsigned),
@@ -248,12 +253,13 @@ pub fn derive_queue(
 pub fn derive_queue_for(
     view: &ArgumentView,
     phases: &PhasesSection,
+    policy: Option<&Policy>,
     records: &Records,
     evidence: &EvidenceSet,
     reviewer: Option<Reviewing<'_>>,
 ) -> Result<ReviewQueue, EvalError> {
     let order = PhaseOrder::new(phases)?;
-    let rule = rule_of(view, &order, records, evidence)?;
+    let rule = rule_of(view, &order, policy, records, evidence)?;
     derive_queue_by(view, evidence, reviewer, &rule, &order)
 }
 
@@ -344,6 +350,26 @@ fn derive_queue_by(
                 // of all who accepted are for showing.
                 if let Some(reviewer) = reviewer
                     && !acceptors.iter().any(|acceptor| acceptor.is(reviewer))
+                {
+                    queue.push_item(
+                        node,
+                        current_hash,
+                        QueueState::AcceptedByOthers { by: approvers },
+                        without_evidence.clone(),
+                    );
+                }
+            }
+            // Acceptances count, but the rules of the policy ask for more:
+            // the target waits for another reviewer's acceptance. It stays
+            // with a reviewer who has none that every rule keeps, and
+            // leaves the queue of one who has, as a satisfied target does.
+            Standing::Unmet {
+                approvers,
+                acceptors,
+                ..
+            } => {
+                if !reviewer
+                    .is_some_and(|reviewer| acceptors.iter().any(|acceptor| acceptor.is(reviewer)))
                 {
                     queue.push_item(
                         node,
@@ -629,11 +655,19 @@ pub fn page_for(
         manifest,
         evidence,
         view,
+        policy,
         ..
     } = argument;
     let records = records::load_with(records_dir, view.format, reader, issuers)?;
-    let evaluation = evaluate(view, &manifest.phases, &records, evidence)?;
-    let queue = derive_queue_for(view, &manifest.phases, &records, evidence, reviewer)?;
+    let evaluation = evaluate(view, &manifest.phases, policy.as_ref(), &records, evidence)?;
+    let queue = derive_queue_for(
+        view,
+        &manifest.phases,
+        policy.as_ref(),
+        &records,
+        evidence,
+        reviewer,
+    )?;
     let recorded = reviewed(
         argument,
         &records,
@@ -1581,6 +1615,7 @@ mod tests {
         super::derive_queue(
             view,
             phases,
+            None,
             &Records::V2(records.to_vec()),
             evidence,
             reviewer,
@@ -2090,6 +2125,7 @@ mod tests {
         let evaluation = crate::eval::evaluate(
             &view,
             &phases("M1"),
+            None,
             &Records::V2(records.clone()),
             &EvidenceSet::default(),
         )

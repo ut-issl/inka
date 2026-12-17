@@ -375,7 +375,10 @@ has the `frontend` value `review`.
 - The header names the place in the walk, the target, its side and its state:
   `── [1/3] fiat:leaf ── pro ── not accepted ──`. The side is a word; colour only repeats it. The states are
   those of the queue, by the names of `web-ui.md`: not accepted, changed since accepted, accepted by others, on
-  hold. `inka review --list` heads its sections with the same names.
+  hold. `inka review --list` heads its sections with the same names. A target whose acceptances do not meet a
+  rule of the policy that applies to it is accepted by others for every reviewer who has no acceptance of its
+  current content that every applying rule keeps, and is not in the queue of one who has: a reviewer whose
+  acceptance a filter such as `fresh` leaves out is asked again (see `web-ui.md`, Review surface).
 - Evidence that is not there does not block a bind by itself. A bind that is otherwise
   reviewable — on a side, its `until:` not passed — is a target like any other, and its header says so after
   its state — `── [2/3] bind:contrary ── con ── on hold ── evidence not there ──` — and a line under the

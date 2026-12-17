@@ -19,6 +19,11 @@
 //! the record says of the argument it was written in, so that unlisting,
 //! removing or renaming nodes does not shake it off.
 //!
+//! Whether the acceptances that count are enough is asked of the policy, in
+//! a project of format 3 that has one ([`crate::policy::count`]): they must
+//! meet every rule that applies to the node. Without a policy, or with no
+//! rule applying, one acceptance from anyone is.
+//!
 //! What a node needs of the nodes it lists is not decided here: that is
 //! evaluation's one rule for the good state of a node.
 
@@ -30,6 +35,8 @@ use crate::graph::Side;
 use crate::hash::{LocalView, ViewHash};
 use crate::identity::Signer;
 use crate::judge::{Judge, judges_of};
+use crate::policy::ast::Policy;
+use crate::policy::count::NodeRules;
 use crate::record::v2::{Label, Record, RecordId, same_name};
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
 
@@ -531,21 +538,30 @@ pub(crate) struct Counting<'a> {
     /// hashed with their reference, they take no accept and no resolved,
     /// and only a dismissal agrees to one of them, on the con side.
     without_evidence: HashSet<String>,
+    /// The rules of the policy that ask for acceptances of nodes, when the
+    /// project has a policy; `None` asks for one acceptance from anyone.
+    rules: Option<NodeRules<'a>>,
 }
 
 impl<'a> Counting<'a> {
-    /// Places every unreleased hold of `records` in the argument of `view`.
+    /// Places every unreleased hold of `records` in the argument of `view`,
+    /// and reads the rules of `policy` that ask for acceptances.
     ///
     /// # Errors
     ///
     /// Returns [`EvalError::LocalView`] when a hand-built view cannot be
-    /// hashed.
+    /// hashed, and [`EvalError::UnknownPolicyPhase`] when a rule of the
+    /// policy names a phase that is not declared.
     pub(crate) fn new(
         view: &ArgumentView,
         records: &'a [Record],
         evidence: &EvidenceSet,
         phases: &'a PhaseOrder,
+        policy: Option<&'a Policy>,
     ) -> Result<Self, EvalError> {
+        let rules = policy
+            .map(|policy| NodeRules::new(policy, phases))
+            .transpose()?;
         let current = Current::of(view, evidence)?;
         // A release ends the hold it names, and only that one. Who may
         // release is for a policy that does not exist yet: anyone may.
@@ -580,6 +596,7 @@ impl<'a> Counting<'a> {
                 .filter(|node| crate::review::without_evidence(node, evidence).is_some())
                 .map(|node| node.id.clone())
                 .collect(),
+            rules,
         })
     }
 
@@ -613,6 +630,18 @@ impl<'a> Counting<'a> {
         }
         last
     }
+}
+
+/// Who gave each of `acceptances`, as a session is told apart.
+fn acceptors(acceptances: &[&Record]) -> Vec<Acceptor> {
+    acceptances
+        .iter()
+        .map(|record| Acceptor {
+            name: record.approver().to_owned(),
+            signed: record.signature().is_some(),
+            signer: record.signer().cloned(),
+        })
+        .collect()
 }
 
 fn on_hold(hold: &Record) -> BlameReason {
@@ -661,16 +690,31 @@ impl Counting<'_> {
             .filter(|record| Some(record.label()) == fitting)
             .collect();
         if !acceptances.is_empty() {
-            return Ok(Standing::Satisfied {
-                approvers: judges_of(acceptances.iter().copied()),
-                acceptors: acceptances
-                    .iter()
-                    .map(|record| Acceptor {
-                        name: record.approver().to_owned(),
-                        signed: record.signature().is_some(),
-                        signer: record.signer().cloned(),
-                    })
-                    .collect(),
+            let approvers = judges_of(acceptances.iter().copied());
+            // Under a policy the acceptances must meet every rule that
+            // applies to the node; with none applying, one is enough.
+            let verdict = self
+                .rules
+                .as_ref()
+                .map(|rules| rules.judge(node, &acceptances))
+                .filter(|verdict| verdict.applies);
+            let Some(verdict) = verdict else {
+                return Ok(Standing::Satisfied {
+                    approvers,
+                    acceptors: acceptors(&acceptances),
+                });
+            };
+            return Ok(if verdict.unmet.is_empty() {
+                Standing::Satisfied {
+                    approvers,
+                    acceptors: acceptors(&verdict.kept),
+                }
+            } else {
+                Standing::Unmet {
+                    approvers,
+                    acceptors: acceptors(&verdict.kept),
+                    rules: verdict.unmet,
+                }
             });
         }
 

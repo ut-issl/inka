@@ -18,6 +18,7 @@ use std::path::Path;
 use crate::evidence::EvidenceSet;
 use crate::graph::Graph;
 use crate::manifest::Manifest;
+use crate::policy::ast::Policy;
 use crate::project::{LoadError, LoadOutcome, load_project_with};
 use crate::source::{Diagnostics, Error, SourceMap, Warning};
 use crate::storage::{DiskText, ReadText};
@@ -30,6 +31,10 @@ pub struct Argument {
     pub manifest: Manifest,
     pub evidence: EvidenceSet,
     pub view: ArgumentView,
+    /// The policy of a project of format 3 that names one: what the
+    /// acceptances of a node must meet. `None` asks for one acceptance from
+    /// anyone.
+    pub policy: Option<Policy>,
     /// Resolves the spans of [`Argument::warnings`].
     pub source_map: SourceMap,
     /// Suspicions raised on the way; the argument is well-formed despite them.
@@ -145,6 +150,7 @@ pub fn load_argument_with(project_dir: &Path, reader: &dyn ReadText) -> Result<A
         manifest: project.manifest,
         evidence: project.evidence,
         view,
+        policy: project.policy,
         source_map: project.source_map,
         warnings,
     })

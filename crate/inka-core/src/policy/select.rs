@@ -8,6 +8,7 @@
 //! apply to a node) read a selector in the same way.
 
 use crate::ast::Block;
+use crate::view::{self, ViewNode};
 
 use super::ast::{Mode, Pattern, Selector};
 
@@ -16,16 +17,36 @@ use super::ast::{Mode, Pattern, Selector};
 #[must_use]
 pub fn selects<D>(selector: &Selector, block: &Block<D>) -> bool {
     let common = block.common();
-    let id = common.id.value.as_str();
+    selects_by(selector, mode_of(block), &common.id.value, |tag| {
+        common.tags.iter().any(|carried| carried.value == tag)
+    })
+}
+
+/// Whether `selector` selects the node `node` of the argument's view, by
+/// the same reading as [`selects`]: the counting by rules asks of the nodes
+/// it evaluates, which are those of the view.
+#[must_use]
+pub fn selects_node(selector: &Selector, node: &ViewNode) -> bool {
+    let mode = match node.mode {
+        view::Mode::Objective => Mode::Objective,
+        view::Mode::Structure => Mode::Structure,
+        view::Mode::Bind => Mode::Bind,
+        view::Mode::Fiat => Mode::Fiat,
+    };
+    selects_by(selector, mode, &node.id, |tag| {
+        node.tags.iter().any(|carried| carried == tag)
+    })
+}
+
+/// Whether `selector` selects a node of `mode` with the full id `id` that
+/// carries the tags `carries` answers for.
+fn selects_by(selector: &Selector, mode: Mode, id: &str, carries: impl Fn(&str) -> bool) -> bool {
     selector
         .mode
         .as_ref()
-        .is_none_or(|mode| mode.value == mode_of(block))
+        .is_none_or(|selected| selected.value == mode)
         && matches(&selector.pattern.value, id)
-        && selector
-            .tags
-            .iter()
-            .all(|tag| common.tags.iter().any(|carried| carried.value == tag.value))
+        && selector.tags.iter().all(|tag| carries(&tag.value))
         && !selector
             .except
             .iter()

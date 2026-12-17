@@ -114,6 +114,8 @@ export function blameReason(reason: BlameReason): string {
       return `on hold by ${judge(reason.by)}, placed on ${reason.target}: ${reason.comment}`
     case 'until_expired':
       return `acceptances no longer count: the current phase is past until:${reason.until}`
+    case 'rule_not_met':
+      return `the acceptances do not meet the rule \`${reason.rule}\` of the policy`
     case 'missing_evidence':
       return `no imported test evidence provides \`${reason.target}\``
     case 'no_evidence_configured':
