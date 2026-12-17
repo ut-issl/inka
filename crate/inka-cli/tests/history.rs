@@ -2583,7 +2583,7 @@ fn a_record_that_names_the_version_before_its_reviewer_left_a_role_fails_eval_an
         by_eval.stderr,
         with_native_separators(
             "error: ./records/alice.jsonl: line 1, which HEAD adds, names an older version of \
-             the policy than the policy in the file of HEAD and of every parent commit of HEAD: \
+             the policy than the policy in the file of HEAD and of a parent commit of HEAD: \
              a record names the version it is written under\n"
         )
     );
@@ -2639,7 +2639,7 @@ fn since_fails_on_the_step_that_restarts_the_policy_and_not_on_the_steps_after_i
     };
     assert_eq!(
         at_the_restart.stderr,
-        restart("HEAD", "every parent commit of HEAD")
+        restart("HEAD", "a parent commit of HEAD")
     );
     assert_eq!(
         over_the_restart.stderr,

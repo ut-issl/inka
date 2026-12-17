@@ -120,6 +120,18 @@ fn commit(project: &Project) -> Files {
     files
 }
 
+/// What `branch` holds now, as a commit of the repository of `project`:
+/// by the paths of `project`.
+fn commit_as_in(branch: &Project, project: &Project) -> Files {
+    commit(branch)
+        .into_iter()
+        .map(|(path, content)| {
+            let below = path.strip_prefix(branch.dir.path()).expect("in the branch");
+            (project.dir.path().join(below), content)
+        })
+        .collect()
+}
+
 fn parent(id: &str, files: &Files) -> Parent {
     Parent {
         id: id.to_owned(),
@@ -299,7 +311,7 @@ fn a_record_that_names_the_version_before_its_reviewer_left_a_role_fails_the_ste
         by_eval,
         [
             "records/alice.jsonl: line 1, which HEAD adds, names an older version of the policy \
-             than the policy in the file of HEAD and of every parent commit of HEAD: a record \
+             than the policy in the file of HEAD and of a parent commit of HEAD: a record \
              names the version it is written under"
         ]
     );
@@ -390,7 +402,7 @@ fn an_acceptance_of_a_part_that_names_a_version_older_than_the_formal_one_fails(
         by_eval,
         [
             "records/erin.jsonl: line 1, which HEAD adds, is on a part of the policy and names \
-             an older version than the one that was formal in every parent commit of HEAD"
+             an older version than the one that was formal in a parent commit of HEAD"
         ]
     );
 }
@@ -418,7 +430,7 @@ fn taking_an_acceptance_back_in_the_same_step_does_not_make_the_old_version_a_ne
         by_eval,
         [
             "records/carol.jsonl: line 2, which HEAD adds, is on a part of the policy and names \
-             an older version than the one that was formal in every parent commit of HEAD"
+             an older version than the one that was formal in a parent commit of HEAD"
         ]
     );
 }
@@ -466,13 +478,7 @@ fn a_merge_of_a_branch_that_replaced_the_policy_and_one_that_recorded_under_the_
     replace_the_first(&mut ours);
     let replaced = commit(&ours);
     theirs.accept("alice", "cell");
-    let recorded: Files = commit(&theirs)
-        .into_iter()
-        .map(|(path, content)| {
-            let below = path.strip_prefix(theirs.dir.path()).expect("in the branch");
-            (ours.dir.path().join(below), content)
-        })
-        .collect();
+    let recorded = commit_as_in(&theirs, &ours);
     ours.merge(&theirs);
     let merged = commit(&ours);
 
@@ -544,6 +550,8 @@ fn a_restart_fails_the_step_that_makes_it_and_no_step_after_it() {
     let restarted = commit(&project);
     project.accept("bob", "cell");
     let after = commit(&project);
+    accept_under(&mut project, FIRST);
+    let late = commit(&project);
 
     // Act
     let commits = [
@@ -566,6 +574,7 @@ fn a_restart_fails_the_step_that_makes_it_and_no_step_after_it() {
     let at_the_restart = one_step(&project, &restarted, &[("ccccccc", &half_way)]);
     let after_it = one_step(&project, &after, &[("ddddddd", &restarted)]);
     let squashed = one_step(&project, &restarted, &[("aaaaaaa", &first)]);
+    let under_the_old = one_step(&project, &late, &[("eeeeeee", &after)]);
 
     // Assert: the step with which the policy becomes formal again, and no
     // other; a policy that is proposed and not formal yet is no restart.
@@ -580,12 +589,171 @@ fn a_restart_fails_the_step_that_makes_it_and_no_step_after_it() {
         since,
         [restart("commit ddddddd", "its parent commit ccccccc")]
     );
-    assert_eq!(
-        at_the_restart,
-        [restart("HEAD", "every parent commit of HEAD")]
-    );
+    assert_eq!(at_the_restart, [restart("HEAD", "a parent commit of HEAD")]);
     assert_eq!(after_it, [] as [&str; 0]);
-    assert_eq!(squashed, [restart("HEAD", "every parent commit of HEAD")]);
+    assert_eq!(squashed, [restart("HEAD", "a parent commit of HEAD")]);
+    // A record added after the restart that names the version that was
+    // formal before it names an older version: alice was the lead there.
+    assert_eq!(
+        under_the_old,
+        [
+            "records/alice.jsonl: line 1, which HEAD adds, names an older version of the policy \
+             than the policy in the file of HEAD and of a parent commit of HEAD: a record \
+             names the version it is written under"
+        ]
+    );
+}
+
+#[test]
+fn a_merge_of_two_branches_that_each_replaced_the_same_version_holds_with_the_policy_of_one() {
+    // Arrange: two branches part at the first version, and each makes a
+    // version of its own formal. The merge keeps the policy file of the
+    // first branch, and has the records and the stored versions of both.
+    let mut ours = founded();
+    let base = commit(&ours);
+    let mut theirs = ours.fork();
+    replace_the_first(&mut ours);
+    let one = commit(&ours);
+    write(&theirs, &FIRST.replace("{ alice }", "{ erin }"));
+    theirs.accept_part("carol", "role:lead");
+    assert_eq!(theirs.evaluate().policy_not_formal, None);
+    let other = commit_as_in(&theirs, &ours);
+    ours.merge(&theirs);
+    let merged = commit(&ours);
+    ours.accept("bob", "cell");
+    let after = commit(&ours);
+
+    // Act
+    let since = over(
+        &ours,
+        &[
+            ("aaaaaaa", &base),
+            ("bbbbbbb", &one),
+            ("ccccccc", &other),
+            ("ddddddd", &merged),
+            ("eeeeeee", &after),
+        ],
+        &[
+            ("bbbbbbb", &["aaaaaaa"]),
+            ("ccccccc", &["aaaaaaa"]),
+            ("ddddddd", &["bbbbbbb", "ccccccc"]),
+            ("eeeeeee", &["ddddddd"]),
+        ],
+    );
+
+    // Assert: the policy of the merge is the formal version of one parent,
+    // and is not older than that of the other, which did not replace it.
+    assert_eq!(since, [] as [&str; 0]);
+}
+
+#[test]
+fn a_merge_with_an_old_commit_does_not_let_through_what_the_other_parent_fails() {
+    // Arrange: the second version is formal. Two merges have the commit
+    // of the first version as their second parent: one adds a record of
+    // alice that names the first version, the other puts the first version
+    // back in the policy file.
+    let mut project = founded();
+    let first = commit(&project);
+    replace_the_first(&mut project);
+    let replaced = commit(&project);
+    accept_under(&mut project, FIRST);
+    let with_a_line = commit(&project);
+    let mut put_back = replaced.clone();
+    put_back.insert(
+        project.dir.path().join("project.inkapolicy"),
+        FIRST.as_bytes().to_vec(),
+    );
+    let parents = [("bbbbbbb", &replaced), ("aaaaaaa", &first)];
+
+    // Act
+    let line = one_step(&project, &with_a_line, &parents);
+    let policy = one_step(&project, &put_back, &parents);
+    let commits = [
+        ("aaaaaaa", &first),
+        ("bbbbbbb", &replaced),
+        ("ccccccc", &with_a_line),
+    ];
+    let since = over(
+        &project,
+        &commits,
+        &[
+            ("bbbbbbb", &["aaaaaaa"]),
+            ("ccccccc", &["bbbbbbb", "aaaaaaa"]),
+        ],
+    );
+
+    // Assert: one parent is enough to fail the line, and the policy of a
+    // merge is older than the formal version of no parent.
+    assert_eq!(line.len(), 1, "{line:?}");
+    assert!(line[0].starts_with("records/alice.jsonl: line 1, which HEAD adds, names an older"));
+    assert_eq!(
+        since,
+        [
+            "records/alice.jsonl: line 1, which commit ccccccc adds, names an older version of \
+             the policy than the policy in the file of commit ccccccc and of one of its parent \
+             commits bbbbbbb, aaaaaaa: a record names the version it is written under"
+        ]
+    );
+    assert_eq!(policy.len(), 1, "{policy:?}");
+    assert!(
+        policy[0].starts_with("project.inkapolicy: the policy of HEAD cannot be reached"),
+        "{policy:?}"
+    );
+}
+
+#[test]
+fn taking_the_policy_away_fails_the_step_that_does_it_and_no_step_after_it() {
+    // Arrange: a formal policy; a commit whose manifest names no policy,
+    // and one whose manifest is of format 2; and a commit after each.
+    let project = founded();
+    let founded = commit(&project);
+    let manifest = project.dir.path().join("inka.toml");
+    let with = |text: &str| {
+        let mut files = founded.clone();
+        files.insert(manifest.clone(), text.as_bytes().to_vec());
+        files
+    };
+    let unnamed = with("[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n");
+    let format_2 = with(
+        "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\n\
+         current = \"M1\"\n\n[values]\nfiles = []\n",
+    );
+
+    // Act
+    let removed = |commit: &Files| {
+        (
+            one_step(&project, commit, &[("aaaaaaa", &founded)]),
+            one_step(&project, commit, &[("bbbbbbb", commit)]),
+        )
+    };
+    let (of_unnamed, after_unnamed) = removed(&unnamed);
+    let (of_format_2, after_format_2) = removed(&format_2);
+    let since = over(
+        &project,
+        &[
+            ("aaaaaaa", &founded),
+            ("bbbbbbb", &format_2),
+            ("ccccccc", &format_2),
+        ],
+        &[("bbbbbbb", &["aaaaaaa"]), ("ccccccc", &["bbbbbbb"])],
+    );
+
+    // Assert
+    let said = "inka.toml: HEAD has no policy, and a version of the policy was formal in a \
+                parent commit of HEAD: the policy is removed, which fails the check of the step \
+                that does it";
+    assert_eq!(of_unnamed, [said]);
+    assert_eq!(of_format_2, [said]);
+    assert_eq!(after_unnamed, [] as [&str; 0]);
+    assert_eq!(after_format_2, [] as [&str; 0]);
+    assert_eq!(
+        since,
+        [
+            "inka.toml: commit bbbbbbb has no policy, and a version of the policy was formal in \
+             its parent commit aaaaaaa: the policy is removed, which fails the check of the step \
+             that does it"
+        ]
+    );
 }
 
 #[test]

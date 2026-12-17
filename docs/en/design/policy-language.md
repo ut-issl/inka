@@ -326,14 +326,26 @@ acceptance of the whole file would invite accepting without reading.
   under `any(1)` anyone who is still there could give it again, so asking for it again would protect nothing.
   What guards a restart is the check against the history below.
 - **The check against the history.** The check of record lines against the parent commits (`spec.md`, Evaluation
-  semantics) also checks versions. An added record line on a node that names an older version than the policy in
-  the file of its commit or of the parent fails it, and so does an added record line on a part that names an older
-  version than the one that was formal in the parent commit; a replacement of P by Q passes, since its acceptances
-  name P: from one commit alone, a record that names an old version because it
-  is old cannot be told from one written today under that name by someone who has left a role. A step whose
-  policy cannot be reached from the version that was formal in the parent commit is a restart, and fails it. So
-  only the pull request that contains a restart fails its checks, and whether it is merged is decided by the
-  repository.
+  semantics) also checks versions. An added record line on a node fails it when it names an older version than both
+  the policy in the file of its commit and the policy in the file of the parent: a pull request that replaces P by
+  Q, squashed into one commit, may carry records written under P, the policy of its parent, and passes. An added
+  record line on a part fails it when it names an older version than the one that was formal in the parent commit;
+  a replacement of P by Q passes, since its acceptances name P: from one commit alone, a record that names an old
+  version because it is old cannot be told from one written today under that name by someone who has left a role.
+  A step whose policy cannot be reached from the version that was formal in the parent commit is a restart, and
+  fails it. So does a step that takes the policy away where a version was formal in the parent commit: its manifest
+  names no policy, or it goes back to format 2. So only the pull request that contains a restart or a removal fails
+  its checks, and whether it is merged is decided by the repository.
+  - *After a restart.* Every version that was formal before a restart is older than the restarted version, so a
+    record added later that names one of them fails; the records that were there already keep the roles of their
+    versions. No mark says which versions those are. They are read from the commit: the formal versions that have
+    nothing in common with the formal version in the file — neither replaced the other, and no version was replaced
+    by both.
+  - *A merge.* A line is added by a merge when no parent has it. Such a line fails when the version it names is
+    older than the policy of the merge and of any one parent, or, on a part, than the version that was formal in
+    any one parent. The policy of a merge must be reached from the version that was formal in at least one parent,
+    and be older than the version that was formal in none. So two branches that each replaced the same version
+    merge with the policy of either, and a merge with an old commit brings no old version back.
 - **Where.** The parts of a policy are reviewed apart from the argument: with `inka review --policy`, and on a page
   of their own in the Web UI. Each changed part is shown with the difference of the canonical forms from the
   replaced version. For a rule, the review also shows the number of nodes it selects and the nodes whose

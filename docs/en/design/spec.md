@@ -1188,24 +1188,43 @@ record can be written.
     working tree is not held to them: a line that is in no commit is not
     checked. A line is added by a commit when no parent of the commit has
     it, so a line a merge takes from one of its parents is checked in the
-    step that wrote it. Three things stop the evaluation: an added record on
-    a node that names an older version than the policy in the file of the
-    commit or of the parent; an added record on a part of the policy that
-    names an older version than the one that was formal in the parent; and a
-    policy that is formal in the commit and cannot be reached from the
-    version that was formal in the parent — it is neither that version nor
-    one that replaced it — which is a restart. A record is named by the
-    path, the number of the line and the commit, and a restart by the policy
-    file and the commit. A version is older than another when the other
-    replaced it, directly or through other versions, as the commit or a
-    parent of it shows; nothing compares versions by time. Which version is
-    formal in a commit is read from its policy file, its stored versions and
-    its records on parts, as the evaluation reads it from the working tree;
-    while the policy in the file is not formal, it is the versions that
-    policy could replace. A record that names no version is held to none. A
-    commit of a range whose record lines or stored versions cannot be read
-    is reported with its `records/`, and its versions are not checked; of
-    HEAD, the evaluation that follows names the line.
+    step that wrote it. Four things stop the evaluation: an added record on
+    a node that names an older version than both the policy in the file of
+    the commit and that of the parent; an added record on a part of the
+    policy that names an older version than the one that was formal in the
+    parent; a policy that is formal in the commit and cannot be reached from
+    the version that was formal in the parent — it is neither that version
+    nor one that replaced it — which is a restart; and a commit without a
+    policy, because its manifest names none or it is of format 2, where the
+    parent had a policy and a version of it was formal. A record is named by
+    the path, the number of the line and the commit, a restart by the policy
+    file and the commit, and a removed policy by `inka.toml` and the commit.
+    Each fails the step that makes it and no step after it.
+    - Older. A version is older than another when the other replaced it,
+      directly or through other versions, as the commit or a parent of it
+      shows; nothing compares versions by time. After a restart, every
+      version that was formal before it is older than the restarted version:
+      in a commit whose policy in the file is formal, a formal version is
+      older than that one when the two have nothing in common — neither
+      replaced the other, and no version was replaced by both. No file, lock
+      or field of a record marks a restart. While the policy in the file is
+      not formal, the commit does not say which of the versions it could
+      replace came after a restart, and a record that names the last version
+      that was formal before the restart is not failed.
+    - Formal. Which version is formal in a commit is read from its policy
+      file, its stored versions and its records on parts, as the evaluation
+      reads it from the working tree; while the policy in the file is not
+      formal, it is the versions that policy could replace. A record that
+      names no version is held to none.
+    - A merge. A line a merge adds fails when the version it names is older
+      than the policy of the merge and of any one parent, or, on a part,
+      than the version that was formal in any one parent. The policy of a
+      merge must be reached from the version that was formal in at least one
+      parent, and be older than the version that was formal in none. A
+      merge without a policy fails when any one parent had a formal one.
+    - Not read. A commit of a range whose record lines or stored versions
+      cannot be read is reported with its `records/`, and its versions are
+      not checked; of HEAD, the evaluation that follows names the line.
   - What is reported. Everything that is missing, in the order of the files
     and of the lines: the path, the number of the line in the file of the
     commit that has it, and that commit — HEAD for what is missing from the

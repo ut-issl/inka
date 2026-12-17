@@ -39,11 +39,19 @@
 //! - the policy in the file of the commit, once it is formal, must be
 //!   reached from the version that was formal in the parent: it is that
 //!   version, or it replaced it, directly or through other versions. A
-//!   policy that is not is a restart, and fails the one step that makes it.
+//!   policy that is not is a restart, and fails the one step that makes it;
+//! - a commit must not take the policy away where one was formal in the
+//!   parent, which fails that step as a restart does.
 //!
 //! A version is older than another when the other replaced it, directly or
 //! through other versions ([`Standing::replaced`]); nothing compares two
-//! versions by time. Which version is formal in a commit is read from the
+//! versions by time. After a restart, the versions that were formal before
+//! it are older than the restarted one, which is the formal version in the
+//! file and has nothing in common with them ([`Standing::apart`]).
+//!
+//! Of a merge, a line is added when no parent has it, and one parent is
+//! enough to fail it; the policy of the merge must be reached from one
+//! parent at least, and be older than the formal version of none. Which version is formal in a commit is read from the
 //! policy file, the stored versions and the records on parts of that commit
 //! ([`Standing`]), as the evaluation reads it from the working tree.
 //!
@@ -134,15 +142,19 @@ pub enum What {
     /// A line of a record file the commit adds, by its number in the
     /// commit's file, from 1: a record on a node that names an older
     /// version of the policy than the policy in the file of the commit and
-    /// of every parent of it.
+    /// of a parent of it.
     OlderOnNode(usize),
     /// The same for a record on a part of the policy, which names an older
-    /// version than the one that was formal in every parent of the commit.
+    /// version than the one that was formal in a parent of the commit.
     OlderOnPart(usize),
     /// The policy file of the commit, whose version is formal and cannot be
     /// reached from the version that was formal in a parent of the commit:
     /// a restart of the policy.
     Restart,
+    /// The manifest of the commit, which names no policy, or is of format
+    /// 2, where a parent of the commit had a policy with a formal version:
+    /// the policy is taken away.
+    PolicyRemoved,
     /// The directory of the records of the commit, whose record lines or
     /// stored versions do not read: the versions they name were not
     /// checked. Said of a commit of a range; of `HEAD` in the check of one
@@ -174,6 +186,10 @@ impl What {
                  formal in {parents}: it is a restart of the policy, which fails the check of \
                  the step that makes it"
             ),
+            What::PolicyRemoved => format!(
+                "{path}: {commit} has no policy, and a version of the policy was formal in \
+                 {parents}: the policy is removed, which fails the check of the step that does it"
+            ),
             What::Unreadable => format!(
                 "{path}: the records of {commit} cannot be read, so the versions of the policy \
                  they name were not checked against the history"
@@ -189,7 +205,7 @@ impl fmt::Display for Missing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(said) = self
             .what
-            .of_versions(&self.path, "HEAD", "every parent commit of HEAD")
+            .of_versions(&self.path, "HEAD", "a parent commit of HEAD")
         {
             return f.write_str(&said);
         }
@@ -218,7 +234,11 @@ impl fmt::Display for Missing {
                 );
             }
             // Said above.
-            What::OlderOnNode(_) | What::OlderOnPart(_) | What::Restart | What::Unreadable => {
+            What::OlderOnNode(_)
+            | What::OlderOnPart(_)
+            | What::Restart
+            | What::PolicyRemoved
+            | What::Unreadable => {
                 return Ok(());
             }
             What::LinkedDirectory => {
@@ -543,9 +563,9 @@ impl fmt::Display for Removed {
     /// has `HEAD`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let parents = match self.parent.as_str() {
-            "" => format!("every parent commit of commit {}", self.commit),
+            "" => format!("a parent commit of commit {}", self.commit),
             one if !one.contains(", ") => format!("its parent commit {one}"),
-            several => format!("its parent commits {several}"),
+            several => format!("one of its parent commits {several}"),
         };
         let named = format!("commit {}", self.commit);
         if let Some(said) = self.what.of_versions(&self.path, &named, &parents) {
@@ -568,9 +588,11 @@ impl fmt::Display for Removed {
                  or changed in commit {commit}"
             ),
             // Said above.
-            What::OlderOnNode(_) | What::OlderOnPart(_) | What::Restart | What::Unreadable => {
-                Ok(())
-            }
+            What::OlderOnNode(_)
+            | What::OlderOnPart(_)
+            | What::Restart
+            | What::PolicyRemoved
+            | What::Unreadable => Ok(()),
             What::Link => write!(
                 f,
                 "{path}: a symbolic link in commit {commit}: a record file committed as a \
@@ -762,26 +784,82 @@ fn policies_named(project_dir: &Path, committed: &Committed, policies: &mut BTre
     policies.extend(commits.filter_map(|files| policy_named(project_dir, files)));
 }
 
-/// How the versions of the policy stand in the commit that holds `files`,
-/// in the project at `project_dir`: `None` when the commit is not of format
-/// 3, and an error when its record lines or its stored versions do not
-/// read.
+/// What a commit is to the check of the versions of the policy.
+enum Held {
+    /// Its manifest is not there or does not read: nothing is said of it.
+    Unknown,
+    /// It is of format 2, which has no policy.
+    Before,
+    /// It is of format 3: how the versions stand in it, or an error when
+    /// its record lines or its stored versions do not read; and whether its
+    /// manifest names a policy.
+    Format3 {
+        standing: Result<Standing, ()>,
+        names_a_policy: bool,
+    },
+}
+
+impl Held {
+    /// How the versions stand in the commit, when that is read.
+    fn standing(&self) -> Option<&Standing> {
+        match self {
+            Held::Format3 {
+                standing: Ok(standing),
+                ..
+            } => Some(standing),
+            _ => None,
+        }
+    }
+
+    /// Whether the commit takes the policy away: it has none, and one of
+    /// `parents` had a policy in its file with a version that was formal.
+    /// Said of this step only: the parent of the next has no policy.
+    fn takes_the_policy_from(&self, parents: &[Option<Standing>]) -> bool {
+        self.has_no_policy()
+            && parents
+                .iter()
+                .flatten()
+                .any(|parent| parent.file().is_some() && !parent.formal().is_empty())
+    }
+
+    /// Whether the commit has no policy: it is of format 2, or its manifest
+    /// names none.
+    fn has_no_policy(&self) -> bool {
+        matches!(
+            self,
+            Held::Before
+                | Held::Format3 {
+                    names_a_policy: false,
+                    ..
+                }
+        )
+    }
+}
+
+/// What the commit that holds `files` is to the check of the versions, in
+/// the project at `project_dir`.
 ///
 /// Only the records on parts are read, and verified under `issuers`: which
 /// version is formal is read from them and from the stored versions.
-fn standing_of(
-    project_dir: &Path,
-    files: &Files,
-    issuers: &Issuers,
-) -> Option<Result<Standing, ()>> {
-    let manifest = std::str::from_utf8(files.get(&project_dir.join(MANIFEST))?).ok()?;
-    if parse_manifest(manifest).ok()?.project.format != Format::V3 {
-        return None;
+fn held_of(project_dir: &Path, files: &Files, issuers: &Issuers) -> Held {
+    let manifest = files
+        .get(&project_dir.join(MANIFEST))
+        .and_then(|manifest| std::str::from_utf8(manifest).ok())
+        .and_then(|manifest| parse_manifest(manifest).ok());
+    let Some(manifest) = manifest else {
+        return Held::Unknown;
+    };
+    if manifest.project.format != Format::V3 {
+        return Held::Before;
     }
     let policy = policy_named(project_dir, files)
         .and_then(|inside| files.get(&project_dir.join(inside)))
         .and_then(|text| std::str::from_utf8(text).ok());
-    Some(read_store(project_dir, files, issuers).map(|records| Standing::of(policy, &records)))
+    Held::Format3 {
+        standing: read_store(project_dir, files, issuers)
+            .map(|records| Standing::of(policy, &records)),
+        names_a_policy: manifest.policy.is_some(),
+    }
 }
 
 /// The records on parts and the stored versions among `files`, as the store
@@ -838,17 +916,30 @@ fn versions_held(
     issuers: &Issuers,
 ) -> Vec<(PathBuf, What)> {
     let records_dir = project_dir.join(RECORDS_DIR);
-    let standing = match standing_of(project_dir, head, issuers) {
-        None => return Vec::new(),
-        Some(Err(())) => return vec![(records_dir, What::Unreadable)],
-        Some(Ok(standing)) => standing,
-    };
+    let commit = held_of(project_dir, head, issuers);
     // A parent that is not of format 3, or does not read, has no version
     // that is formal.
     let before: Vec<Option<Standing>> = parents
         .iter()
-        .map(|files| standing_of(project_dir, files, issuers).and_then(Result::ok))
+        .map(|files| held_of(project_dir, files, issuers).standing().cloned())
         .collect();
+    let mut found = Vec::new();
+    if commit.takes_the_policy_from(&before) {
+        found.push((project_dir.join(MANIFEST), What::PolicyRemoved));
+    }
+    let standing = match commit {
+        Held::Unknown | Held::Before => return found,
+        Held::Format3 {
+            standing: Err(()), ..
+        } => {
+            found.push((records_dir, What::Unreadable));
+            return found;
+        }
+        Held::Format3 {
+            standing: Ok(standing),
+            ..
+        } => standing,
+    };
     // A replacement is one whichever of the commits shows it: an
     // acceptance taken back in the commit does not make an old version a
     // new one.
@@ -860,40 +951,36 @@ fn versions_held(
                 .any(|parent| parent.replaced(older, newer))
     };
     // Whether `named` is older than what is formal in a commit: than every
-    // version a record written there on a part could name.
+    // version a record written there on a part could name. Beside what
+    // that version replaced, every version that is formal and has nothing
+    // in common with the formal version in the file is older than it: the
+    // one in the file was accepted again under no policy, as a restart,
+    // and the others were formal before it. Which of the two was there
+    // first is not read from the store, which has no order: it is the one
+    // the file has left.
     let older_than = |named: &str, commit: &Standing| {
-        !commit.formal().is_empty() && commit.formal().iter().all(|formal| older(named, formal))
+        !commit.formal().is_empty()
+            && commit.formal().iter().all(|formal| {
+                older(named, formal)
+                    || (commit.file() == Some(formal.as_str()) && commit.apart(named, formal))
+            })
     };
-    // PROVISIONAL (#585, open question): the design speaks of "the parent"
-    // of a commit, and does not say which parent of a merge counts. Until
-    // it does, a merge fails only what every one of its parents fails,
-    // which is the least that can be asked: one parent that allows a line,
-    // or the policy, lets it through.
-    let older_than_every_parent = |named: &str| {
-        before.iter().all(|parent| {
-            parent
-                .as_ref()
-                .is_some_and(|parent| older_than(named, parent))
-        })
+    // Of a merge, one parent is enough to fail a line: a parent that was
+    // left behind, an old commit among them, does not let through what the
+    // other does not.
+    let older_than_a_parent = |named: &str| {
+        before
+            .iter()
+            .flatten()
+            .any(|parent| older_than(named, parent))
     };
 
-    let mut found = Vec::new();
     for (path, content) in head {
         if !matches!(kind_of(&records_dir, path), Some(Kind::Records)) {
             continue;
         }
         let lines = lines(content);
-        // A line is added by the commit when no parent has it: a line that
-        // a merge takes from one of its parents was added, and checked, in
-        // the step that wrote it.
-        let mut added = vec![true; lines.len()];
-        for parent in parents {
-            let theirs = parent.get(path).map(Vec::as_slice).unwrap_or_default();
-            let new = lost(&lines, &self::lines(theirs));
-            for (added, new) in added.iter_mut().zip(new) {
-                *added &= new;
-            }
-        }
+        let added = added_by(&lines, path, parents);
         for (index, line) in lines.iter().enumerate() {
             if !added[index] {
                 continue;
@@ -907,12 +994,14 @@ fn versions_held(
             // A record that names no version claims the roles of none.
             let what = match &record {
                 Recorded::Node(record) => record.policy_hash().and_then(|named| {
-                    (older_than(named, &standing) && older_than_every_parent(named))
-                        .then_some(What::OlderOnNode(index + 1))
+                    // Older than both: a step that replaces the policy
+                    // may add records written under the one of its parent.
+                    (older_than(named, &standing)
+                        && (before.is_empty() || older_than_a_parent(named)))
+                    .then_some(What::OlderOnNode(index + 1))
                 }),
                 Recorded::Part(record) => record.policy_hash().and_then(|named| {
-                    (!before.is_empty() && older_than_every_parent(named))
-                        .then_some(What::OlderOnPart(index + 1))
+                    older_than_a_parent(named).then_some(What::OlderOnPart(index + 1))
                 }),
             };
             found.extend(what.map(|what| (path.clone(), what)));
@@ -922,19 +1011,27 @@ fn versions_held(
     // The policy in the file is formal, by acceptances that reach back to
     // nothing that was formal in a parent: neither that version nor one
     // that replaced it. A policy that is not formal yet is a proposal, and
-    // a first version has no formal version before it.
+    // a first version has no formal version before it. Of a merge, the
+    // policy is reached from one parent at least, which lets two branches
+    // that each replaced the same version keep one of the two; and it is
+    // older than the formal version of no parent, which keeps a merge with
+    // an old commit from putting an old version back.
+    let with_a_formal_version: Vec<&Standing> = before
+        .iter()
+        .flatten()
+        .filter(|parent| !parent.formal().is_empty())
+        .collect();
     if let Some(version) = standing.file()
         && standing.file_is_formal()
-        && !before.is_empty()
-        && before.iter().all(|parent| {
-            parent.as_ref().is_some_and(|parent| {
-                !parent.formal().is_empty()
-                    && !parent
-                        .formal()
-                        .iter()
-                        .any(|formal| formal == version || older(formal, version))
-            })
-        })
+        && !with_a_formal_version.is_empty()
+        && (!with_a_formal_version.iter().any(|parent| {
+            parent
+                .formal()
+                .iter()
+                .any(|formal| formal == version || older(formal, version))
+        }) || with_a_formal_version
+            .iter()
+            .any(|parent| older_than(version, parent)))
     {
         let policy = policy_named(project_dir, head).map_or_else(
             || project_dir.join(MANIFEST),
@@ -943,6 +1040,22 @@ fn versions_held(
         found.push((policy, What::Restart));
     }
     found
+}
+
+/// For each of `lines`, the lines of the record file at `path` in a
+/// commit, whether the commit adds it: no parent has it, `parents` being
+/// what each parent of the commit holds. A line that a merge takes from one
+/// of its parents was added, and checked, in the step that wrote it.
+fn added_by(lines: &[&[u8]], path: &Path, parents: &[&Files]) -> Vec<bool> {
+    let mut added = vec![true; lines.len()];
+    for parent in parents {
+        let theirs = parent.get(path).map(Vec::as_slice).unwrap_or_default();
+        let new = lost(lines, &self::lines(theirs));
+        for (added, new) in added.iter_mut().zip(new) {
+            *added &= new;
+        }
+    }
+    added
 }
 
 /// What a file under the records directory is to the check.

@@ -222,6 +222,9 @@ pub struct Standing {
     file: Option<String>,
     file_is_formal: bool,
     formal: Vec<String>,
+    /// Every version that is formal by its acceptances, whatever hold is in
+    /// force.
+    accepted: Vec<String>,
     rests_on: Vec<(String, String)>,
 }
 
@@ -283,6 +286,10 @@ impl Standing {
                 .into_iter()
                 .map(|index| versions[index].name.clone())
                 .collect(),
+            accepted: (0..versions.len())
+                .filter(|index| without_holds[*index])
+                .map(|index| versions[index].name.clone())
+                .collect(),
             rests_on,
         }
     }
@@ -321,6 +328,27 @@ impl Standing {
         self.rests_on
             .iter()
             .any(|(below, above)| below == older && above == newer)
+    }
+}
+
+impl Standing {
+    /// Whether the versions `one` and `other` are formal by their
+    /// acceptances and have nothing in common: neither replaced the other,
+    /// and no version was replaced by both, directly or through other
+    /// versions. So it is between a version accepted again under no policy,
+    /// a restart, and the versions that were formal before it; two branches
+    /// that each replaced the same version are not apart.
+    #[must_use]
+    pub fn apart(&self, one: &str, other: &str) -> bool {
+        let accepted = |version: &str| self.accepted.iter().any(|name| name == version);
+        let below = |version: &str, under: &str| version == under || self.replaced(under, version);
+        one != other
+            && accepted(one)
+            && accepted(other)
+            && !self
+                .accepted
+                .iter()
+                .any(|common| below(one, common) && below(other, common))
     }
 }
 
