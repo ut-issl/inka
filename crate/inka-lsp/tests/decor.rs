@@ -1144,6 +1144,7 @@ fn in_a_project_of_format_3_a_lens_follows_the_rules_of_the_policy() {
     .expect("policy");
     let a = temp.path().join("argument/a.inka");
     std::fs::write(&a, format!("{MARKED_ARGUMENT}{FIAT_ARGUMENT}")).expect("a.inka");
+    found_policy(temp.path(), "founder");
     accept_all(temp.path(), "alice");
     let client = Client::start();
     let uri = uri_of(&a);
@@ -1224,5 +1225,42 @@ fn accept_all(root: &Path, approver: &str) {
             "{}: {response:?}",
             node.id
         );
+    }
+}
+
+/// Makes the policy of the project of format 3 at `root` formal as a first
+/// version: `founder` accepts each of its parts, under no policy. Until then
+/// a lens on the first line says that the policy is not accepted.
+fn found_policy(root: &Path, founder: &str) {
+    let argument = inka_core::argument::load_argument(root).expect("the project loads");
+    let policy = argument
+        .policy_canonical
+        .as_ref()
+        .expect("the project has a policy");
+    let store = inka_core::records::store_dir(root, argument.view.format);
+    let storage = inka_core::storage::WorkingTree::new(root);
+    let reviewer = inka_core::review::Reviewer {
+        storage: &storage,
+        records_dir: &store,
+        approver: founder,
+        phase: &argument.manifest.phases.current,
+        policy_canonical: Some(policy),
+        frontend: inka_core::record::v2::Frontend::Review,
+        issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
+    };
+    for (part, second) in policy.parts.iter().zip(0..) {
+        inka_core::recording::apply_on_part(
+            &reviewer,
+            inka_core::recording::PartOperation::Accept {
+                part: part.name.clone(),
+                comment: None,
+            },
+            inka_core::recording::Replaced::AsRecorded,
+            format!("2026-12-01T00:00:{second:02}Z")
+                .parse()
+                .expect("valid timestamp"),
+        )
+        .expect("the part is accepted");
     }
 }

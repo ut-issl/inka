@@ -263,6 +263,8 @@ fn role_with_a_count_is_met_by_that_many_members() {
         "pdr",
         rules,
     );
+    // The roles of a record are those of a formal version.
+    project.adopt_policy("founder");
     project.accept("carol", "cell");
     let by_one = project.evaluate();
 
