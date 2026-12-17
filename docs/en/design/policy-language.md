@@ -302,12 +302,12 @@ acceptance of the whole file would invite accepting without reading.
 - **What the evaluation does not do.** It does not find a latest version, does not put branches in an order, and
   does not decide which of several formal versions a change should replace. Choosing the replaced version is the
   reviewer's act. Proposing one, such as the version of the policy in the parent commit, is a front end's.
-  Holding the choice to the parent commit is the check against the history's, below.
+  What holds the choice to the parent commit is the check against the history, below.
 - **Cases.** Each follows from the above, with nothing added for it.
   - *A first version.* No version is formal. Its records name `null`, and it is formal once every part has an
     acceptance.
   - *A restart.* Records name `null` while a version is formal. The version becomes formal as a first version
-    does, and the check against the history fails the pull request that contains it.
+    does. The check against the history fails the pull request that contains it.
   - *Two branches that replace the same version.* The records of each name that version, and after a merge both
     are formal. A later change replaces the one its reviewer states.
   - *A part taken back to an earlier text.* The acceptance of that part names the version being replaced. It is
@@ -353,10 +353,11 @@ acceptance of the whole file would invite accepting without reading.
   replace each version that an acceptance of one of its parts names, when the version named does not have that
   part with that hash: the parts whose acceptances are missing, and the rules they do not meet. It reports the
   same under no policy when an acceptance that names no version is on a part that no formal version has with
-  that hash. When a version so named is not formal itself, eval says so, with the holds that keep it out. When
-  there is none to report, it says that no acceptance of a part names a version to replace yet. The holds in
-  force on the parts of the version in the file come last. Records written meanwhile name that version, and hold
-  its roles once it is formal.
+  that hash. When a version so named is not formal itself, eval says so, with the holds that keep it out: those
+  on its own parts, and, apart from them, those on the parts of each version it rests on that a hold keeps out,
+  under that version. When there is none to report, it says that no acceptance of a part names a version to
+  replace yet. The holds in force on the parts of the version in the file come last. Records on nodes written
+  meanwhile name that version, and hold its roles once it is formal.
 - **The first version and a restart.** The first version is accepted under no policy: the acceptances of its parts
   carry `null`, and `any(1)` applies. Who may start a policy is decided, as who may be a reviewer is, by the
   permissions of the place that hosts the repository. When everyone the rules ask for has left, the policy can be

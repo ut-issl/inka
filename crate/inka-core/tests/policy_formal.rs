@@ -10,7 +10,9 @@
 use std::fs;
 
 use inka_core::eval::{BlameReason, Evaluation};
-use inka_core::policy::formal::{MissingPart, NotFormal, PartHold, Replacing, not_formal_lines};
+use inka_core::policy::formal::{
+    KeptOutThrough, MissingPart, NotFormal, PartHold, Replacing, not_formal_lines,
+};
 use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Label, Record};
 use inka_core::record::v3::{NodeFields, Part, PartFields, PartRecord};
@@ -115,6 +117,7 @@ fn lacking(replaces: Option<&str>, missing: &[(String, Vec<String>)]) -> Replaci
         replaces: replaces.map(str::to_owned),
         formal: true,
         kept_out_by: Vec::new(),
+        kept_out_through: Vec::new(),
         missing: missing
             .iter()
             .map(|(part, rules)| MissingPart {
@@ -1298,6 +1301,7 @@ fn a_version_named_as_replaced_that_a_hold_keeps_out_is_reported_with_the_hold()
                     replaces: Some(of_the_second.clone()),
                     formal: false,
                     kept_out_by: vec![keeping_it_out],
+                    kept_out_through: Vec::new(),
                     missing: Vec::new(),
                 },
             ],
@@ -1311,6 +1315,170 @@ fn a_version_named_as_replaced_that_a_hold_keeps_out_is_reported_with_the_hold()
             "    current: on hold by ? erin in inka review: not yet".to_owned(),
         ]
     );
+}
+
+/// The hold on a part `hold`, placed by erin in `inka review`, as the
+/// evaluation reports it.
+fn reported_hold(hold: &PartRecord) -> PartHold {
+    PartHold {
+        id: hold.id().to_string(),
+        part: hold.part().to_string(),
+        by: inka_core::judge::Judge {
+            reviewer: "erin".to_owned(),
+            display_name: None,
+            frontend: Frontend::Review,
+        },
+        comment: "not yet".to_owned(),
+    }
+}
+
+/// What the policy in the file says of `replaces`, a version its
+/// acceptances name as the one replaced.
+fn said_of(not_formal: &NotFormal, replaces: &str) -> Replacing {
+    not_formal
+        .replacing
+        .iter()
+        .find(|replacing| replacing.replaces.as_deref() == Some(replaces))
+        .expect("the version is named as replaced")
+        .clone()
+}
+
+#[test]
+fn a_hold_that_keeps_out_a_version_the_version_named_rests_on_is_reported_through_that_one() {
+    // Arrange: a first version, a second that changes the lead, a third
+    // that advances the phase and a fourth that adds a chief, each formal
+    // and accepted to replace the one before.
+    let mut project = founded(FIRST);
+    let first = version(&project);
+    write(&project, &second());
+    project.accept_part("carol", "role:lead", stated(&first));
+    let of_the_second = version(&project);
+    let third = second().replace("current draft", "current pdr");
+    write(&project, &third);
+    project.accept_part("carol", "current", stated(&of_the_second));
+    let of_the_third = version(&project);
+    let fourth = third.replace("{ carol }", "{ carol, dave }");
+    write(&project, &fourth);
+    project.accept_part("carol", "role:chief", stated(&of_the_third));
+    let adopted = is_formal(&project);
+
+    // Act: `current` as the first and the second have it is held, the hold
+    // naming the first version. The second is kept out; the third and the
+    // fourth do not have the part so, and rest on the second.
+    write(&project, FIRST);
+    let hold = hold_formal(&mut project, "erin", "current");
+    write(&project, &fourth);
+    let reported = not_formal(&project);
+    let lines = not_formal_lines(&reported);
+    release_part(&mut project, "frank", &hold, stated(&first));
+    let released = is_formal(&project);
+
+    // Assert: the hold is on no part of the third version, which the
+    // acceptance of the chief names, and is listed under the second, the
+    // version it keeps out; of the second itself it is listed as a hold on
+    // its own parts. Nothing is on a part of the version in the file.
+    assert!(adopted);
+    assert_eq!(
+        said_of(&reported, &of_the_third),
+        Replacing {
+            replaces: Some(of_the_third.clone()),
+            formal: false,
+            kept_out_by: Vec::new(),
+            kept_out_through: vec![KeptOutThrough {
+                version: of_the_second.clone(),
+                holds: vec![reported_hold(&hold)],
+            }],
+            missing: Vec::new(),
+        }
+    );
+    assert_eq!(
+        said_of(&reported, &of_the_second),
+        Replacing {
+            replaces: Some(of_the_second.clone()),
+            formal: false,
+            kept_out_by: vec![reported_hold(&hold)],
+            kept_out_through: Vec::new(),
+            missing: Vec::new(),
+        }
+    );
+    assert_eq!(reported.holds, []);
+    let at = lines
+        .iter()
+        .position(|line| line.starts_with(&format!("  to replace {of_the_third}")))
+        .expect("the third version is named");
+    assert_eq!(
+        lines[at..],
+        [
+            format!("  to replace {of_the_third}: that version is not formal, kept out by:"),
+            format!("    through {of_the_second}, a version it rests on:"),
+            "      current: on hold by ? erin in inka review: not yet".to_owned(),
+        ]
+    );
+    // Releasing that hold alone makes the version in the file formal
+    // again, with no further acceptance.
+    assert!(released);
+}
+
+#[test]
+fn a_hold_on_a_version_that_a_formal_version_replaced_is_not_reported_through_the_formal_one() {
+    // Arrange: a first version and a second that changes the lead. A
+    // third advances the phase, its change accepted to replace the second
+    // and, on another branch, to replace the first. A fourth adds a chief and a fifth a phase,
+    // each accepted to replace the one before.
+    let mut project = founded(FIRST);
+    let first = version(&project);
+    write(&project, &second());
+    project.accept_part("carol", "role:lead", stated(&first));
+    let of_the_second = version(&project);
+    let third = second().replace("current draft", "current pdr");
+    write(&project, &third);
+    let mut elsewhere = project.fork();
+    project.accept_part("carol", "current", stated(&of_the_second));
+    elsewhere.accept_part("carol", "current", stated(&first));
+    project.merge(&elsewhere);
+    let of_the_third = version(&project);
+    let fourth = third.replace("{ carol }", "{ carol, dave }");
+    write(&project, &fourth);
+    project.accept_part("carol", "role:chief", stated(&of_the_third));
+    let of_the_fourth = version(&project);
+    let fifth = fourth.replace("{ draft, pdr }", "{ draft, pdr, cdr }");
+    write(&project, &fifth);
+    project.accept_part("carol", "phases", stated(&of_the_fourth));
+    let adopted = is_formal(&project);
+
+    // Act: `current` as the first and the second have it is held, the hold
+    // naming the first: the second is kept out, and the third stays formal,
+    // replacing the first. On another branch, which adds the same chief to
+    // the first version, the chiefs as the fourth and the fifth have them
+    // are held, the hold naming the first: both are kept out.
+    write(&project, FIRST);
+    hold_formal(&mut project, "erin", "current");
+    write(&project, &third);
+    let the_third_stays = is_formal(&project);
+    let mut branch = project.fork();
+    write(&branch, &FIRST.replace("{ carol }", "{ carol, dave }"));
+    let on_the_chiefs = hold_part(&mut branch, "erin", "role:chief", stated(&first));
+    project.merge(&branch);
+    write(&project, &fifth);
+    let reported = not_formal(&project);
+
+    // Assert: the fourth version rests on the third, which is formal, and
+    // on the second through it. What keeps the fourth out is the hold on
+    // its own part; the hold that keeps the second out does not, and is
+    // not listed under it.
+    assert!(adopted);
+    assert!(the_third_stays);
+    assert_eq!(
+        said_of(&reported, &of_the_fourth),
+        Replacing {
+            replaces: Some(of_the_fourth.clone()),
+            formal: false,
+            kept_out_by: vec![reported_hold(&on_the_chiefs)],
+            kept_out_through: Vec::new(),
+            missing: Vec::new(),
+        }
+    );
+    assert_eq!(reported.holds, [reported_hold(&on_the_chiefs)]);
 }
 
 /// A record on the part `part` of the policy `of`, accepted by `reviewer`
@@ -1417,12 +1585,17 @@ fn a_policy_that_is_not_formal_is_said_in_these_lines() {
                 replaces: Some("sha256:dd".to_owned()),
                 formal: false,
                 kept_out_by: vec![hold("sha256:ee", "phases", "wait for the board")],
+                kept_out_through: vec![KeptOutThrough {
+                    version: "sha256:99".to_owned(),
+                    holds: vec![hold("sha256:98", "current", "not before the review")],
+                }],
                 missing: Vec::new(),
             },
             Replacing {
                 replaces: Some("sha256:ff".to_owned()),
                 formal: false,
                 kept_out_by: Vec::new(),
+                kept_out_through: Vec::new(),
                 missing: Vec::new(),
             },
         ],
@@ -1451,6 +1624,8 @@ fn a_policy_that_is_not_formal_is_said_in_these_lines() {
             "  under no policy: no acceptance is missing",
             "  to replace sha256:dd: that version is not formal, kept out by:",
             "    phases: on hold by ? erin in inka review: wait for the board",
+            "    through sha256:99, a version it rests on:",
+            "      current: on hold by ? erin in inka review: not before the review",
             "  to replace sha256:ff: that version is not formal",
             "  list: on hold by ? erin in inka review: a rule is missing",
         ]
