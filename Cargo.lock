@@ -1164,7 +1164,7 @@ dependencies = [
 
 [[package]]
 name = "inka-cli"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "ariadne",
  "assert_cmd",
@@ -1194,7 +1194,7 @@ dependencies = [
 
 [[package]]
 name = "inka-core"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "inka-core",
  "inka-evidence",
@@ -1216,7 +1216,7 @@ dependencies = [
 
 [[package]]
 name = "inka-core-wasm"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "inka-core",
  "jiff",
@@ -1229,7 +1229,7 @@ dependencies = [
 
 [[package]]
 name = "inka-evidence"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "jsonschema",
  "proptest",
@@ -1240,7 +1240,7 @@ dependencies = [
 
 [[package]]
 name = "inka-evidence-py"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "inka-evidence",
  "pyo3",
@@ -1249,7 +1249,7 @@ dependencies = [
 
 [[package]]
 name = "inka-evidence-rust"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "assert_cmd",
  "clap",
@@ -1265,7 +1265,7 @@ dependencies = [
 
 [[package]]
 name = "inka-evidence-wasm"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "inka-evidence",
  "js-sys",
@@ -1276,7 +1276,7 @@ dependencies = [
 
 [[package]]
 name = "inka-lsp"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "inka-core",
  "lsp-server",
