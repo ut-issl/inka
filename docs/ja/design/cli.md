@@ -379,6 +379,8 @@
   blocked の理由と同じ言葉で、その理由を示す。`` no imported test evidence provides `t::contrary` `` である。
   `inka review --list` も、対象の行の下に同じことを示す。`` evidence not there: no imported test evidence
   provides `t::contrary` `` である。
+- 証拠を取り込んでいる `test` の bind は、`test: "<test-id>"` の下に、テストの契約本文を `body` という
+  題の枠に入れて全文示す。改行とインデントを保つ。タブは空白 4 つにし、端末より広い行は切らずに折り返す。
 - 取り込んだ証拠のどれもテストを持たない bind は、理由を示すどこでも、次の 2 通りのどちらかで示す。
   テストを含まない証拠を取り込んでいるときは `` no imported test evidence provides `t::shown` ``、
   `[evidence]` 節がファイルを指定していないときは

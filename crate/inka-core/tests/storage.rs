@@ -194,7 +194,7 @@ fn a_file_that_is_not_a_record_is_written_through_the_same_operation() {
     let storage = in_memory_project();
     let argument = load_argument_with(project_dir(), &storage).expect("the project loads");
     let leaf = argument.view.node("leaf").expect("the leaf exists");
-    let content = serde_json::to_vec(&LocalContent::of(&argument.view, leaf))
+    let content = serde_json::to_vec(&LocalContent::of(&argument.view, &argument.evidence, leaf))
         .expect("a local view serializes");
     let path = project_dir().join("views/leaf.json");
 

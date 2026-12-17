@@ -1751,7 +1751,15 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             },
         };
         let statuses = statuses_of(&reading.page.snapshot.nodes);
-        write_shown(node, &heading, place, view, &statuses, screen, self.out)?;
+        write_shown(
+            node,
+            &heading,
+            place,
+            &data.local,
+            &statuses,
+            screen,
+            self.out,
+        )?;
         if let Some(own) = &data.own {
             let comment = own
                 .comment
