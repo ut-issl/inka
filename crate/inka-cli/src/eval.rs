@@ -21,7 +21,7 @@
 use std::io::{self, Write};
 use std::path::Path;
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use inka_core::eval::{Blame, Evaluation, HoldStanding, LeftOutRecord, NodeStatus, evaluate};
 use inka_core::hash::StoredView;
@@ -29,7 +29,7 @@ use inka_core::history;
 use inka_core::records;
 use inka_core::shell;
 use inka_core::source::{Diagnostics, Error, SourceMap, Warning};
-use inka_core::storage::DiskText;
+use inka_core::storage::{DiskText, Storage, WorkingTree};
 use inka_core::view::ArgumentView;
 use serde::Serialize;
 
@@ -37,6 +37,7 @@ use crate::check::Outcome;
 use inka_core::argument::Argument;
 
 use crate::load::load_project_view;
+use crate::online;
 use crate::render::render;
 
 /// Runs `inka eval` against `project_dir`, writing the verdict to `out` and
@@ -60,6 +61,7 @@ pub fn run(
         tags,
         since,
         verbose,
+        online,
     } = *shape;
     let Some(Argument {
         manifest,
@@ -82,14 +84,46 @@ pub fn run(
         Ok(history) => history,
         Err(outcome) => return Ok(outcome),
     };
-    let records = match records::load(
+    // The records are read through one working tree, which keeps what it
+    // read first: what is checked online and what is evaluated are then one
+    // reading of the store, or the evaluation stops.
+    let tree = WorkingTree::new(project_dir);
+    // After the history: what is checked online is what the record store
+    // holds that it did not hold at the commit `since` was resolved to for
+    // the range, once the range is known to be whole.
+    let checked_online = match (online, since, &range) {
+        (true, Some(since), Some(range)) => {
+            let at = online::At {
+                named: since,
+                commit: &range.since_commit,
+            };
+            if let Err(outcome) = online::check(project_dir, format, &tree, at, err, color)? {
+                return Ok(outcome);
+            }
+            true
+        }
+        _ => false,
+    };
+    let records = match records::load_with(
         &records::store_dir(project_dir, format),
         format,
+        &tree,
         inka_core::identity::Issuers::shipped(),
     ) {
         Ok(records) => records,
         Err(error) => return fail(&error.to_string(), err, color),
     };
+    if checked_online && let Some(path) = tree.state().changed() {
+        let file = path.strip_prefix(project_dir).unwrap_or(path).display();
+        return fail(
+            &format!(
+                "{file} changed while the records were checked online: what would be evaluated \
+                 is not what was checked; run the check again"
+            ),
+            err,
+            color,
+        );
+    }
     let evaluation = match evaluate(
         &view,
         &manifest.phases,
@@ -132,6 +166,9 @@ pub struct Shape<'a> {
     /// reason, instead of only how many: `--verbose`. `--json` gives them
     /// all either way.
     pub verbose: bool,
+    /// Whether the signed records added since `since` are checked online
+    /// too: `--online`.
+    pub online: bool,
 }
 
 /// The range of commits `--since` had checked, as `--json` says it: the
@@ -140,6 +177,15 @@ pub struct Shape<'a> {
 struct HistoryRange {
     since: String,
     head: String,
+    /// The commits of the range that change the records, which `--online`
+    /// takes the added records from; not said.
+    #[serde(skip)]
+    commits: BTreeSet<String>,
+    /// The full id of the commit the range starts after, as it was resolved
+    /// for the range: what `--online` compares the record store with; not
+    /// said.
+    #[serde(skip)]
+    since_commit: String,
 }
 
 /// Checks the records of every commit after `since` up to HEAD against its
@@ -162,6 +208,8 @@ fn over_the_range(
             return Ok(Ok(Some(HistoryRange {
                 since: checked.since,
                 head: checked.head,
+                commits: checked.commits,
+                since_commit: checked.since_commit,
             })));
         }
         Ok(checked) => checked.removed.iter().map(ToString::to_string).collect(),

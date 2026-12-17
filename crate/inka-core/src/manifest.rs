@@ -142,9 +142,12 @@ pub fn require_running_version(text: &str) -> Result<(), VersionMismatch> {
     require_version(text, RUNNING_VERSION)
 }
 
-fn require_version(text: &str, running: &str) -> Result<(), VersionMismatch> {
-    let declared = text
-        .parse::<toml::Table>()
+/// The version of inka the manifest `text` names in `project.inka-version`,
+/// when it names one written as a version; read before, and whatever, the
+/// rest of the manifest says, as [`require_running_version`] reads it.
+#[must_use]
+pub fn declared_version(text: &str) -> Option<String> {
+    text.parse::<toml::Table>()
         .ok()
         .and_then(|table| {
             table
@@ -153,8 +156,11 @@ fn require_version(text: &str, running: &str) -> Result<(), VersionMismatch> {
                 .as_str()
                 .map(str::to_owned)
         })
-        .filter(|version| is_version(version));
-    match declared {
+        .filter(|version| is_version(version))
+}
+
+fn require_version(text: &str, running: &str) -> Result<(), VersionMismatch> {
+    match declared_version(text) {
         Some(project) if project != running => Err(VersionMismatch {
             project,
             running: running.to_string(),

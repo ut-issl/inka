@@ -4,7 +4,10 @@
  *
  * It is supplementary navigation. The queue is the one `inka review --list`
  * prints and the nodes are in the server's parents-first order; nothing here
- * decides what is listed or in what order. The search narrows the list to the
+ * decides what is listed or in what order. The viewer may choose filters and
+ * an order for the queue ({@link QueueControls}); the choice is sent with
+ * the request for the page, and the core arranges what comes back. A filter
+ * by tag or namespace narrows the list of every node too. The search narrows the list to the
  * nodes whose id or description contains what was typed — a filter over text
  * already on the page, not a judgement about the argument. The search is one,
  * shared by both surfaces and remembered in the browser, so a search narrowed
@@ -24,6 +27,7 @@ import { hungAsDefeaters } from '../graph/visibility'
 import { nodePath, type Surface } from '../paths'
 import { neutralize } from '../text/neutralize'
 import { NodeReference } from './NodeReference'
+import { FilterNotice, QueueControls } from './QueueControls'
 import { StatusBadge } from './StatusBadge'
 
 interface Props {
@@ -57,12 +61,18 @@ export function Sidebar({ snapshot, nodes, surface, currentId }: Props) {
           }}
         />
       </div>
+      <QueueControls snapshot={snapshot} />
+      <FilterNotice snapshot={snapshot} />
       {wanted === '' ? (
         <>
           <Queue snapshot={snapshot} nodes={nodes} surface={surface} currentId={currentId} />
           <NodeList
             label="All nodes"
-            heading={`All nodes (${snapshot.order.length})`}
+            heading={
+              snapshot.order.length === snapshot.nodes.length
+                ? `All nodes (${snapshot.order.length})`
+                : `Nodes listed (${snapshot.order.length} of ${snapshot.nodes.length})`
+            }
             ids={snapshot.order}
             nodes={nodes}
             surface={surface}

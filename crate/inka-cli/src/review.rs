@@ -54,6 +54,9 @@ use inka_core::graph::Side;
 use inka_core::identity::{Device, Issuers};
 use inka_core::judge::{self, Judge};
 use inka_core::local::{ChildrenContent, LocalContent};
+use inka_core::queue::QueueChoice;
+#[cfg(test)]
+use inka_core::queue::QueueOrder;
 use inka_core::record::Timestamp;
 use inka_core::record::v2::Frontend;
 use inka_core::records::StoreError;
@@ -78,7 +81,7 @@ mod single;
 mod walk;
 
 pub use single::Decision;
-pub use walk::{StartFailed, StartStep, Uncovered, register, uncovered, unregistered};
+pub use walk::{Uncovered, uncovered, unregistered};
 
 /// What one `inka review` invocation was asked to do.
 #[derive(Debug)]
@@ -89,10 +92,10 @@ pub struct Request {
     /// signed with, whose reviewer is `approver`; `None` writes unsigned
     /// records.
     pub device: Option<Device>,
-    /// The tags the list and the walk are narrowed by: only the nodes that
-    /// carry every one of them, and the holds recorded on nodes that did.
-    /// The counts are not narrowed.
-    pub tags: Vec<String>,
+    /// How the list and the walk are narrowed and ordered: by review state,
+    /// tag and namespace, and in which order (`queue::QueueChoice`). The
+    /// counts are not narrowed.
+    pub choice: QueueChoice,
     /// List each record the filters of the policy leave out, in the list
     /// and at the start and end of the walk, instead of only how many:
     /// `--verbose`.
@@ -340,7 +343,13 @@ pub fn run(
         Ok(page) => page,
         Err(error) => return fail(&error.to_string(), err, color),
     };
-    write_queue(&page, (&request.tags, request.verbose), screen, out)?;
+    write_queue(
+        &page,
+        &argument.view,
+        (&request.choice, request.verbose),
+        screen,
+        out,
+    )?;
     Ok(Outcome::Ok)
 }
 
@@ -436,17 +445,64 @@ fn settled_line(mode: Mode, id: &str, screen: Screen) -> String {
     format!("{} needs no decision any more", screen.target(mode, id))
 }
 
-/// What is said of a target that a walk narrowed by `tags` was to come to
-/// and that no longer carries them as the project reads now.
-fn untagged_line(mode: Mode, id: &str, tags: &[String], screen: Screen) -> String {
-    let named: Vec<String> = tags
-        .iter()
-        .map(|tag| format!("#{}", crate::eval::tag_named(tag)))
-        .collect();
+/// What is said of a target that a narrowed walk was to come to and that
+/// the filters no longer admit as the project reads now: one that lost a
+/// tag, or was moved to another namespace.
+fn untagged_line(mode: Mode, id: &str, choice: &QueueChoice, screen: Screen) -> String {
+    if choice.namespaces.is_empty() && choice.states.is_empty() {
+        return format!(
+            "{} no longer carries {}: left out of this walk",
+            screen.target(mode, id),
+            named_tags(&choice.tags)
+        );
+    }
     format!(
-        "{} no longer carries {}: left out of this walk",
-        screen.target(mode, id),
-        named.join(" ")
+        "{} is no longer listed: left out of this walk",
+        screen.target(mode, id)
+    )
+}
+
+/// Tags as a report names them: `#mass #power`.
+fn named_tags(tags: &[String]) -> String {
+    let named: Vec<String> = tags.iter().map(|tag| format!("#{tag}")).collect();
+    named.join(" ")
+}
+
+/// What a choice shows, in words, for the line a report says while a filter
+/// is active: `what carries #mass`, `what is on-hold or blocked and is in
+/// power or ::`.
+fn shown_only(choice: &QueueChoice) -> String {
+    let mut parts = Vec::new();
+    if !choice.tags.is_empty() {
+        parts.push(format!("carries {}", named_tags(&choice.tags)));
+    }
+    if !choice.states.is_empty() {
+        let states: Vec<&str> = choice.states.iter().map(|state| state.name()).collect();
+        parts.push(format!("is {}", states.join(" or ")));
+    }
+    if !choice.namespaces.is_empty() {
+        let namespaces: Vec<&str> = choice
+            .namespaces
+            .iter()
+            .map(|namespace| {
+                if namespace.is_empty() {
+                    "::"
+                } else {
+                    namespace
+                }
+            })
+            .collect();
+        parts.push(format!("is in {}", namespaces.join(" or ")));
+    }
+    format!("what {}", parts.join(" and "))
+}
+
+/// The sentence a report says while a filter is active: what it shows, and
+/// that `whole` is not narrowed by it.
+fn filter_line(choice: &QueueChoice, shown: &str, whole: &str) -> String {
+    format!(
+        "showing only {}: {shown}; {whole} of the whole argument",
+        shown_only(choice)
     )
 }
 
@@ -523,7 +579,8 @@ fn prompt_comment(
 /// that carried them. The list says so while they are given.
 fn write_queue(
     page: &PageData,
-    (tags, verbose): (&[String], bool),
+    view: &ArgumentView,
+    (choice, verbose): (&QueueChoice, bool),
     screen: Screen,
     out: &mut impl Write,
 ) -> io::Result<()> {
@@ -546,22 +603,22 @@ fn write_queue(
         }
     }
     writeln!(out, "{summary}")?;
-    let queue = &narrowed(queue, &page.snapshot.nodes, tags);
+    let queue = &choice.arrange(view, queue);
     let holds: Vec<InForce<'_>> = holds_in_force(&page.snapshot.nodes, failing)
         .into_iter()
-        .filter(|hold| crate::eval::carries(&hold.hold.tags, tags))
+        .filter(|hold| choice.admits_hold(&hold.hold.tags, hold.hold.without_target))
         .collect();
     let failing: Vec<FailingHold> = failing
         .iter()
-        .filter(|hold| crate::eval::carries(&hold.tags, tags))
+        .filter(|hold| choice.admits_hold(&hold.tags, hold.without_target))
         .cloned()
         .collect();
-    if !tags.is_empty() {
+    if choice.filters() {
         writeln!(
             out,
             "{}",
-            crate::eval::filter_line(
-                tags,
+            filter_line(
+                choice,
                 &listed(page, queue, (holds.len() + failing.len(), every_hold(page))),
                 "the line above is"
             )
@@ -610,7 +667,7 @@ fn write_queue(
         writeln!(out)?;
         write_failing_holds(&failing, screen, out)?;
     }
-    write_left_out(&left_out_shown(page, tags), verbose, screen, out)
+    write_left_out(&left_out_shown(page, &choice.tags), verbose, screen, out)
 }
 
 /// The records the filters of the policy leave out, after the holds: with
@@ -731,7 +788,7 @@ fn every_hold(page: &PageData) -> usize {
 /// What a session says remains when it ends: the targets of `page` that
 /// still take a decision, over the whole argument. A filter does not
 /// narrow that figure; under one, how many of them carry the tags follows.
-fn remaining_line(page: &PageData, tags: &[String]) -> String {
+fn remaining_line(page: &PageData, view: &ArgumentView, choice: &QueueChoice) -> String {
     let taking = |queue: &ReviewQueue| {
         queue
             .items
@@ -740,35 +797,17 @@ fn remaining_line(page: &PageData, tags: &[String]) -> String {
             .count()
     };
     let whole = taking(&page.queue);
-    if tags.is_empty() {
+    if !choice.filters() {
         return format!("targets remaining: {whole}");
     }
-    let named: Vec<String> = tags
-        .iter()
-        .map(|tag| format!("#{}", crate::eval::tag_named(tag)))
-        .collect();
-    format!(
-        "targets remaining: {whole} ({} of them with {})",
-        taking(&narrowed(&page.queue, &page.snapshot.nodes, tags)),
-        named.join(" ")
-    )
-}
-
-/// `queue` with only the targets that carry every tag of `tags`: all of it
-/// when there are none.
-fn narrowed(queue: &ReviewQueue, nodes: &[NodeData], tags: &[String]) -> ReviewQueue {
-    let carries = |id: &str| {
-        nodes
-            .iter()
-            .find(|node| node.id == id)
-            .is_some_and(|node| crate::eval::carries(&node.tags, tags))
-    };
-    let mut narrowed = queue.clone();
-    if !tags.is_empty() {
-        narrowed.items.retain(|item| carries(&item.id));
-        narrowed.blocked.retain(|item| carries(&item.id));
+    let listed = taking(&choice.arrange(view, &page.queue));
+    if choice.states.is_empty() && choice.namespaces.is_empty() {
+        return format!(
+            "targets remaining: {whole} ({listed} of them with {})",
+            named_tags(&choice.tags)
+        );
     }
-    narrowed
+    format!("targets remaining: {whole} ({listed} of them listed)")
 }
 
 /// What a filter leaves to list, in words: how many of the targets, and
@@ -1524,7 +1563,7 @@ mod tests {
         let request = Request {
             approver: approver.to_owned(),
             device: None,
-            tags: Vec::new(),
+            choice: QueueChoice::default(),
             verbose: false,
             action: Action::Interactive { all: false },
         };
@@ -1722,7 +1761,7 @@ mod tests {
         let request = Request {
             approver: "alice".to_owned(),
             device: None,
-            tags: Vec::new(),
+            choice: QueueChoice::default(),
             verbose: false,
             action: Action::Single {
                 decision: Decision::Accept {
@@ -1779,7 +1818,7 @@ mod tests {
         let request = Request {
             approver: approver.to_owned(),
             device: None,
-            tags: Vec::new(),
+            choice: QueueChoice::default(),
             verbose: false,
             action: Action::Interactive { all: false },
         };
@@ -1959,6 +1998,7 @@ fiat leaf {
             edges: Vec::new(),
             roots: Vec::new(),
             format: inka_core::manifest::Format::V2,
+            declared_at: std::collections::BTreeMap::new(),
         };
         let mut out = Vec::new();
 
@@ -2010,6 +2050,7 @@ fiat leaf {
             edges: Vec::new(),
             roots: Vec::new(),
             format: inka_core::manifest::Format::V2,
+            declared_at: std::collections::BTreeMap::new(),
         }
     }
 
@@ -2142,6 +2183,7 @@ fiat leaf {
             edges: Vec::new(),
             roots: Vec::new(),
             format: inka_core::manifest::Format::V2,
+            declared_at: std::collections::BTreeMap::new(),
         };
         let narrow = Screen {
             color: false,
@@ -2178,7 +2220,7 @@ fiat leaf {
             let request = Request {
                 approver: "alice".to_owned(),
                 device: None,
-                tags: Vec::new(),
+                choice: QueueChoice::default(),
                 verbose: false,
                 action: Action::Interactive { all: false },
             };
@@ -2393,7 +2435,7 @@ fiat leaf {
         let request = Request {
             approver: "alice".to_owned(),
             device: None,
-            tags: Vec::new(),
+            choice: QueueChoice::default(),
             verbose: false,
             action: Action::Interactive { all: false },
         };
@@ -2626,7 +2668,7 @@ fiat leaf {
         let request = Request {
             approver: approver.to_owned(),
             device: None,
-            tags: Vec::new(),
+            choice: QueueChoice::default(),
             verbose: false,
             action: Action::Interactive { all },
         };
@@ -2673,7 +2715,7 @@ fiat leaf {
         let request = Request {
             approver: "carol".to_owned(),
             device,
-            tags: Vec::new(),
+            choice: QueueChoice::default(),
             verbose: false,
             action: Action::List,
         };
@@ -2702,7 +2744,7 @@ fiat leaf {
         let request = Request {
             approver: "carol".to_owned(),
             device: Some(carol_s_device()),
-            tags: Vec::new(),
+            choice: QueueChoice::default(),
             verbose: false,
             action: Action::Interactive { all: false },
         };
@@ -2919,14 +2961,14 @@ fiat leaf {
         let list = Request {
             approver: "alice".to_owned(),
             device: None,
-            tags: Vec::new(),
+            choice: QueueChoice::default(),
             verbose: false,
             action: Action::List,
         };
         let single = Request {
             approver: "alice".to_owned(),
             device: None,
-            tags: Vec::new(),
+            choice: QueueChoice::default(),
             verbose: false,
             action: Action::Single {
                 decision: Decision::Accept {
@@ -4035,7 +4077,12 @@ fiat leaf {
         let request = Request {
             approver: approver.to_owned(),
             device: None,
-            tags: tags.iter().map(|&tag| tag.to_owned()).collect(),
+            choice: QueueChoice::new(
+                Vec::new(),
+                &tags.iter().map(|&tag| tag.to_owned()).collect::<Vec<_>>(),
+                &[],
+                QueueOrder::default(),
+            ),
             verbose: false,
             action,
         };
@@ -4051,6 +4098,97 @@ fiat leaf {
         let outcome = run(dir, &request, session, &mut out, &mut err, false)
             .expect("writing to vecs succeeds");
         (outcome, String::from_utf8(out).expect("UTF-8"))
+    }
+
+    /// `action` of `approver` over `dir` under `choice`.
+    fn chosen_as(action: Action, dir: &Path, choice: QueueChoice, answers: &str) -> String {
+        let request = Request {
+            approver: "alice".to_owned(),
+            device: None,
+            choice,
+            verbose: false,
+            action,
+        };
+        let mut input = Cursor::new(answers.as_bytes().to_owned());
+        let mut now = tick;
+        let session = Session {
+            input: &mut input,
+            input_is_tty: true,
+            now: &mut now,
+            screen: PLAIN,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        run(dir, &request, session, &mut out, &mut err, false).expect("writing to vecs succeeds");
+        String::from_utf8(out).expect("UTF-8")
+    }
+
+    #[test]
+    fn the_list_is_narrowed_by_state_and_says_so_over_the_whole_queue() {
+        // Arrange: bob holds the leaf.
+        let dir = project_of_format_2(TAGGED);
+        record_from_elsewhere(
+            dir.path(),
+            "bob",
+            inka_core::recording::Operation::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not given".to_owned()),
+            },
+            "2026-11-02T00:00:00Z",
+        );
+        let on_hold = QueueChoice::new(
+            vec![inka_core::queue::StateFilter::OnHold],
+            &[],
+            &[],
+            QueueOrder::default(),
+        );
+
+        // Act
+        let listed = chosen_as(Action::List, dir.path(), on_hold, "");
+
+        // Assert: the summary is the whole queue's; below it, the held leaf
+        // alone, and the hold on it.
+        assert!(listed.starts_with("3 targets need review\n"), "{listed}");
+        assert!(
+            listed.contains(
+                "showing only what is on-hold: 1 of 3 targets and 1 of 1 holds are listed; \
+                 the line above is of the whole argument\n"
+            ),
+            "{listed}"
+        );
+        assert!(!listed.contains("Not accepted"), "{listed}");
+        assert!(listed.contains("fiat:leaf"), "{listed}");
+    }
+
+    #[test]
+    fn the_order_applies_within_each_state_and_to_the_walk_and_is_no_filter() {
+        let dir = project_of_format_2(TAGGED);
+        let order = |order| QueueChoice::new(Vec::new(), &[], &[], order);
+        let position =
+            |text: &str, id: &str| text.find(id).unwrap_or_else(|| panic!("{id} in {text}"));
+
+        // From the roots down: the root before the twin before the leaf.
+        let listed = chosen_as(Action::List, dir.path(), order(QueueOrder::RootsDown), "");
+        assert!(!listed.contains("showing only"), "{listed}");
+        assert!(
+            position(&listed, "objective:root") < position(&listed, "fiat:twin"),
+            "{listed}"
+        );
+        assert!(
+            position(&listed, "fiat:twin") < position(&listed, "fiat:leaf"),
+            "{listed}"
+        );
+
+        // By id, the walk visits leaf, root, twin.
+        let walked = chosen_as(
+            Action::Interactive { all: false },
+            dir.path(),
+            order(QueueOrder::ById),
+            "s\ns\ns\n",
+        );
+        assert!(walked.contains("[1/3] fiat:leaf"), "{walked}");
+        assert!(walked.contains("[2/3] objective:root"), "{walked}");
+        assert!(walked.contains("[3/3] fiat:twin"), "{walked}");
+        assert!(walked.ends_with("targets remaining: 3\n"), "{walked}");
     }
 
     const TAGGED: &str = "objective root {\n    ```\n    the root claim\n    ```\n    supporters:\n        leaf,\n        twin\n}\n\n\
@@ -4275,7 +4413,12 @@ fiat leaf {
         let request = Request {
             approver: approver.to_owned(),
             device: None,
-            tags: tags.iter().map(|&tag| tag.to_owned()).collect(),
+            choice: QueueChoice::new(
+                Vec::new(),
+                &tags.iter().map(|&tag| tag.to_owned()).collect::<Vec<_>>(),
+                &[],
+                QueueOrder::default(),
+            ),
             verbose: false,
             action: Action::Interactive { all: false },
         };
@@ -5435,7 +5578,7 @@ fiat leaf {
             approver: approver.to_owned(),
             device: None,
             action: Action::Interactive { all },
-            tags: Vec::new(),
+            choice: QueueChoice::default(),
             verbose: false,
         };
         let mut input = Cursor::new(answers.as_bytes().to_owned());
@@ -5933,7 +6076,7 @@ fiat leaf {
         let request = Request {
             approver: approver.to_owned(),
             device: None,
-            tags: Vec::new(),
+            choice: QueueChoice::default(),
             verbose: false,
             action: Action::Single { decision },
         };
@@ -6123,7 +6266,7 @@ fiat leaf {
                 return Err("the project does not check".to_owned());
             }
             covered = true;
-            Ok(Vec::new())
+            Ok(Vec::<String>::new())
         })
         .expect_err("the registration fails");
         assert!(!covered);
@@ -6392,7 +6535,7 @@ fiat leaf {
         let request = Request {
             approver: "alice".to_owned(),
             device: None,
-            tags: Vec::new(),
+            choice: QueueChoice::default(),
             verbose: false,
             action: Action::List,
         };
@@ -6695,7 +6838,7 @@ fiat leaf {
         let request = Request {
             approver: "alice".to_owned(),
             device: None,
-            tags: Vec::new(),
+            choice: QueueChoice::default(),
             verbose: false,
             action: Action::Interactive { all: false },
         };

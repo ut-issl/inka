@@ -4,7 +4,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { Finding } from '../generated/Finding'
 import type { Snapshot } from '../generated/Snapshot'
-import { loadPage } from '../model/source'
+import { PROJECT_CHANGED } from '../model/project'
+import { loadPage, startFailure } from '../model/source'
 import { viewOf, type ArgumentView } from '../model/view'
 
 export type ViewState =
@@ -33,6 +34,13 @@ export interface PageHandle {
    * screen; `null` once a reading succeeds.
    */
   readonly readFailure: string | null
+  /**
+   * Why the session of a recording page did not start (its registrations or
+   * the holds that cover a place), while the page read stays fresh on screen;
+   * `null` once a start succeeds. It is tried again when the page is read
+   * again.
+   */
+  readonly startFailure: string | null
   /** How many readings of a page have failed: each one counts. */
   readonly failedReads: number
 }
@@ -44,6 +52,7 @@ export function usePage(url: string): PageHandle {
     count: 0,
     message: null,
   })
+  const [notStarted, setNotStarted] = useState<string | null>(null)
   // The page in hand, which a failed reading keeps.
   const inHand = useRef(state)
   inHand.current = state
@@ -57,7 +66,11 @@ export function usePage(url: string): PageHandle {
         if (!live) return
         if (page.kind === 'rejected') setState({ status: 'rejected', findings: page.findings })
         else setState({ status: 'ready', snapshot: page, view: viewOf(page) })
+        // The page was read: a reading that failed before is over. A session
+        // that did not start is said apart from it, and is started again when
+        // the page is read again.
         setFailure((last) => (last.message === null ? last : { count: last.count, message: null }))
+        setNotStarted(startFailure())
       })
       .catch((error: unknown) => {
         if (!live || controller.signal.aborted) return
@@ -87,8 +100,15 @@ export function usePage(url: string): PageHandle {
     window.addEventListener('focus', reload)
     return () => window.removeEventListener('focus', reload)
   }, [ready, reload])
+  // So is what the page's own source changed — work held in the browser
+  // undone, or sent (#450) — also while the page could not be read: the
+  // work held is still shown, and what was done to it is read then.
+  useEffect(() => {
+    window.addEventListener(PROJECT_CHANGED, reload)
+    return () => window.removeEventListener(PROJECT_CHANGED, reload)
+  }, [reload])
 
-  return { state, reload, readFailure: failure.message, failedReads: failure.count }
+  return { state, reload, readFailure: failure.message, startFailure: notStarted, failedReads: failure.count }
 }
 
 /** The page's state alone, for callers that never reload. */

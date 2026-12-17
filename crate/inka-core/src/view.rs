@@ -234,6 +234,12 @@ pub struct ArgumentView {
     /// layout its view hashes are computed under.
     #[serde(skip_serializing)]
     pub format: Format,
+    /// Where each block starts in its argument file, by id: the order the
+    /// file declares its blocks in, which the review queue can be listed by
+    /// (`queue::QueueOrder::ByFile`). No other output depends on it, and it
+    /// is not part of the serialized view.
+    #[serde(skip_serializing)]
+    pub declared_at: BTreeMap<String, usize>,
 }
 
 impl ArgumentView {
@@ -279,11 +285,20 @@ impl ArgumentView {
             .map(|objective| graph.id(objective).to_owned())
             .collect();
 
+        let declared_at = graph
+            .nodes()
+            .map(|node| {
+                let common = graph.block(node).common();
+                (common.id.value.clone(), common.span.start)
+            })
+            .collect();
+
         Self {
             nodes,
             edges,
             roots,
             format,
+            declared_at,
         }
     }
 
