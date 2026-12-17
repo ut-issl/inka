@@ -1098,6 +1098,12 @@ accept * { require: role(power-lead, 2) }
     /// Checks `policy` against `ARGUMENT`, with `--single-points` when
     /// `single_points`.
     fn check_policy_with(policy: &str, single_points: bool) -> Vec<Finding> {
+        check_policy_where(policy, single_points, &[])
+    }
+
+    /// As [`check_policy_with`], with the nodes named in `unsided` on no
+    /// single side, as a node on both sides or on none is.
+    fn check_policy_where(policy: &str, single_points: bool, unsided: &[&str]) -> Vec<Finding> {
         let mut map = SourceMap::new();
         let argument_id = map.add_file("a.inka".into(), ARGUMENT.to_owned());
         let tokens = Lexer::new(argument_id, ARGUMENT).lex().expect("lexes");
@@ -1130,7 +1136,7 @@ accept * { require: role(power-lead, 2) }
         let found = check(
             &parse.policy,
             &blocks,
-            &|id| usable.side(id),
+            &|id| (!unsided.contains(&id)).then(|| usable.side(id)).flatten(),
             &phases,
             single_points,
         );
@@ -2157,6 +2163,44 @@ resolved fiat * { require: role(board) }
                 count(),
                 unmeetable(
                     "resolved fiat *",
+                    "`role(board)` asks for role `board`, which has no member"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_node_on_no_single_side_is_selected_by_no_accept_or_resolved_rule_and_still_by_a_release() {
+        // Arrange, Act: each rule selects `doubt` alone, which has no side
+        // here, and asks for a role no one holds.
+        let found = check_policy_where(
+            "\
+role board { }
+accept doubt { require: role(board) }
+resolved doubt { require: role(board) }
+release doubt { require: role(board) }
+",
+            true,
+            &["doubt"],
+        );
+
+        // Assert: the count is warned of where it is written; of the rules,
+        // only the release, which selects holds and not nodes of a side, is
+        // read.
+        let count = || {
+            warning(
+                "`role(board)` asks for 1 reviewer of role `board`, which has no member",
+                "role(board)",
+            )
+        };
+        assert_eq!(
+            found,
+            [
+                count(),
+                count(),
+                count(),
+                unmeetable(
+                    "release doubt",
                     "`role(board)` asks for role `board`, which has no member"
                 ),
             ]
