@@ -247,7 +247,9 @@ fn held_and_released(dir: &Path, target: &str) -> String {
 /// A project of [`TAGGED`] whose rules leave out what is not signed: an
 /// acceptance of each fiat, and a release of a hold on `leaf` and of one on
 /// `other`, the identifiers of which are returned in that order. `leaf` has
-/// lost `#mass` in the source since.
+/// lost `#mass` in the source since. In format 3 the tags of a node are in
+/// its hash, so the acceptance of `leaf` is of another content now: it no
+/// longer counts, and is not a record the filters leave out.
 fn tagged() -> (tempfile::TempDir, String, String) {
     let dir = under(
         TAGGED,
@@ -315,14 +317,13 @@ fn a_tag_narrows_the_records_eval_lists_and_neither_the_count_nor_the_exit_code(
     // Assert: without a tag, every record.
     let every = [
         acceptance_on("kept"),
-        acceptance_on("leaf"),
         acceptance_on("other"),
         release_of(&on_leaf),
         release_of(&on_other),
     ]
     .concat();
     assert!(
-        whole.ends_with(&format!("records left out by the policy: 5\n{every}")),
+        whole.ends_with(&format!("records left out by the policy: 4\n{every}")),
         "{whole}"
     );
     // Under the tag: the acceptance on the node that carries it now, and
@@ -374,7 +375,6 @@ fn a_tag_narrows_the_records_of_the_json_report_and_not_its_counts() {
         listed(&whole),
         [
             pair("accept", "kept"),
-            pair("accept", "leaf"),
             pair("accept", "other"),
             pair("release", &on_leaf),
             pair("release", &on_other),
@@ -402,14 +402,13 @@ fn a_tag_narrows_the_records_the_list_says_and_not_its_summary() {
     // queue.
     let every = [
         acceptance_on("kept"),
-        acceptance_on("leaf"),
         acceptance_on("other"),
         release_of(&on_leaf),
         release_of(&on_other),
     ]
     .concat();
     assert!(
-        whole.ends_with(&format!("\nRecords left out by the policy (5)\n{every}")),
+        whole.ends_with(&format!("\nRecords left out by the policy (4)\n{every}")),
         "{whole}"
     );
     let carrying = [acceptance_on("kept"), release_of(&on_leaf)].concat();
