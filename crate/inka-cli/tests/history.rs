@@ -3009,3 +3009,150 @@ fn a_range_of_format_2_that_starts_at_a_manifest_of_format_1_says_nothing_of_ver
     assert!(since.completed(), "{since:?}");
     assert_eq!(from_the_move.stderr, "");
 }
+
+/// The error for the commit `commit` whose policy does not continue from
+/// the version in force in its first parent, named `first`.
+fn not_continued(commit: &str, first: &str) -> String {
+    format!(
+        "./project.inkapolicy: the version of the policy in {commit} is not the one in force in \
+         {first}, nor based on it: the change must be accepted under the version in force"
+    )
+}
+
+/// Two branches that part at the first version of the policy, each of
+/// which made a version of its own formal by the chief's acceptance: bob is
+/// the lead on the branch that is checked out, erin on `side`.
+struct TwoBranches {
+    sandbox: Sandbox,
+    /// The short ids of the commit the branches part at and of the commit
+    /// of each branch.
+    base: String,
+    ours: String,
+    theirs: String,
+    /// The policy of `side`.
+    with_erin: String,
+    /// The lines of the chief's record file with the acceptances of both.
+    of_both: Vec<String>,
+}
+
+fn two_branches_with_a_policy_each() -> TwoBranches {
+    let sandbox = committed_with_a_policy();
+    let (repo, project) = (sandbox.repo(), sandbox.project());
+    let base = sandbox.head();
+    let first = policy_version(&project);
+    let accept = |policy: &str| {
+        write_policy(&project, policy);
+        common::accept_parts(
+            &project,
+            "carol",
+            &["role:lead"],
+            usize::MAX,
+            inka_core::recording::Replaced::Version(first),
+        );
+        lines_of(&sandbox.records("carol"))
+    };
+    sandbox.git(&repo, &["branch", "side"]);
+    let mut of_both = accept(&FIRST_POLICY.replace("{ alice }", "{ bob }"));
+    let ours = sandbox.commit("bob is the lead");
+    sandbox.git(&repo, &["checkout", "--quiet", "side"]);
+    let with_erin = FIRST_POLICY.replace("{ alice }", "{ erin }");
+    let of_side = accept(&with_erin);
+    let theirs = sandbox.commit("erin is the lead");
+    sandbox.git(&repo, &["checkout", "--quiet", "-"]);
+    let of_side: Vec<String> = (of_side.into_iter())
+        .filter(|line| !of_both.contains(line))
+        .collect();
+    of_both.extend(of_side);
+    TwoBranches {
+        sandbox,
+        base,
+        ours,
+        theirs,
+        with_erin,
+        of_both,
+    }
+}
+
+impl TwoBranches {
+    /// Merges `commit` into the branch that is checked out, and returns the
+    /// short id of the merge: it has the records and the stored versions of
+    /// both branches, and the policy of the branch it is made on, or
+    /// `policy` when one is given.
+    fn merge(&self, commit: &str, policy: Option<&str>) -> String {
+        let (sandbox, repo) = (&self.sandbox, self.sandbox.repo());
+        sandbox.git(
+            &repo,
+            &["merge", "--quiet", "--strategy=ours", "--no-commit", commit],
+        );
+        sandbox.git(
+            &repo,
+            &["checkout", commit, "--", "argued/records/policies"],
+        );
+        write_lines(&sandbox.records("carol"), &self.of_both);
+        if let Some(policy) = policy {
+            write_policy(&sandbox.project(), policy);
+        }
+        sandbox.commit("merged")
+    }
+}
+
+#[test]
+fn putting_a_formal_version_of_another_branch_in_the_file_fails_eval_and_eval_since() {
+    // Arrange: the merge of the two branches keeps the policy of the
+    // branch it is made on. A later commit puts the policy of the other
+    // branch in the file: it is formal by the records the merge brought,
+    // which name the first version.
+    let branches = two_branches_with_a_policy_each();
+    let (sandbox, project) = (&branches.sandbox, branches.sandbox.project());
+    let merged = branches.merge(&branches.theirs, None);
+    let of_the_merge = sandbox.evaluated();
+    let over_the_merge = sandbox.evaluated_with(&project, &["--since", &branches.base]);
+    write_policy(&project, &branches.with_erin);
+    let switched = sandbox.commit("erin is the lead after all");
+
+    // Act
+    let by_eval = sandbox.evaluated();
+    let since = sandbox.evaluated_with(&project, &["--since", &branches.base]);
+
+    // Assert: the merge and the ordinary change of each branch hold; the
+    // switch stops both, named by its commit and its parent.
+    assert!(of_the_merge.completed(), "{of_the_merge:?}");
+    assert!(over_the_merge.completed(), "{over_the_merge:?}");
+    by_eval.stopped_on(&[not_continued("HEAD", "the first parent commit of HEAD")]);
+    since.stopped_on(&[not_continued(
+        &format!("commit {switched}"),
+        &format!("its parent commit {merged}"),
+    )]);
+}
+
+#[test]
+fn a_merge_that_takes_the_policy_of_the_merged_branch_fails_and_one_that_keeps_its_own_holds() {
+    // Arrange: `side` merges the other branch and keeps its own policy;
+    // the other branch merges `side`, and takes the policy of `side`. The
+    // two merges hold the same files.
+    let branches = two_branches_with_a_policy_each();
+    let (sandbox, repo, project) = (
+        &branches.sandbox,
+        branches.sandbox.repo(),
+        branches.sandbox.project(),
+    );
+    sandbox.git(&repo, &["checkout", "--quiet", "side"]);
+    branches.merge(&branches.ours, None);
+
+    // Act
+    let keeping = sandbox.evaluated();
+    let over_keeping = sandbox.evaluated_with(&project, &["--since", &branches.base]);
+    sandbox.git(&repo, &["checkout", "--quiet", "-"]);
+    let taking = branches.merge(&branches.theirs, Some(&branches.with_erin));
+    let by_eval = sandbox.evaluated();
+    let since = sandbox.evaluated_with(&project, &["--since", &branches.base]);
+
+    // Assert: the first parent alone says which version is in force.
+    assert!(keeping.completed(), "{keeping:?}");
+    assert!(over_keeping.completed(), "{over_keeping:?}");
+    by_eval.stopped_on(&[not_continued("HEAD", "the first parent commit of HEAD")]);
+    since.stopped_on(&[not_continued(
+        &format!("commit {taking}"),
+        &format!("its first parent commit {}", branches.ours),
+    )]);
+}

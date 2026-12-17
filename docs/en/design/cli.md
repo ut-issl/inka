@@ -900,6 +900,18 @@ commit of HEAD has under `records/` must still be in HEAD, and what HEAD has mus
   - `warning: ./inka.toml: the policy files the manifests name could not be read from the history (a parent
     commit of HEAD cannot be read), so the versions of the policy of HEAD were not checked against the
     history`
+- In a project of format 3, HEAD is also held to the versions of the policy against its parents
+  (`policy-language.md`, Reviewing the policy, the check against the history). Each thing that fails is one
+  `error:` line as above, and the command exits with 1. One of them is a policy that does not continue from the
+  version in force in the first parent:
+  - `error: project.inkapolicy: the version of the policy in HEAD is not the one in force in the first parent
+    commit of HEAD, nor based on it: the change must be accepted under the version in force`. Under `--since`
+    the commit and its first parent are named by their ids: `the version of the policy in commit 3c4d5e6 is not
+    the one in force in its first parent commit 1a2b3c4, nor based on it`, with `its parent commit 1a2b3c4` for
+    a commit that has one parent.
+  - To resolve it, make the change of the branch again on top of the version in force, the one of the first
+    parent, and record its acceptance naming that version as the one replaced (`inka review --policy`). A merge
+    keeps the policy of the branch it is made on, or has a version based on it.
 - `inka eval --json` says which it was in `history_check`, after `total`: `"made"` or `"not made"`.
 
 ### A range of commits, with `--since`
@@ -908,7 +920,9 @@ The check above covers one step: a line that a commit before the parents of HEAD
 `inka eval --since <commit>` first makes the comparison of a commit with its parents for every commit after
 `<commit>` up to HEAD — `<commit>` itself is not checked — and then evaluates as it does without the flag.
 This is what CI runs over the commits of a pull request, on a full clone:
-`inka eval --since <the base commit of the pull request>`.
+`inka eval --since <the base commit of the pull request>`. Run on the merge result of the pull request, the
+range has the merge commit, whose first parent is the base branch: in format 3 the policy of the pull request is
+then held to the version in force on the base branch.
 
 - `<commit>` is named as git names a commit — an id, a branch, `HEAD~3` — and must be an ancestor of HEAD.
 - Every commit of the range that lacks what a parent of it holds is reported, oldest first, one `error:` line

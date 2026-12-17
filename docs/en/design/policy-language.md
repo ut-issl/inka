@@ -311,7 +311,8 @@ acceptance of the whole file would invite accepting without reading.
   - *A restart.* Records name `null` while a version is formal. The version becomes formal as a first version
     does. The check against the history fails the pull request that contains it.
   - *Two branches that replace the same version.* The records of each name that version, and after a merge both
-    are formal. A later change replaces the one its reviewer states.
+    are formal. The merge keeps the version of the branch it is made on, and a later change replaces that one: the
+    check against the history fails a step that puts the other in the file.
   - *A part taken back to an earlier text.* The acceptance of that part names the version being replaced. It is
     also on a part of the earlier version, which is formal already, and makes no other version formal.
   - *A record written by hand.* It counts only toward replacing the version it names, under the rules and roles
@@ -372,8 +373,9 @@ acceptance of the whole file would invite accepting without reading.
   policy in its file, against how the versions stand in the commit and in each parent. From one commit alone, a
   record that names an old version because it is old cannot be told from one written today under that name by
   someone who has left a role; a step can tell, since it has the line in the commit and in no parent. This is where
-  the choice of the replaced version is held to the parent commit, and it is the only guard against a restart and
-  against a record that names a formal version that was replaced already.
+  the choice of the replaced version is held to the parent commit, and it is the only guard against a restart,
+  against a formal version of another branch put in the place of the one in force, and against a record that
+  names a formal version that was replaced already.
   - *What a state gives.* A commit gives two facts by itself, read from its policy file, its stored versions and
     its records on parts as the evaluation reads them from the working tree. The first is which versions are formal
     in it, the holds in force counted. The second is which versions a version *rests on*: the version it replaced,
@@ -400,6 +402,19 @@ acceptance of the whole file would invite accepting without reading.
     alone.
   - *A version put back.* A step fails when the version in the file of the commit is formal and has been replaced
     in the parent.
+  - *The version in force.* The version in force in a state is the version in its file, when it is formal there. A
+    step fails when the version in the file of the commit is formal and is neither the version in force in the
+    *first parent* of the commit nor based on it, that is, resting on it by the acceptances the commit itself
+    holds. So with a version A in the file, a step cannot put in the file a formal version B that replaced the
+    same version as A did: nothing was accepted under A, and the rules of A would be dropped by the reviewers of B
+    alone. Which parent is the first is read from the structure of the commits, and no time is compared. A version
+    that is not formal yet is a proposal and passes, and the step that makes it formal is held to this rule. Where
+    the version in the file of the first parent is not formal, or the first parent has no policy file, the formal
+    versions of the first parent that have not been replaced count as in force, and the version in the file of the
+    commit must be one of them or be based on one. A first parent that has no formal version, or no policy, says
+    nothing. A step that is a restart, or that puts a version back, is reported as that alone. To resolve a
+    failure, the change of the branch is made again on top of the version in force: the policy is written from
+    that version, and its changed parts are accepted in records that name that version as the one replaced.
   - *A removed policy.* A step fails when it takes the policy away where the parent has a policy and a formal
     version: it has no manifest, its manifest names no policy, or it goes back to format 2.
   - *After a restart.* In a state whose version in the file is formal, a version that is formal by its acceptances
@@ -408,19 +423,31 @@ acceptance of the whole file would invite accepting without reading.
     one fails, and so does a step that puts one back in the file; the records that were there already keep the
     roles of their versions. No mark says which versions those are.
   - *A merge.* A line is added by a merge when no parent has it. Where a rule above says replaced in the parent,
-    any one parent is enough to fail. The version in the file of a merge must be formal in, or rest on a formal
-    version of, at least one of the parents that have a formal version. So two branches that each replaced the
-    same version merge with the policy of either, and a merge with an old commit brings no old version back.
+    any one parent is enough to fail. The first parent alone says which version is in force: a merge has the version
+    of the branch it is made on, or a version based on it, whichever branch is merged into it. So of two branches
+    that each replaced the same version, the merge keeps the version of the branch it is made on, with the records
+    and the stored versions of both, and a merge that takes the version of the merged branch fails. A merge with
+    an old commit brings no old version back. A restart is read against every parent: the version in the file of a
+    merge is none when it is formal in, or rests on a formal version of, at least one of the parents that have a
+    formal version.
   - *What fails.* Each of these fails the step that makes it and no step after it. So only the pull request that
-    contains a restart, a version put back or a removal fails its checks, and whether it is merged is decided by
-    the repository.
+    contains a restart, a version put back, a version that does not continue from the one in force or a removal
+    fails its checks, and whether it is merged is decided by the repository. `inka eval --since <base>` on a pull
+    request checks the merge result when CI checks out the merge commit: its first parent is the base branch, so
+    the version of the pull request is held to the version in force there.
   - *What the check does not claim.* It holds a step to its parents and to nothing earlier, and does not check an
-    earlier step again: a line that passed in the step that added it is not looked at afterwards. A version that
-    has not been replaced passes, whichever it is. It may be a formal version beside the one in the file, as after
-    two branches that each replaced the same version, and a later step may put that one in the file. It may be a
-    hash the state does not know. The check does not say which of several formal versions a change should replace.
-  - *What a state whose version in the file is not formal does not show.* Two things follow from reading each
-    state by itself, and neither is failed.
+    earlier step again: a line that passed in the step that added it is not looked at afterwards. A record that names
+    a version that has not been replaced passes, whichever version it is. It may be a formal version beside the
+    one in the file, as after two branches that each replaced the same version. It may be a hash the state does
+    not know. Of the version a change replaces, the check says only that the result continues from the version in
+    force in the first parent.
+  - *What a state whose version in the file is not formal does not show.* Three things follow from reading each
+    state by itself, and none is failed.
+    - A first parent whose version in the file is not formal may have several formal versions that have not been
+      replaced: after a merge of two branches that each replaced the same version, or after a restart. Which of
+      them the proposal was made on is not read from that state, and the step that makes the proposal formal
+      passes when it is based on any one of them. Where there is one such version, as in a history without such a
+      merge, that one is in force.
     - While a hold keeps the version in the file from being formal, the version it replaced has not been replaced
       in that state. A record on a node that names that version passes in a commit that has such a hold, also
       when the hold was written by hand and names no version. The evaluation reports the policy as not accepted

@@ -54,6 +54,16 @@
 //!   step that releases the hold;
 //! - the version in the file of the commit, once it is formal, must not
 //!   have been replaced in the parent: a replaced version put back;
+//! - the version in the file of the commit, once it is formal, must be the
+//!   version in force in the first parent of the commit, or rest on it as
+//!   the commit says ([`Standing::rests_on`]): a change of the policy is
+//!   accepted under the version in force, and a formal version beside it,
+//!   which replaced another version, is not put in its place. The version
+//!   in force in a commit is the version in its file, formal there; where
+//!   the version in the file is not formal, or there is no file, the formal
+//!   versions that have not been replaced in it, one of which is enough
+//!   ([`Standing::in_force`]). Said of a step that is neither a restart nor
+//!   a version put back, which are said as those;
 //! - a commit must not take the policy away where the parent has a policy
 //!   and a formal version.
 //!
@@ -63,13 +73,17 @@
 //! ([`Standing::left_behind`]).
 //!
 //! Of a merge, a line is added when no parent has it, and one parent in
-//! which a version has been replaced is enough to fail; the version in the
-//! file must be formal in, or rest on a formal version of, one parent at
-//! least.
+//! which a version has been replaced is enough to fail. The first parent
+//! alone says which version is in force: a merge keeps the policy of the
+//! branch it is made on, or has a version that rests on it, whatever the
+//! policy of the branch that is merged. A restart is still read against
+//! every parent: a version that rests on a formal version of one parent
+//! at least is none.
 //!
-//! The check holds a step to its parents and to nothing earlier. A version
-//! that has not been replaced passes, whichever it is: a formal version
-//! beside the one in the file, or a hash the commit does not know.
+//! The check holds a step to its parents and to nothing earlier, by the
+//! structure of the commits and never by a time. A record that names a
+//! version that has not been replaced passes, whichever it is: a formal
+//! version beside the one in the file, or a hash the commit does not know.
 //!
 //! For each state of a step, the commit or a parent of it, the check has
 //! everything it reads of that state, or the step is said not to be
@@ -118,7 +132,7 @@ const MANIFEST: &str = "inka.toml";
 /// One thing a commit holds that is not as it was in what follows it; or,
 /// in format 3, one thing `HEAD` adds or changes that the versions of the
 /// policy do not allow ([`What::ReplacedOnNode`], [`What::ReplacedOnPart`],
-/// [`What::Restart`], [`What::PutBack`]).
+/// [`What::Restart`], [`What::PutBack`], [`What::NotContinued`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Missing {
     /// The file, by the path the core forms for it.
@@ -192,6 +206,12 @@ pub enum What {
     /// The policy file of the commit, whose version is formal and has been
     /// replaced in a parent of the commit: a replaced version put back.
     PutBack,
+    /// The policy file of the commit, whose version is formal and is
+    /// neither the version in force in the first parent of the commit nor
+    /// one that rests on it: the policy does not continue from the one of
+    /// the first parent. Said of a step that is neither a restart nor a
+    /// version put back.
+    NotContinued,
     /// The manifest of the commit, which names no policy, is of format 2
     /// or is not there, where a parent of the commit had a policy with a
     /// formal version: the policy is taken away.
@@ -262,12 +282,13 @@ impl What {
     }
 
     /// What is said of a commit that is not held to the versions of the
-    /// policy, `commit` being how it is named and `parents` how its parents
-    /// are; `None` for what is said of a file that is missing or changed.
+    /// policy, `commit` being how it is named, `parents` how its parents
+    /// are and `first` how the first of them is; `None` for what is said of
+    /// a file that is missing or changed.
     ///
     /// The path, the line number in the commit, and the commit: never the
     /// text of the line.
-    fn of_versions(self, path: &Path, commit: &str, parents: &str) -> Option<String> {
+    fn of_versions(self, path: &Path, commit: &str, parents: &str, first: &str) -> Option<String> {
         let path = path.display();
         Some(match self {
             What::ReplacedOnNode(line) => format!(
@@ -287,6 +308,11 @@ impl What {
             What::PutBack => format!(
                 "{path}: the policy of {commit} is a version that has been replaced in \
                  {parents}: it is put back, which fails the check of the step that does it"
+            ),
+            What::NotContinued => format!(
+                "{path}: the version of the policy in {commit} is not the one in force in \
+                 {first}, nor based on it: the change must be accepted under the version in \
+                 force"
             ),
             What::PolicyRemoved => format!(
                 "{path}: {commit} has no policy, and a version of the policy was formal in \
@@ -339,10 +365,12 @@ impl fmt::Display for Missing {
     /// The path, the line number in the commit, and the commit: never the
     /// text of the line.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(said) = self
-            .what
-            .of_versions(&self.path, "HEAD", "a parent commit of HEAD")
-        {
+        if let Some(said) = self.what.of_versions(
+            &self.path,
+            "HEAD",
+            "a parent commit of HEAD",
+            "the first parent commit of HEAD",
+        ) {
             return f.write_str(&said);
         }
         write!(f, "{}: ", self.path.display())?;
@@ -374,6 +402,7 @@ impl fmt::Display for Missing {
             | What::ReplacedOnPart(_)
             | What::Restart
             | What::PutBack
+            | What::NotContinued
             | What::PolicyRemoved
             | What::Unreadable
             | What::PolicyUnread
@@ -753,7 +782,8 @@ pub struct Removed {
     /// The short id of the parent commit that holds it. Empty for a
     /// symbolic link, which is the commit's own. For what the commit adds
     /// that is not held to the versions of the policy, the short ids of the
-    /// parents it was held against, with `, ` between them.
+    /// parents it was held against, with `, ` between them, in the order
+    /// the commit names them: the first is its first parent.
     pub parent: String,
 }
 
@@ -766,8 +796,13 @@ impl fmt::Display for Removed {
             one if !one.contains(", ") => format!("its parent commit {one}"),
             several => format!("one of its parent commits {several}"),
         };
+        // The parents are named in the order the commit names them.
+        let first = match self.parent.split_once(", ") {
+            Some((first, _)) => format!("its first parent commit {first}"),
+            None => parents.clone(),
+        };
         let named = format!("commit {}", self.commit);
-        if let Some(said) = self.what.of_versions(&self.path, &named, &parents) {
+        if let Some(said) = self.what.of_versions(&self.path, &named, &parents, &first) {
             return f.write_str(&said);
         }
         let (path, parent, commit) = (self.path.display(), &self.parent, &self.commit);
@@ -791,6 +826,7 @@ impl fmt::Display for Removed {
             | What::ReplacedOnPart(_)
             | What::Restart
             | What::PutBack
+            | What::NotContinued
             | What::PolicyRemoved
             | What::Unreadable
             | What::PolicyUnread
@@ -1540,7 +1576,9 @@ fn versions_of_step(
     }
 
     // The version in the file, once it is formal. One that is not formal
-    // yet is a proposal, and is held to nothing. A parent without a formal
+    // yet is a proposal, and is held to nothing: it is held, to the version
+    // in force in the first parent as well, in the step that makes it
+    // formal. A parent without a formal
     // version says nothing of it: a first version has none before it.
     let with_a_formal_version: Vec<&Standing> = before
         .iter()
@@ -1553,22 +1591,41 @@ fn versions_of_step(
             _ => project_dir.join(MANIFEST),
         };
         // It is formal by acceptances that reach back to nothing that is
-        // formal in a parent. Of a merge, one parent is enough to reach:
-        // two branches that each replaced the same version keep the policy
-        // of either.
+        // formal in a parent. Of a merge, one parent is enough to reach: a
+        // version that rests on what the merged branch had is no restart,
+        // and is held to the first parent below.
         let reaches = |parent: &&Standing| {
             parent
                 .formal()
                 .iter()
                 .any(|formal| formal == version || standing.rests_on(version, formal))
         };
-        if !with_a_formal_version.is_empty() && !with_a_formal_version.iter().any(reaches) {
+        let restart =
+            !with_a_formal_version.is_empty() && !with_a_formal_version.iter().any(reaches);
+        if restart {
             found.push((policy(), What::Restart));
         }
         // A merge with an old commit, as any other step, puts no version
         // back that a parent has replaced.
-        if replaced_in_a_parent(version) {
+        let put_back = replaced_in_a_parent(version);
+        if put_back {
             found.push((policy(), What::PutBack));
+        }
+        // The first parent alone says which version is in force, in a
+        // merge as in any other step: the version of the commit is that
+        // one, or rests on it by the acceptances the commit has. A first
+        // parent that is not read, or is not of format 3, says nothing;
+        // one that is not read has the step said not to be checked.
+        let first = before.first().and_then(Option::as_ref);
+        let continued = first.is_none_or(|first| {
+            let in_force = first.in_force();
+            in_force.is_empty()
+                || in_force
+                    .iter()
+                    .any(|in_force| *in_force == version || standing.rests_on(version, in_force))
+        });
+        if !restart && !put_back && !continued {
+            found.push((policy(), What::NotContinued));
         }
     }
     found

@@ -891,6 +891,18 @@ hold は、置かれたノードがどうなっても、解除されるまで残
   - `warning: ./inka.toml: the policy files the manifests name could not be read from the history (a parent
     commit of HEAD cannot be read), so the versions of the policy of HEAD were not checked against the
     history`
+- 形式 3 のプロジェクトでは、HEAD をその親に対して、ポリシーのバージョンについても検査する
+  (`policy-language.md` の「ポリシーのレビュー」にある履歴との照合)。失敗するものは、上と同じように
+  それぞれ `error:` の 1 行で示し、コマンドは 1 で終了する。その 1 つが、第 1 親で有効なバージョンから
+  続いていないポリシーである。
+  - `error: project.inkapolicy: the version of the policy in HEAD is not the one in force in the first parent
+    commit of HEAD, nor based on it: the change must be accepted under the version in force`。`--since` では、
+    コミットとその第 1 親を ID で示す。`the version of the policy in commit 3c4d5e6 is not the one in force in
+    its first parent commit 1a2b3c4, nor based on it` である。親が 1 つのコミットでは
+    `its parent commit 1a2b3c4` と示す。
+  - 解消するには、ブランチの変更を、有効なバージョン、つまり第 1 親のバージョンの上でやり直し、そのバージョンを
+    置き換えられるバージョンとして示して受け入れを記録する(`inka review --policy`)。マージは、マージ先の
+    ブランチのポリシーを保つか、そのバージョンに基づくバージョンを持つ。
 - `inka eval --json` は、どちらだったかを `total` のあとの `history_check` に出力する。値は `"made"` か
   `"not made"` である。
 
@@ -900,7 +912,9 @@ hold は、置かれたノードがどうなっても、解除されるまで残
 `inka eval --since <commit>` は、まず `<commit>` より後から HEAD までのコミットのそれぞれを、その親と
 比べる。`<commit>` そのものは検査しない。そのあと、このフラグがないときと同じように評価する。CI では、
 履歴をすべて取得した clone の上で、プルリクエストのコミットに対してこれを実行する。
-`inka eval --since <プルリクエストのベースのコミット>` である。
+`inka eval --since <プルリクエストのベースのコミット>` である。プルリクエストのマージ結果の上で実行すると、
+範囲にはマージコミットが入り、その第 1 親はベースブランチである。このとき形式 3 では、プルリクエストの
+ポリシーを、ベースブランチで有効なバージョンに照らして検査する。
 
 - `<commit>` は git がコミットを指定する書き方で指定する。id、ブランチ、`HEAD~3` などである。HEAD の
   祖先でなければならない。

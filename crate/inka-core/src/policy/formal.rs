@@ -395,6 +395,25 @@ impl Standing {
         self.file().filter(|file| self.is_formal(file))
     }
 
+    /// The version in force in the state: what the version in the file of
+    /// a commit that has this state as its first parent continues from
+    /// ([`crate::history`]). The version in the file, when it is formal.
+    /// Where the version in the file is not formal, a proposed change, or
+    /// there is no file, the state does not say by itself which formal
+    /// version the proposal was made on: the formal versions that have not
+    /// been replaced are given ([`Standing::replaced`]), all of them, in
+    /// most states one. None in a state without a formal version.
+    #[must_use]
+    pub fn in_force(&self) -> Vec<&str> {
+        match self.formal_file() {
+            Some(file) => vec![file],
+            None => (self.formal.iter())
+                .map(String::as_str)
+                .filter(|formal| !self.replaced(formal))
+                .collect(),
+        }
+    }
+
     /// Whether the version `version` rests on the version `on`: it
     /// replaced it, directly or through other versions. Read from the
     /// acceptances, without the holds; nothing compares two versions by
