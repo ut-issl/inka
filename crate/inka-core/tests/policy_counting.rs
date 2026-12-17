@@ -88,11 +88,32 @@ fn project(rules: &str) -> Project {
 
 /// Writes the policy of `project`: `DECLARATIONS`, `current`, and `rules`.
 fn policy(project: &Project, current: &str, rules: &str) {
+    policy_declaring(project, DECLARATIONS, current, rules);
+}
+
+/// Writes the policy of `project` with the roles and phases of
+/// `declarations` in place of `DECLARATIONS`.
+fn policy_declaring(project: &Project, declarations: &str, current: &str, rules: &str) {
     fs::write(
         project.dir.path().join("project.inkapolicy"),
-        format!("{DECLARATIONS}current {current}\n\n{rules}"),
+        format!("{declarations}current {current}\n\n{rules}"),
     )
     .expect("the policy writes");
+}
+
+/// The phases of `DECLARATIONS` in which a rule on `cell` whose `when` is
+/// `when` applies, in their order.
+fn phases_in_which_a_rule_applies(when: &str) -> Vec<&'static str> {
+    let rules = format!("accept fiat * when {when} {{\n    require: forbidden\n}}\n");
+    let mut project = project(&rules);
+    project.accept("bob", "cell");
+    ["draft", "pdr", "cdr"]
+        .into_iter()
+        .filter(|current| {
+            policy(&project, current, &rules);
+            !unmet(&project.evaluate(), "cell").is_empty()
+        })
+        .collect()
 }
 
 /// What blame says of `id`, as rules not met.
@@ -232,6 +253,30 @@ fn role_with_a_count_asks_for_that_many_members() {
 }
 
 #[test]
+fn role_with_a_count_is_met_by_that_many_members() {
+    // Arrange: `chief` has two members, and one of them has accepted.
+    let rules = "accept fiat * {\n    require: role(chief, 2)\n}\n";
+    let mut project = project(rules);
+    policy_declaring(
+        &project,
+        "role chief { carol, dave }\nphases { draft, pdr, cdr }\n",
+        "pdr",
+        rules,
+    );
+    project.accept("carol", "cell");
+    let by_one = project.evaluate();
+
+    // Act
+    project.accept("dave", "cell");
+    let by_two = project.evaluate();
+
+    // Assert
+    assert_eq!(unmet(&by_one, "cell"), ["accept fiat *"]);
+    assert!(is_good(&by_two, "cell"));
+    assert_eq!(reasons(&by_two, "cell"), []);
+}
+
+#[test]
 fn including_is_met_when_the_member_is_among_the_reviewers() {
     // Arrange
     let mut project = project("accept fiat * {\n    require: including(carol)\n}\n");
@@ -315,6 +360,48 @@ fn and_and_or_combine_and_one_reviewer_may_meet_several_predicates() {
 }
 
 #[test]
+fn and_is_not_met_while_its_first_operand_is_not() {
+    // Arrange: the lead accepts alone, so `role(lead)` is met and `any(2)`
+    // is not.
+    let mut project = project("accept fiat * {\n    require: any(2) and role(lead)\n}\n");
+    project.accept("alice", "cell");
+
+    // Act
+    let evaluation = project.evaluate();
+
+    // Assert
+    assert_eq!(unmet(&evaluation, "cell"), ["accept fiat *"]);
+}
+
+#[test]
+fn and_is_not_met_while_its_second_operand_is_not() {
+    // Arrange: two reviewers accept and neither is a lead, so `any(2)` is
+    // met and `role(lead)` is not.
+    let mut project = project("accept fiat * {\n    require: any(2) and role(lead)\n}\n");
+    project.accept("bob", "cell");
+    project.accept("dave", "cell");
+
+    // Act
+    let evaluation = project.evaluate();
+
+    // Assert
+    assert_eq!(unmet(&evaluation, "cell"), ["accept fiat *"]);
+}
+
+#[test]
+fn or_is_not_met_while_none_of_its_operands_is() {
+    // Arrange: `bob` is neither a lead nor the chief.
+    let mut project = project("accept fiat * {\n    require: role(lead) or role(chief)\n}\n");
+    project.accept("bob", "cell");
+
+    // Act
+    let evaluation = project.evaluate();
+
+    // Assert
+    assert_eq!(unmet(&evaluation, "cell"), ["accept fiat *"]);
+}
+
+#[test]
 fn every_rule_that_matches_a_node_applies_and_blame_names_each_one_not_met() {
     // Arrange: `cell` is a `#power` fiat; three rules select it, and one
     // of them is met.
@@ -383,6 +470,42 @@ fn a_rule_applies_only_while_its_when_holds() {
         unmet(&from_cdr, "cell"),
         ["accept fiat * when phase >= cdr"]
     );
+}
+
+#[test]
+fn when_less_holds_before_the_phase_and_not_in_it() {
+    // Act
+    let applies = phases_in_which_a_rule_applies("phase < pdr");
+
+    // Assert
+    assert_eq!(applies, ["draft"]);
+}
+
+#[test]
+fn when_less_or_equal_holds_in_the_phase_and_not_after_it() {
+    // Act
+    let applies = phases_in_which_a_rule_applies("phase <= pdr");
+
+    // Assert
+    assert_eq!(applies, ["draft", "pdr"]);
+}
+
+#[test]
+fn when_equal_holds_in_the_phase_and_in_no_other() {
+    // Act
+    let applies = phases_in_which_a_rule_applies("phase == pdr");
+
+    // Assert
+    assert_eq!(applies, ["pdr"]);
+}
+
+#[test]
+fn when_greater_holds_after_the_phase_and_not_in_it() {
+    // Act
+    let applies = phases_in_which_a_rule_applies("phase > pdr");
+
+    // Assert
+    assert_eq!(applies, ["cdr"]);
 }
 
 #[test]
@@ -473,6 +596,24 @@ fn fresh_of_a_phase_keeps_the_records_made_in_it_or_later() {
     // Assert
     assert!(is_good(&kept, "cell"));
     assert_eq!(unmet(&left_out, "cell"), ["accept fiat *"]);
+}
+
+#[test]
+fn fresh_of_a_phase_leaves_out_a_record_whose_phase_is_no_longer_listed() {
+    // Arrange: accepted at PDR; the rule keeps what is given from the first
+    // phase on, which is every record whose phase the order lists.
+    let rules = "accept fiat * {\n    require: any(1)\n    only: fresh(draft)\n}\n";
+    let mut project = project(rules);
+    project.accept("bob", "cell");
+    let listed = project.evaluate();
+
+    // Act: the policy takes `pdr` out of its phases.
+    policy_declaring(&project, "phases { draft, cdr }\n", "cdr", rules);
+    let removed = project.evaluate();
+
+    // Assert
+    assert!(is_good(&listed, "cell"));
+    assert_eq!(unmet(&removed, "cell"), ["accept fiat *"]);
 }
 
 #[test]

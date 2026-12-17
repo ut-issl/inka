@@ -1125,6 +1125,51 @@ fn a_client_without_refresh_support_receives_no_requests() {
 }
 
 /// The next server-to-client request, skipping notifications.
+#[test]
+fn in_a_project_of_format_3_a_lens_follows_the_rules_of_the_policy() {
+    // Arrange: a project of format 3 whose policy asks two reviewers of every
+    // node, and one acceptance of each node.
+    let temp = tempfile::tempdir().expect("temp dir");
+    std::fs::create_dir_all(temp.path().join("argument")).expect("argument dir");
+    std::fs::write(
+        temp.path().join("inka.toml"),
+        "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("manifest");
+    std::fs::write(
+        temp.path().join("project.inkapolicy"),
+        "phases { p0 }\ncurrent p0\n\naccept * {\n    require: any(2)\n}\n",
+    )
+    .expect("policy");
+    let a = temp.path().join("argument/a.inka");
+    std::fs::write(&a, format!("{MARKED_ARGUMENT}{FIAT_ARGUMENT}")).expect("a.inka");
+    accept_all(temp.path(), "alice");
+    let client = Client::start();
+    let uri = uri_of(&a);
+    let titles = |id: i32| -> Vec<String> {
+        request_lenses(&client, id, &uri)
+            .iter()
+            .map(lens_title)
+            .collect()
+    };
+
+    // Act
+    let by_one = titles(2);
+    accept_all(temp.path(), "bob");
+    let by_two = titles(3);
+
+    // Assert: each lens names the rule that is not met, by its heading — in
+    // file order: root, leaf.
+    assert_eq!(
+        by_one,
+        ["✗ the acceptances do not meet the rule `accept *` of the policy"; 2]
+    );
+    assert_eq!(by_two, ["✓ established"; 2]);
+
+    client.shutdown();
+}
+
 fn next_server_request(client: &Client) -> lsp_server::Request {
     loop {
         match client.receive() {
