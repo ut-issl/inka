@@ -268,7 +268,7 @@ fn fixed_point(
                 });
             if replaces_one {
                 formal[index] = true;
-                held.add(version.name.clone(), &version.policy);
+                held.add(version.hash, &version.policy);
                 added = true;
             }
         }
@@ -282,7 +282,8 @@ fn fixed_point(
 #[derive(Debug)]
 struct Version {
     hash: ViewHash,
-    /// The hash as a record spells it.
+    /// The hash as it is reported. A record may spell it otherwise, in
+    /// uppercase hex, so a version is found and compared by `hash`.
     name: String,
     /// The policy with its declarations in canonical order: the order of
     /// the parts of `canonical`, which are those and then the list.
@@ -368,12 +369,12 @@ fn replaced_by(
         if record.label() != Label::Accept || !version.has_part_of(record) {
             continue;
         }
-        let replaced = match record.policy_hash() {
+        let replaced = match record.policy_version() {
             None => None,
             // A record on a part of a version that is formal names that
             // version itself, which says nothing of what it replaces.
-            Some(named) if named == version.name => continue,
-            Some(named) => match versions.iter().position(|other| other.name == named) {
+            Some(named) if named == version.hash => continue,
+            Some(named) => match versions.iter().position(|other| other.hash == named) {
                 Some(index) => Some(index),
                 None => continue,
             },
@@ -402,7 +403,7 @@ fn missing(
     held: &Roles,
 ) -> Vec<MissingPart> {
     let rules = replaced.map(|replaced| PartRules::new(&replaced.policy, &replaced.phases));
-    let named = replaced.map(|replaced| replaced.name.as_str());
+    let named = replaced.map(|replaced| replaced.hash);
     version
         .parts()
         .filter(|(part, _)| !replaced.is_some_and(|replaced| replaced.has(&part.name, part.hash)))
@@ -436,14 +437,14 @@ fn missing(
 fn acceptances<'r>(
     name: &str,
     hash: ViewHash,
-    replaced: Option<&str>,
+    replaced: Option<ViewHash>,
     parts: &'r [PartRecord],
 ) -> Vec<&'r PartRecord> {
     let mut last: Vec<&PartRecord> = Vec::new();
     let judgements = parts.iter().filter(|record| {
         is_judgement(record)
             && record.view_hash() == hash
-            && record.policy_hash() == replaced
+            && record.policy_version() == replaced
             && record.part().to_string() == name
     });
     for record in judgements {
@@ -472,7 +473,7 @@ fn is_judgement(record: &PartRecord) -> bool {
 /// Whether two records on parts are from the same reviewer, as the counting
 /// tells the reviewers of records on nodes apart
 /// ([`crate::counting::same_approver`]).
-fn same_reviewer(one: &PartRecord, other: &PartRecord) -> bool {
+pub(super) fn same_reviewer(one: &PartRecord, other: &PartRecord) -> bool {
     match (one.signature(), other.signature()) {
         (None, None) => same_name(one.reviewer(), other.reviewer()),
         (Some(_), None) | (None, Some(_)) => false,
@@ -561,10 +562,10 @@ impl Tree<'_> {
     /// and the versions that one rests on. None when it names no version,
     /// or one that is not formal.
     fn stays_under(&self, hold: &PartRecord) -> Vec<usize> {
-        let named = hold.policy_hash().and_then(|named| {
+        let named = hold.policy_version().and_then(|named| {
             self.versions
                 .iter()
-                .position(|version| version.name == named)
+                .position(|version| version.hash == named)
         });
         match named {
             Some(named) if self.formal[named] => {
@@ -643,10 +644,10 @@ impl Tree<'_> {
             {
                 continue;
             }
-            let named = match record.policy_hash() {
+            let named = match record.policy_version() {
                 None => None,
                 Some(named) => {
-                    let found = self.versions.iter().position(|other| other.name == named);
+                    let found = self.versions.iter().position(|other| other.hash == named);
                     match found {
                         Some(index) if self.formal[index] => Some(index),
                         _ => continue,

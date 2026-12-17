@@ -189,3 +189,91 @@ fn a_hold_a_hold_rule_leaves_out_is_listed_with_the_mark_and_stops_nothing() {
     let listed = list(path, "erin");
     assert!(listed.contains(&format!("    {mark}\n")), "{listed}");
 }
+
+/// Holds the part `part` of the policy of the project at `dir` as
+/// `reviewer`, as the front ends will record it, and returns the
+/// identifier of the hold.
+fn hold_part(dir: &Path, reviewer: &str, part: &str, comment: &str) -> String {
+    use inka_core::recording::{PartOperation, Replaced, apply_on_part};
+
+    let argument = inka_core::argument::load_argument(dir)
+        .unwrap_or_else(|rejected| panic!("the project loads: {:?}", rejected.diagnostics));
+    let store = inka_core::records::store_dir(dir, argument.view.format);
+    let storage = inka_core::storage::WorkingTree::new(dir);
+    let reviewer = inka_core::review::Reviewer {
+        storage: &storage,
+        records_dir: &store,
+        approver: reviewer,
+        phase: &argument.manifest.phases.current,
+        policy_canonical: argument.policy_canonical.as_ref(),
+        frontend: inka_core::record::v2::Frontend::Review,
+        issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
+    };
+    let operation = PartOperation::Hold {
+        part: part.to_owned(),
+        comment: Some(comment.to_owned()),
+    };
+    let timestamp = "2026-12-02T00:00:00Z".parse().expect("a valid timestamp");
+    apply_on_part(&reviewer, operation, Replaced::AsRecorded, timestamp)
+        .expect("the hold on the part is recorded")
+        .id()
+        .to_string()
+}
+
+#[test]
+fn a_hold_on_a_part_of_a_formal_policy_is_said_in_words_and_in_json_and_fails_nothing() {
+    // Arrange: every node is accepted under a formal policy; then dave
+    // holds one of its parts, which leaves that version formal.
+    let dir = project("role lead for #power { alice }\n");
+    let path = dir.path();
+    for node in ["root", "leaf"] {
+        review(path, "bob")
+            .args([node, "--accept"])
+            .assert()
+            .success();
+    }
+    let id = hold_part(path, "dave", "role:lead", "who chose alice?");
+    let lines = "the policy stays formal, with parts on hold:\n  \
+                 role:lead: on hold by ? dave in inka review: who chose alice?\n";
+    let reported = json!([{
+        "id": id,
+        "part": "role:lead",
+        "by": { "reviewer": "dave", "display_name": null, "frontend": "review" },
+        "comment": "who chose alice?",
+    }]);
+
+    // Act & Assert: the evaluation succeeds, and says the hold.
+    let human = inka().arg("eval").arg(path).assert().success();
+    let human = String::from_utf8(human.get_output().stdout.clone()).expect("UTF-8");
+    assert!(human.contains(lines), "{human}");
+    assert!(!human.contains("the policy is not accepted"), "{human}");
+    let in_json = inka()
+        .arg("eval")
+        .arg(path)
+        .arg("--json")
+        .assert()
+        .success();
+    let in_json: Value =
+        serde_json::from_slice(&in_json.get_output().stdout).expect("the report is JSON");
+    assert_eq!(in_json["policy_holds"], reported);
+    assert_eq!(in_json.get("policy_not_formal"), None);
+    assert_eq!(in_json.get("holds"), None, "no hold on a node");
+
+    // A filter by a tag narrows the nodes listed, to none for a tag no
+    // node carries, and hides nothing that is said of the policy.
+    for tag in ["power", "nowhere"] {
+        let filtered = inka()
+            .arg("eval")
+            .arg(path)
+            .args(["--tag", tag])
+            .assert()
+            .success();
+        let filtered = String::from_utf8(filtered.get_output().stdout.clone()).expect("UTF-8");
+        assert!(filtered.contains(lines), "{tag}: {filtered}");
+        let filtered = eval(path, &["--json", "--tag", tag]);
+        let filtered: Value = serde_json::from_str(&filtered).expect("the report is JSON");
+        assert_eq!(filtered["filter"]["tags"], json!([tag]));
+        assert_eq!(filtered["policy_holds"], reported, "{tag}");
+    }
+}

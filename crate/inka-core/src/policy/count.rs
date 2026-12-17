@@ -14,7 +14,11 @@
 //! A rule is met when its requirement holds of the set of reviewers of the
 //! acceptances its filters keep. The acceptances come one per reviewer, as
 //! the counting tells reviewers apart, so one reviewer is one member of the
-//! set, and may satisfy several predicates of it.
+//! set, and may satisfy several predicates of it. The releases of a hold do
+//! not: a reviewer may have released it more than once, under versions of
+//! the policy that give them different roles. A predicate therefore counts
+//! reviewers and not records, and a reviewer satisfies it by any one of
+//! their records the filters keep.
 //!
 //! The rules on holds are read here as well ([`HoldRules`]): a `release`
 //! rule says whose releases end a hold, and a `hold` rule which holds stop
@@ -30,6 +34,7 @@ use serde::Serialize;
 use crate::counting::same_approver;
 use crate::eval::{EvalError, PhaseOrder};
 use crate::graph::Side;
+use crate::hash::ViewHash;
 use crate::record::v2::{Frontend, Record, same_name};
 use crate::record::v3::PartRecord;
 use crate::view::ViewNode;
@@ -52,15 +57,16 @@ use super::{canonical, print, select};
 /// names none.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Roles {
-    /// For each formal version, by its hash as a record spells it, each
-    /// role by name: the first declaration of a name, as `inka check` reads
-    /// a name declared twice.
-    by_version: HashMap<String, HashMap<String, Role>>,
+    /// For each formal version, by its hash, each role by name: the first
+    /// declaration of a name, as `inka check` reads a name declared twice.
+    /// The key is the digest and not its spelling: a record may spell the
+    /// hex digits of the version it names in either case.
+    by_version: HashMap<ViewHash, HashMap<String, Role>>,
 }
 
 impl Roles {
     /// Adds the roles of `policy`, a formal version named by `hash`.
-    pub(crate) fn add(&mut self, hash: String, policy: &Policy) {
+    pub(crate) fn add(&mut self, hash: ViewHash, policy: &Policy) {
         let mut by_name = HashMap::new();
         for declaration in &policy.declarations {
             if let DeclarationKind::Role(role) = &declaration.kind {
@@ -75,7 +81,7 @@ impl Roles {
     /// The roles of the version `record` names, by name; none when it names
     /// no version, or one that is not formal.
     fn then<R: Counted>(&self, record: &R) -> Option<&HashMap<String, Role>> {
-        self.by_version.get(record.policy_hash()?)
+        self.by_version.get(&record.policy_version()?)
     }
 }
 
@@ -89,10 +95,13 @@ pub(crate) trait Counted {
     /// Whether it is signed and its signature was verified.
     fn verified(&self) -> bool;
     fn frontend(&self) -> Frontend;
-    /// The version of the policy it names.
-    fn policy_hash(&self) -> Option<&str>;
+    /// The version of the policy it names, as a digest.
+    fn policy_version(&self) -> Option<ViewHash>;
     /// Whether it is from the reviewer who placed `hold`, a hold on a node.
     fn placed(&self, hold: &Record) -> bool;
+    /// Whether it is from the reviewer of `other`, as the counting tells
+    /// reviewers apart.
+    fn same_reviewer(&self, other: &Self) -> bool;
 }
 
 impl Counted for Record {
@@ -112,12 +121,16 @@ impl Counted for Record {
         Record::frontend(self)
     }
 
-    fn policy_hash(&self) -> Option<&str> {
-        Record::policy_hash(self)
+    fn policy_version(&self) -> Option<ViewHash> {
+        Record::policy_version(self)
     }
 
     fn placed(&self, hold: &Record) -> bool {
         same_approver(self, hold)
+    }
+
+    fn same_reviewer(&self, other: &Self) -> bool {
+        same_approver(self, other)
     }
 }
 
@@ -138,14 +151,18 @@ impl Counted for PartRecord {
         PartRecord::frontend(self)
     }
 
-    fn policy_hash(&self) -> Option<&str> {
-        PartRecord::policy_hash(self)
+    fn policy_version(&self) -> Option<ViewHash> {
+        PartRecord::policy_version(self)
     }
 
     // A record on a part is on no node, and a hold on a node is released by
     // records on nodes.
     fn placed(&self, _hold: &Record) -> bool {
         false
+    }
+
+    fn same_reviewer(&self, other: &Self) -> bool {
+        super::formal::same_reviewer(self, other)
     }
 }
 
@@ -353,7 +370,11 @@ impl<'a> HoldRules<'a> {
     /// was placed on, with the kind, the id and the tags its record carries
     /// — and the hold was recorded with every tag after `held`. A rule is
     /// met when its requirement holds of the reviewers of the releases its
-    /// filters keep, one per reviewer.
+    /// filters keep. A reviewer is counted once for each predicate of the
+    /// requirement, by any one of their releases that satisfies it: each
+    /// release holds the roles of the version it names, so a release made
+    /// before joining a role does not hide one made since, and one made
+    /// while holding a role still counts after leaving it.
     pub(crate) fn release(
         &self,
         hold: &Record,
@@ -364,12 +385,11 @@ impl<'a> HoldRules<'a> {
         let subject = Subject::Hold { hold, in_force_on };
         let mut unmet = Vec::new();
         for rule in &applying {
-            let kept = one_per_reviewer(
-                releases
-                    .iter()
-                    .copied()
-                    .filter(|record| keeps(rule.rule, *record, &self.phases)),
-            );
+            let kept: Vec<&Record> = releases
+                .iter()
+                .copied()
+                .filter(|record| keeps(rule.rule, *record, &self.phases))
+                .collect();
             // A `release` rule without `require:` is an error of `inka
             // check`; until it is mended it lets no one release.
             let met = rule
@@ -487,17 +507,17 @@ fn selects_hold(selector: &Selector, hold: &Record, in_force_on: &[&ViewNode]) -
         .any(|node| select::selects_node(selector, node))
 }
 
-/// `records`, the first of each reviewer only, as the counting tells
-/// reviewers apart ([`same_approver`]): a reviewer is one member of the set
-/// a requirement is asked of, however often they recorded.
-fn one_per_reviewer<'r>(records: impl Iterator<Item = &'r Record>) -> Vec<&'r Record> {
-    let mut kept: Vec<&Record> = Vec::new();
+/// How many reviewers `records` are from, as the counting tells reviewers
+/// apart: a reviewer is one member of the set a requirement is asked of,
+/// however often they recorded.
+fn reviewers<'r, R: Counted + 'r>(records: impl Iterator<Item = &'r R>) -> usize {
+    let mut counted: Vec<&R> = Vec::new();
     for record in records {
-        if !kept.iter().any(|earlier| same_approver(earlier, record)) {
-            kept.push(record);
+        if !counted.iter().any(|earlier| earlier.same_reviewer(record)) {
+            counted.push(record);
         }
     }
-    kept
+    counted.len()
 }
 
 /// What a requirement is asked about: a node, for the rules that ask for
@@ -566,8 +586,10 @@ fn filter_keeps<R: Counted>(filter: &Filter, record: &R, phases: &PhaseOrder) ->
     }
 }
 
-/// Whether `expr` holds of the reviewers of `set`, one per record, asked
-/// about `subject`, each holding the roles `roles` gives them.
+/// Whether `expr` holds of the reviewers of `set`, asked about `subject`,
+/// each record holding the roles `roles` gives its reviewer. A reviewer
+/// with more than one record in `set` is one reviewer, and satisfies a
+/// predicate by any of them.
 fn met<R: Counted>(expr: &Expr, set: &[&R], subject: &Subject<'_>, roles: &Roles) -> bool {
     match expr {
         Expr::Or(operands) => operands
@@ -593,12 +615,13 @@ fn atom_met<R: Counted>(atom: &Atom, set: &[&R], subject: &Subject<'_>, roles: &
         })
     };
     match (atom, subject) {
-        (Atom::Any(count), _) => at_least(set.len(), *count),
+        (Atom::Any(count), _) => at_least(reviewers(set.iter().copied()), *count),
         (Atom::Role { name, count }, _) => {
-            let holding = set
-                .iter()
-                .filter(|record| holds_role(roles, name, **record))
-                .count();
+            let holding = reviewers(
+                set.iter()
+                    .copied()
+                    .filter(|record| holds_role(roles, name, *record)),
+            );
             at_least(holding, count.unwrap_or(1))
         }
         (Atom::Including(member), _) => set.iter().any(|record| is_member(&member.value, *record)),

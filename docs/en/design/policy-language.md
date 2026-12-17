@@ -171,7 +171,9 @@ An `accept` or `resolved` rule is evaluated over a set of reviewers: those of th
 node (`spec.md`, Evaluation semantics), after the filters of `only`. A `resolved` rule counts both `resolved` and
 `dismiss`, since a dismiss counts as a resolved does. For a `release` rule the set is the reviewers of the
 counting releases that refer to the hold. Reviewers are told apart as `spec.md`, Recording, defines the same
-reviewer.
+reviewer. A reviewer who released a hold more than once is one reviewer of the set, and satisfies a predicate by
+any one of those releases: each carries the roles of the version it names, so a release made before joining a
+role does not hide one made since, and one made in a role still counts after leaving it.
 
 | Predicate | Satisfied when |
 | --- | --- |
@@ -291,12 +293,20 @@ acceptance of the whole file would invite accepting without reading.
   versions form a tree, and two branches may each replace the same version; nothing compares versions in order or
   by time.
 - **The replaced version.** Which version the policy in the file replaces is read from the stored versions and
-  the records alone. It is a formal version that no formal version has replaced. When there is one, it is used.
-  When there is more than one — two branches that each replaced the same version, merged — the candidates are
-  those versions and the version their branches parted from, and the reviewer chooses among them; a record that
-  names a version that is not a candidate is refused, with the candidates. With no formal version, the policy in
-  the file is a first version and replaces none. The evaluation reads no history to find it: the check against
-  the history below is what holds the version a record names to the one that was formal in the parent commit.
+  the records alone, as a list of candidates. The candidates are the formal versions that no formal version has
+  replaced. When there is more than one of those — two branches that each replaced the same version, merged —
+  the version their branches parted from is a candidate too: the nearest version that every one of them rests
+  on. So is each other formal version that an acceptance of a part of the policy in the file names, when no
+  formal version that nothing has replaced has that part with the same hash: the part is a changed one, and its
+  acceptance was given to replace an older version. When there is one candidate, it is used. When there is more
+  than one, the reviewer chooses among them: a record written without a choice is refused, with the candidates,
+  and so is a record that names a version that is not a candidate. A single formal version that nothing has
+  replaced is therefore not always used without asking: an acceptance of a changed part that names an older
+  formal version offers that version beside it. An acceptance of such a part that names no version adds no
+  candidate: eval reports what the policy lacks under no policy beside the candidates, and a record names no
+  version only when a restart is asked for. With no formal version, the policy in the file is a first version
+  and replaces none. The evaluation reads no history to find the candidates: the check against the history below
+  is what holds the version a record names to the one that was formal in the parent commit.
 - **What counts for a part.** Of the judgements on a part that name the replaced version, each reviewer's last one
   counts, when it is an accept. A later judgement of the same reviewer that names another version does not take
   back an acceptance that names this one. A stored version whose text does not read as a policy is never formal,

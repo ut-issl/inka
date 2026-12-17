@@ -13,11 +13,11 @@ use inka_core::policy::formal::{
     MissingPart, NotFormal, PartHold, Replacing, missing_part, not_formal_lines,
 };
 use inka_core::record::Timestamp;
-use inka_core::record::v2::{Frontend, Label};
-use inka_core::record::v3::{Part, PartFields, PartRecord};
+use inka_core::record::v2::{Frontend, Label, Record};
+use inka_core::record::v3::{NodeFields, Part, PartFields, PartRecord};
 use inka_core::recording::{PartOperation, Replaced};
 use inka_core::records;
-use inka_core::review::DecideError;
+use inka_core::review::{DecideError, Operation};
 use inka_core::storage::WorkingTree;
 
 mod common;
@@ -1177,4 +1177,179 @@ fn a_policy_that_is_not_formal_is_said_in_these_lines() {
             "  list: on hold by ? erin in inka review: a rule is missing",
         ]
     );
+}
+
+/// `hash`, a `sha256:<hex>` digest, with its hex digits in uppercase: a
+/// spelling a record may carry, of the same digest.
+fn in_uppercase(hash: &str) -> String {
+    let hex = hash.strip_prefix("sha256:").expect("a sha256 digest");
+    let spelled = format!("sha256:{}", hex.to_uppercase());
+    assert_ne!(spelled, hash, "a digest with a letter among its digits");
+    spelled
+}
+
+#[test]
+fn a_record_that_names_a_formal_version_in_uppercase_hex_keeps_its_role() {
+    // Arrange: alice, the lead, accepts `cell` on a branch; the record is
+    // written here as she made it, but for the spelling of the version.
+    let project = founded(FIRST);
+    let formal = version(&project);
+    let fields = project
+        .fork()
+        .accept("alice", "cell")
+        .v3_fields()
+        .expect("a record v3");
+    assert_eq!(fields.policy_hash.as_deref(), Some(formal.as_str()));
+    let spelled = in_uppercase(&formal);
+    let record = Record::new_v3(NodeFields {
+        policy_hash: Some(spelled.clone()),
+        ..fields
+    })
+    .expect("a valid record");
+    records::append(
+        &WorkingTree::new(project.dir.path()),
+        &project.store(),
+        &record,
+    )
+    .expect("the record appends");
+
+    // Act
+    let evaluation = project.evaluate();
+
+    // Assert: the record keeps its spelling, and names the version all the
+    // same: she is the lead of it.
+    let [loaded] = project.records().try_into().expect("one record on a node");
+    assert_eq!(loaded.policy_hash(), Some(spelled.as_str()));
+    assert_eq!(loaded.id(), record.id());
+    assert_eq!(rules_not_met(&evaluation, "cell"), Vec::<String>::new());
+    assert!(good(&evaluation).contains(&"cell"));
+}
+
+#[test]
+fn an_acceptance_that_names_the_replaced_version_in_uppercase_hex_makes_the_version_formal() {
+    // Arrange: a version that changes the role `lead`, which the chief of
+    // the version it replaces has to accept.
+    let project = founded(FIRST);
+    let replaced = version(&project);
+    let edited = FIRST.replace("{ alice }", "{ bob }");
+    write(&project, &edited);
+    assert_eq!(missing(&project), [unmet("role:lead", "accept policy")]);
+
+    // Act: carol's acceptance spells the replaced version in uppercase.
+    let lead = Part::Role("lead".to_owned());
+    accept_naming(&project, &edited, &lead, "carol", &in_uppercase(&replaced));
+
+    // Assert: it names that version, whose chief she is.
+    assert!(is_formal(&project));
+}
+
+/// `FIRST` with a rule that lets only the chief release a hold.
+const CHIEF_RELEASES: &str = "\
+role chief { carol }
+role lead { alice }
+phases { draft, pdr }
+current draft
+
+release * {
+    require: role(chief)
+}
+";
+
+/// Whether the hold `hold` is still listed among the holds in force.
+fn in_force(project: &Project, hold: &Record) -> bool {
+    let id = hold.id().to_string();
+    let evaluation = project.evaluate();
+    evaluation.holds.iter().any(|standing| standing.id == id)
+}
+
+#[test]
+fn a_release_made_after_joining_a_role_counts_though_an_earlier_one_did_not() {
+    // Arrange: bob releases a hold only the chief may release, which ends
+    // nothing; then a formal version makes him a chief too.
+    let mut project = founded(CHIEF_RELEASES);
+    let hold = project.hold("dave", "cell", "not shown");
+    project.release("bob", &hold);
+    let before_joining = in_force(&project, &hold);
+    write(
+        &project,
+        &CHIEF_RELEASES.replace("{ carol }", "{ carol, bob }"),
+    );
+    project.accept_part("carol", "role:chief");
+    let once_a_chief = in_force(&project, &hold);
+
+    // Act: he releases it again, as a chief.
+    project.record(
+        "bob",
+        Operation::Release {
+            hold: hold.id(),
+            comment: Some("as a chief".to_owned()),
+        },
+    );
+
+    // Assert: the release from before names the version in which he was
+    // not one, and does not keep the later one from counting.
+    assert!(before_joining);
+    assert!(once_a_chief);
+    assert!(!in_force(&project, &hold));
+}
+
+#[test]
+fn a_release_made_in_a_role_counts_though_a_later_one_was_made_after_leaving_it() {
+    // Arrange: bob, a chief, releases a hold; then a formal version takes
+    // him out of the role.
+    let both = CHIEF_RELEASES.replace("{ carol }", "{ carol, bob }");
+    let mut project = founded(&both);
+    let hold = project.hold("dave", "cell", "not shown");
+    let release = project.release("bob", &hold);
+    write(&project, CHIEF_RELEASES);
+    project.accept_part("carol", "role:chief");
+    let left = version(&project);
+    assert!(!in_force(&project, &hold));
+
+    // Act: a second release of his, which names the version he is no chief
+    // in, written past the rules of recording: the hold is ended already.
+    let fields = release.v3_fields().expect("a record v3");
+    let later = Record::new_v3(NodeFields {
+        policy_hash: Some(left),
+        comment: Some("once more".to_owned()),
+        timestamp: "2027-01-01T00:00:00Z".parse().expect("a timestamp"),
+        ..fields
+    })
+    .expect("a valid record");
+    records::append(
+        &WorkingTree::new(project.dir.path()),
+        &project.store(),
+        &later,
+    )
+    .expect("the record appends");
+
+    // Assert: the release he made as a chief still ends the hold.
+    assert_eq!(project.records().len(), 3);
+    assert!(!in_force(&project, &hold));
+}
+
+#[test]
+fn a_reviewer_who_released_twice_in_a_role_is_one_holder_of_it() {
+    // Arrange: two chiefs are asked for, and bob and carol are chiefs.
+    let policy = CHIEF_RELEASES
+        .replace("{ carol }", "{ carol, bob }")
+        .replace("role(chief)", "role(chief, 2)");
+    let mut project = founded(&policy);
+    let hold = project.hold("dave", "cell", "not shown");
+
+    // Act: bob twice, then carol.
+    project.release("bob", &hold);
+    project.record(
+        "bob",
+        Operation::Release {
+            hold: hold.id(),
+            comment: Some("still none".to_owned()),
+        },
+    );
+    let bob_twice = in_force(&project, &hold);
+    project.release("carol", &hold);
+
+    // Assert
+    assert!(bob_twice);
+    assert!(!in_force(&project, &hold));
 }
