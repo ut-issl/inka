@@ -629,7 +629,10 @@ This is about operating the hosted application; how it logs in is above.
   `/issuer-keys`. Before an issuer key is promoted, `issuer-keys.yaml` reads it and refuses while the
   application does not serve the next key (`issuer.md`, Replacing the issuer key). A promotion and a deploy of
   the application never run at once: the promotion waits in the deploy's concurrency group, so the keys it read
-  are those served when it makes the key current. An emergency replacement of the key waits for no deploy.
+  are those served when it makes the key current. An emergency replacement of the key checks nothing of the
+  application and takes no group of its deploy. The operations on the issuer's keys still run one at a time,
+  so an emergency started while a promotion waits for a deploy is behind that promotion: the maintainer cancels
+  the waiting promotion first (`issuer.md`, When the current key may be known to others).
 - **A page older than an issuer key says to reload.** A tab keeps the core it loaded. When it meets a certificate
   under an issuer key that core does not trust — one given at a login, one a renewal gave once the certificate
   held has ended, or one a newer tab wrote — it writes nothing, deletes nothing, and asks for a reload, which
@@ -637,7 +640,9 @@ This is about operating the hosted application; how it logs in is above.
   elsewhere, to clear the browser: when a reload shows the notice again, because the certificate held is one
   no core the application serves will trust, a login replaces it and keeps the key and the work not sent,
   where clearing would delete them. Until the application is deployed with the issuer's key, a reload or a
-  login shows the same notice again.
+  login shows the same notice again. Only a certificate whose signer is none of the issuer keys the core
+  ships is treated so, which the core says apart: one that names a key the core ships and does not verify, as
+  one with an empty validity, asks for a login again, as any certificate that does not hold.
 
 Two things are accepted as they are:
 

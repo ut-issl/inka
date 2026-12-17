@@ -20,13 +20,16 @@ the build put in a directory:
 
 Nothing here refuses a deploy: it has happened. A deploy takes a moment to
 be served everywhere, so a check that fails is made again, for up to a
-minute. It exits 0 when all four hold and 1 with what differs when they do
+minute in all: the minute covers the requests and the waits between them, a
+request is given no longer than what is left of it, and none is made once it
+is over. It exits 0 when all four hold and 1 with what differs when they do
 not.
 """
 
 from __future__ import annotations
 
 import json
+import signal
 import sys
 import time
 import urllib.error
@@ -40,6 +43,13 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # What `fetch` gives: the status, the headers with lower-case names, the body.
 Answer = tuple[int, dict[str, str], bytes]
+
+# For how long, in seconds, the origin is asked in all, the waits included.
+LIMIT = 60.0
+# How long is waited before the origin is asked again.
+PAUSE = 10.0
+# The longest one request is given, when that much of the limit is left.
+REQUEST = 20.0
 
 
 def rules_of(text: str) -> dict[str, dict[str, str]]:
@@ -122,14 +132,47 @@ def check(origin: str, issuer: str, app: Path, keys: Path, fetch: Callable[[str]
     return problems
 
 
-def fetch(url: str) -> Answer:
-    """Asks `url`, without a cache in between where the origin allows it."""
+def fetch(url: str, within: float = REQUEST) -> Answer:
+    """Asks `url`, without a cache in between where the origin allows it, waiting `within` seconds at most for it."""
     request = urllib.request.Request(url, headers={"Cache-Control": "no-cache", "User-Agent": "inka-app-deploy"})
     try:
-        with urllib.request.urlopen(request, timeout=20) as answer:  # noqa: S310 (an https origin given by the workflow)
+        with urllib.request.urlopen(request, timeout=within) as answer:  # noqa: S310 (an https origin given by the workflow)
             return answer.status, {name.lower(): value for name, value in answer.headers.items()}, answer.read()
     except urllib.error.HTTPError as error:
         return error.code, {name.lower(): value for name, value in error.headers.items()}, b""
+
+
+def until_served(
+    once: Callable[[Callable[[str], Answer]], list[str]],
+    ask: Callable[[str, float], Answer],
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    limit: float = LIMIT,
+) -> list[str]:
+    """
+    What `once` still finds wrong when `limit` seconds are over, or nothing
+    as soon as it finds nothing. `once` is given the way to ask an address;
+    each request is given what is left of the limit and [`REQUEST`] at most,
+    and fails without being made when nothing is left. Between two tries
+    [`PAUSE`] is waited, and no try is begun that the limit leaves no time
+    for.
+    """
+    deadline = clock() + limit
+
+    def within(url: str) -> Answer:
+        left = deadline - clock()
+        if left <= 0:
+            raise TimeoutError("the time to check what is served is over")
+        return ask(url, min(REQUEST, left))
+
+    while True:
+        try:
+            problems = once(within)
+        except (OSError, ValueError) as error:
+            problems = [f"what is served could not be checked: {error}"]
+        if not problems or deadline - clock() <= PAUSE:
+            return problems
+        sleep(PAUSE)
 
 
 def main(argv: list[str]) -> int:
@@ -137,20 +180,30 @@ def main(argv: list[str]) -> int:
         print(__doc__, file=sys.stderr)
         return 2
     origin = argv[1].rstrip("/")
-    problems: list[str] = []
-    for attempt in range(6):
-        if attempt:
-            time.sleep(10)
-        try:
-            problems = check(origin, argv[2], ROOT / "app", ROOT / "crate" / "inka-core" / "issuer-keys", fetch)
-        except (OSError, ValueError) as error:
-            problems = [f"{origin} could not be checked: {error}"]
-        if not problems:
-            print(
-                f"{origin} is served with the headers of app/_headers, its settings and its issuer keys, "
-                "which list the key the issuer signs with"
-            )
-            return 0
+
+    # A request's timeout bounds each wait for the network, not an answer that
+    # trickles in: the limit holds for that too, where the system has alarms.
+    def over(_signal: int, _frame: object) -> None:
+        raise TimeoutError("the time to check what is served is over")
+
+    if hasattr(signal, "SIGALRM"):
+        signal.signal(signal.SIGALRM, over)
+        signal.alarm(int(LIMIT))
+
+    problems = until_served(
+        lambda ask: check(origin, argv[2], ROOT / "app", ROOT / "crate" / "inka-core" / "issuer-keys", ask),
+        fetch,
+        time.monotonic,
+        time.sleep,
+    )
+    if hasattr(signal, "SIGALRM"):
+        signal.alarm(0)
+    if not problems:
+        print(
+            f"{origin} is served with the headers of app/_headers, its settings and its issuer keys, "
+            "which list the key the issuer signs with"
+        )
+        return 0
     for problem in problems:
         print(f"::error title=App deploy::{problem}")
     return 1

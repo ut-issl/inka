@@ -21,6 +21,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vi
 import type { Core } from '../model/core'
 import { FakeIndexedDB } from '../test/fakeIndexedDB'
 import { CONFIG, noLock, oneAtATime, Tab, World, type Asked } from '../test/loginWorld'
+import { reissued } from '../test/reissue'
 import { CERTIFICATE, testCore } from '../test/testCore'
 import { accountOfSummary, CoreTooOld, held, logOut, LogoutRefused } from './identity'
 import { fingerprintOf } from './key'
@@ -661,6 +662,40 @@ describe('the certificate of the login', () => {
     await expect(a.renewCertificate()).rejects.toBeInstanceOf(CoreTooOld)
     expect(await openingState(a.of, new SessionAt(a.store, a.generation))).toEqual({ status: 'reload' })
     expect(await session()).toEqual(before)
+  })
+
+  test('of an issuer key the core trusts that does not verify asks for a login again, not a reload', async () => {
+    const a = await tab('A')
+    await a.logIn(1001)
+    const login = (await session()).login!
+    // An inverted validity fails in the core as an unknown issuer does, by the same message.
+    const from = Math.floor(world.now / 1000)
+    const invalid = await reissued(CERTIFICATE, login.key.publicKey, login.account, { validity: [from, from - 1] })
+    expect(() => core.certificateSummary(invalid)).toThrow(/under any of the issuer keys inka trusts/)
+    await browserStore().commit(a.generation, (now) => now && { ...now, certificate: invalid })
+    expect(await a.renewCertificate()).toBeUndefined()
+    expect(await openingState(a.of, new SessionAt(a.store, a.generation))).toMatchObject({ status: 'login-again' })
+  })
+
+  test('the core names the failure of an unknown issuer key, and no other', async () => {
+    const a = await tab('A')
+    await a.logIn(1001)
+    const login = (await session()).login!
+    const nameOf = (certificate: string) => {
+      try {
+        core.certificateSummary(certificate)
+        return 'none'
+      } catch (error) {
+        return (error as Error).name
+      }
+    }
+    const unknown = await reissued(CERTIFICATE, login.key.publicKey, login.account, { signerSeed: 0x77 })
+    const from = Math.floor(world.now / 1000)
+    const invalid = await reissued(CERTIFICATE, login.key.publicKey, login.account, { validity: [from, from - 1] })
+    expect(nameOf(login.certificate)).toBe('none')
+    expect(nameOf(unknown)).toBe('UnknownIssuerKey')
+    expect(nameOf(invalid)).toBe('Error')
+    expect(nameOf('not a certificate')).toBe('Error')
   })
 
   test('that does not read as a certificate at all asks for a login again, not a reload', async () => {

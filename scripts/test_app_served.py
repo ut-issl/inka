@@ -162,6 +162,99 @@ class TrustsTheIssuer(unittest.TestCase):
         self.assertTrue(any("do not list the key the issuer signs with" in problem for problem in problems))
 
 
+class World:
+    """A clock that only requests and waits move, and an origin that takes `each` seconds to answer."""
+
+    def __init__(self, answers: dict[str, app_served.Answer], each: float) -> None:
+        self.answers = answers
+        self.each = each
+        self.now = 0.0
+        self.asked: list[tuple[float, str, float]] = []
+        self.waits: list[float] = []
+
+    def clock(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.waits.append(seconds)
+        self.now += seconds
+
+    def ask(self, url: str, within: float) -> app_served.Answer:
+        self.asked.append((self.now, url, within))
+        if within < self.each:
+            self.now += within
+            raise TimeoutError("timed out")
+        self.now += self.each
+        return self.answers[url]
+
+    def run(self) -> list[str]:
+        return app_served.until_served(
+            lambda ask: app_served.check(ORIGIN, ISSUER, APP, KEYS, ask), self.ask, self.clock, self.sleep
+        )
+
+
+class WithinAMinute(unittest.TestCase):
+    """The check is over within its limit, the requests and the waits included."""
+
+    def wrong(self) -> dict[str, app_served.Answer]:
+        answers = as_deployed()
+        del answers[f"{ORIGIN}/"][1]["content-security-policy"]
+        return answers
+
+    def test_slow_answers_that_stay_wrong_do_not_run_past_the_limit(self) -> None:
+        world = World(self.wrong(), each=5.0)
+        problems = world.run()
+        self.assertEqual(problems, ["/: no content-security-policy header"])
+        # Six tries of four requests of five seconds, with five waits, would be 170 seconds.
+        self.assertLessEqual(world.now, app_served.LIMIT)
+        self.assertEqual(len(world.asked), 8)
+
+    def test_no_request_is_given_longer_than_what_is_left(self) -> None:
+        world = World(self.wrong(), each=19.0)
+        problems = world.run()
+        self.assertLessEqual(world.now, app_served.LIMIT)
+        for at, _url, within in world.asked:
+            self.assertLessEqual(within, app_served.REQUEST)
+            self.assertLessEqual(at + within, app_served.LIMIT + 1e-9)
+        # The fourth request had three seconds left of the minute, and timed out.
+        self.assertEqual([round(within) for _at, _url, within in world.asked], [20, 20, 20, 3])
+        self.assertTrue(any("could not be asked" in problem for problem in problems), problems)
+
+    def test_no_request_is_made_once_the_limit_is_over(self) -> None:
+        world = World(self.wrong(), each=20.0)
+        problems = world.run()
+        # Three requests of twenty seconds use the minute up: the fourth, of the issuer, is not made.
+        self.assertEqual(len(world.asked), 3)
+        self.assertEqual(world.now, app_served.LIMIT)
+        self.assertTrue(any("the time to check what is served is over" in problem for problem in problems), problems)
+
+    def test_a_request_that_times_out_is_a_failure_of_the_check_and_ends_within_the_limit(self) -> None:
+        world = World(self.wrong(), each=30.0)
+        problems = world.run()
+        self.assertEqual(problems, ["what is served could not be checked: timed out"])
+        self.assertLessEqual(world.now, app_served.LIMIT)
+
+    def test_a_deploy_that_is_served_a_moment_later_passes(self) -> None:
+        wrong, right = self.wrong(), as_deployed()
+        world = World(wrong, each=1.0)
+
+        def sleep(seconds: float) -> None:
+            World.sleep(world, seconds)
+            world.answers = right
+
+        world.sleep = sleep  # type: ignore[method-assign]
+        self.assertEqual(world.run(), [])
+        self.assertEqual(world.waits, [app_served.PAUSE])
+        self.assertEqual(world.now, 4 + app_served.PAUSE + 4)
+
+    def test_quick_answers_that_stay_wrong_are_asked_again_until_the_limit(self) -> None:
+        world = World(self.wrong(), each=0.0)
+        self.assertEqual(world.run(), ["/: no content-security-policy header"])
+        self.assertEqual(world.waits, [app_served.PAUSE] * 5)
+        self.assertEqual(len(world.asked), 6 * 4)
+        self.assertLessEqual(world.now, app_served.LIMIT)
+
+
 class Workflow(unittest.TestCase):
     def test_the_deploy_checks_what_is_served_after_it_deployed(self) -> None:
         lines = DEPLOY.read_text().splitlines()

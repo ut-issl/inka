@@ -109,15 +109,21 @@ export class CoreTooOld extends Error {
   }
 }
 
-/** Whether `error`, of the core reading a certificate, says no issuer key it trusts signed it. */
-const untrustedIssuer = (error: unknown) =>
-  error instanceof Error && error.message.includes('under any of the issuer keys inka trusts')
+/**
+ * Whether `error`, of the core reading a certificate, says its signer is
+ * none of the issuer keys the core ships: the core names that error so
+ * (`certificateSummary`). A certificate that names a key the core ships and
+ * does not verify, as one with an empty validity, is not such an error: no
+ * newer core reads it.
+ */
+const untrustedIssuer = (error: unknown) => error instanceof Error && error.name === 'UnknownIssuerKey'
 
 /**
  * `certificate` with what is read of it.
  *
- * @throws `CoreTooOld` when no issuer key the core trusts signed it, and the
- * core's own error when it does not read as a certificate at all.
+ * @throws `CoreTooOld` when its signer is none of the issuer keys the core
+ * ships, and the core's own error when it does not hold for another reason,
+ * or does not read as a certificate at all.
  */
 export function held(core: Core, certificate: string): Held {
   try {

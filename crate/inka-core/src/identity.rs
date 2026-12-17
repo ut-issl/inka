@@ -383,6 +383,21 @@ pub fn certificate_of(text: &str, issuers: &Issuers) -> Result<Certificate, Sign
     Ok(certificate)
 }
 
+/// Whether `text`, one OpenSSH certificate line, names as its signer a key
+/// that is none of `issuers`: the one way a certificate fails
+/// [`certificate_of`] that a newer list of issuer keys could mend. It says
+/// nothing of whether the certificate verifies: one that names a trusted
+/// key and is forged, or has an empty validity, is not such a certificate,
+/// and neither is text that does not read as a certificate.
+#[must_use]
+pub fn names_unknown_issuer(text: &str, issuers: &Issuers) -> bool {
+    Certificate::from_openssh(text.trim()).is_ok_and(|certificate| {
+        !issuers
+            .fingerprints()
+            .contains(&certificate.signature_key().fingerprint(HashAlg::Sha256))
+    })
+}
+
 /// Who signs under the certificate `text` holds, read as
 /// [`certificate_of`] reads it: its principal is the reviewer.
 ///
@@ -1122,6 +1137,43 @@ mod tests {
         assert_eq!(verified.signer(), Some(&signer));
     }
 
+    /// The certificate line of `iwata`'s device key, valid from `valid_after`
+    /// up to `valid_before`, issued under `issuer`.
+    fn certificate_line(valid_after: u64, valid_before: u64, issuer: &PrivateKey) -> String {
+        Grant {
+            reviewer: "iwata",
+            provider: Provider::GitHub,
+            account: "1001",
+            display_name: "Iwata Satoru",
+            valid_after,
+            valid_before,
+        }
+        .issue(device_key(3).public_key(), issuer)
+        .to_openssh()
+        .expect("a certificate line")
+    }
+
+    #[test]
+    fn only_a_certificate_whose_signer_is_no_trusted_key_names_an_unknown_issuer() {
+        // Arrange
+        let issuers = test_issuer::issuers();
+        let another = device_key(0x77);
+        let trusted = certificate_line(0, u64::MAX, &test_issuer::current());
+        let unknown = certificate_line(0, u64::MAX, &another);
+
+        // Assert
+        assert!(super::certificate_of(&trusted, &issuers).is_ok());
+        assert_eq!(
+            super::certificate_of(&unknown, &issuers).err(),
+            Some(SignatureError::UntrustedCertificate)
+        );
+        assert!(!super::names_unknown_issuer(&trusted, &issuers));
+        assert!(super::names_unknown_issuer(&unknown, &issuers));
+        assert!(!super::names_unknown_issuer("not a certificate", &issuers));
+        // Every key is unknown where none is trusted.
+        assert!(super::names_unknown_issuer(&trusted, &Issuers::none()));
+    }
+
     #[test]
     fn an_unsigned_record_has_no_signer_and_nothing_to_verify() {
         let record = Record::new(fields()).expect("a valid record");
@@ -1793,6 +1845,13 @@ mod tests {
             assert_eq!(
                 super::issued(&forged, &test_issuer::issuers()),
                 Err(SignatureError::UntrustedCertificate),
+                "valid before {bound}"
+            );
+            // It fails as a certificate of an unknown issuer does, and is
+            // not one: its signer is a trusted key.
+            let line = forged.to_openssh().expect("a certificate line");
+            assert!(
+                !super::names_unknown_issuer(&line, &test_issuer::issuers()),
                 "valid before {bound}"
             );
         }

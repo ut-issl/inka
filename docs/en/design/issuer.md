@@ -455,7 +455,8 @@ followed by one that trusts the new key before the issuer signs with it:
    directly is part of what inka deploys, and while it is unreachable or serves older keys, `promote` is refused and
    the old key keeps signing; deploy it with `app-deploy.yaml` and run `promote` again. A `promote` and a deploy
    of the application never run at once (the one waits for the other), so the keys the check read are those
-   served when the key is made current. `emergency` does not check it, and waits for no deploy.
+   served when the key is made current. `emergency` does not check it, and takes no group of the application's
+   deploy.
 6. Tell the users of the application opened directly to reload its tabs: a tab opened before the deploy of step 3
    keeps the core it loaded, which does not trust the new key. Such a tab says to reload when it meets a
    certificate under the new key, and deletes nothing.
@@ -486,8 +487,11 @@ any certificate is relied on. Since that release ships the next key too, the fir
 
 ### When the current key may be known to others
 
-1. Run `issuer-keys.yaml` with `emergency`. The old key is listed in `UNRENEWABLE_ISSUER_KEYS` first, so no
-   certificate under it is renewed; then the issuer signs with a new key at once, and the old key signs nothing more.
+1. If a run of `issuer-keys.yaml` with `promote` is waiting for a deploy of the application, cancel it first: the
+   operations of that workflow run one at a time, so the emergency would wait behind it, and a promotion that
+   waits has changed nothing yet. Then run `issuer-keys.yaml` with `emergency`. The old key is listed in
+   `UNRENEWABLE_ISSUER_KEYS` first, so no certificate under it is renewed; then the issuer signs with a new key at
+   once, and the old key signs nothing more.
    Check that `GET /issuer-key` shows the old key in `not_renewable` and not in `renewable`. Its devices log in again
    with `inka auth`.
 
