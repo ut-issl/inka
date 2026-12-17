@@ -451,13 +451,34 @@ The Web UI opened directly in a browser does what `inka serve` does with a branc
 working tree. It needs neither git nor inka on the device, and it assumes a repository on GitHub and a login
 with GitHub.
 
-- **Login.** The user authorizes the app on GitHub's page and returns to the page they came from; the token is delivered
-  only to the origin registered for the GitHub App. A function on the page's own origin carries the exchange,
-  since GitHub's login endpoints accept no call from a page, and the same function is the issuer of
-  certificates. It stores and logs no token, name, address or content of an argument — only what the issuer
-  keeps (`spec.md`, Identity).
+- **Login.** The user authorizes the app on GitHub's page and returns to the page they came from; GitHub sends
+  the code only to the callback registered for the GitHub App, which is under the application's origin. GitHub's
+  login endpoints accept no call from a page, so the issuer of certificates, at its own origin, carries the
+  exchange: it holds the app's secret, and lets pages of the application's origin, and of no other, read its
+  answers (`issuer.md`, Login from the browser). It stores and logs no token, name, address or content of an
+  argument — only what the issuer keeps (`spec.md`, Identity).
 - **One token across tabs.** Tabs of the origin share the token, and one tab at a time renews it. A request the
   token is refused for is retried once with the latest token.
+- **Where it is served, and how it logs in.** The application is the bundle `inka serve` serves, built with an
+  absolute base (`npm run build:app`) and served from `app/public` at `https://app.inka-project.org`, its own
+  origin, under a content security policy that lets it talk to that origin, to GitHub's API and to the issuer
+  only. It knows it is the application opened directly by the `app-config.json` served beside it (the issuer, the
+  review app's client id, the origin), which `inka serve` does not serve. The build puts that file and
+  `_headers`, which carries the policy, beside the bundle, and fails without either, so what is served from
+  `app/public` is whole. It logs in with inka's review app, a GitHub App the owner of a project installs on its
+  repository, by a redirect with PKCE: the code and, every 8 hours, the refresh token are exchanged through the
+  issuer.
+- **A key in the browser.** At a login the browser makes an ed25519 key with WebCrypto, whose private half
+  cannot be read out, and the issuer certifies it for the GitHub account, as for `inka auth`. The key signs raw
+  bytes, and the core builds what it signs and wraps the signature (`spec.md`, One core), so its records are those
+  a device's key signs. The certificate is renewed when a page opens with fewer than 7 days of it left, while the
+  login is fewer than 90 days old. Once the login is 90 days old or more, it is not renewed: it is used to its
+  end, and the user logs in again once it has ended. Every record the application writes is signed, with the
+  front end `in the browser`.
+- **Read-only until logged in, and a way out.** A visitor who has not logged in gets a read-only page. Logging out
+  deletes the login and what is held from the browser; on a device that is not the user's, the key is stopped at
+  the issuer first (`issuer.md`, Stopping a key). How the browser holds the login, and what holds of it whatever
+  its tabs do, is under [The login in the browser](#the-login-in-the-browser).
 - **Read live.** The page reads the repository and branch named in the URL as they are when it is opened, from
   the API, with the user's own token. The content of the argument is sent neither to where the application is
   served from nor to the login function.
@@ -479,6 +500,106 @@ with GitHub.
   function is the issuer of certificates, and eval trusts only the issuer keys that ship with inka, so the
   records of another issuer would not verify. It comes with a project naming an issuer of its own
   (`open-questions.md`).
+
+### The login in the browser
+
+What the application opened directly keeps of a login, what holds of it whatever the tabs of the browser do,
+and what is left to the user.
+
+It rests on these premises:
+
+- **P1. One person uses a browser profile.** Every tab of the origin is that person's. Two of their tabs acting
+  at once is a matter of the browser holding something consistent; no tab is defended against another.
+- **P2. One login at a time.** A browser holds at most one login.
+- **P3. The code served is trusted.** Whatever `app.inka-project.org` serves can use the tokens and have the key
+  sign.
+- **P4. A current browser.** The login needs WebCrypto with Ed25519 and Web Locks. Every browser that has the
+  first has the second. The page asks the browser for both as it opens, before any login is offered; a browser
+  without either gets a read-only page that says so, and that still offers to clear what the browser holds
+  of a login from before, which needs neither.
+- **P5. One fault at a time.** What is handled is one request that fails, is not answered within its deadline
+  (20 seconds for a request to the issuer) or is never answered, and a tab closed part way. Two faults together,
+  and what another device does, are not prevented; what then happens is said below.
+
+What holds:
+
+- **L1. No login, or one, written whole.** The login is one record in IndexedDB: the account, its GitHub tokens,
+  the key, the key's certificate, and the generation of the login. A login first gets every part, in memory: the
+  code is exchanged, GitHub is asked whose the login is, the key is made, and its certificate is given and read
+  by the core, which holds it to an issuer key inka ships, and to that account and that key. Then the record is
+  written in one transaction. A step that fails writes nothing, and the browser is as it was.
+- **L2. Nothing is written under another generation.** Every write goes through one function of the store. It
+  reads the generation and writes in the same transaction, and writes nothing when the generation is not the one
+  the writer saw. A login and a logout each start a generation. So a token or a certificate a tab receives after a
+  logout or another login is not kept, and a login begun before one writes nothing; its code is not even
+  exchanged when the change came before GitHub sent the user back. This rests on the transaction, not on a lock.
+- **L3. A tab shows the login it loaded.** A tab acts on that login and on no other; a login it starts is
+  started from that login too, and is not started when the browser already holds another. When the login changes in
+  another tab, which the tab is told, or finds when a write of its own is refused, it shows "The login changed in
+  another tab. Reload this page to go on." with a reload button and no other action. It neither follows the
+  change by itself nor reloads by itself. What a tab is told is the generation that started: one that is not
+  newer than the one it shows is late, and changes nothing. A tab starts one login at a time.
+- **L4. One tab at a time renews the tokens.** GitHub gives a new refresh token at each renewal and refuses the
+  old one, so the tab that renews holds a Web Lock, and a tab that waited for it uses the tokens the other got.
+  A request a token is refused for is made once more with the latest token, the request that stops a key
+  included. The lock is only for this; L1, L2 and L5 do not need it.
+- **L5. A logout is one write.** When the generation is the one the tab shows, it clears the application's
+  IndexedDB object store, which holds the record and the work not sent, and starts the next generation, in one
+  transaction. Nothing of a login is kept anywhere else: `localStorage` holds only the view state
+  ([What the browser remembers](#what-the-browser-remembers)), and `sessionStorage` holds only what a login on
+  its way to GitHub and back needs, in its tab, which the callback uses once: the PKCE verifier, the state, the
+  path to return to, which brings the user back to the page they were on, and the generation the login started
+  from, by which a login begun before a logout or another login is refused. A logout touches neither. While a
+  logout runs, the page offers nothing else, and no message from another tab replaces what it shows: it ends by
+  itself, and says how it went.
+- **L6. Another account, another record.** A login of another account replaces the record whole, with a key of
+  its own: the browser asks GitHub whose the login is before any key is certified, so a key is never certified
+  for two accounts. A login of the same account keeps its key. A key its owner stopped is replaced by a new one
+  at the next login.
+
+Logging out of a device that is not the user's first asks the issuer to stop the login's key, by its
+fingerprint, with the login's own token, and then logs out (L5). The browser is cleared even when the key could
+not be stopped (the issuer cannot be reached or refuses, or its answer does not name that key), and the page
+says so, and that `inka auth --stop` stops it from another device. The tab that asked goes on saying so: when
+another tab logs in afterwards, it shows the reload with that warning still.
+
+What the user sees when something fails:
+
+- A login that fails says why and offers the login again. A callback is used once: when it has finished or
+  failed, the address is the page the user came from, or the start, so a reload opens what the browser holds.
+- A login that is over as the page opens, because the certificate has ended and cannot be renewed, or because
+  the refresh token has ended by the browser's clock, asks for a login again. Nothing is deleted for that.
+  Wherever the page is not signed in but the browser may still hold a login, it offers to clear the browser,
+  which needs no login.
+- That GitHub no longer takes the login (the user revoked the app, or the refresh token was spent elsewhere) is
+  not asked as the page opens: the page shows the login until a token is needed, and what needs the token then
+  says the login is over. In this application so far only stopping the key needs one, and says so in its
+  warning.
+- A callback that is not this tab's login, by its `state`, says the login was not started from this tab,
+  whatever else the address says, and uses nothing up: a login the tab did start can still be finished. An
+  error from GitHub is shown only for the tab's own login.
+- A certificate that cannot be renewed, because the issuer cannot be reached or refuses, or because the renewed
+  one does not hold for the core, is used to its end, and replaced by nothing, while the login is still the one
+  the tab shows; when it changed meanwhile, the tab asks for a reload. A certificate is used up to its
+  `valid_before`, which it is not valid at.
+- A certificate not valid yet by the browser's clock is kept, and the page says the clock seems behind instead
+  of signing in.
+
+What is not prevented:
+
+- A renewal of the tokens whose answer is lost after GitHub took the refresh token leaves a refresh token
+  GitHub refuses: the request timed out or its answer never came, the browser gave up the write of the new
+  tokens, or the tab was closed before it. The login is over, and the user logs in again.
+- A tab that was still opening when another tab changed the login can show the login it read a moment before.
+  Its first action is refused (L2), and it then asks for a reload (L3).
+- Logging out of a device that is not the user's in a tab whose login another tab has replaced meanwhile can
+  stop the key and then be refused the logout. Nothing is cleared, and the tab that asked says, beside the
+  reload, how the stop went: that the key was stopped, or why it could not be and that `inka auth --stop` stops
+  it. When the other tab's login is of the same account, it holds the stopped key: its certificate is not
+  renewed, and the user logs in again, which makes a new key.
+- Clearing the browser needs no core, so it works in a page that could not load it.
+- The tokens of a login that was exchanged and then not written, because the login changed meanwhile, are kept
+  nowhere and are not revoked: they end by themselves.
 
 ## Narrow screens
 
@@ -630,6 +751,9 @@ What the viewer has open survives leaving the surface, opening another target, r
   is recorded, and, whenever a page is read, if its hash is no longer the current hash of its target.
 - **Nothing to clear.** No control clears what is remembered: Collapse all, clearing the search, and emptying
   the comment return each to its initial state. Two tabs on the same project share it; the last change wins.
+- **The application opened directly keeps more.** Besides the view state, it keeps in IndexedDB, on its own
+  origin, the login (the GitHub tokens, the key it signs with and the key's certificate) and the work not sent
+  ([The login in the browser](#the-login-in-the-browser)). Logging out deletes those.
 
 ## Not invariant
 

@@ -427,6 +427,23 @@ pub fn record_with_signature(line: &str, signature: &[u8]) -> Result<String, JsV
     serde_json::to_string(&signed).map_err(|failure| fail(&failure))
 }
 
+/// What a page that holds a key reads of `certificate`, one OpenSSH
+/// certificate line, as JSON text: `reviewer`, `display_name`, `provider`,
+/// `account`, `key_fingerprint`, `valid_after` and `valid_before` (Unix
+/// seconds) and `logged_in` (`YYYY-MM-DD` or `null`). It is held to an issuer
+/// key inka ships, not to a clock: whether it is valid now is the page's to
+/// compare.
+///
+/// # Errors
+///
+/// Throws an `Error` when the certificate does not hold.
+#[wasm_bindgen(js_name = certificateSummary)]
+pub fn certificate_summary(certificate: &str) -> Result<String, JsValue> {
+    let summary = outside::certificate_summary(certificate, Issuers::shipped())
+        .map_err(|failure| error(&format!("the certificate does not hold: {failure}")))?;
+    serde_json::to_string(&summary).map_err(|failure| error(&failure.to_string()))
+}
+
 /// Replays one vector of `tests/golden/hash/v2/`, given as its text.
 ///
 /// # Errors

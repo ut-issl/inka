@@ -27,3 +27,13 @@ if (!globalThis.ResizeObserver) {
     disconnect(): void {}
   }
 }
+
+// Nor has it Web Locks, which the login of the application opened directly
+// needs. A stand-in that runs each act at once is true to one tab alone; a
+// test of tabs at once hands in a lock of its own.
+if (!('locks' in navigator)) {
+  Object.defineProperty(navigator, 'locks', {
+    configurable: true,
+    value: { request: (_name: string, act: () => Promise<unknown>) => act() },
+  })
+}

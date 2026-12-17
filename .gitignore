@@ -144,6 +144,10 @@ crate/inka-evidence-py/python/inka_evidence/*.so
 # The viewer bundle `npm run build` in web/ writes for build.rs to embed
 crate/inka-cli/web-dist/
 
+# The bundle `npm run build:app` in web/ writes for the application opened
+# directly in a browser, deployed from app/
+/app/public/
+
 # Build artifacts of the adapter's fixture crates, which are standalone
 # workspaces with their own target directories
 crate/inka-evidence-rust/tests/fixtures/*/target/
