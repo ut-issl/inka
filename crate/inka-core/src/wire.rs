@@ -207,6 +207,10 @@ pub struct FailingHold {
     /// Whether the page's reviewer has abstained on it: they are not asked
     /// about it again. `false` on a page read for no reviewer.
     pub abstained: bool,
+    /// Whether the page's reviewer has released it, and the releases did
+    /// not end it: they are not asked about it again. `false` on a page
+    /// read for no reviewer.
+    pub released: bool,
     /// The `release` rules on it that the releases referring to it do not
     /// meet, by their headings in canonical form: what keeps it in force
     /// after a release. Left out when no release refers to it.
@@ -1320,6 +1324,7 @@ fn failing_holds(
             side,
             text: reviewed.texts.get(&hold.id).cloned(),
             abstained: reviewed.abstained.contains(&hold.id),
+            released: reviewed.released.contains(&hold.id),
             unmet: hold.unmet.clone(),
             tags: hold.tags.clone(),
             without_target: !reviewed.targets.contains(&hold.target),

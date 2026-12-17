@@ -49,6 +49,12 @@ text: StoredView | null,
  */
 abstained: boolean,
 /**
+ * Whether the page's reviewer has released it, and the releases did
+ * not end it: they are not asked about it again. `false` on a page
+ * read for no reviewer.
+ */
+released: boolean,
+/**
  * The `release` rules on it that the releases referring to it do not
  * meet, by their headings in canonical form: what keeps it in force
  * after a release. Left out when no release refers to it.
