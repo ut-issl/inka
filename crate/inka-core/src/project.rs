@@ -21,9 +21,11 @@ use crate::format::format_source;
 use crate::interpolate::{RenderedDescription, interpolate};
 use crate::lexer::Lexer;
 use crate::manifest::{
-    Format, Manifest, ManifestError, VersionMismatch, parse_manifest, require_running_version,
+    Format, Manifest, ManifestError, PolicySection, VersionMismatch, parse_manifest,
+    require_running_version,
 };
 use crate::parser::{Parse, parse};
+use crate::policy::ast::Policy;
 use crate::source::{Error, SourceMap, Span, Warning};
 use crate::storage::{DiskText, Entry, EntryKind, ReadText};
 use crate::values::{ValuesError, load_values};
@@ -50,6 +52,9 @@ pub struct Project {
     /// the warnings of [`LoadOutcome`], which every command prints:
     /// [`crate::graph::check`] reports them.
     pub source_warnings: Vec<Warning>,
+    /// The policy of a project of format 3 that names one, as read; its
+    /// phases are in [`Manifest::phases`].
+    pub policy: Option<Policy>,
 }
 
 impl Project {
@@ -248,7 +253,7 @@ pub fn version_mismatch(project_dir: &Path, reader: &dyn ReadText) -> Option<Loa
 }
 
 fn load(project_dir: &Path, reader: &dyn ReadText) -> Result<Project, LoadError> {
-    let manifest = load_manifest(project_dir, reader)?;
+    let mut manifest = load_manifest(project_dir, reader)?;
     let values = load_values(project_dir, &manifest.values.files, reader)?;
     let evidence = match &manifest.evidence {
         Some(section) => load_files(project_dir, &section.files, reader)?,
@@ -259,6 +264,23 @@ fn load(project_dir: &Path, reader: &dyn ReadText) -> Result<Project, LoadError>
     let mut blocks = Vec::new();
     let mut errors = Vec::new();
     let mut source_warnings = Vec::new();
+    // The policy first: its phases are the project's, which the argument's
+    // `until:` names.
+    let policy = match (&manifest.project.format, &manifest.policy) {
+        (Format::V3, Some(section)) => {
+            let path = policy_path(project_dir, section);
+            let text = read_file(&path, reader)?;
+            let file_id = source_map.add_file(path, text.clone());
+            let parse = crate::policy::parse(file_id, &text);
+            errors.extend(parse.errors);
+            match crate::policy::phases(&parse.policy) {
+                Ok(phases) => manifest.phases = phases,
+                Err(phase_errors) => errors.extend(phase_errors),
+            }
+            Some(parse.policy)
+        }
+        _ => None,
+    };
     let argument_dir = project_dir.join("argument");
     for path in argument_files(&argument_dir, reader)? {
         let text = read_file(&path, reader)?;
@@ -289,6 +311,7 @@ fn load(project_dir: &Path, reader: &dyn ReadText) -> Result<Project, LoadError>
         blocks,
         evidence,
         source_warnings,
+        policy,
     })
 }
 
@@ -346,7 +369,16 @@ pub fn format_project(
             .map(|formatted| (formatted != text).then_some(formatted));
         files.push(FormattedFile { path, result });
     }
-    for path in policy_files(project_dir, reader)? {
+    // The policy a project of format 3 names may lie outside the root; it is
+    // formatted with the others, once.
+    let mut policies = policy_files(project_dir, reader)?;
+    if let (Format::V3, Some(section)) = (manifest.project.format, &manifest.policy) {
+        let named = policy_path(project_dir, section);
+        if !policies.contains(&named) {
+            policies.push(named);
+        }
+    }
+    for path in policies {
         let text = read_file(&path, reader)?;
         let file_id = source_map.add_file(path.clone(), text.clone());
         let result = crate::policy::format(file_id, &text)
@@ -358,6 +390,14 @@ pub fn format_project(
         source_map,
         files,
     })
+}
+
+/// The policy file `section` names, in the project at `project_dir`, with
+/// the separators of the platform: `inka.toml` may write `config/x.inkapolicy`
+/// on Windows too, and the path is compared with paths the walk of the root
+/// forms.
+fn policy_path(project_dir: &Path, section: &PolicySection) -> PathBuf {
+    project_dir.join(section.file.components().collect::<PathBuf>())
 }
 
 /// Every policy file (`*.inkapolicy`) directly in the project root, sorted

@@ -49,7 +49,8 @@ pub const VIEWS_DIR: &str = "views";
 #[must_use]
 pub const fn store_name(format: Format) -> &'static str {
     match format {
-        Format::V2 => RECORDS_DIR,
+        // Format 3 keeps the records of format 2 until the record v3.
+        Format::V2 | Format::V3 => RECORDS_DIR,
     }
 }
 
@@ -93,7 +94,8 @@ pub fn load_with(
     issuers: &Issuers,
 ) -> Result<Records, StoreError> {
     Ok(match format {
-        Format::V2 => Records::V2(load_dir_with(store, reader, issuers)?),
+        // Format 3 keeps the records of format 2 until the record v3.
+        Format::V2 | Format::V3 => Records::V2(load_dir_with(store, reader, issuers)?),
     })
 }
 
@@ -112,7 +114,8 @@ pub fn load_to_record_with(
     issuers: &Issuers,
 ) -> Result<Records, StoreError> {
     Ok(match format {
-        Format::V2 => Records::V2(load_dir_to_record_with(store, reader, issuers)?),
+        // Format 3 keeps the records of format 2 until the record v3.
+        Format::V2 | Format::V3 => Records::V2(load_dir_to_record_with(store, reader, issuers)?),
     })
 }
 
@@ -417,7 +420,10 @@ pub fn file_stem_with(
     reader: &dyn ReadText,
 ) -> String {
     match format {
-        Format::V2 => file_owner(store, approver, reader).unwrap_or_else(|_| approver.to_owned()),
+        // Format 3 keeps the records of format 2 until the record v3.
+        Format::V2 | Format::V3 => {
+            file_owner(store, approver, reader).unwrap_or_else(|_| approver.to_owned())
+        }
     }
 }
 

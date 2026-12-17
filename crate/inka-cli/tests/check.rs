@@ -149,6 +149,41 @@ fn a_project_of_format_2_checks_clean_with_no_output() {
         .stderr("");
 }
 
+#[test]
+fn a_project_of_format_3_checks_with_a_warning_that_it_is_experimental() {
+    // Arrange: written to a temporary directory, as CI formats every tracked
+    // project; the phases come from the policy.
+    let dir = tempfile::TempDir::new().expect("create a temp dir");
+    std::fs::write(
+        dir.path().join("inka.toml"),
+        "[project]\nname = \"demo\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("write inka.toml");
+    std::fs::write(
+        dir.path().join("project.inkapolicy"),
+        "phases { P0, P1 }\ncurrent P0\n",
+    )
+    .expect("write the policy");
+    std::fs::create_dir(dir.path().join("argument")).expect("create argument/");
+    std::fs::write(
+        dir.path().join("argument/main.inka"),
+        "objective root {\n    ```\n    the root claim\n    ```\n    supporters: a\n}\n\n\
+         fiat a {\n    ```\n    a leaf\n    ```\n    until: P1\n}\n",
+    )
+    .expect("write the argument");
+
+    // Act & Assert: the `until:` names a phase of the policy, so the only
+    // finding is the warning.
+    inka()
+        .arg("check")
+        .arg(dir.path())
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("format 3 is experimental"))
+        .stderr(predicate::str::contains("error").not());
+}
+
 /// A project written to a temporary directory, not checked in: its argument
 /// is one `inka fmt --check` would list or `inka check` would warn about, and
 /// CI formats every tracked project. `format` of `None` leaves the key out.
@@ -544,7 +579,7 @@ fn an_unknown_format_fails_the_check_naming_the_value() {
     let dir = tempfile::TempDir::new().expect("create a temp dir");
     std::fs::write(
         dir.path().join("inka.toml"),
-        "[project]\nname = \"demo\"\nformat = 3\n\n\
+        "[project]\nname = \"demo\"\nformat = 4\n\n\
          [phases]\norder = [\"P0\"]\ncurrent = \"P0\"\n\n[values]\nfiles = []\n",
     )
     .expect("write inka.toml");
@@ -556,8 +591,8 @@ fn an_unknown_format_fails_the_check_naming_the_value() {
         .assert()
         .failure()
         .code(1)
-        .stderr(predicate::str::contains("unknown project format 3"))
-        .stderr(predicate::str::contains("this inka knows format 2"));
+        .stderr(predicate::str::contains("unknown project format 4"))
+        .stderr(predicate::str::contains("this inka knows formats 2 and 3"));
 }
 
 #[test]

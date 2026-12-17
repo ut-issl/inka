@@ -772,10 +772,20 @@ pub fn check(project: &Project) -> Diagnostics {
         mut errors,
         warnings,
     } = check_blocks(&project.blocks);
-    errors.extend(deadline::check(&project.blocks, &project.manifest.phases));
+    errors.extend(deadline::check(
+        &project.blocks,
+        &project.manifest.phases,
+        project.manifest.project.format,
+    ));
     // Sides are those of an argument that has them: one whose graph builds
     // and has no node on both.
-    let warnings = [project.source_warnings.clone(), warnings].concat();
+    let mut warnings = [project.source_warnings.clone(), warnings].concat();
+    if project.manifest.project.format.is_experimental() {
+        warnings.push(Warning::unanchored(
+            "format 3 is experimental: it is built a piece at a time, its hashes and records are \
+             still those of format 2, and its policy is read for its phases only",
+        ));
+    }
     Diagnostics { errors, warnings }
 }
 

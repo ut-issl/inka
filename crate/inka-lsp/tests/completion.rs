@@ -433,3 +433,44 @@ fn a_policy_tag_offers_the_policy_tags_when_the_argument_cannot_be_listed() {
     assert_eq!(labels(&items), ["late"]);
     client.shutdown();
 }
+
+#[test]
+fn until_in_a_project_of_format_3_offers_the_phases_of_its_policy_in_order() {
+    // Arrange: the phases are in the policy that `[policy]` names.
+    let (temp, uri) = project();
+    std::fs::write(
+        temp.path().join("inka.toml"),
+        "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = [\"values.toml\"]\n\n\
+         [policy]\nfile = \"review.inkapolicy\"\n",
+    )
+    .expect("manifest");
+    std::fs::write(
+        temp.path().join("review.inkapolicy"),
+        "phases { design, test, flight }\ncurrent test\n",
+    )
+    .expect("policy");
+    let client = Client::start();
+    client.open(
+        &uri,
+        "fiat leaf {\n    ```\n    ok\n    ```\n    until: \n}\n",
+    );
+
+    // Act
+    let mut items = complete(&client, 2, &uri, Position::new(4, 11));
+
+    // Assert: in the order of `phases`, with `current` marked.
+    items.sort_by(|a, b| a.sort_text.cmp(&b.sort_text));
+    let phases: Vec<(&str, Option<&str>)> = items
+        .iter()
+        .map(|item| (item.label.as_str(), item.detail.as_deref()))
+        .collect();
+    assert_eq!(
+        phases,
+        [
+            ("design", Some("phase")),
+            ("test", Some("phase (current)")),
+            ("flight", Some("phase")),
+        ]
+    );
+    client.shutdown();
+}

@@ -70,6 +70,14 @@ impl PhaseOrder {
     /// not listed in the order. A manifest the loader validated cannot trip
     /// this; a hand-built section can.
     pub fn new(phases: &PhasesSection) -> Result<Self, EvalError> {
+        // A project of format 3 without phases: no `until:` can be compared,
+        // and `inka check` rejects every one.
+        if phases.is_empty() {
+            return Ok(Self {
+                ordinals: HashMap::new(),
+                current: 0,
+            });
+        }
         let ordinals: HashMap<String, usize> = phases
             .order
             .iter()
