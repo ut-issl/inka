@@ -407,6 +407,111 @@ fn bound(
     Ok(Some(by_name))
 }
 
+/// Of the files at `paths` — every file of a project as a listing names
+/// them, relative to the project and written with `/`, such as the tree of a
+/// commit on GitHub — those [`snapshot`] hands a page, with `manifest` the
+/// bytes of `inka.toml`: what a page that reads a project file by file
+/// fetches, so that it computes with the files a page under `inka serve`
+/// gets for the same project.
+///
+/// A name the manifest gives is resolved by name, `..` included, and kept
+/// when it stays inside the project and is in `paths`; an absolute one names
+/// a file on someone's disk and is left out. The listing holds no links: a
+/// tree lists a link as what it is, and the caller leaves it out.
+///
+/// # Errors
+///
+/// Returns [`SnapshotError`] for a name whose `..` follows a name that is
+/// no directory of the listing: by name it would lead to another file than
+/// the disk of a checkout leads to.
+pub fn wanted(manifest: Option<&[u8]>, paths: &[String]) -> Result<Vec<String>, SnapshotError> {
+    let views = format!(
+        "{}/{}/",
+        crate::records::RECORDS_DIR,
+        crate::records::VIEWS_DIR
+    );
+    let store = format!("{}/", crate::records::RECORDS_DIR);
+    let mut kept: std::collections::BTreeSet<String> = paths
+        .iter()
+        .filter(|path| {
+            let path = path.as_str();
+            // As the snapshot compares an extension: by its exact spelling.
+            let of = |name: &str, extension: &str| {
+                Path::new(name)
+                    .extension()
+                    .is_some_and(|found| found == extension)
+            };
+            path == "inka.toml"
+                || (!path.contains('/') && of(path, "inkapolicy"))
+                || (path.starts_with("argument/") && of(path, "inka"))
+                || path
+                    .strip_prefix(&store)
+                    .is_some_and(|name| !name.contains('/') && of(name, "jsonl"))
+                || path
+                    .strip_prefix(&views)
+                    .is_some_and(|name| !name.contains('/') && of(name, "json"))
+        })
+        .cloned()
+        .collect();
+    let listed: std::collections::BTreeSet<&str> = paths.iter().map(String::as_str).collect();
+    // The directories of the listing: every directory a listed file is in.
+    // A link is not listed, so a name a link holds is no directory here.
+    let directories: std::collections::BTreeSet<&str> = paths
+        .iter()
+        .flat_map(|path| path.match_indices('/').map(move |(at, _)| &path[..at]))
+        .collect();
+    for file in named_files(manifest) {
+        if file.is_absolute() {
+            continue;
+        }
+        unwound_by_name(&file, &directories)?;
+        let Some(resolved) = resolved(&file) else {
+            continue;
+        };
+        let Some(name) = named(Path::new(""), &resolved) else {
+            continue;
+        };
+        if listed.contains(name.as_str()) {
+            kept.insert(name);
+        }
+    }
+    Ok(kept.into_iter().collect())
+}
+
+/// Checks that each `..` of `file`, a name the manifest gives relative to
+/// the project, follows a directory of the listing, so that resolving `..`
+/// by name leads where the disk leads. What comes before a `..` and is not
+/// such a directory — a link, which a listing leaves out, or a name that is
+/// not there — is refused, as [`snapshot`] refuses a name that leads on the
+/// disk to another file than by name.
+fn unwound_by_name(
+    file: &Path,
+    directories: &std::collections::BTreeSet<&str>,
+) -> Result<(), SnapshotError> {
+    let mut names: Vec<&str> = Vec::new();
+    for component in file.components() {
+        match component {
+            Component::Normal(name) => names.push(name.to_str().unwrap_or("\u{fffd}")),
+            Component::ParentDir => {
+                if !names.is_empty() && !directories.contains(names.join("/").as_str()) {
+                    return Err(SnapshotError::of(
+                        file,
+                        format!(
+                            "cannot be read by name: `{}` comes before `..` and is no directory of \
+                             the branch, a link or a name that is not there; name the file \
+                             without `..`",
+                            names.join("/")
+                        ),
+                    ));
+                }
+                names.pop();
+            }
+            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+        }
+    }
+    Ok(())
+}
+
 /// Whether every file the manifest of the project names still leads on the
 /// disk where a page reads it: what a snapshot checked when the page read
 /// the project, checked again before a write made on that reading. The

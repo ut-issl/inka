@@ -60,6 +60,29 @@ let startFailure: string | null = null
 let session: Promise<Session> | null = null
 let started: Promise<string | null> | null = null
 
+/**
+ * Where the project is read from when it is not `inka serve`: the
+ * application opened directly reads a branch on GitHub. The page is
+ * computed from what it reads as from what the server hands over.
+ */
+export interface ProjectSource {
+  /** One reading of the project. */
+  read(signal?: AbortSignal): Promise<ProjectRead>
+  /** Who records, asked once. */
+  session(): Promise<Session>
+}
+
+let source: ProjectSource | null = null
+
+/**
+ * Reads the project through `given` from now on, in place of `inka serve`;
+ * what was read before is forgotten.
+ */
+export function readFrom(given: ProjectSource): void {
+  source = given
+  forgetProject()
+}
+
 /** The snapshot the page computed last was computed from, if one was read. */
 export function currentRead(): ProjectRead | null {
   return lastRead
@@ -75,6 +98,10 @@ export function readOfPage(page: object): ProjectRead | null {
  * started. A server that cannot be asked is one that does not record.
  */
 export function sessionOf(url: string = SESSION_URL): Promise<Session> {
+  if (source !== null) {
+    session ??= source.session()
+    return session
+  }
   session ??= (async () => {
     try {
       const response = await fetch(url, { headers: { Accept: 'application/json' } })
@@ -157,12 +184,14 @@ export function sessionStartFailure(): string | null {
 }
 
 /**
- * Reads the project from the server.
+ * Reads the project from the server, or from the source the page reads
+ * from instead ({@link readFrom}).
  *
  * @throws {ReadError} when the server cannot be reached or does not answer
  * with a snapshot.
  */
 export async function readProject(signal?: AbortSignal): Promise<ProjectRead> {
+  if (source !== null) return source.read(signal)
   let response: Response
   try {
     response = await fetch(FILES_URL, { signal: signal ?? null, headers: { Accept: 'application/json' } })
