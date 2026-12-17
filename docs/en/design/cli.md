@@ -1124,6 +1124,9 @@ and order).
 - A hold whose node is gone has neither a state nor a namespace: while `--state` or `--namespace` is given it
   is not listed, and the line above says how many holds there are in all. Under tags alone it is found by the
   tags of its record, as above.
+- The records left out by the policy (Records left out by the policy) are narrowed by the tags alone.
+  `--state` and `--namespace` do not narrow them: a record left out on a node these flags do not list, or a
+  release of a hold they do not list, is counted in the line and, with `--verbose`, listed all the same.
 - A target that the filters no longer admit when it is to be shown — it was moved to another namespace — is
   not shown, which is said: `fiat:twin is no longer listed: left out of this walk`.
 - With `--all`, `--state` has no single state to go by for a target already judged, and only the filters by tag
