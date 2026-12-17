@@ -26,6 +26,11 @@
 //! meet every rule that applies to the node. Without a policy, or with no
 //! rule applying, one acceptance from anyone is.
 //!
+//! Whether the acceptances that count are enough is asked of the policy, in
+//! a project of format 3 that has one ([`crate::policy::count`]): they must
+//! meet every rule that applies to the node. Without a policy, or with no
+//! rule applying, one acceptance from anyone is.
+//!
 //! What a node needs of the nodes it lists is not decided here: that is
 //! evaluation's one rule for the good state of a node.
 
