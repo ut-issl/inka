@@ -607,7 +607,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             .cloned()
             .collect();
         if !abstained.is_empty() {
-            write_failing_holds(&abstained, screen, self.out)?;
+            write_failing_holds(&abstained, &page.snapshot.nodes, screen, self.out)?;
             writeln!(self.out)?;
         }
         if !all {
@@ -1300,7 +1300,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             .width
             .saturating_sub(console::measure_text_width(&header));
         writeln!(self.out, "\n{header}{}", rule.apply_to("─".repeat(fill)))?;
-        write_failing_hold(hold, screen, self.out)?;
+        write_failing_hold(hold, &self.reading.page.snapshot.nodes, screen, self.out)?;
         self.text_as_it_was(hold.text.as_ref())?;
         writeln!(self.out)
     }
