@@ -1267,3 +1267,294 @@ fn a_stored_version_of_a_parent_of_format_3_is_held_in_a_commit_that_goes_back_t
         ]
     );
 }
+
+#[test]
+fn a_change_accepted_by_stating_a_version_that_was_replaced_fails_the_step_that_adds_the_record() {
+    // Arrange: carol is the chief of the first version. The second makes
+    // dave the chief in her place, and is formal. The policy in the file
+    // then changes the lead. On one branch carol, who has left the role,
+    // accepts the change, stating the first version, in which she was the
+    // chief; on another dave accepts it, stating the second.
+    let mut project = founded();
+    let first = project.policy_version();
+    write(&project, &FIRST.replace("{ carol }", "{ dave }"));
+    project.accept_part("carol", "role:chief", Replaced::Version(first));
+    assert_eq!(project.evaluate().policy_not_formal, None);
+    let second = project.policy_version();
+    let replaced = commit(&project);
+    write(
+        &project,
+        &FIRST
+            .replace("{ carol }", "{ dave }")
+            .replace("{ alice }", "{ bob }"),
+    );
+    let proposed = commit(&project);
+    let mut elsewhere = project.fork();
+    let by_carol = project.accept_part("carol", "role:lead", Replaced::Version(first));
+    let accepted = commit(&project);
+    elsewhere.accept_part("dave", "role:lead", Replaced::Version(second));
+    let by_the_chief = commit_as_in(&elsewhere, &project);
+
+    // Act
+    let proposal = one_step(&project, &proposed, &[("bbbbbbb", &replaced)]);
+    let stating_the_first = one_step(&project, &accepted, &[("ccccccc", &proposed)]);
+    let squashed = one_step(&project, &accepted, &[("bbbbbbb", &replaced)]);
+    let stating_the_second = one_step(&project, &by_the_chief, &[("ccccccc", &proposed)]);
+
+    // Assert: the evaluation alone takes either, since the version each
+    // states is formal. The step that adds carol's record fails: the
+    // version it states has been replaced in the parent. The policy is no
+    // restart, since it rests on a version that is formal there.
+    assert_eq!(by_carol.policy_hash(), Some(first.to_string().as_str()));
+    assert_eq!(project.evaluate().policy_not_formal, None);
+    assert_eq!(elsewhere.evaluate().policy_not_formal, None);
+    let found = [
+        "records/carol.jsonl: line 2, which HEAD adds, is on a part of the policy and names a \
+         version that has been replaced in a parent commit of HEAD",
+    ];
+    assert_eq!(proposal, [] as [&str; 0]);
+    assert_eq!(stating_the_first, found);
+    assert_eq!(squashed, found);
+    assert_eq!(stating_the_second, [] as [&str; 0]);
+}
+
+/// A hold of `mallory` on the role `lead` of the second version that
+/// names no version, written past the rules of recording.
+fn hold_naming_no_version(project: &Project) {
+    let (of, part) = (&second(), &Part::Role("lead".to_owned()));
+    let mut map = inka_core::source::SourceMap::new();
+    let file = map.add_file("p.inkapolicy".into(), of.clone());
+    let parsed = inka_core::policy::parse(file, of);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let canonical = inka_core::policy::canonical::canonical(&parsed.policy);
+    let name = part.to_string();
+    let view_hash = canonical
+        .parts
+        .iter()
+        .find(|found| found.name == name)
+        .expect("the part")
+        .hash;
+    let timestamp: Timestamp = "2026-12-07T23:00:00Z".parse().expect("a timestamp");
+    let record = PartRecord::new(PartFields {
+        part: part.clone(),
+        view_hash,
+        label: Label::Hold,
+        comment: Some("not this lead".to_owned()),
+        re: None,
+        reviewer: "mallory".to_owned(),
+        timestamp,
+        phase: Some("draft".to_owned()),
+        until: None,
+        policy_hash: None,
+        frontend: Frontend::Review,
+        signature: None,
+    })
+    .expect("a valid record");
+    records::record_on_parts(
+        &WorkingTree::new(project.dir.path()),
+        &project.store(),
+        (canonical.version, &canonical.text),
+        &[record],
+    )
+    .expect("the record is written");
+}
+
+#[test]
+fn while_a_hold_keeps_the_policy_from_being_formal_the_version_it_replaced_is_not_replaced() {
+    // Arrange: the second version is formal. One step then has a hold on
+    // its changed part that names no version, which keeps it from being
+    // formal, and a record of alice that names the first version.
+    let mut project = founded();
+    replace_the_first(&mut project);
+    let replaced = commit(&project);
+    hold_naming_no_version(&project);
+    assert!(project.evaluate().policy_not_formal.is_some());
+    accept_under(&mut project, FIRST);
+    let held = commit(&project);
+
+    // Act
+    let by_eval = one_step(&project, &held, &[("bbbbbbb", &replaced)]);
+
+    // Assert: what the check does not claim. No formal version of the
+    // commit rests on the first version, so the line is not failed; the
+    // evaluation reports the policy as not accepted.
+    assert_eq!(by_eval, [] as [&str; 0]);
+}
+
+#[test]
+fn a_version_put_back_fails_one_step_and_is_the_policy_of_the_steps_after_it() {
+    // Arrange: the second version is formal; a commit puts the first back
+    // in the file, and the next has a record under it.
+    let mut project = founded();
+    replace_the_first(&mut project);
+    let replaced = commit(&project);
+    write(&project, FIRST);
+    let back = commit(&project);
+    project.accept("alice", "cell");
+    let after = commit(&project);
+
+    // Act
+    let since = over(
+        &project,
+        &[
+            ("bbbbbbb", &replaced),
+            ("ccccccc", &back),
+            ("ddddddd", &after),
+        ],
+        &[("ccccccc", &["bbbbbbb"]), ("ddddddd", &["ccccccc"])],
+    );
+
+    // Assert: the step that puts it back, and no step after it. The
+    // version in the file, formal there, has not been replaced, whatever
+    // rests on it.
+    assert_eq!(
+        since,
+        [
+            "project.inkapolicy: the policy of commit ccccccc is a version that has been \
+             replaced in its parent commit bbbbbbb: it is put back, which fails the check of the \
+             step that does it"
+        ]
+    );
+}
+
+/// Two branches that part at the first version, as commits of the first:
+/// on `ours` the second version is formal; on the other the lead is erin
+/// and then frank, in two versions that are formal one after the other.
+/// The merge has the policy file of `ours` and the records of both.
+/// Returns `ours`, the text of the version with erin, and the commits: the
+/// two branches and the merge.
+fn merged_with_a_longer_branch() -> (Project, String, [Files; 3]) {
+    let mut ours = founded();
+    let mut theirs = ours.fork();
+    replace_the_first(&mut ours);
+    let one = commit(&ours);
+    let first = theirs.policy_version();
+    let with_erin = FIRST.replace("{ alice }", "{ erin }");
+    write(&theirs, &with_erin);
+    theirs.accept_part("carol", "role:lead", Replaced::Version(first));
+    let middle = theirs.policy_version();
+    write(&theirs, &FIRST.replace("{ alice }", "{ frank }"));
+    theirs.accept_part("carol", "role:lead", Replaced::Version(middle));
+    assert_eq!(theirs.evaluate().policy_not_formal, None);
+    let other = commit_as_in(&theirs, &ours);
+    ours.merge(&theirs);
+    let merged = commit(&ours);
+    (ours, with_erin, [one, other, merged])
+}
+
+#[test]
+fn a_version_that_a_formal_version_beside_the_one_in_the_file_rests_on_has_been_replaced() {
+    // Arrange: the merge of two branches, one of which replaced the first
+    // version twice. A record then names the version in the middle of that
+    // branch, which the policy in the file does not rest on.
+    let (mut ours, with_erin, [one, other, merged]) = merged_with_a_longer_branch();
+    accept_under(&mut ours, &with_erin);
+    let added = commit(&ours);
+
+    // Act
+    let of_the_merge = one_step(&ours, &merged, &[("bbbbbbb", &one), ("ccccccc", &other)]);
+    let by_eval = one_step(&ours, &added, &[("ddddddd", &merged)]);
+
+    // Assert: any formal version that rests on it is enough.
+    assert_eq!(of_the_merge, [] as [&str; 0]);
+    assert_eq!(by_eval.len(), 1, "{by_eval:?}");
+    assert!(
+        by_eval[0].starts_with("records/alice.jsonl: line 1, which HEAD adds, names a version"),
+        "{by_eval:?}"
+    );
+}
+
+#[test]
+fn a_formal_version_that_has_not_been_replaced_may_be_put_in_the_file() {
+    // Arrange: the merge of two branches that each replaced the first
+    // version. A later step puts the policy of the other branch in the
+    // file, and has a record under it.
+    let (mut ours, _, [_, _, merged]) = merged_with_a_longer_branch();
+    write(&ours, &FIRST.replace("{ alice }", "{ frank }"));
+    assert_eq!(ours.evaluate().policy_not_formal, None);
+    ours.accept("frank", "cell");
+    let switched = commit(&ours);
+
+    // Act
+    let by_eval = one_step(&ours, &switched, &[("ddddddd", &merged)]);
+
+    // Assert: what the check does not claim. The version is formal in the
+    // parent, and no formal version rests on it.
+    assert_eq!(by_eval, [] as [&str; 0]);
+}
+
+#[test]
+fn after_a_restart_a_record_under_a_version_left_behind_passes_while_a_change_is_proposed() {
+    // Arrange: the policy is restarted. A further change is then proposed
+    // in the file, and is not formal; with it in the file, alice records
+    // under the first version, which was formal before the restart.
+    let mut project = founded();
+    write(
+        &project,
+        &FIRST
+            .replace("{ carol }", "{ dave }")
+            .replace("{ alice }", "{ bob }"),
+    );
+    accept_again(&mut project, "role:chief");
+    accept_again(&mut project, "role:lead");
+    assert_eq!(project.evaluate().policy_not_formal, None);
+    let restarted = commit(&project);
+    write(
+        &project,
+        &FIRST
+            .replace("{ carol }", "{ dave }")
+            .replace("{ alice }", "{ erin }"),
+    );
+    assert!(project.evaluate().policy_not_formal.is_some());
+    let proposed = commit(&project);
+    accept_under(&mut project, FIRST);
+    let under_the_old = commit(&project);
+
+    // Act
+    let while_proposed = one_step(&project, &under_the_old, &[("ccccccc", &proposed)]);
+    let squashed = one_step(&project, &under_the_old, &[("bbbbbbb", &restarted)]);
+
+    // Assert: what the check does not claim. Which versions a restart left
+    // behind is read with a formal version in the file, and the commit has
+    // none; one step from the restarted commit passes as well, since the
+    // line must be failed by the commit too.
+    assert_eq!(while_proposed, [] as [&str; 0]);
+    assert_eq!(squashed, [] as [&str; 0]);
+}
+
+#[test]
+fn a_merge_that_takes_a_restart_from_one_parent_is_not_the_step_that_makes_it() {
+    // Arrange: two branches part at the first version. One restarts the
+    // policy; on the other alice accepts under the first. The merge has
+    // the policy file of the first branch and the records of both.
+    let mut ours = founded();
+    let base = commit(&ours);
+    let mut theirs = ours.fork();
+    write(
+        &ours,
+        &FIRST
+            .replace("{ carol }", "{ dave }")
+            .replace("{ alice }", "{ bob }"),
+    );
+    accept_again(&mut ours, "role:chief");
+    accept_again(&mut ours, "role:lead");
+    assert_eq!(ours.evaluate().policy_not_formal, None);
+    let restarted = commit(&ours);
+    theirs.accept("alice", "cell");
+    let recorded = commit_as_in(&theirs, &ours);
+    ours.merge(&theirs);
+    let merged = commit(&ours);
+
+    // Act
+    let of_the_restart = one_step(&ours, &restarted, &[("aaaaaaa", &base)]);
+    let of_the_merge = one_step(
+        &ours,
+        &merged,
+        &[("bbbbbbb", &restarted), ("ccccccc", &recorded)],
+    );
+
+    // Assert: the restart fails the step that makes it. The policy of the
+    // merge is formal in one parent, which is enough.
+    assert_eq!(of_the_restart.len(), 1, "{of_the_restart:?}");
+    assert_eq!(of_the_merge, [] as [&str; 0]);
+}
