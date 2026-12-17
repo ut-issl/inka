@@ -474,9 +474,18 @@ impl Place {
     /// itself be one.
     fn listed(&self, commit: &str) -> Result<Listed, Unread> {
         let mut listed = Listed::default();
-        // Git lists a whole commit when it is given no path.
+        // Git lists a whole commit when it is given no path: nothing is
+        // listed. The commit must be there all the same, as it must be to
+        // be listed: a name resolves whether the object is there or not,
+        // and a parent a shallow clone lacks is not one that holds nothing.
         if self.spots.is_empty() {
-            return Ok(listed);
+            let tree = format!("{commit}^{{tree}}");
+            let there = self.git(&[OsStr::new("cat-file"), OsStr::new("-e"), OsStr::new(&tree)])?;
+            return if there.status.success() {
+                Ok(listed)
+            } else {
+                Err(Unread::Parent)
+            };
         }
         // Without the final `/`, a path names the directory and what is
         // under it, or whatever else the commit has there.
@@ -754,7 +763,82 @@ fn parents_of(commit: &[u8]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::porcelain;
+    use std::path::Path;
+    use std::process::Command;
+
+    use super::{Unread, committed, porcelain};
+
+    /// Runs git in `directory`, with nothing of the user's configuration.
+    fn git(directory: &Path, arguments: &[&str]) {
+        let mut command = Command::new("git");
+        command.current_dir(directory).args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "init.defaultBranch=main",
+        ]);
+        for name in super::SELECTING {
+            command.env_remove(name);
+        }
+        let output = command
+            .args(arguments)
+            .env("GIT_CONFIG_GLOBAL", directory.join("no-config"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("git runs");
+        assert!(
+            output.status.success(),
+            "git {arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn with_no_path_a_parent_that_is_not_in_the_repository_is_still_not_read() {
+        // Arrange: two commits, in a full clone and in one of depth 1,
+        // whose HEAD names a parent the clone does not have.
+        let root = tempfile::tempdir().expect("a directory");
+        let root = root.path();
+        git(root, &["init", "--quiet", "repo"]);
+        let repo = root.join("repo");
+        std::fs::write(repo.join("inka.toml"), "one\n").expect("the file writes");
+        git(&repo, &["add", "inka.toml"]);
+        git(&repo, &["commit", "--quiet", "-m", "one"]);
+        std::fs::write(repo.join("inka.toml"), "two\n").expect("the file writes");
+        git(&repo, &["commit", "--quiet", "-am", "two"]);
+        git(root, &["clone", "--quiet", "--no-local", "repo", "full"]);
+        git(
+            root,
+            &[
+                "clone",
+                "--quiet",
+                "--no-local",
+                "--depth",
+                "1",
+                "repo",
+                "shallow",
+            ],
+        );
+
+        // Act: no path is asked for, and then one.
+        let full = committed(&root.join("full"), &[]);
+        let shallow = committed(&root.join("shallow"), &[]);
+        let with_a_path = committed(&root.join("shallow"), &[Path::new("inka.toml")]);
+
+        // Assert: nothing is held where every commit is there, with the
+        // parent named; a parent that is not there is not read, with a
+        // path or without.
+        let full = full.expect("the history is read");
+        assert!(full.head.is_empty() && full.links.is_empty());
+        assert_eq!(full.parents.len(), 1);
+        assert!(full.parents[0].files.is_empty() && full.parents[0].links.is_empty());
+        assert_eq!(shallow, Err(Unread::Parent));
+        assert_eq!(with_a_path, Err(Unread::Parent));
+    }
 
     #[test]
     fn the_porcelain_of_blame_gives_each_line_with_its_commit() {
