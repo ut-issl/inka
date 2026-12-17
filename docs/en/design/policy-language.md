@@ -365,27 +365,67 @@ acceptance of the whole file would invite accepting without reading.
   under `any(1)` anyone who is still there could give it again, so asking for it again would protect nothing.
   What guards a restart is the check against the history below.
 - **The check against the history.** The check of record lines against the parent commits (`spec.md`, Evaluation
-  semantics) also checks versions. An added record line on a node fails it when it names an older version than both
-  the policy in the file of its commit and the policy in the file of the parent: a pull request that replaces P by
-  Q, squashed into one commit, may carry records written under P, the policy of its parent, and passes. An added
-  record line on a part fails it when it names an older version than the one that was formal in the parent commit;
-  a replacement of P by Q passes, since its acceptances name P: from one commit alone, a record that names an old
-  version because it is old cannot be told from one written today under that name by someone who has left a role.
-  A step whose policy cannot be reached from the version that was formal in the parent commit is a restart, and
-  fails it. So does a step that takes the policy away where a version was formal in the parent commit: its manifest
-  names no policy, or it goes back to format 2. So only the pull request that contains a restart or a removal fails
-  its checks, and whether it is merged is decided by the repository. A restart that a hold keeps from being formal
-  is made by the step that releases the hold, in which it becomes formal, and fails that step alone.
-  - *After a restart.* Every version that was formal before a restart is older than the restarted version, so a
-    record added later that names one of them fails; the records that were there already keep the roles of their
-    versions. No mark says which versions those are. They are read from the commit: the formal versions that have
-    nothing in common with the formal version in the file — neither replaced the other, and no version was replaced
-    by both.
-  - *A merge.* A line is added by a merge when no parent has it. Such a line fails when the version it names is
-    older than the policy of the merge and of any one parent, or, on a part, than the version that was formal in
-    any one parent. The policy of a merge must be reached from the version that was formal in at least one parent,
-    and be older than the version that was formal in none. So two branches that each replaced the same version
-    merge with the policy of either, and a merge with an old commit brings no old version back.
+  semantics) also checks versions. It holds each commit to its parents: the record lines the commit adds, and the
+  policy in its file, against how the versions stand in the commit and in each parent. From one commit alone, a
+  record that names an old version because it is old cannot be told from one written today under that name by
+  someone who has left a role; a step can tell, since it has the line in the commit and in no parent. This is where
+  the choice of the replaced version is held to the parent commit, and it is the only guard against a restart and
+  against a record that names a formal version that was replaced already.
+  - *What a state gives.* A commit gives two facts by itself, read from its policy file, its stored versions and
+    its records on parts as the evaluation reads them from the working tree. The first is which versions are formal
+    in it, the holds in force counted. The second is which versions a version *rests on*: the version it replaced,
+    the one that one replaced, and so on, read from the acceptances without the holds. No state says which version
+    is the latest, and no rule below asks for one.
+  - *Replaced.* A version has been *replaced* in a state when a formal version of that state, other than itself,
+    rests on it. The version in the file of the state, when it is formal there, is the exception: it is the policy
+    of that state, whatever rests on it.
+  - *A record on a node.* An added line fails when the version it names has been replaced both in the commit and
+    in the parent. A pull request that replaces P by Q, squashed into one commit, may carry records written under
+    P: P has not been replaced in the parent, and the pull request passes.
+  - *A record on a part.* An added line fails when the version it names has been replaced in the parent. The
+    acceptances that replace P by Q name P, which has not been replaced in the parent, and pass. A record on a part
+    of a formal version names that version itself, and passes. An acceptance that names P and arrives after Q is
+    formal in the parent fails, and is recorded again with a version that has not been replaced. So someone who has
+    left a role cannot state the version in which they held it as the one a new change replaces: the evaluation
+    alone would count their acceptance, and this step fails.
+  - *A restart.* A step fails when the version in the file of the commit is formal, the parent has a formal
+    version, and the version in the file is not formal in the parent and rests on no version that is formal in the
+    parent. A first version passes, since the parent has no formal version. The holds are counted on both sides, so
+    a restart that a hold keeps from being formal is made by the step that releases the hold, and fails that step
+    alone.
+  - *A version put back.* A step fails when the version in the file of the commit is formal and has been replaced
+    in the parent.
+  - *A removed policy.* A step fails when it takes the policy away where the parent has a policy and a formal
+    version: its manifest names no policy, or it goes back to format 2.
+  - *After a restart.* In a state whose version in the file is formal, a version that is formal by its acceptances
+    and has nothing in common with the version in the file counts as replaced: neither rests on the other, and
+    they rest on no same version. Such a version was formal before the restart. So a record added later that names
+    one fails, and so does a step that puts one back in the file; the records that were there already keep the
+    roles of their versions. No mark says which versions those are.
+  - *A merge.* A line is added by a merge when no parent has it. Where a rule above says replaced in the parent,
+    any one parent is enough to fail. The version in the file of a merge must be formal in, or rest on a formal
+    version of, at least one of the parents that have a formal version. So two branches that each replaced the
+    same version merge with the policy of either, and a merge with an old commit brings no old version back.
+  - *What fails.* Each of these fails the step that makes it and no step after it. So only the pull request that
+    contains a restart, a version put back or a removal fails its checks, and whether it is merged is decided by
+    the repository.
+  - *What the check does not claim.* It holds a step to its parents and to nothing earlier, and does not check an
+    earlier step again: a line that passed in the step that added it is not looked at afterwards. A version that
+    has not been replaced passes, whichever it is. It may be a formal version beside the one in the file, as after
+    two branches that each replaced the same version, and a later step may put that one in the file. It may be a
+    hash the state does not know. The check does not say which of several formal versions a change should replace.
+  - *What a state whose version in the file is not formal does not show.* Two things follow from reading each
+    state by itself, and neither is failed.
+    - While a hold keeps the version in the file from being formal, the version it replaced has not been replaced
+      in that state. A record on a node that names that version passes in a commit that has such a hold, also
+      when the hold was written by hand and names no version. The evaluation reports the policy as not accepted
+      for as long as the hold is in force.
+    - After a restart, the versions the restart left behind are known only while the version in the file is
+      formal. While it is not — a later change is proposed, or a hold keeps it out — a version that was formal
+      before the restart, and that no formal version rests on, has not been replaced in that state. A record that
+      names it passes: on a node when the commit or the parent is such a state, on a part when the parent is.
+      Acceptances that pass so can make the proposed change formal on top of that version, and the restarted
+      version is then the one left behind.
 - **Where.** The parts of a policy are reviewed apart from the argument: with `inka review --policy`, and on a page
   of their own in the Web UI. Each changed part is shown with the difference of the canonical forms from the
   replaced version. For a rule, the review also shows the number of nodes it selects and the nodes whose

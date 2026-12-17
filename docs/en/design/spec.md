@@ -1194,50 +1194,60 @@ record can be written.
     working tree is not held to them: a line that is in no commit is not
     checked. A line is added by a commit when no parent of the commit has
     it, so a line a merge takes from one of its parents is checked in the
-    step that wrote it. Four things stop the evaluation: an added record on
-    a node that names an older version than both the policy in the file of
-    the commit and that of the parent; an added record on a part of the
-    policy that names an older version than the one that was formal in the
-    parent; a policy that is formal in the commit and cannot be reached from
-    the version that was formal in the parent — it is neither that version
-    nor one that replaced it — which is a restart; and a commit without a
+    step that wrote it. Five things stop the evaluation: an added record on
+    a node that names a version that has been replaced both in the commit
+    and in the parent; an added record on a part of the policy that names a
+    version that has been replaced in the parent; a policy that is formal in
+    the commit, where the parent has a formal version, and that is not
+    formal in the parent and rests on no version that is, which is a
+    restart; a policy that is formal in the commit and has been replaced in
+    the parent, which is a version put back; and a commit without a
     policy, because its manifest names none or it is of format 2, where the
-    parent had a policy and a version of it was formal. A record is named by
-    the path, the number of the line and the commit, a restart by the policy
-    file and the commit, and a removed policy by `inka.toml` and the commit.
-    Each fails the step that makes it and no step after it.
-    - Older. A version is older than another when the other replaced it,
-      directly or through other versions, as the commit or a parent of it
-      shows; nothing compares versions by time. After a restart, every
-      version that was formal before it is older than the restarted version:
-      in a commit whose policy in the file is formal, a formal version is
-      older than that one when the two have nothing in common — neither
-      replaced the other, and no version was replaced by both. No file, lock
-      or field of a record marks a restart. While the policy in the file is
-      not formal, the commit does not say which of the versions it could
-      replace came after a restart, and a record that names the last version
-      that was formal before the restart is not failed. The version a
-      record names is compared as the digest it is: the case its hex digits
-      are written in changes nothing.
-    - Formal. Which version is formal in a commit is read from its policy
-      file, its stored versions and its records on parts, as the evaluation
-      reads it from the working tree; while the policy in the file is not
-      formal, it is the versions that policy could replace. A record that
-      names no version is held to none.
-    - Holds. Whether the policy in the file is formal is read with the
-      holds in force counted, in the commit and in its parents alike. A
-      restart that a hold on a part keeps from being formal is not made by
-      the step that completes its acceptances: it is made by the step in
-      which the policy becomes formal, the one that releases the hold, and
-      fails that step and no other. Which version is older than which is
-      read without the holds: a hold does not make an older version a newer
-      one.
-    - A merge. A line a merge adds fails when the version it names is older
-      than the policy of the merge and of any one parent, or, on a part,
-      than the version that was formal in any one parent. The policy of a
-      merge must be reached from the version that was formal in at least one
-      parent, and be older than the version that was formal in none. A
-      merge without a policy fails when any one parent had a formal one.
+    parent has a policy and a formal version. A record is named by the path,
+    the number of the line and the commit, a restart and a version put back
+    by the policy file and the commit, and a removed policy by `inka.toml`
+    and the commit. Each fails the step that makes it and no step after it.
+    - What a commit gives. Two facts, read from its policy file, its stored
+      versions and its records on parts, as the evaluation reads them from
+      the working tree: which versions are formal in it, and which versions
+      a version rests on — the version it replaced, the one that one
+      replaced, and so on. Nothing compares versions by time, no commit says
+      which version is the latest, and no rule here asks for one.
+    - Replaced. A version has been replaced in a commit when a formal
+      version of that commit, other than itself, rests on it. The version in
+      the file of the commit, when it is formal there, has not: a version
+      that was put back is the policy of the commits after the one that put
+      it back. The version a record names is compared as the digest it is:
+      the case its hex digits are written in changes nothing. A record that
+      names no version is held to none, and a commit without a parent is
+      held to itself alone.
+    - After a restart. In a commit whose policy in the file is formal, a
+      version that is formal by its acceptances counts as replaced when it
+      has nothing in common with the one in the file — neither rests on the
+      other, and they rest on no same version: it was formal before the
+      restart. No file, lock or field of a record marks a restart.
+    - Holds. Which versions are formal is read with the holds in force
+      counted, in the commit and in its parents alike. A restart that a hold
+      on a part keeps from being formal is not made by the step that
+      completes its acceptances: it is made by the step in which the policy
+      becomes formal, the one that releases the hold, and fails that step
+      and no other. Which version rests on which is read without the holds:
+      a hold does not undo what a version replaced.
+    - A merge. A line a merge adds fails when the version it names has been
+      replaced in the merge and in any one parent, or, on a part, in any one
+      parent. The policy of a merge must be formal in, or rest on a formal
+      version of, at least one of the parents that have a formal version,
+      and must have been replaced in none. A merge without a policy fails
+      when any one parent has a policy and a formal version.
+    - Not claimed. A step is held to its parents and to nothing earlier, and
+      no earlier step is checked again. A version that has not been replaced
+      passes, whichever it is: a formal version beside the one in the file,
+      which a later step may put in the file, or a hash the commit does not
+      know. In a commit whose policy in the file is not formal, the version
+      that policy replaced has not been replaced while a hold keeps the
+      policy from being formal, and the versions a restart left behind are
+      not known: a record that names such a version is not failed (see
+      [Policy language](policy-language.md)).
     - Not read. A commit of a range whose record lines or stored versions
       cannot be read is reported with its `records/`, and its versions are
       not checked; of HEAD, the evaluation that follows names the line.
