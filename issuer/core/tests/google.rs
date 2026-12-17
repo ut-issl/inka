@@ -486,6 +486,9 @@ fn an_issuer_without_a_google_client_says_so_and_still_serves_github() {
         github_client_secret: support::CLIENT_SECRET,
         google_client_id: id,
         google_client_secret: secret,
+        github_web_client_id: None,
+        github_web_client_secret: None,
+        app_origin: None,
         renewable_issuer_keys: None,
         unrenewable_issuer_keys: None,
     };

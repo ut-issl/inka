@@ -9,7 +9,7 @@ use crate::certificate::{IssuerKeys, Slot};
 use crate::challenge::{self, Challenge, ChallengeResponse};
 use crate::keys::{KeysRequest, KeysResponse, StopRequest, StopResponse};
 use crate::log::{LogRow, utc_day};
-use crate::provider::{self, Apps, GitHubApp, GoogleApp, Http};
+use crate::provider::{self, Apps, GitHubApp, GoogleApp, Http, WebApp};
 use crate::renewal::{self, RenewalKeys, RenewalRequest};
 use crate::request::{self, CertificateRequest};
 use crate::route::Route;
@@ -63,6 +63,8 @@ pub enum Limited {
     GoogleDevice,
     /// `POST /google/token`.
     GoogleToken,
+    /// `POST /github/web/token` and `POST /github/web/refresh`.
+    GitHubWeb,
 }
 
 /// The rate limit of the address a request comes from: the Workers Rate
@@ -96,6 +98,14 @@ pub struct Secrets<'a> {
     pub google_client_id: Option<&'a str>,
     /// `GOOGLE_CLIENT_SECRET`, when it is set.
     pub google_client_secret: Option<&'a str>,
+    /// The variable `GITHUB_WEB_CLIENT_ID`, the review app of the
+    /// application opened directly, when it is set and not empty.
+    pub github_web_client_id: Option<&'a str>,
+    /// `GITHUB_WEB_CLIENT_SECRET`, when it is set.
+    pub github_web_client_secret: Option<&'a str>,
+    /// The variable `APP_ORIGIN`, the origin the application opened directly
+    /// is served from, when it is set and not empty.
+    pub app_origin: Option<&'a str>,
     /// `RENEWABLE_ISSUER_KEYS`, when it is set: the earlier issuer keys
     /// whose certificates are renewed.
     pub renewable_issuer_keys: Option<&'a str>,
@@ -184,6 +194,7 @@ impl Issuer {
             apps: Apps {
                 github: app,
                 google: None,
+                github_web: None,
             },
             renewal_keys: RenewalKeys::default(),
         }
@@ -194,6 +205,21 @@ impl Issuer {
     pub fn with_google(mut self, google: GoogleApp) -> Self {
         self.apps.google = Some(google);
         self
+    }
+
+    /// The issuer, with the review app of the application opened directly,
+    /// `web`.
+    #[must_use]
+    pub fn with_github_web(mut self, web: WebApp) -> Self {
+        self.apps.github_web = Some(web);
+        self
+    }
+
+    /// The origin of the application opened directly, when the issuer has
+    /// its review app: the one origin pages may call the issuer from.
+    #[must_use]
+    pub fn app_origin(&self) -> Option<&str> {
+        self.apps.github_web.as_ref().map(WebApp::origin)
     }
 
     /// The issuer, renewing the certificates of the earlier keys
@@ -239,12 +265,28 @@ impl Issuer {
             (Some(id), Some(secret)) => GoogleApp::new(id, secret).ok(),
             _ => None,
         };
-        let issuer = Self::new(IssuerKeys::new(slot, current, next), accounts, app)
+        // The review app is there when its id, its secret and the origin of
+        // the application are all set and can be read; otherwise a login
+        // from the browser is refused as not set up.
+        let github_web = match (
+            secrets.github_web_client_id,
+            secrets.github_web_client_secret,
+            secrets.app_origin,
+        ) {
+            (Some(id), Some(secret), Some(origin)) => GitHubApp::new(id, secret)
+                .ok()
+                .and_then(|app| WebApp::new(app, origin).ok()),
+            _ => None,
+        };
+        let mut issuer = Self::new(IssuerKeys::new(slot, current, next), accounts, app)
             .with_renewal_keys(renewal_keys);
-        Ok(match google {
-            Some(google) => issuer.with_google(google),
-            None => issuer,
-        })
+        if let Some(google) = google {
+            issuer = issuer.with_google(google);
+        }
+        if let Some(web) = github_web {
+            issuer = issuer.with_github_web(web);
+        }
+        Ok(issuer)
     }
 
     /// The issuer keys.
@@ -510,6 +552,56 @@ impl Issuer {
         provider::google_token(http, google, &request.device_code).await
     }
 
+    /// Answers `POST /github/web/token` with `body`, already read: exchanges
+    /// the code GitHub redirected the application opened directly with, and
+    /// the code verifier of its login, for the user's tokens of the review
+    /// app, and passes them on. Nothing of them is kept.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unavailable`] when the issuer has no review app, and the
+    /// [`Error`] of asking GitHub: [`Error::LoginRefused`] for a code it
+    /// does not take.
+    pub async fn github_web_token(
+        &self,
+        http: &impl Http,
+        body: &[u8],
+    ) -> Result<provider::WebTokens, Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct CodeRequest {
+            code: String,
+            code_verifier: String,
+        }
+        let web = self.apps.github_web()?;
+        let request: CodeRequest = request::parse_json(body, "a request for tokens")?;
+        provider::github_web_token(http, web, &request.code, &request.code_verifier).await
+    }
+
+    /// Answers `POST /github/web/refresh` with `body`, already read:
+    /// exchanges a refresh token of the review app for new tokens, and passes
+    /// them on. Nothing of them is kept.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unavailable`] when the issuer has no review app, and the
+    /// [`Error`] of asking GitHub: [`Error::LoginRefused`] for a refresh
+    /// token it does not take.
+    pub async fn github_web_refresh(
+        &self,
+        http: &impl Http,
+        body: &[u8],
+    ) -> Result<provider::WebTokens, Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct RefreshRequest {
+            refresh_token: String,
+        }
+        let web = self.apps.github_web()?;
+        let request: RefreshRequest = request::parse_json(body, "a request for tokens")?;
+        provider::github_web_refresh(http, web, &request.refresh_token).await
+    }
+
     /// Issues the certificate of `device` for `holder` at `issued_at`, with
     /// `nonce`; appends its row to the log under that moment's UTC day, with
     /// the transformed account for the key; and returns it.
@@ -609,16 +701,7 @@ pub async fn handle<S: Store, H: Http, L: RateLimiter>(
         clock,
         random,
     } = *context;
-    let limited = match route {
-        Route::Challenge => Some(Limited::Challenge),
-        Route::Certificate => Some(Limited::Certificate),
-        Route::Renewal => Some(Limited::Renewal),
-        Route::Keys => Some(Limited::Keys),
-        Route::Stop => Some(Limited::Stop),
-        Route::GoogleDevice => Some(Limited::GoogleDevice),
-        Route::GoogleToken => Some(Limited::GoogleToken),
-        _ => None,
-    };
+    let limited = limited_of(&route);
     if let Some(limited) = limited
         && !limiter.allow(limited).await
     {
@@ -669,6 +752,16 @@ pub async fn handle<S: Store, H: Http, L: RateLimiter>(
             let issuer = issuer()?;
             json(&issuer.google_token(http, &body).await?)
         }
+        Route::GitHubWebToken => {
+            let body = body::read_limited(body).await?;
+            let issuer = issuer()?;
+            json(&issuer.github_web_token(http, &body).await?)
+        }
+        Route::GitHubWebRefresh => {
+            let body = body::read_limited(body).await?;
+            let issuer = issuer()?;
+            json(&issuer.github_web_refresh(http, &body).await?)
+        }
         Route::IssuerKey => json(&issuer()?.key_response()),
         Route::Log { after, limit } => {
             let rows = store
@@ -694,6 +787,21 @@ pub async fn handle<S: Store, H: Http, L: RateLimiter>(
                 .map_err(|_| Error::Internal("read the log"))?;
             json(&KeyRows { rows })
         }
+    }
+}
+
+/// The rate limit `route` is held to, if any.
+fn limited_of(route: &Route) -> Option<Limited> {
+    match route {
+        Route::Challenge => Some(Limited::Challenge),
+        Route::Certificate => Some(Limited::Certificate),
+        Route::Renewal => Some(Limited::Renewal),
+        Route::Keys => Some(Limited::Keys),
+        Route::Stop => Some(Limited::Stop),
+        Route::GoogleDevice => Some(Limited::GoogleDevice),
+        Route::GoogleToken => Some(Limited::GoogleToken),
+        Route::GitHubWebToken | Route::GitHubWebRefresh => Some(Limited::GitHubWeb),
+        _ => None,
     }
 }
 

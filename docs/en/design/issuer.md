@@ -36,6 +36,8 @@ status; a message names what was wrong, and quotes nothing of the request. No an
 | `POST /stop` | `{"row"}`: the row of the public log that stopped the key ([Stopping a key](#stopping-a-key)). |
 | `POST /google/device` | Google's start of a device flow, passed on ([Login with Google](#login-with-google)). |
 | `POST /google/token` | `{"access_token"}` once the user has entered the code ([Login with Google](#login-with-google)). |
+| `POST /github/web/token` | The tokens of the review app for the code of a redirect ([Login from the browser](#login-from-the-browser)). |
+| `POST /github/web/refresh` | New tokens of the review app for a refresh token ([Login from the browser](#login-from-the-browser)). |
 | `GET /log?after=<seq>&limit=<n>` | `{"rows", "next_after"}`: up to `limit` rows after `after`, in order. |
 | `GET /log/certificate/<hash>` | The row of the certificate of that hash, or 404. |
 | `GET /log/key/<fingerprint>` | `{"rows"}`: the rows of the key of that fingerprint, in order. |
@@ -118,6 +120,11 @@ status; a message names what was wrong, and quotes nothing of the request. No an
 - A Google login is `{"provider": "google", "access_token": "<from POST /google/token>"}` in `login`, in
   `POST /certificate`, `POST /keys` and `POST /stop` alike. Steps 6 to 8 are then those of
   [Login with Google](#login-with-google); every other step is the same.
+- A login from the application opened directly in a browser is
+  `{"provider": "github-web", "access_token": "<the review app's access token>"}` in `login`, in `POST /certificate`,
+  `POST /keys` and `POST /stop` alike. Step 6 then checks the token against the review app's client id and secret, in
+  place of the login app's; every other step is the same, and the certificate's key id is `github:<account number>`,
+  as for `inka auth` ([Login from the browser](#login-from-the-browser)).
 
 ## Login with Google
 
@@ -158,6 +165,47 @@ Renewal is the same for both providers.
 While `GOOGLE_CLIENT_ID` in `wrangler.toml` is empty or the secret `GOOGLE_CLIENT_SECRET` is missing
 ([Setting up](#setting-up), step 9), `POST /google/device`, `POST /google/token` and every request with a Google login
 answer 503 `unavailable`, and nothing else changes. A client id or secret that cannot be read is taken the same way.
+
+## Login from the browser
+
+The application opened directly in a browser (release 6, #448) reads and writes the repositories of a project
+through GitHub's API, in the name of the person who logs in, so it logs in with an app that can do so: inka's
+*review app*, a second GitHub App beside the login app of `inka auth`. The review app has the permissions Contents
+(read and write), Pull requests (read and write) and Metadata (read); the owner of a project installs it on the
+project's repository once. The login app keeps no permission, so a token of `inka auth` still reads and writes
+nothing.
+
+The application logs in by a redirect, with PKCE, and the code is exchanged through the issuer, which holds the
+review app's client secret:
+
+1. The application makes a code verifier, sends the user to GitHub's `https://github.com/login/oauth/authorize` with
+   the review app's client id, the redirect URL `<APP_ORIGIN>/auth/callback`, the S256 challenge of the verifier
+   and a state, and keeps the verifier and the state in the tab.
+2. GitHub redirects back with a code and the state. The application checks the state and calls
+   `POST /github/web/token` with `{"code", "code_verifier"}`, at most 16 KiB. The issuer asks GitHub's
+   `https://github.com/login/oauth/access_token` with the client id, the client secret, the code, the verifier and
+   the redirect URL, which the issuer builds from `APP_ORIGIN` and is not sent by the page. It answers
+   `{"access_token", "expires_in", "refresh_token", "refresh_token_expires_in"}`, or 401 `login_refused` when GitHub
+   does not take the code, and 502 `provider` for any other answer. An app whose user tokens do not expire gives no
+   refresh token, and is taken as one set up wrong (502).
+3. Before the access token expires (8 hours), the application calls `POST /github/web/refresh` with
+   `{"refresh_token"}`, and the issuer asks the same endpoint with the grant `refresh_token`. GitHub gives a new
+   refresh token each time, and the old one stops working.
+
+The issuer keeps none of the tokens, logs nothing of them, and passes them to no one but the page that asked. The
+application keeps them in the browser (`web-ui.md`).
+
+A page may call the issuer only from `APP_ORIGIN`, the variable of `wrangler.toml`: the answer to a request whose
+`Origin` is that origin exactly carries `Access-Control-Allow-Origin` with it; a preflight (`OPTIONS`) from it is
+answered 204 with the methods `GET, POST` and the header `Content-Type`. Every answer, preflights included, carries
+`Vary: Origin`. A page of any other origin gets no `Access-Control-Allow-Origin`, so its browser does not let it read
+the answer. Nothing is sent with credentials: the
+issuer sets no cookie, and a login travels in the body.
+
+While `GITHUB_WEB_CLIENT_ID` in `wrangler.toml` is empty, or the secret `GITHUB_WEB_CLIENT_SECRET` or the variable
+`APP_ORIGIN` is missing or cannot be read ([Setting up](#setting-up), step 10), `POST /github/web/token`,
+`POST /github/web/refresh` and every request with a `github-web` login answer 503 `unavailable`, and nothing else
+changes. `APP_ORIGIN` must be `https://` and a host name, with nothing after it.
 
 ## The certificate
 
@@ -310,7 +358,7 @@ finds only these values.
 | What | Limit |
 | --- | --- |
 | A challenge | used once, within 5 minutes |
-| The body of `POST /certificate`, `POST /renew`, `POST /keys`, `POST /stop` or `POST /google/token` | 16 KiB |
+| The body of any `POST` route but `POST /challenge` and `POST /google/device` | 16 KiB |
 | A display name | 1 to 100 characters, no control character |
 | `GET /log` | 100 rows by default, 500 at most |
 | `GET /log/key/` | 1000 rows at most |
@@ -321,14 +369,15 @@ finds only these values.
 | `POST /keys`, `POST /stop` | 10 per minute per address, each |
 | `POST /google/device` | 20 per minute per address |
 | `POST /google/token` | 120 per minute per address: one login polls every 5 seconds or more |
+| `POST /github/web/token`, `POST /github/web/refresh` | 20 per minute per address, together |
 | Renewing a certificate | while its `logged-in` day began less than 90 days ago |
 
 The rate limits are the Workers Rate Limiting bindings `CHALLENGE_LIMIT`, `CERTIFICATE_LIMIT`, `RENEWAL_LIMIT`,
-`KEYS_LIMIT`, `STOP_LIMIT`, `GOOGLE_DEVICE_LIMIT` and `GOOGLE_TOKEN_LIMIT` of `wrangler.toml`, counted per client
-address over 60 seconds. They are generous enough for a room of people behind one address to log in at once. A request
-over the limit gets 429 `rate_limited` with `Retry-After: 60`, and changes nothing: no challenge is stored or used, and
-no provider is asked. Should the rate limiter itself fail, requests are let through, so that its outage does not keep
-everyone out.
+`KEYS_LIMIT`, `STOP_LIMIT`, `GOOGLE_DEVICE_LIMIT`, `GOOGLE_TOKEN_LIMIT` and `GITHUB_WEB_LIMIT` of `wrangler.toml`,
+counted per client address over 60 seconds. They are generous enough for a room of people behind one address to log in
+at once. A request over the limit gets 429 `rate_limited` with `Retry-After: 60`, and changes nothing: no challenge is
+stored or used, and no provider is asked. Should the rate limiter itself fail, requests are let through, so that its
+outage does not keep everyone out.
 
 ## The keys
 
@@ -523,3 +572,16 @@ Done once by a maintainer who can release inka, in this order:
       `google-client-secret`, and delete the environment secret `INKA_GOOGLE_CLIENT_SECRET`, which is no longer
       needed.
    6. Log in with `inka auth --provider google`, and check that a record signed under the certificate verifies.
+10. **Login from the browser.** It can come after the rest; until then a login from the browser is refused as not set
+    up.
+    1. In the settings of the organization inka-project, under Developer settings → GitHub Apps, create the review
+       app (inka's is *inka-review*): homepage `https://inka-project.org`, callback URL
+       `https://app.inka-project.org/auth/callback`, *Expire user authorization tokens* on, *Request user
+       authorization (OAuth) during installation* off, no webhook. Repository permissions: Contents read and write,
+       Pull requests read and write, Metadata read; no other. Make it public, so that any project can install it.
+    2. Put its client id into `issuer/wrangler.toml` as `GITHUB_WEB_CLIENT_ID` by a pull request; it is public.
+       Generate a client secret and store it as the environment secret `INKA_GITHUB_WEB_CLIENT_SECRET` of the
+       environment `issuer`.
+    3. Once the pull request is merged, run `issuer-deploy.yaml`; then run `issuer-keys.yaml` with
+       `github-web-client-secret`, and delete the environment secret `INKA_GITHUB_WEB_CLIENT_SECRET`, which is no
+       longer needed.

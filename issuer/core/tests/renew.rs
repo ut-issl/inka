@@ -488,6 +488,9 @@ fn the_keys_renewed_for_come_from_the_secrets_and_are_public() {
         github_client_secret: CLIENT_SECRET,
         google_client_id: None,
         google_client_secret: None,
+        github_web_client_id: None,
+        github_web_client_secret: None,
+        app_origin: None,
         renewable_issuer_keys: renewable,
         unrenewable_issuer_keys: unrenewable,
     };
