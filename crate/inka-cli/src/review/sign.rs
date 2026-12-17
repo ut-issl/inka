@@ -40,7 +40,7 @@ struct Reading {
     storage: WorkingTree,
     argument: Argument,
     store: PathBuf,
-    records: Vec<Record>,
+    records: records::Records,
 }
 
 impl Reading {
@@ -57,8 +57,7 @@ impl Reading {
             &storage,
             Issuers::shipped(),
         )
-        .map_err(|error| error.to_string())?
-        .into_nodes();
+        .map_err(|error| error.to_string())?;
         Ok(Self {
             storage,
             argument,
@@ -71,10 +70,10 @@ impl Reading {
     fn offered(&self, signer: &Signer, passed: &HashSet<RecordId>) -> Vec<&Record> {
         // The policy is read as the project was: a project whose policy
         // does not read is not reviewed, and offers nothing.
-        let Ok(ruling) = HoldRuling::of(&self.argument) else {
+        let Ok(ruling) = HoldRuling::of(&self.argument, &self.records) else {
             return Vec::new();
         };
-        sign_again::offered(&ruling, &self.records, signer)
+        sign_again::offered(&ruling, self.records.on_nodes(), signer)
             .into_iter()
             .filter(|hold| !passed.contains(&hold.id()))
             .collect()

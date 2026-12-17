@@ -134,6 +134,10 @@ The local view is the unit both surfaces present a node in. It is what an accept
   page says that the argument does not pass for a hold, it says how many records the filters of the policy
   leave out, as `inka eval` counts them: `established 4/5 · records left out by the policy: 2`. Nothing is
   said when there is none.
+- While the policy in the file is not formal, the count is followed by `· the policy is not accepted`, and a
+  notice at the top of every surface gives the report of `inka eval` in its words (`cli.md`, A policy
+  that is not accepted): the version, the parts whose acceptances are missing to replace each version it could,
+  and the holds on its parts.
 - The review queue's states (not accepted, changed since accepted, accepted by others, on hold, blocked) are the
   same validity function read from the reviewer's side, so a node's status and its place in the queue never
   disagree.

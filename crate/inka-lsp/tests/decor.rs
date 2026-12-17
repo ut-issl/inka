@@ -874,6 +874,73 @@ fn in_a_project_of_format_2_a_lens_follows_a_hold_from_its_record_to_its_release
 }
 
 #[test]
+fn a_policy_that_is_not_formal_is_one_lens_above_the_verdicts() {
+    // Arrange: a project of format 3 under a policy no one has accepted.
+    let (temp, a, _b) = marked_project();
+    std::fs::write(
+        temp.path().join("inka.toml"),
+        "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("manifest");
+    std::fs::write(
+        temp.path().join("project.inkapolicy"),
+        "role chief { carol }\n",
+    )
+    .expect("policy");
+    let client = Client::start();
+    let uri = uri_of(&a);
+
+    // Act: before and after each part of the policy is accepted.
+    let before = request_lenses(&client, 2, &uri);
+    let argument = inka_core::argument::load_argument(temp.path()).expect("the project loads");
+    let policy = argument.policy_canonical.as_ref().expect("a policy");
+    let store = inka_core::records::store_dir(temp.path(), argument.view.format);
+    let storage = WorkingTree::new(temp.path());
+    let reviewer = inka_core::review::Reviewer {
+        storage: &storage,
+        records_dir: &store,
+        approver: "founder",
+        phase: "",
+        policy_canonical: Some(policy),
+        frontend: inka_core::record::v2::Frontend::Review,
+        issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
+    };
+    for part in &policy.parts {
+        inka_core::recording::apply_on_part(
+            &reviewer,
+            inka_core::recording::PartOperation::Accept {
+                part: part.name.clone(),
+                comment: None,
+            },
+            inka_core::recording::Replaced::AsRecorded,
+            "2026-12-01T00:00:00Z".parse().expect("valid timestamp"),
+        )
+        .expect("the part is accepted");
+    }
+    let after = request_lenses(&client, 3, &uri);
+
+    // Assert: the notice is pinned to the first line, and the verdict of
+    // the block is still given below it.
+    let titles = |lenses: &[CodeLens]| -> Vec<String> { lenses.iter().map(lens_title).collect() };
+    assert_eq!(
+        titles(&before),
+        [
+            "✗ the policy is not accepted: acceptances are missing of role:chief, list",
+            "✗ no acceptance covers the current content"
+        ]
+    );
+    assert_eq!(before[0].range, Range::default());
+    assert_eq!(
+        titles(&after),
+        ["✗ no acceptance covers the current content"]
+    );
+
+    client.shutdown();
+}
+
+#[test]
 fn an_unreadable_records_file_is_one_loud_lens() {
     // Arrange: a record line no loader accepts.
     let (temp, a, _b) = marked_project();

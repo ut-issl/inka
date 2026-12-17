@@ -847,6 +847,7 @@ fn reviewed(
     reader: &dyn ReadText,
     reviewer: Option<Reviewing<'_>>,
 ) -> Reviewed {
+    let loaded = records;
     let records = records.on_nodes();
     let stored = |hash: ViewHash| {
         records::load_view_with(records_dir, hash, reader)
@@ -864,7 +865,7 @@ fn reviewed(
     };
     // The page is read after the evaluation, which reads the policy the
     // ruling does: it reads here as it read there.
-    if let Ok(ruling) = HoldRuling::of(argument) {
+    if let Ok(ruling) = HoldRuling::of(argument, loaded) {
         found.unregistered = crate::recording::unregistered(&ruling, records);
         found.uncovered = crate::recording::uncovered(&ruling, records);
     }
@@ -986,6 +987,16 @@ pub fn check_store(
     records::load_to_record_with(records_dir, format, reader, issuers).map(|_| ())
 }
 
+/// The versions `versions`, as [`DecideError::ReplacedVersionOpen`] lists
+/// them.
+fn versions_listed(versions: &[Option<ViewHash>]) -> String {
+    let named: Vec<String> = versions
+        .iter()
+        .map(|version| version.map_or_else(|| "no version".to_owned(), |hash| hash.to_string()))
+        .collect();
+    named.join(", ")
+}
+
 /// Who is deciding, and where their decisions are kept: everything a record
 /// needs besides the target, its hash, the decision and the instant.
 #[derive(Debug)]
@@ -1095,6 +1106,17 @@ pub enum DecideError {
     /// The policy in the file has no part of that name.
     #[error("the policy has no part `{part}`")]
     UnknownPart { part: String },
+    /// More than one version of the policy could be the one the policy in
+    /// the file replaces, and the records do not say which: each of
+    /// `versions`, where `None` is no version.
+    ///
+    /// PROVISIONAL (#584, open question): the design does not say which
+    /// version a record names then, so none is written.
+    #[error(
+        "the records do not say which version the policy in the file replaces: it could be {}",
+        versions_listed(versions)
+    )]
+    ReplacedVersionOpen { versions: Vec<Option<ViewHash>> },
     #[error(transparent)]
     Store(#[from] StoreError),
     /// The policy cannot be read for what it says of holds: a rule names a

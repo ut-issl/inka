@@ -52,6 +52,7 @@ use crate::hash::{LocalView, LocalViewError, ViewHash};
 use crate::judge::Judge;
 use crate::manifest::PhasesSection;
 use crate::policy::ast::Policy;
+use crate::policy::formal::{Formality, NotFormal};
 use crate::record::v2::Label;
 use crate::records::Records;
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
@@ -192,8 +193,8 @@ pub(crate) fn rule_of<'a>(
     records: &'a Records,
     evidence: &EvidenceSet,
 ) -> Result<Counting<'a>, EvalError> {
-    let records = records.on_nodes();
-    Counting::new(view, records, evidence, phases, policy)
+    let roles = Formality::of(policy, records).roles();
+    Counting::new(view, records.on_nodes(), evidence, phases, policy, &roles)
 }
 
 /// The node's `until:` phase when it has expired, `None` when it has not or
@@ -501,6 +502,13 @@ pub struct Evaluation {
     /// a policy.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub left_out: Vec<LeftOutRecord>,
+    /// What the version of the policy in the file lacks to be formal
+    /// (`policy-language.md` → Reviewing the policy): the evaluation is
+    /// computed with it all the same, and the argument is not established
+    /// while it is there. `None` when the version is formal, and without a
+    /// policy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_not_formal: Option<NotFormal>,
 }
 
 impl Evaluation {
@@ -516,12 +524,16 @@ impl Evaluation {
         self.nodes.len()
     }
 
-    /// Whether every node is established, and no hold fails the overall
-    /// result: one that is in force on no node stops no node, and the
-    /// argument is not established while it is unreleased.
+    /// Whether every node is established, no hold fails the overall
+    /// result, and the policy in the file is formal: a hold that is in
+    /// force on no node stops no node, and the argument is not established
+    /// while it is unreleased; nor is it under a policy that is not
+    /// accepted, whatever its nodes say.
     #[must_use]
     pub fn is_clean(&self) -> bool {
-        self.nodes.iter().all(|node| node.established) && !self.holds.iter().any(|hold| hold.fails)
+        self.nodes.iter().all(|node| node.established)
+            && !self.holds.iter().any(|hold| hold.fails)
+            && self.policy_not_formal.is_none()
     }
 }
 
@@ -550,7 +562,10 @@ pub enum EvalError {
 /// `policy` is the policy of a project of format 3 that names one: the
 /// acceptances that count for a node must then meet every rule of it that
 /// applies to the node. With `None`, or no rule applying, one acceptance
-/// from anyone is enough.
+/// from anyone is enough. The roles of a reviewer are read from the formal
+/// version of the policy their record names, and while the version in the
+/// file is not formal the evaluation says what it lacks
+/// ([`Evaluation::policy_not_formal`]).
 ///
 /// Nodes are judged leaves first, so every parent reads settled verdicts.
 /// The result carries every node's verdict and the blame list; the caller
@@ -571,8 +586,18 @@ pub fn evaluate(
     evidence: &EvidenceSet,
 ) -> Result<Evaluation, EvalError> {
     let order = PhaseOrder::new(phases)?;
-    let rule = rule_of(view, &order, policy, records, evidence)?;
-    evaluate_by(view, &order, evidence, &rule)
+    let formality = Formality::of(policy, records);
+    let rule = Counting::new(
+        view,
+        records.on_nodes(),
+        evidence,
+        &order,
+        policy,
+        &formality.roles(),
+    )?;
+    let mut evaluation = evaluate_by(view, &order, evidence, &rule)?;
+    evaluation.policy_not_formal = formality.not_formal().cloned();
+    Ok(evaluation)
 }
 
 /// The evaluation itself, whatever rule the records are counted by.
@@ -779,6 +804,7 @@ fn assemble(
         blame,
         holds,
         left_out: Vec::new(),
+        policy_not_formal: None,
     }
 }
 

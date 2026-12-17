@@ -120,10 +120,9 @@ fn uncovered(storage: &InMemory) -> Vec<review::Uncovered> {
         &reading,
         inka_core::identity::Issuers::shipped(),
     )
-    .expect("the store reads")
-    .into_nodes();
-    let ruling = inka_core::counting::HoldRuling::of(&argument).expect("the holds read");
-    review::uncovered(&ruling, &recorded)
+    .expect("the store reads");
+    let ruling = inka_core::counting::HoldRuling::of(&argument, &recorded).expect("the holds read");
+    review::uncovered(&ruling, recorded.on_nodes())
 }
 
 /// The page carol is given, as JSON.

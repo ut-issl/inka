@@ -83,9 +83,10 @@ current pdr
 ";
 
 /// A project of format 3 with `argument` and the policy of `DECLARATIONS`
-/// and `rules`. Nothing is recorded.
+/// and `rules`, made formal as a first version. Nothing is recorded on a
+/// node.
 fn project(argument: &str, rules: &str) -> Project {
-    let project = Project::new(&[argument.to_owned()]);
+    let mut project = Project::new(&[argument.to_owned()]);
     fs::write(
         project.dir.path().join("inka.toml"),
         "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
@@ -97,6 +98,7 @@ fn project(argument: &str, rules: &str) -> Project {
         format!("{DECLARATIONS}\n{rules}"),
     )
     .expect("the policy writes");
+    project.found_policy("founder");
     project
 }
 
@@ -371,9 +373,9 @@ fn a_defeater_whose_only_holds_are_left_out_is_not_registered() {
     let mut project = project(ARGUED, "hold doubt {\n    only: signed\n}\n");
     let unregistered = |project: &Project| {
         let argument = project.argument();
-        let records = project.records();
-        let ruling = HoldRuling::of(&argument).expect("the holds read");
-        review::unregistered(&ruling, &records)
+        let records = project.all_records();
+        let ruling = HoldRuling::of(&argument, &records).expect("the holds read");
+        review::unregistered(&ruling, records.on_nodes())
     };
 
     // Act: erin holds it unsigned, then iwata registers it signed.
@@ -471,9 +473,9 @@ fn a_hold_left_out_is_listed_with_the_nodes_and_rules_that_leave_it_out() {
 /// The holds of `project` offered to `signer`'s device to be signed again.
 fn offered(project: &Project, signer: &Device) -> Vec<Record> {
     let argument = project.argument();
-    let records = project.records();
-    let ruling = HoldRuling::of(&argument).expect("the holds read");
-    sign_again::offered(&ruling, &records, signer.signer())
+    let records = project.all_records();
+    let ruling = HoldRuling::of(&argument, &records).expect("the holds read");
+    sign_again::offered(&ruling, records.on_nodes(), signer.signer())
         .into_iter()
         .cloned()
         .collect()

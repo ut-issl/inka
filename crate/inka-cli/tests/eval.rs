@@ -320,8 +320,9 @@ fn accepted_project() -> tempfile::TempDir {
 
 #[test]
 fn a_node_whose_acceptances_do_not_meet_a_rule_of_the_policy_is_blamed_for_the_rule() {
-    // Arrange: a project of format 3 whose policy asks for two reviewers of
-    // every fiat; iwata alone accepts both nodes.
+    // Arrange: a project of format 3 whose policy, formal as a first
+    // version, asks for two reviewers of every fiat; iwata alone accepts
+    // both nodes.
     let temp = tempfile::tempdir().expect("a temporary directory");
     let dir = temp.path();
     std::fs::create_dir_all(dir.join("argument")).expect("the fixture should be creatable");
@@ -342,6 +343,7 @@ fn a_node_whose_acceptances_do_not_meet_a_rule_of_the_policy_is_blamed_for_the_r
          fiat leaf {\n  ```\n  taken as given\n  ```\n}\n",
     )
     .expect("the argument should be writable");
+    common::found_policy(dir, "founder");
     accept(dir, &["leaf", "root"]);
 
     // Act
@@ -372,4 +374,76 @@ fn a_node_whose_acceptances_do_not_meet_a_rule_of_the_policy_is_blamed_for_the_r
         leaf["reasons"],
         serde_json::json!([{"cause": "rule_not_met", "rule": "accept fiat *"}])
     );
+}
+
+#[test]
+fn a_policy_that_is_not_formal_is_reported_and_the_argument_is_not_established() {
+    // Arrange: a project of format 3 whose every node is accepted, under a
+    // policy that asks for nothing more and that no one has accepted.
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let dir = temp.path();
+    std::fs::create_dir_all(dir.join("argument")).expect("the fixture should be creatable");
+    std::fs::write(
+        dir.join("inka.toml"),
+        "[project]\nname = \"ruled\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("the manifest should be writable");
+    std::fs::write(dir.join("project.inkapolicy"), "role chief { carol }\n")
+        .expect("the policy should be writable");
+    std::fs::write(
+        dir.join("argument").join("main.inka"),
+        "objective root {\n  ```\n  the mission succeeds\n  ```\n  supporters: leaf\n}\n\n\
+         fiat leaf {\n  ```\n  taken as given\n  ```\n}\n",
+    )
+    .expect("the argument should be writable");
+    accept(dir, &["leaf", "root"]);
+    let version = inka_core::argument::load_argument(dir)
+        .expect("the project loads")
+        .policy_canonical
+        .expect("a policy")
+        .version;
+
+    // Act
+    let human = inka().arg("eval").arg(dir).assert().failure().code(1);
+    let json = inka()
+        .args(["eval", "--json"])
+        .arg(dir)
+        .assert()
+        .failure()
+        .code(1);
+    common::found_policy(dir, "founder");
+    let accepted = inka().arg("eval").arg(dir).assert().success();
+
+    // Assert: every node is established, and the argument is not, for the
+    // policy alone; the parts that lack acceptances are named. Once each
+    // is accepted, nothing is said of the policy.
+    let human = String::from_utf8(human.get_output().stdout.clone()).expect("UTF-8");
+    assert_eq!(
+        human,
+        format!(
+            "established 2/2\nthe policy is not accepted: its version {version} is not formal\n  \
+             under no policy, acceptances are missing of:\n    role:chief: no acceptance\n    \
+             list: no acceptance\n"
+        )
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&json.get_output().stdout).expect("a JSON report");
+    assert_eq!(report["established"], 2);
+    assert_eq!(
+        report["policy_not_formal"],
+        serde_json::json!({
+            "version": version.to_string(),
+            "replacing": [{
+                "replaces": null,
+                "missing": [
+                    {"part": "role:chief", "rules": []},
+                    {"part": "list", "rules": []},
+                ],
+            }],
+            "holds": [],
+        })
+    );
+    let accepted = String::from_utf8(accepted.get_output().stdout.clone()).expect("UTF-8");
+    assert_eq!(accepted, "established 2/2\n");
 }

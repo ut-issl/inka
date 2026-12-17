@@ -128,3 +128,42 @@ pub fn owner_only(path: &Path) {
 pub fn valid_device(reviewer: &str) -> tempfile::TempDir {
     device(reviewer, 0, u64::MAX)
 }
+
+/// Makes the policy of the project of format 3 at `dir` formal as a first
+/// version: `founder` accepts each of its parts, under no policy, as the
+/// front ends will record it. Until then `inka eval` reports the policy as
+/// not accepted, and no record gives its reviewer a role.
+#[allow(dead_code)]
+pub fn found_policy(dir: &Path, founder: &str) {
+    use inka_core::recording::{PartOperation, Replaced, apply_on_part};
+
+    let argument = inka_core::argument::load_argument(dir)
+        .unwrap_or_else(|rejected| panic!("the project loads: {:?}", rejected.diagnostics));
+    let policy = argument
+        .policy_canonical
+        .as_ref()
+        .expect("the project has a policy");
+    let store = inka_core::records::store_dir(dir, argument.view.format);
+    let storage = inka_core::storage::WorkingTree::new(dir);
+    let reviewer = inka_core::review::Reviewer {
+        storage: &storage,
+        records_dir: &store,
+        approver: founder,
+        phase: &argument.manifest.phases.current,
+        policy_canonical: Some(policy),
+        frontend: inka_core::record::v2::Frontend::Review,
+        issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
+    };
+    for (part, second) in policy.parts.iter().zip(0..) {
+        let timestamp = format!("2026-12-01T00:00:{second:02}Z")
+            .parse()
+            .expect("a valid timestamp");
+        let operation = PartOperation::Accept {
+            part: part.name.clone(),
+            comment: None,
+        };
+        apply_on_part(&reviewer, operation, Replaced::AsRecorded, timestamp)
+            .unwrap_or_else(|error| panic!("{founder} accepts {}: {error}", part.name));
+    }
+}

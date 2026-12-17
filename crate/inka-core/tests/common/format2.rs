@@ -97,6 +97,68 @@ impl Project {
         project
     }
 
+    /// A copy of the project as it is now, in a directory of its own: a
+    /// branch, on which records are written apart from this one. Its clock
+    /// runs an hour ahead, so that no record of the two is the same record.
+    #[allow(dead_code)]
+    pub fn fork(&self) -> Self {
+        fn copy(from: &std::path::Path, to: &std::path::Path) {
+            fs::create_dir_all(to).expect("the directory creates");
+            for entry in fs::read_dir(from).expect("the directory lists") {
+                let entry = entry.expect("an entry");
+                let target = to.join(entry.file_name());
+                if entry.file_type().expect("a file type").is_dir() {
+                    copy(&entry.path(), &target);
+                } else {
+                    fs::copy(entry.path(), target).expect("the file copies");
+                }
+            }
+        }
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        copy(self.dir.path(), dir.path());
+        Self {
+            dir,
+            clock: self.clock + 3600,
+        }
+    }
+
+    /// Takes in the records and the stored versions of `branch`, as a merge
+    /// of its branch does: the lines of each reviewer's file this store
+    /// does not hold, after those it holds, and the versions and views it
+    /// does not hold.
+    #[allow(dead_code)]
+    pub fn merge(&self, branch: &Self) {
+        let (from, to) = (branch.store(), self.store());
+        for directory in ["", "policies", "views"] {
+            let Ok(entries) = fs::read_dir(from.join(directory)) else {
+                continue;
+            };
+            fs::create_dir_all(to.join(directory)).expect("the directory creates");
+            for entry in entries {
+                let entry = entry.expect("an entry");
+                if !entry.file_type().expect("a file type").is_file() {
+                    continue;
+                }
+                let target = to.join(directory).join(entry.file_name());
+                let theirs = fs::read_to_string(entry.path()).expect("the file reads");
+                let mut merged = fs::read_to_string(&target).unwrap_or_default();
+                if directory.is_empty() {
+                    let ours = merged.clone();
+                    for line in theirs
+                        .lines()
+                        .filter(|line| !ours.lines().any(|own| own == *line))
+                    {
+                        merged.push_str(line);
+                        merged.push('\n');
+                    }
+                } else if merged.is_empty() {
+                    merged = theirs;
+                }
+                fs::write(target, merged).expect("the file writes");
+            }
+        }
+    }
+
     /// Sets the current phase.
     pub fn phase(&self, current: &str) {
         fs::write(
@@ -128,8 +190,9 @@ impl Project {
     fn now(&mut self) -> Timestamp {
         self.clock += 1;
         format!(
-            "2026-12-07T08:{:02}:{:02}Z",
-            self.clock / 60,
+            "2026-12-07T{:02}:{:02}:{:02}Z",
+            8 + self.clock / 3600,
+            self.clock / 60 % 60,
             self.clock % 60
         )
         .parse()
@@ -298,6 +361,14 @@ impl Project {
 
     /// The records on nodes, in the version the project's format reads.
     pub fn records(&self) -> Vec<Record> {
+        self.all_records().into_nodes()
+    }
+
+    /// The records of the store, in the version the project's format
+    /// reads: those on nodes, and in format 3 those on parts of the policy
+    /// and the stored versions they name.
+    #[allow(dead_code)]
+    pub fn all_records(&self) -> inka_core::records::Records {
         let format = load_argument(self.dir.path())
             .map_or_else(|_| Format::V2, |argument| argument.view.format);
         records::load(
@@ -306,7 +377,79 @@ impl Project {
             inka_core::identity::Issuers::shipped(),
         )
         .expect("the store loads")
-        .into_nodes()
+    }
+
+    /// Applies `operation` on a part of the policy in the file for
+    /// `reviewer`, unsigned, the record naming the version the records say
+    /// is replaced, or none for a restart.
+    #[allow(dead_code)]
+    pub fn apply_on_part(
+        &mut self,
+        reviewer: &str,
+        operation: recording::PartOperation,
+        replaced: recording::Replaced,
+    ) -> Result<inka_core::record::v3::PartRecord, DecideError> {
+        let timestamp = self.now();
+        let argument = self.argument();
+        let store = self.store();
+        let storage = inka_core::storage::WorkingTree::new(self.dir.path());
+        let reviewer = Reviewer {
+            storage: &storage,
+            records_dir: &store,
+            approver: reviewer,
+            phase: &argument.manifest.phases.current,
+            policy_canonical: argument.policy_canonical.as_ref(),
+            frontend: Frontend::Review,
+            issuers: inka_core::identity::Issuers::shipped(),
+            device: None,
+        };
+        recording::apply_on_part(&reviewer, operation, replaced, timestamp)
+    }
+
+    /// Accepts the part `part` of the policy in the file for `reviewer`, to
+    /// replace the version the records say is replaced.
+    #[allow(dead_code)]
+    pub fn accept_part(&mut self, reviewer: &str, part: &str) -> inka_core::record::v3::PartRecord {
+        self.apply_on_part(
+            reviewer,
+            recording::PartOperation::Accept {
+                part: part.to_owned(),
+                comment: None,
+            },
+            recording::Replaced::AsRecorded,
+        )
+        .unwrap_or_else(|error| panic!("{reviewer} accepts {part}: {error}"))
+    }
+
+    /// Makes the policy in the file, edited since a version was formal,
+    /// formal in its turn: `reviewer` accepts each part the evaluation says
+    /// lacks acceptances to replace that version. Enough under the
+    /// built-in `any(1)`, which the policies of most tests leave in place.
+    #[allow(dead_code)]
+    pub fn adopt_policy(&mut self, reviewer: &str) {
+        let not_formal = self
+            .evaluate()
+            .policy_not_formal
+            .expect("an edited policy is not formal");
+        let [replacing] = not_formal.replacing.as_slice() else {
+            panic!("one version to replace: {not_formal:?}");
+        };
+        for missing in &replacing.missing {
+            self.accept_part(reviewer, &missing.part);
+        }
+        assert_eq!(self.evaluate().policy_not_formal, None);
+    }
+
+    /// Makes the policy in the file formal as a first version: `founder`
+    /// accepts each of its parts, under no policy. Nothing may be formal
+    /// yet.
+    #[allow(dead_code)]
+    pub fn found_policy(&mut self, founder: &str) {
+        let policy = self.argument().policy_canonical.expect("a policy");
+        for part in &policy.parts {
+            let record = self.accept_part(founder, &part.name);
+            assert_eq!(record.policy_hash(), None, "a first version");
+        }
     }
 
     pub fn evaluate(&self) -> Evaluation {

@@ -9,6 +9,7 @@ import { describe, expect, test } from 'vitest'
 import wording from '../../fixtures/wording.json'
 import type { Judge } from '../generated/Judge'
 import type { LeftOutRecord } from '../generated/LeftOutRecord'
+import type { NotFormal } from '../generated/NotFormal'
 import { signed, unsigned } from '../test/factory'
 import {
   blameReason,
@@ -17,6 +18,7 @@ import {
   leftOutBy,
   leftOutCount,
   leftOutEntry,
+  notFormalLines,
   person,
   reviewDetailLines,
 } from './wording'
@@ -63,6 +65,11 @@ describe('who made a judgement, and where', () => {
     const entries = wording.left_out.entries
     expect(leftOutCount(entries.length)).toBe(wording.left_out.count)
     for (const each of entries) expect(leftOutEntry(each.record as LeftOutRecord)).toBe(each.text)
+  })
+
+  test('a policy that is not formal is worded as inka eval words it', () => {
+    const each = wording.policy_not_formal
+    expect(notFormalLines(each.not_formal as NotFormal)).toEqual(each.lines)
   })
 
   test('a session that records is named by the person alone', () => {

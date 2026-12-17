@@ -32,6 +32,7 @@ use crate::identity::{Device, Issuers};
 use crate::judge::Judge;
 use crate::lines::LineDifference;
 use crate::local::LocalContent;
+use crate::policy::formal::NotFormal;
 use crate::record::Timestamp;
 use crate::record::v2::{Frontend, Label, RecordId};
 use crate::recording::Refusal;
@@ -101,6 +102,12 @@ pub struct Snapshot {
     /// panel those left out on it or of a hold in force on it. Empty
     /// without a policy.
     pub left_out: Vec<LeftOutRecord>,
+    /// What the version of the policy in the file lacks to be formal, as
+    /// `inka eval` reports it (`policy-language.md` → Reviewing the
+    /// policy): the page says that the policy is not accepted, and which
+    /// parts lack acceptances. `null` when it is formal, and without a
+    /// policy.
+    pub policy_not_formal: Option<NotFormal>,
     /// Suspicions raised while loading; the argument stands despite them.
     pub warnings: Vec<Finding>,
     /// The phases the `until:` of a defeater written from a review may
@@ -1257,6 +1264,7 @@ pub(crate) fn snapshot(
             .collect(),
         failing_holds: failing_holds(view, evaluation, reviewed, targets),
         left_out: evaluation.left_out.clone(),
+        policy_not_formal: evaluation.policy_not_formal.clone(),
         warnings: warning_findings(source_map, warnings),
         deadlines: Deadlines::of(&argument.manifest.phases),
         project: None,

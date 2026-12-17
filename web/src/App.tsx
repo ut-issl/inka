@@ -22,7 +22,7 @@ import { GraphSurface } from './graph/GraphSurface'
 import { pruneDrafts } from './model/remembered'
 import { useSessionState } from './hooks/useSession'
 import { usePage } from './hooks/useView'
-import { leftOutCount, person } from './model/wording'
+import { leftOutCount, notFormalLines, person } from './model/wording'
 import { neutralize } from './text/neutralize'
 import { ReviewSurface } from './review/ReviewSurface'
 
@@ -61,6 +61,12 @@ export function App() {
             The page could not be read again: {readFailure.replace(/\.$/, '')}. It is read again when the window comes
             back.
           </p>
+        )}
+        {/* Every verdict below is computed with a policy that is not accepted: what it lacks is said above them. */}
+        {state.snapshot.policy_not_formal === null ? null : (
+          <div className="notice notice--policy" role="status" aria-label="The policy is not accepted">
+            <pre>{neutralize(notFormalLines(state.snapshot.policy_not_formal).join('\n'))}</pre>
+          </div>
         )}
         {/* Another project at the same address starts from its own remembered state. */}
         <Routes key={state.snapshot.project ?? ''}>
@@ -128,6 +134,8 @@ function Masthead({
         established {snapshot.established}/{snapshot.total}
         {/* Every node carries its status, but the argument does not pass while such a hold stands. */}
         {snapshot.failing_holds.length > 0 ? ' · the argument does not pass' : null}
+        {/* Nor does it under a policy that is not formal, whatever its nodes say. */}
+        {snapshot.policy_not_formal !== null ? ' · the policy is not accepted' : null}
         {/* Leaving records out only reduces what counts: how many is said beside the count, each on its node. */}
         {snapshot.left_out.length > 0 ? ` · ${leftOutCount(snapshot.left_out.length)}` : null}
       </span>

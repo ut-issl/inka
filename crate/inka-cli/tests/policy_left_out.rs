@@ -9,6 +9,8 @@ use std::path::Path;
 use assert_cmd::Command;
 use serde_json::{Value, json};
 
+mod common;
+
 /// A fresh `inka` command bound to the crate's built binary.
 fn inka() -> Command {
     let mut command = Command::cargo_bin("inka").expect("the inka binary should build");
@@ -24,8 +26,8 @@ fn inka() -> Command {
 const ARGUMENT: &str = "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
      fiat leaf #power {\n    ```\n    the leaf is given\n    ```\n}\n";
 
-/// A project of format 3 with `ARGUMENT` under a policy of `rules`, `leaf`
-/// accepted by `bob` on the command line.
+/// A project of format 3 with `ARGUMENT` under a policy of `rules`, formal
+/// as a first version, `leaf` accepted by `bob` on the command line.
 fn project(rules: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("a temp dir creates");
     fs::write(
@@ -41,6 +43,7 @@ fn project(rules: &str) -> tempfile::TempDir {
     .expect("the policy writes");
     fs::create_dir(dir.path().join("argument")).expect("the argument directory creates");
     fs::write(dir.path().join("argument").join("arg.inka"), ARGUMENT).expect("the argument writes");
+    common::found_policy(dir.path(), "founder");
     review(dir.path(), "bob")
         .args(["leaf", "--accept"])
         .assert()

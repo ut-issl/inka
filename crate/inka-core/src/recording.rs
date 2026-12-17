@@ -49,10 +49,11 @@ use crate::identity::Unsigned;
 use crate::judge::Judge;
 use crate::manifest::Format;
 use crate::manifest::PhasesSection;
+use crate::policy::formal::{Formality, Replaces};
 use crate::record::v2::{Label, Record, RecordFields, RecordId};
 use crate::record::v3::{NodeFields, Part, PartFields, PartRecord};
 use crate::record::{Target, Timestamp};
-use crate::records;
+use crate::records::{self, Records};
 use crate::review::{DecideError, Reviewer, ancestors_of, current_local};
 use crate::storage::{Pinned, Storage};
 use crate::view::{ArgumentView, Mode, ViewNode};
@@ -291,16 +292,17 @@ fn source_with(
 /// anything is edited: the release that goes with the defeater would
 /// otherwise end a hold that stands on another node.
 fn in_force_on_the_node(
-    existing: &[Record],
+    loaded: &Records,
     argument: &Argument,
     from: RecordId,
     on: &str,
 ) -> Result<(), DecideError> {
+    let existing = loaded.on_nodes();
     let hold = existing
         .iter()
         .find(|record| record.label() == Label::Hold && record.id() == from)
         .ok_or(Refusal::NoSuchHold { id: from })?;
-    let ruling = HoldRuling::of(argument).map_err(decide_error)?;
+    let ruling = HoldRuling::of(argument, loaded).map_err(decide_error)?;
     if ruling.ended(hold, existing) {
         return Err(Refusal::AlreadyReleased { id: from }.into());
     }
@@ -353,11 +355,10 @@ pub(crate) fn raise<S: Storage>(
     // As in `apply`: the store is read into the state, which is then held.
     records::load_to_record_with(store, view.format, reviewer.storage, reviewer.issuers)?;
     let storage = &Pinned::new(reviewer.storage);
-    let existing =
-        records::load_to_record_with(store, view.format, storage, reviewer.issuers)?.into_nodes();
+    let loaded = records::load_to_record_with(store, view.format, storage, reviewer.issuers)?;
 
     if let Some(from) = raise.from_hold {
-        in_force_on_the_node(&existing, argument, from, &raise.on)?;
+        in_force_on_the_node(&loaded, argument, from, &raise.on)?;
     }
 
     // The node it argues against, as it was shown.
@@ -423,8 +424,8 @@ pub(crate) fn raise<S: Storage>(
         reviewer,
         view: &after.view,
         evidence: &after.evidence,
-        existing,
-        ruling: HoldRuling::of(&after).map_err(decide_error)?,
+        ruling: HoldRuling::of(&after, &loaded).map_err(decide_error)?,
+        existing: loaded.into_nodes(),
         timestamp,
     };
     // The new block is written in the namespace of the block it argues
@@ -576,19 +577,19 @@ pub fn unregistrable<S: Storage>(
     argument: &Argument,
     timestamp: Timestamp,
 ) -> Result<Vec<Unregistrable>, DecideError> {
-    let ruling = HoldRuling::of(argument).map_err(decide_error)?;
+    let loaded = records::load_to_record_with(
+        reviewer.records_dir,
+        argument.view.format,
+        reviewer.storage,
+        reviewer.issuers,
+    )?;
+    let ruling = HoldRuling::of(argument, &loaded).map_err(decide_error)?;
     let state = State {
         reviewer,
         view: &argument.view,
         evidence: &argument.evidence,
         // The records on nodes, in the version the project's format reads.
-        existing: records::load_to_record_with(
-            reviewer.records_dir,
-            argument.view.format,
-            reviewer.storage,
-            reviewer.issuers,
-        )?
-        .into_nodes(),
+        existing: loaded.into_nodes(),
         ruling,
         timestamp,
     };
@@ -1624,9 +1625,11 @@ pub fn apply<S: Storage>(
     operation: Operation,
     timestamp: Timestamp,
 ) -> Result<Vec<Record>, DecideError> {
-    let ruling =
-        HoldRuling::new(view, evidence, &PhasesSection::default(), None).map_err(decide_error)?;
-    apply_ruled(reviewer, ruling, expected.into(), operation, timestamp)
+    let ruled = |records: &Records| {
+        HoldRuling::new(view, evidence, &PhasesSection::default(), None, records)
+            .map_err(decide_error)
+    };
+    apply_ruled(reviewer, view, ruled, expected.into(), operation, timestamp)
 }
 
 /// [`apply`] under the policy of `argument`: its `release` rules say whether
@@ -1645,8 +1648,15 @@ pub fn apply_to<S: Storage>(
     operation: Operation,
     timestamp: Timestamp,
 ) -> Result<Vec<Record>, DecideError> {
-    let ruling = HoldRuling::of(argument).map_err(decide_error)?;
-    apply_ruled(reviewer, ruling, expected.into(), operation, timestamp)
+    let ruled = |records: &Records| HoldRuling::of(argument, records).map_err(decide_error);
+    apply_ruled(
+        reviewer,
+        &argument.view,
+        ruled,
+        expected.into(),
+        operation,
+        timestamp,
+    )
 }
 
 /// What reading the holds of an argument under its policy fails with, as
@@ -1658,15 +1668,18 @@ fn decide_error(error: EvalError) -> DecideError {
     }
 }
 
-fn apply_ruled<S: Storage>(
+/// Applies `operation` on the argument of `view`, the holds ruled as
+/// `ruled` rules them from the records of the store: the roles of the
+/// reviewers are read from the versions of the policy those records make
+/// formal, so the ruling is made of the records the rules are applied to.
+fn apply_ruled<'a, S: Storage>(
     reviewer: &Reviewer<'_, S>,
-    ruling: HoldRuling<'_>,
+    view: &'a ArgumentView,
+    ruled: impl FnOnce(&Records) -> Result<HoldRuling<'a>, DecideError>,
     expected: Expected,
     operation: Operation,
     timestamp: Timestamp,
 ) -> Result<Vec<Record>, DecideError> {
-    let view = ruling.view();
-    let evidence = ruling.evidence();
     let store = reviewer.records_dir;
     // The write of this operation is conditional on what this operation
     // read, and on nothing another operation has read or written since. A
@@ -1680,12 +1693,13 @@ fn apply_ruled<S: Storage>(
     // other, is not in the state the write is conditional on, and stops it.
     records::load_to_record_with(store, view.format, reviewer.storage, reviewer.issuers)?;
     let storage = &Pinned::new(reviewer.storage);
+    let loaded = records::load_to_record_with(store, view.format, storage, reviewer.issuers)?;
+    let ruling = ruled(&loaded)?;
     let state = State {
         reviewer,
         view,
-        evidence,
-        existing: records::load_to_record_with(store, view.format, storage, reviewer.issuers)?
-            .into_nodes(),
+        evidence: ruling.evidence(),
+        existing: loaded.into_nodes(),
         ruling,
         timestamp,
     };
@@ -1818,33 +1832,50 @@ pub enum PartOperation {
     },
 }
 
+/// Which version a record on a part of the policy names as the one that is
+/// replaced, its `policy_hash` (`spec.md` → Records (v3)). A caller does
+/// not name a version: it says only whether the policy is started again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Replaced {
+    /// The version the records say the policy in the file replaces
+    /// ([`Formality::replaces`]): none while no version is formal, as for
+    /// a first version.
+    AsRecorded,
+    /// No version: the policy is accepted again under no policy, as a
+    /// *restart* (`policy-language.md` → The first version and a restart).
+    Restart,
+}
+
 /// Applies `operation`, on a part of the policy in the file
 /// ([`Reviewer::policy_canonical`]), for `reviewer`: writes the record it stands for
 /// and the canonical text of that version of the policy, under
 /// `records/policies/`, in one conditional write ([`records::record_on_parts`]),
 /// and returns the record — or refuses, and writes nothing.
 ///
-/// `replaces` is the version the record replaces, which it names as its
-/// `policy_hash`: `None` on the acceptances of a first version or a
-/// restart. Which version that is, is the caller's to say.
+/// The version the record replaces, which it names as its `policy_hash`,
+/// is read from the records of the store, as `version` says: a caller
+/// cannot name a version of its choosing.
 ///
 /// The rules held here are those every record is held to: a hold and a
 /// release say why, a further record of the reviewer on the same part as
 /// it reads now says why, a release and an abstain of a hold name a hold
 /// on a part that is not released yet, and a record is new to the store.
-/// Which acceptances make a version formal is not decided here.
+/// Which acceptances make a version formal is decided by
+/// [`crate::policy::formal`], and not here: an acceptance that will not
+/// count is recorded all the same.
 ///
 /// # Errors
 ///
 /// Returns [`DecideError::NoPolicy`] in a project of format 2 or without a
 /// policy, [`DecideError::UnknownPart`] when the policy has no such part,
-/// [`DecideError::Refused`] with the rule that refuses the operation, and
-/// [`DecideError::Store`] when the records cannot be read or written, or
-/// have changed since they were read.
+/// [`DecideError::ReplacedVersionOpen`] when the records do not say which
+/// version is replaced, [`DecideError::Refused`] with the rule that
+/// refuses the operation, and [`DecideError::Store`] when the records
+/// cannot be read or written, or have changed since they were read.
 pub fn apply_on_part<S: Storage>(
     reviewer: &Reviewer<'_, S>,
     operation: PartOperation,
-    replaces: Option<ViewHash>,
+    version: Replaced,
     timestamp: Timestamp,
 ) -> Result<PartRecord, DecideError> {
     let policy = reviewer.policy_canonical.ok_or(DecideError::NoPolicy)?;
@@ -1853,6 +1884,18 @@ pub fn apply_on_part<S: Storage>(
     records::load_to_record_with(store, Format::V3, reviewer.storage, reviewer.issuers)?;
     let storage = &Pinned::new(reviewer.storage);
     let existing = records::load_to_record_with(store, Format::V3, storage, reviewer.issuers)?;
+    let replaces = match version {
+        Replaced::Restart => None,
+        Replaced::AsRecorded => match Formality::of_canonical(policy, &existing).replaces() {
+            None | Some(Replaces::None) => None,
+            Some(Replaces::Version(version)) => Some(*version),
+            Some(Replaces::Open(versions)) => {
+                return Err(DecideError::ReplacedVersionOpen {
+                    versions: versions.clone(),
+                });
+            }
+        },
+    };
     let existing = existing.on_parts();
 
     let OnPart {

@@ -26,6 +26,7 @@ use std::collections::HashSet;
 use inka_core::eval::{Blame, Evaluation, HoldStanding, LeftOutRecord, NodeStatus, evaluate};
 use inka_core::hash::StoredView;
 use inka_core::history;
+use inka_core::policy::formal::NotFormal;
 use inka_core::records;
 use inka_core::shell;
 use inka_core::source::{Diagnostics, Error, SourceMap, Warning};
@@ -435,6 +436,12 @@ fn write_human(
             filter_line(shown.tags, &listed, "the count above and the exit code are")
         )?;
     }
+    // Not narrowed by a filter: it is said of the policy, not of a node.
+    if let Some(not_formal) = &evaluation.policy_not_formal {
+        for line in inka_core::policy::formal::not_formal_lines(not_formal) {
+            writeln!(out, "{line}")?;
+        }
+    }
     if !shown.blame.is_empty() {
         writeln!(out, "blame:")?;
         for blame in &shown.blame {
@@ -593,6 +600,11 @@ struct JsonReport<'e> {
     /// not. Left out when there is none.
     #[serde(skip_serializing_if = "<[&LeftOutRecord]>::is_empty")]
     left_out: &'e [&'e LeftOutRecord],
+    /// What the version of the policy in the file lacks to be formal,
+    /// whatever is listed above. Left out when it is formal, and without a
+    /// policy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    policy_not_formal: Option<&'e NotFormal>,
 }
 
 #[derive(Debug, Serialize)]
@@ -618,6 +630,7 @@ fn write_json(
         blame: &shown.blame,
         holds: &shown.holds,
         left_out: &shown.left_out,
+        policy_not_formal: evaluation.policy_not_formal.as_ref(),
     };
     let mut json = serde_json::to_string_pretty(&report).map_err(io::Error::other)?;
     json.push('\n');
@@ -671,6 +684,7 @@ mod tests {
             }],
             holds: Vec::new(),
             left_out: Vec::new(),
+            policy_not_formal: None,
         }
     }
 
@@ -764,6 +778,7 @@ mod tests {
             blame: Vec::new(),
             holds: Vec::new(),
             left_out: Vec::new(),
+            policy_not_formal: None,
         };
         let mut out = Vec::new();
 

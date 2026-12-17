@@ -13,7 +13,10 @@ import type { FailingHold } from '../generated/FailingHold'
 import type { Frontend } from '../generated/Frontend'
 import type { Judge } from '../generated/Judge'
 import type { LeftOutRecord } from '../generated/LeftOutRecord'
+import type { MissingPart } from '../generated/MissingPart'
 import type { NodeData } from '../generated/NodeData'
+import type { NotFormal } from '../generated/NotFormal'
+import type { PartHold } from '../generated/PartHold'
 import type { ReviewGroup } from '../generated/ReviewGroup'
 import type { ReviewState } from '../generated/ReviewState'
 import type { Status } from '../generated/Status'
@@ -157,6 +160,38 @@ export function leftOutEntry(record: LeftOutRecord): string {
     .map((rule) => `left out by the rule \`${rule.rule}\` of the policy: not ${rule.filters.join(', ')}`)
     .join('; ')
   return `${record.label} by ${judge(record.by)} ${place}: ${rules}`
+}
+
+/**
+ * A policy that is not formal, as `inka eval` reports it, one line each: that
+ * the policy is not accepted, then, for each version it could replace, the
+ * parts whose acceptances are missing, then the holds in force on its parts.
+ */
+export function notFormalLines(notFormal: NotFormal): string[] {
+  const lines = [`the policy is not accepted: its version ${notFormal.version} is not formal`]
+  for (const replacing of notFormal.replacing) {
+    const replaced = replacing.replaces === null ? 'under no policy' : `to replace ${replacing.replaces}`
+    if (replacing.missing.length === 0) {
+      lines.push(`  ${replaced}: no acceptance is missing`)
+      continue
+    }
+    lines.push(`  ${replaced}, acceptances are missing of:`)
+    for (const part of replacing.missing) lines.push(`    ${missingPart(part)}`)
+  }
+  for (const hold of notFormal.holds) lines.push(`  ${partHold(hold)}`)
+  return lines
+}
+
+/** One part of the policy whose acceptances are missing, as `inka eval` words it. */
+export function missingPart(part: MissingPart): string {
+  if (part.rules.length === 0) return `${part.part}: no acceptance`
+  const rules = part.rules.map((rule) => `the acceptances do not meet the rule \`${rule}\` of that version`)
+  return `${part.part}: ${rules.join('; ')}`
+}
+
+/** One hold in force on a part of the policy, as `inka eval` words it. */
+export function partHold(hold: PartHold): string {
+  return `${hold.part}: on hold by ${judge(hold.by)}: ${hold.comment}`
 }
 
 /**

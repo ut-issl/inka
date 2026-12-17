@@ -178,6 +178,7 @@ export function snapshot(specs: readonly Spec[]): Snapshot {
     uncovered: [],
     failing_holds: [],
     left_out: [],
+    policy_not_formal: null,
     warnings: [],
     deadlines: { offered: [], passed: [], unnamable: [] },
   }
