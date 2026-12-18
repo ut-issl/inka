@@ -763,7 +763,8 @@ hold は、置かれたノードがどうなっても、解除されるまで残
     レコードのファイルがその場で LF の改行に戻ること(パスは `inka eval` に指定したもので、シェルが
     分割するものは引用符で囲む)、それまではレコードをステージもコミットもせず、`records/` を削除しない
     こと、そして git が再び変換しないように、プロジェクトのディレクトリの `.gitattributes` に 2 行
-    `records/*.jsonl -text` と `records/views/** -text` を加えることを示す。`inka eval my-argument` なら、
+    `records/*.jsonl -text` と `records/views/** -text` を加えることを示す。形式 3 のプロジェクトでは、
+    保存されたポリシーのバージョンのための `records/policies/** -text` を加えた 3 行を示す。`inka eval my-argument` なら、
     コマンドを示す文は ``Run `inka fmt my-argument` to give the record files LF line endings again, in
     place.`` となる。シェルが変えてしまうパスは引用符で囲み(Unix ではバックスラッシュも)、`-` で始まる
     パスはオプションと取られないように `--` のあとに置く。UTF-8 でないパスはそのままでは出力できない

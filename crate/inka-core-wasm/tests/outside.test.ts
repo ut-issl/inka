@@ -78,6 +78,33 @@ describe.each(decided)("%s", (fixture) => {
   });
 });
 
+describe("a record v3", () => {
+  const record = (name: string) => text(join(native, "files", "record-v3", name));
+
+  test("on a node, signed outside the core, is the record the key signs inside it", async () => {
+    const { sign } = await keyOf(3);
+    const draft = record("draft");
+    expect(JSON.parse(draft)).toMatchObject({ v: 3, sig: "-" });
+    const completed = core.recordWithSignature(draft, await signRaw(sign, core.recordToSign(draft)));
+    expect(completed).toBe(record("signed"));
+    expect(drafts(completed)).toEqual([]);
+  });
+
+  test("on a part of the policy is signed by neither export", async () => {
+    const { sign } = await keyOf(3);
+    const draft = record("part-draft");
+    expect(JSON.parse(draft)).toMatchObject({ v: 3, target: "policy:list", sig: "-" });
+    expect(() => core.recordToSign(draft)).toThrow(
+      "a record on a part of the policy is not signed here",
+    );
+    // A signature over the bytes of another draft: it is not looked at.
+    const signature = await signRaw(sign, core.recordToSign(record("draft")));
+    expect(() => core.recordWithSignature(draft, signature)).toThrow(
+      "a record on a part of the policy is not signed here",
+    );
+  });
+});
+
 describe("a signature made outside", () => {
   const fixture = decided[0];
   const line = () => {

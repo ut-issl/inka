@@ -1863,6 +1863,9 @@ pub enum PartOperation {
 ///
 /// Returns [`DecideError::NoPolicy`] in a project of format 2 or without a
 /// policy, [`DecideError::UnknownPart`] when the policy has no such part,
+/// [`DecideError::AmbiguousPart`] when it has more than one of that name,
+/// [`DecideError::PartUnderCertificateAlone`] when the reviewer's device
+/// holds a certificate alone, which signs no record on a part,
 /// [`DecideError::Refused`] with the rule that refuses the operation, and
 /// [`DecideError::Store`] when the records cannot be read or written, or
 /// have changed since they were read.
@@ -1873,6 +1876,14 @@ pub fn apply_on_part<S: Storage>(
     timestamp: Timestamp,
 ) -> Result<PartRecord, DecideError> {
     let policy = reviewer.policy_canonical.ok_or(DecideError::NoPolicy)?;
+    // Before anything is read or written. A device that holds a certificate
+    // alone gives a draft, which the key signs where it is kept: a page has
+    // the records on nodes signed so, and no front end a record on a part.
+    // Written here, the draft would stay as it is, and a store with one
+    // line that does not verify does not load.
+    if reviewer.device.is_some_and(|device| !device.signs()) {
+        return Err(DecideError::PartUnderCertificateAlone);
+    }
     let store = reviewer.records_dir;
     // As in `apply`: the store is read into the state, which is then held.
     records::load_to_record_with(store, Format::V3, reviewer.storage, reviewer.issuers)?;
@@ -1953,14 +1964,20 @@ fn on_part(
     existing: &[PartRecord],
     operation: PartOperation,
 ) -> Result<OnPart, DecideError> {
+    // The one part of that name. Two rules under one heading load — it is
+    // `inka check` that reports them — and have one name and two hashes: a
+    // record on that name would be on whichever comes first.
     let part_of = |name: &str| {
-        policy
-            .parts
-            .iter()
-            .find(|part| part.name == name)
-            .ok_or_else(|| DecideError::UnknownPart {
+        let mut named = policy.parts.iter().filter(|part| part.name == name);
+        match (named.next(), named.next()) {
+            (Some(part), None) => Ok(part),
+            (Some(_), Some(_)) => Err(DecideError::AmbiguousPart {
                 part: name.to_owned(),
-            })
+            }),
+            (None, _) => Err(DecideError::UnknownPart {
+                part: name.to_owned(),
+            }),
+        }
     };
     // A record about a hold, a release or an abstain: the hold is there and
     // not released yet, and the record carries its target and its view

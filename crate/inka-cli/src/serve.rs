@@ -4265,6 +4265,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_manifest_of_another_format_since_the_page_read_it_makes_the_write_a_change() {
+        // Arrange: a page of a project of format 2 decides, and writes a
+        // record v2. Before it is written the manifest becomes one of
+        // format 3, whose store takes no record v2.
+        let dir = project_of_format_2();
+        let snapshot = snapshot_of(recording(dir.path())).await;
+        let decided = decided_on(&files_of_snapshot(&snapshot), "iwata", None);
+        std::fs::write(
+            dir.path().join("inka.toml"),
+            "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n",
+        )
+        .expect("the manifest is written");
+
+        // Act
+        let response = send(
+            recording(dir.path()),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot, &decided.writes)),
+        )
+        .await;
+
+        // Assert: the project changed, which the page reads again for; it is
+        // not told that its record is of the wrong version.
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let said = body_of(response).await;
+        assert!(
+            said.contains("inka.toml changed after it was read; nothing was written"),
+            "{said}"
+        );
+        assert!(!dir.path().join("records").exists());
+    }
+
+    #[tokio::test]
     async fn what_is_signed_is_of_the_session_and_of_now() {
         // Arrange
         let dir = project();

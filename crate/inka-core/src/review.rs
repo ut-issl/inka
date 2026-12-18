@@ -1095,6 +1095,25 @@ pub enum DecideError {
     /// The policy in the file has no part of that name.
     #[error("the policy has no part `{part}`")]
     UnknownPart { part: String },
+    /// The policy in the file has more than one part of that name — two
+    /// rules under one heading, which load and which `inka check` reports —
+    /// and a record names a part by its name.
+    #[error(
+        "the policy has more than one part `{part}`: a record names a part by its name, and \
+         would not say which of them it is on; `inka check` reports the parts that share a \
+         name, and the part is recorded on once the policy has one of that name"
+    )]
+    AmbiguousPart { part: String },
+    /// A record on a part of the policy was asked for under a device that
+    /// holds a certificate alone: its key signs outside the core, where no
+    /// record on a part is signed, so the draft would stay in the store
+    /// unsigned under a certificate, and the store would no longer load.
+    #[error(
+        "a record on a part of the policy is written signed with the key on this device, or \
+         unsigned: this device holds a certificate alone, and a record on a part is not signed \
+         where its key is kept; nothing was written"
+    )]
+    PartUnderCertificateAlone,
     #[error(transparent)]
     Store(#[from] StoreError),
     /// The policy cannot be read for what it says of holds: a rule names a

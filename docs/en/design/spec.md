@@ -627,7 +627,11 @@ Format 3 uses the record v3. It is the record v2, with these differences.
   `list`, or `rule:<heading>` with the heading in its canonical text, and the
   view hash is the hash of the part. A record on a part has `side`,
   `ancestors` and `tags` empty (`null`, `[]`, `[]`), and its labels are
-  `accept`, `hold`, `abstain` and `release`.
+  `accept`, `hold`, `abstain` and `release`. An accept, a hold and an abstain
+  name the part, so the policy has exactly one part of that name when they
+  are written: two rules under one heading, which `inka check` reports, have
+  one name, and a record on it is refused. A release and an abstain of a
+  hold name the hold by its record id, and are not.
 - `phase`: the `current` of the policy when the record was written, and
   `null` when the project has no phases — it has no policy, or its policy
   declares no `phases`. A project of format 3 without phases records like
@@ -653,6 +657,11 @@ Format 3 uses the record v3. It is the record v2, with these differences.
   the canonical text of the version of the policy in the file to
   `records/policies/<hash in hex>.inkapolicy`, unless it is stored already, so
   the hash recomputed from a file equals its name. The directory is add-only.
+  `inka check` recomputes the hash of each stored version and fails on one
+  that is not its name. A version that is its name once its CRLF line endings
+  are taken for LF was not edited — git's line-ending conversion wrote it so —
+  and is reported as that, with what repairs it: `inka fmt`, and the line
+  `records/policies/** -text` in `.gitattributes`.
 - A project of format 3 reads no record v2.
 - The vectors live in `tests/golden/record/v3/`.
 
@@ -1012,7 +1021,10 @@ record can be written.
     byte what a key the core holds makes. A record v3 on a node is signed so
     as a record v2 is: the draft is read in the layout its `v` names, and
     what the key signs are the bytes of that layout. A record on a part of
-    the policy is not signed this way.
+    the policy is not signed this way: it is written signed with a key the
+    core holds, or unsigned. For a device that holds a certificate alone the
+    core refuses it before anything is written, since the draft would stay
+    in the store unsigned, and a store with such a line does not load.
   - The two builds are compared on each change: the native build writes what
     it computes from the fixtures, the Wasm build is handed the same files
     and requests and must answer the same bytes, and the golden vectors of

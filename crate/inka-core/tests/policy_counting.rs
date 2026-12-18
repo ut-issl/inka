@@ -615,6 +615,59 @@ fn fresh_of_a_phase_leaves_out_a_record_whose_phase_is_no_longer_listed() {
     assert_eq!(unmet(&removed, "cell"), ["accept fiat *"]);
 }
 
+/// Writes a policy of `project` that declares no phases: the roles of
+/// `DECLARATIONS`, and `rules`. A record made under it names no phase.
+fn policy_without_phases(project: &Project, rules: &str) {
+    fs::write(
+        project.dir.path().join("project.inkapolicy"),
+        format!("role lead for #power {{ alice }}\nrole chief {{ carol }}\n\n{rules}"),
+    )
+    .expect("the policy writes");
+}
+
+#[test]
+fn fresh_and_fresh_of_a_phase_leave_out_a_record_made_before_the_policy_had_phases() {
+    // Arrange: accepted while the policy declares no phases, so the record
+    // names none; any acceptance meets the rule then.
+    let any = "accept fiat * {\n    require: any(1)\n}\n";
+    let mut project = project(any);
+    policy_without_phases(&project, any);
+    let record = project.accept("bob", "cell");
+    let without_phases = project.evaluate();
+
+    // Act: the policy gets its phases, and a rule that keeps the records of
+    // the current phase, or those from the first phase on.
+    let fresh = "accept fiat * {\n    require: any(1)\n    only: fresh\n}\n";
+    let from_the_first = "accept fiat * {\n    require: any(1)\n    only: fresh(draft)\n}\n";
+    policy(&project, "pdr", fresh);
+    let in_a_phase = project.evaluate();
+    policy(&project, "pdr", from_the_first);
+    let from_a_phase = project.evaluate();
+
+    // Assert: a record that names no phase was made in none of them.
+    assert_eq!(record.phase(), None);
+    assert!(is_good(&without_phases, "cell"));
+    assert_eq!(unmet(&in_a_phase, "cell"), ["accept fiat *"]);
+    assert_eq!(unmet(&from_a_phase, "cell"), ["accept fiat *"]);
+}
+
+#[test]
+fn fresh_keeps_no_record_while_neither_the_record_nor_the_policy_names_a_phase() {
+    // Arrange: a policy without phases, whose rule keeps the records of the
+    // current phase; there is none.
+    let fresh = "accept fiat * {\n    require: any(1)\n    only: fresh\n}\n";
+    let mut project = project("");
+    policy_without_phases(&project, fresh);
+
+    // Act
+    let record = project.accept("bob", "cell");
+    let evaluation = project.evaluate();
+
+    // Assert: no phase on either side is not the same phase.
+    assert_eq!(record.phase(), None);
+    assert_eq!(unmet(&evaluation, "cell"), ["accept fiat *"]);
+}
+
 #[test]
 fn frontend_keeps_the_records_made_in_a_front_end_it_lists() {
     // Arrange: `bob` accepts in `inka review`.
