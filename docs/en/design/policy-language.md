@@ -315,7 +315,9 @@ acceptance of the whole file would invite accepting without reading.
   - *Two branches that replace the same version.* The records of each name that version, and after a merge both
     are formal. A later change replaces the one its reviewer states.
   - *A part taken back to an earlier text.* The acceptance of that part names the version being replaced. It is
-    also on a part of the earlier version, which is formal already, and makes no other version formal.
+    also on a part of the earlier version, which is formal already and does not need it. It counts for every
+    version that has the part with that text and replaces the version named, so one acceptance can make more
+    than one such version formal.
   - *A record written by hand.* It counts only toward replacing the version it names, under the rules and roles
     of that version, and only when that version is formal. One that names a version that is not formal counts
     for nothing and holds no role.
