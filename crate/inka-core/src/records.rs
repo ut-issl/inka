@@ -1351,7 +1351,8 @@ fn parse_view(path: &Path, text: &str) -> Result<StoredView, StoreError> {
 /// A stored view whose content does not hash to its name, or that is not a
 /// stored view at all, is an error naming the file; in a project of format
 /// 3, so is a stored version of the policy whose text does not hash to its
-/// name.
+/// name. For one that does with LF line endings, `HEAD` is read, to say
+/// whether `inka fmt` repairs it.
 #[must_use]
 pub fn check(project_dir: &Path, format: Format) -> Diagnostics {
     let mut diagnostics = Diagnostics::new();
@@ -1386,8 +1387,15 @@ pub fn check(project_dir: &Path, format: Format) -> Diagnostics {
                 return diagnostics;
             }
         };
+        // Read from the history when a version has CRLF, and once.
+        let committed = std::cell::OnceCell::new();
+        let committed_with_crlf = |path: &Path| {
+            committed
+                .get_or_init(|| committed_with_crlf(project_dir, &DiskText))
+                .contains(&DiskText.real_path(path).unwrap_or_else(|_| path.to_owned()))
+        };
         for path in versions {
-            if let Err(message) = check_version(&path) {
+            if let Err(message) = check_version(&path, &committed_with_crlf) {
                 diagnostics
                     .errors
                     .push(Error::unanchored(format!("{}: {message}", path.display())));
@@ -1404,7 +1412,11 @@ pub fn check(project_dir: &Path, format: Format) -> Diagnostics {
 /// is taken away was not edited: git's conversion of line endings wrote it
 /// so on checkout. It is reported as that, with what brings the LF back and
 /// what keeps git from converting it again.
-fn check_version(path: &Path) -> Result<(), String> {
+///
+/// `committed_with_crlf` says whether `HEAD` holds the file with CRLF, as
+/// [`with_crlf`] finds it out. Such a version was committed so, and
+/// `inka fmt` leaves it as it is: it is not said to repair it.
+fn check_version(path: &Path, committed_with_crlf: &dyn Fn(&Path) -> bool) -> Result<(), String> {
     let text = DiskText
         .read_text(path)
         .map_err(|error| format!("cannot be read: {error}"))?;
@@ -1415,6 +1427,15 @@ fn check_version(path: &Path) -> Result<(), String> {
     }
     let with_lf = String::from_utf8(without_carriage_returns(text.as_bytes()));
     if with_lf.is_ok_and(|with_lf| named(canonical::version_hash(&with_lf))) {
+        if committed_with_crlf(path) {
+            return Err(
+                "the stored version of the policy has CRLF line endings and matches its name \
+                 with LF: nothing else of it was edited; HEAD holds it with CRLF line endings \
+                 too, so it was committed with them, and `inka fmt`, which leaves a file as \
+                 HEAD holds it, does not repair it"
+                    .to_owned(),
+            );
+        }
         return Err(
             "the stored version of the policy has CRLF line endings, which git's line-ending \
              conversion writes, and matches its name with LF: nothing of it was edited; run \

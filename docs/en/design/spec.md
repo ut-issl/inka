@@ -665,7 +665,9 @@ Format 3 uses the record v3. It is the record v2, with these differences.
   that is not its name. A version that is its name once its CRLF line endings
   are taken for LF was not edited — git's line-ending conversion wrote it so —
   and is reported as that, with what repairs it: `inka fmt`, and the line
-  `records/policies/** -text` in `.gitattributes`.
+  `records/policies/** -text` in `.gitattributes`. A version that HEAD itself
+  holds with CRLF was committed so, and `inka fmt` leaves it as it is: the
+  report says that, and does not name `inka fmt` as what repairs it.
 - A project of format 3 reads no record v2.
 - The vectors live in `tests/golden/record/v3/`.
 

@@ -515,7 +515,8 @@ bind actuator_authority_ok {
   `inka check` は保存されたバージョンそれぞれのハッシュを再計算し、ファイル名と一致しないものをエラーにする。
   CRLF の改行を LF とみなせばファイル名と一致するバージョンは、編集されたのではなく、git の改行変換が
   書いたものである。そのときは改行の問題として報告し、直し方として `inka fmt` と、`.gitattributes` の行
-  `records/policies/** -text` を示す。
+  `records/policies/** -text` を示す。HEAD 自体が CRLF で持っているバージョンは、CRLF のままコミットされた
+  ものであり、`inka fmt` はそれをそのままにする。報告はそのことを伝え、直し方として `inka fmt` を示さない。
 - 形式 3 のプロジェクトはレコード v2 を読まない。
 - ベクタは `tests/golden/record/v3/` に置く。
 
