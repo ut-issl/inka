@@ -242,6 +242,7 @@ export function GraphSurface({ snapshot, nodes, reviewer = null, onReload, faile
       <LocalView
         node={selected}
         nodes={nodes}
+        leftOut={snapshot.left_out}
         reference={(id) => <NodeReference node={nodes.get(id)} id={id} to={graphPath(id)} />}
         actions={
           <>

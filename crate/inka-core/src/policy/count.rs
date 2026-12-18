@@ -24,6 +24,8 @@
 
 use std::collections::HashMap;
 
+use serde::Serialize;
+
 use crate::counting::same_approver;
 use crate::eval::{EvalError, PhaseOrder};
 use crate::graph::Side;
@@ -73,6 +75,11 @@ pub(crate) struct Verdict<'r> {
     /// The acceptances the filters of every rule that applies keep: those
     /// that count under each of them.
     pub kept: Vec<&'r Record>,
+    /// The acceptances the filters of a rule that applies leave out, each
+    /// with every such rule, in the order of the acceptances. One a rule
+    /// leaves out counts for nothing under that rule, though another may
+    /// keep it.
+    pub left_out: Vec<(&'r Record, Vec<LeftOut>)>,
 }
 
 impl<'a> NodeRules<'a> {
@@ -137,19 +144,24 @@ impl<'a> NodeRules<'a> {
                 unmet.push(rule.heading.clone());
             }
         }
-        let kept = acceptances
-            .iter()
-            .copied()
-            .filter(|record| {
-                applying
-                    .iter()
-                    .all(|rule| keeps(rule.rule, record, self.phases))
-            })
-            .collect();
+        let mut kept = Vec::new();
+        let mut left_out = Vec::new();
+        for &record in acceptances {
+            let rules: Vec<LeftOut> = applying
+                .iter()
+                .filter_map(|rule| leaves_out(rule.rule, &rule.heading, record, self.phases))
+                .collect();
+            if rules.is_empty() {
+                kept.push(record);
+            } else {
+                left_out.push((record, rules));
+            }
+        }
         Verdict {
             applies: !applying.is_empty(),
             unmet,
             kept,
+            left_out,
         }
     }
 }
@@ -225,17 +237,7 @@ impl<'a> HoldRules<'a> {
         in_force_on: &[&ViewNode],
         releases: &[&Record],
     ) -> Vec<String> {
-        let applying: Vec<&OnHolds<'a>> = self
-            .release
-            .iter()
-            .filter(|rule| {
-                rule.rule
-                    .held
-                    .iter()
-                    .all(|tag| hold.tags().contains(&tag.value))
-                    && selects_hold(rule.selector, hold, in_force_on)
-            })
-            .collect();
+        let applying: Vec<&OnHolds<'a>> = self.release_rules_on(hold, in_force_on).collect();
         let subject = Subject::Hold { hold, in_force_on };
         let mut unmet = Vec::new();
         for rule in &applying {
@@ -259,6 +261,45 @@ impl<'a> HoldRules<'a> {
         unmet
     }
 
+    /// The releases of `releases`, which refer to `hold`, in force on the
+    /// nodes `in_force_on`, that the filters of a `release` rule on the hold
+    /// leave out, each with every such rule, in the order of `releases`.
+    /// The rules on a hold are those [`HoldRules::release`] asks.
+    pub(crate) fn releases_left_out<'r>(
+        &self,
+        hold: &Record,
+        in_force_on: &[&ViewNode],
+        releases: &[&'r Record],
+    ) -> Vec<(&'r Record, Vec<LeftOut>)> {
+        let applying: Vec<&OnHolds<'a>> = self.release_rules_on(hold, in_force_on).collect();
+        releases
+            .iter()
+            .filter_map(|&record| {
+                let rules: Vec<LeftOut> = applying
+                    .iter()
+                    .filter_map(|rule| leaves_out(rule.rule, &rule.heading, record, &self.phases))
+                    .collect();
+                (!rules.is_empty()).then_some((record, rules))
+            })
+            .collect()
+    }
+
+    /// The `release` rules on `hold`, in force on the nodes `in_force_on`,
+    /// in the order of the file.
+    fn release_rules_on<'s>(
+        &'s self,
+        hold: &'s Record,
+        in_force_on: &'s [&'s ViewNode],
+    ) -> impl Iterator<Item = &'s OnHolds<'a>> {
+        self.release.iter().filter(move |rule| {
+            rule.rule
+                .held
+                .iter()
+                .all(|tag| hold.tags().contains(&tag.value))
+                && selects_hold(rule.selector, hold, in_force_on)
+        })
+    }
+
     /// The `hold` rules on `node` whose filters leave `hold` out, in the
     /// order of the file: `hold` stops `node`, a node it is in force on,
     /// only when there is none. With no `hold` rule on the node, every hold
@@ -267,30 +308,38 @@ impl<'a> HoldRules<'a> {
         self.hold
             .iter()
             .filter(|rule| select::selects_node(rule.selector, node))
-            .filter_map(|rule| {
-                let only = rule.rule.only.as_ref()?;
-                let filters: Vec<String> = only
-                    .value
-                    .iter()
-                    .filter(|filter| !filter_keeps(&filter.value, hold, &self.phases))
-                    .map(|filter| print::filter(&filter.value))
-                    .collect();
-                (!filters.is_empty()).then(|| LeftOut {
-                    rule: rule.heading.clone(),
-                    filters,
-                })
-            })
+            .filter_map(|rule| leaves_out(rule.rule, &rule.heading, hold, &self.phases))
             .collect()
     }
 }
 
-/// A `hold` rule that leaves a hold out of the holds that stop a node.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A rule whose filters leave a record out of what counts under it: a
+/// `hold` rule a hold does not pass, or an `accept`, `resolved` or
+/// `release` rule an acceptance or a release does not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct LeftOut {
     /// The heading of the rule in canonical form.
     pub rule: String,
-    /// The filters of its `only:` the hold does not pass, as written.
+    /// The filters of its `only:` the record does not pass, as written.
     pub filters: Vec<String>,
+}
+
+/// The rule `rule`, by its heading `heading`, when its filters leave
+/// `record` out, with the filters it does not pass; `None` when they keep
+/// it, as a rule without `only:` keeps every record.
+fn leaves_out(rule: &Rule, heading: &str, record: &Record, phases: &PhaseOrder) -> Option<LeftOut> {
+    let only = rule.only.as_ref()?;
+    let filters: Vec<String> = only
+        .value
+        .iter()
+        .filter(|filter| !filter_keeps(&filter.value, record, phases))
+        .map(|filter| print::filter(&filter.value))
+        .collect();
+    (!filters.is_empty()).then(|| LeftOut {
+        rule: heading.to_owned(),
+        filters,
+    })
 }
 
 /// Whether `selector` selects a node `hold` stands at: one of

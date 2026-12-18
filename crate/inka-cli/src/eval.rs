@@ -23,7 +23,7 @@ use std::path::Path;
 
 use std::collections::{BTreeSet, HashSet};
 
-use inka_core::eval::{Blame, Evaluation, HoldStanding, NodeStatus, evaluate};
+use inka_core::eval::{Blame, Evaluation, HoldStanding, LeftOutRecord, NodeStatus, evaluate};
 use inka_core::hash::StoredView;
 use inka_core::history;
 use inka_core::records;
@@ -60,6 +60,7 @@ pub fn run(
         json,
         tags,
         since,
+        verbose,
         online,
     } = *shape;
     let Some(Argument {
@@ -142,7 +143,7 @@ pub fn run(
     if json {
         write_json(&evaluation, &shown, (history, range), out)?;
     } else {
-        write_human(&evaluation, &shown, out)?;
+        write_human(&evaluation, &shown, verbose, out)?;
     }
     Ok(if evaluation.is_clean() {
         Outcome::Ok
@@ -161,6 +162,10 @@ pub struct Shape<'a> {
     /// The commit after which every commit up to HEAD is checked against
     /// its parents first: `--since`.
     pub since: Option<&'a str>,
+    /// Each record the filters of the policy leave out, listed with the
+    /// reason, instead of only how many: `--verbose`. `--json` gives them
+    /// all either way.
+    pub verbose: bool,
     /// Whether the signed records added since `since` are checked online
     /// too: `--online`.
     pub online: bool,
@@ -392,6 +397,9 @@ struct Shown<'e> {
     nodes: Vec<&'e NodeStatus>,
     blame: Vec<&'e Blame>,
     holds: Vec<ShownHold<'e>>,
+    /// The records the filters of the policy leave out on the nodes listed,
+    /// or of the holds listed.
+    left_out: Vec<&'e LeftOutRecord>,
 }
 
 impl<'e> Shown<'e> {
@@ -407,6 +415,28 @@ impl<'e> Shown<'e> {
             .filter(|node| carries(&node.tags, tags))
             .map(|node| node.id.as_str())
             .collect();
+        let holds: Vec<ShownHold<'e>> = evaluation
+            .holds
+            .iter()
+            .filter(|hold| carries(&hold.tags, tags))
+            .map(|hold| ShownHold {
+                hold,
+                without_target: !view
+                    .nodes
+                    .iter()
+                    .any(|node| format!("{}:{}", node.mode.name(), node.id) == hold.target),
+                text: text(hold),
+            })
+            .collect();
+        let left_out = evaluation
+            .left_out
+            .iter()
+            .filter(|record| match (&record.node, &record.hold) {
+                (_, Some(hold)) => holds.iter().any(|shown| &shown.hold.id == hold),
+                (Some(node), None) => carrying.contains(node.as_str()),
+                (None, None) => true,
+            })
+            .collect();
         Self {
             tags,
             nodes: evaluation
@@ -419,26 +449,20 @@ impl<'e> Shown<'e> {
                 .iter()
                 .filter(|blame| carrying.contains(blame.node.as_str()))
                 .collect(),
-            holds: evaluation
-                .holds
-                .iter()
-                .filter(|hold| carries(&hold.tags, tags))
-                .map(|hold| ShownHold {
-                    hold,
-                    without_target: !view
-                        .nodes
-                        .iter()
-                        .any(|node| format!("{}:{}", node.mode.name(), node.id) == hold.target),
-                    text: text(hold),
-                })
-                .collect(),
+            holds,
+            left_out,
         }
     }
 }
 
 /// The summary line and, when anything failed, the blame list — one line per
 /// reason, spelled `<kind>:<id>: <reason>`.
-fn write_human(evaluation: &Evaluation, shown: &Shown<'_>, out: &mut impl Write) -> io::Result<()> {
+fn write_human(
+    evaluation: &Evaluation,
+    shown: &Shown<'_>,
+    verbose: bool,
+    out: &mut impl Write,
+) -> io::Result<()> {
     writeln!(
         out,
         "established {}/{}",
@@ -467,7 +491,32 @@ fn write_human(evaluation: &Evaluation, shown: &Shown<'_>, out: &mut impl Write)
             }
         }
     }
-    write_holds(&shown.holds, out)
+    write_holds(&shown.holds, out)?;
+    for line in left_out_lines(&shown.left_out, verbose) {
+        writeln!(out, "{line}")?;
+    }
+    Ok(())
+}
+
+/// What `inka eval` and `inka review` say of the records the filters of
+/// the policy leave out, `left_out`: nothing when there is none; how many,
+/// with that `--verbose` lists them; or, `verbose`, how many and each
+/// below it, indented, with the reason.
+pub(crate) fn left_out_lines(left_out: &[&LeftOutRecord], verbose: bool) -> Vec<String> {
+    if left_out.is_empty() {
+        return Vec::new();
+    }
+    let count = inka_core::eval::left_out_count(left_out.len());
+    if !verbose {
+        return vec![format!("{count} (--verbose lists them)")];
+    }
+    std::iter::once(count)
+        .chain(
+            left_out
+                .iter()
+                .map(|record| format!("  {}", inka_core::eval::left_out_entry(record))),
+        )
+        .collect()
 }
 
 /// The holds that have not been released, which only a project of format 2
@@ -588,6 +637,10 @@ struct JsonReport<'e> {
     /// One entry for each hold in force. Left out when there is none.
     #[serde(skip_serializing_if = "<[ShownHold<'_>]>::is_empty")]
     holds: &'e [ShownHold<'e>],
+    /// Each record the filters of the policy leave out, `--verbose` or
+    /// not. Left out when there is none.
+    #[serde(skip_serializing_if = "<[&LeftOutRecord]>::is_empty")]
+    left_out: &'e [&'e LeftOutRecord],
 }
 
 #[derive(Debug, Serialize)]
@@ -612,6 +665,7 @@ fn write_json(
         nodes: &shown.nodes,
         blame: &shown.blame,
         holds: &shown.holds,
+        left_out: &shown.left_out,
     };
     let mut json = serde_json::to_string_pretty(&report).map_err(io::Error::other)?;
     json.push('\n');
@@ -640,6 +694,7 @@ mod tests {
                     text: None,
                 })
                 .collect(),
+            left_out: evaluation.left_out.iter().collect(),
         }
     }
 
@@ -663,7 +718,69 @@ mod tests {
                 reasons: vec![BlameReason::MissingAcceptance],
             }],
             holds: Vec::new(),
+            left_out: Vec::new(),
         }
+    }
+
+    /// An acceptance by `bob` that the rule `accept fiat *` leaves out.
+    fn left_out() -> LeftOutRecord {
+        LeftOutRecord {
+            id: "sha256:11".to_owned(),
+            label: inka_core::record::v2::Label::Accept,
+            by: inka_core::judge::Judge {
+                reviewer: "bob".to_owned(),
+                display_name: None,
+                frontend: inka_core::record::v2::Frontend::Review,
+            },
+            target: "fiat:leaf".to_owned(),
+            node: Some("leaf".to_owned()),
+            hold: None,
+            rules: vec![inka_core::counting::LeftOut {
+                rule: "accept fiat *".to_owned(),
+                filters: vec!["signed".to_owned()],
+            }],
+        }
+    }
+
+    #[test]
+    fn records_left_out_are_counted_in_one_line_and_listed_with_verbose() {
+        // Arrange
+        let record = left_out();
+        let records = [&record, &record];
+
+        // Act
+        let counted = left_out_lines(&records, false);
+        let listed = left_out_lines(&records, true);
+        let none = left_out_lines(&[], true);
+
+        // Assert
+        assert_eq!(
+            counted,
+            ["records left out by the policy: 2 (--verbose lists them)"]
+        );
+        let entry = "  accept by ? bob in inka review on leaf: left out by the rule `accept fiat *` \
+                     of the policy: not signed";
+        assert_eq!(listed, ["records left out by the policy: 2", entry, entry]);
+        assert_eq!(none, Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_human_report_says_the_records_left_out_after_the_holds() {
+        // Arrange
+        let mut evaluation = evaluation();
+        evaluation.left_out = vec![left_out()];
+        let mut out = Vec::new();
+
+        // Act
+        write_human(&evaluation, &whole(&evaluation), false, &mut out)
+            .expect("writing to a vec succeeds");
+
+        // Assert
+        let text = String::from_utf8(out).expect("the report is UTF-8");
+        assert!(
+            text.ends_with("records left out by the policy: 1 (--verbose lists them)\n"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -672,7 +789,7 @@ mod tests {
         let mut out = Vec::new();
 
         // Act
-        write_human(&evaluation(), &whole(&evaluation()), &mut out)
+        write_human(&evaluation(), &whole(&evaluation()), false, &mut out)
             .expect("writing to a vec succeeds");
 
         // Assert
@@ -694,11 +811,12 @@ mod tests {
             }],
             blame: Vec::new(),
             holds: Vec::new(),
+            left_out: Vec::new(),
         };
         let mut out = Vec::new();
 
         // Act
-        write_human(&clean, &whole(&clean), &mut out).expect("writing to a vec succeeds");
+        write_human(&clean, &whole(&clean), false, &mut out).expect("writing to a vec succeeds");
 
         // Assert
         assert_eq!(out, b"established 1/1\n");

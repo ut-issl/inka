@@ -24,6 +24,7 @@ import { LocalView } from '../components/LocalView'
 import { NodeReference } from '../components/NodeReference'
 import { Sidebar } from '../components/Sidebar'
 import type { FailingHold } from '../generated/FailingHold'
+import type { LeftOutRecord } from '../generated/LeftOutRecord'
 import type { NodeData } from '../generated/NodeData'
 import type { ReviewerSession } from '../generated/ReviewerSession'
 import type { Snapshot } from '../generated/Snapshot'
@@ -31,7 +32,7 @@ import type { UncoveredPlace } from '../generated/UncoveredPlace'
 import { failingHoldName, holdLine, targetOf } from '../model/format2'
 import { useDrawer } from '../hooks/useDrawer'
 import { useNarrow } from '../hooks/useNarrow'
-import { whyAHoldFails } from '../model/wording'
+import { leftOutEntry, whyAHoldFails } from '../model/wording'
 import { graphPath, holdPath, reviewPath } from '../paths'
 import { neutralize } from '../text/neutralize'
 import { LeftLine, OutcomeLine, useLeftJudgement, useOutcome, useRecord, useReleasedNote } from './deciding'
@@ -176,7 +177,7 @@ export function ReviewSurface({
         ) : null}
         <Unregistered ids={snapshot.unregistered} />
         <Uncovered places={snapshot.uncovered} />
-        <FailingHolds holds={failing} />
+        <FailingHolds holds={failing} leftOut={snapshot.left_out} />
         <LeftLine left={left} />
         <OutcomeLine outcome={outcome} />
         {showingHold ? (
@@ -211,6 +212,7 @@ export function ReviewSurface({
               <LocalView
                 node={current}
                 nodes={nodes}
+                leftOut={snapshot.left_out}
                 reference={(id) => <NodeReference node={nodes.get(id)} id={id} to={reviewPath(id)} />}
                 actions={
                   <Link className="button" to={graphPath(current.id)}>
@@ -392,7 +394,7 @@ function Uncovered({ places }: { places: readonly UncoveredPlace[] }) {
 }
 
 /** The holds that fail the overall result, each linked to its own screen. */
-function FailingHolds({ holds }: { holds: readonly FailingHold[] }) {
+function FailingHolds({ holds, leftOut }: { holds: readonly FailingHold[]; leftOut: readonly LeftOutRecord[] }) {
   if (holds.length === 0) return null
   return (
     <section className="notice" role="alert" aria-label="Holds that fail the overall result">
@@ -409,6 +411,17 @@ function FailingHolds({ holds }: { holds: readonly FailingHold[] }) {
             <span>{neutralize(whyAHoldFails(hold))}</span>
             {hold.abstained ? <span> (you abstained on it)</span> : null}
             {hold.released ? <span> (you released it: it stays in force)</span> : null}
+            {/* A release left out of a hold in force on no node is on no node's panel: it is said here. One
+                left out of a hold still in force on a node, which fails through a lost branch, is on that
+                node's panel, and is not said twice. */}
+            {leftOut
+              .filter((record) => hold.in_force_on.length === 0 && record.hold === hold.id)
+              .map((record) => (
+                <span key={record.id}>
+                  <br />
+                  {neutralize(leftOutEntry(record))}
+                </span>
+              ))}
           </li>
         ))}
       </ul>

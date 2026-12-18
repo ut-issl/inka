@@ -135,6 +135,14 @@ Web UI が保つ不変条件。Web UI は 2 つの面を持つ 1 つのアプリ
   適用されている hold は、どのノードに記録されたものかを示す。ノードの `hold` 規則が除外する hold も
   示し、`inka eval` と同じ印を付け、判断を待たせている hold には数えない。release が `release` 規則を
   満たしていない hold は、どの規則かを示す。hold は契約内容ではない。
+- ポリシーのフィルタがそのノードで除外したレコードと、そのノードに適用されている hold について除外した
+  release は、契約内容のあとに、契約内容から区別して、`records left out by the policy: N` の下に並べる。
+  それぞれの文言は `inka eval --verbose` と同じである(`cli.md`、ポリシーが除外したレコード)。
+  `` accept by ? bob in inka review on cell: left out by the rule `accept fiat *` of the policy: not
+  frontend(browser), signed `` である。1 つもなければ何も示さない。どのノードにも適用されていない hold に
+  ついて除外した release は、どのノードの局所ビューにも出ない。ページが全体の結果を不合格にしている hold を
+  並べるところで、その hold の下に示す。ノードに適用されている hold について除外した release は、その hold が
+  経路の 1 つを失って全体の結果を不合格にしている場合も、そのノードの局所ビューに並べる。
 - レビューする人が以前の文面を受け入れたノードには、受け入れた文面からの変更を示す。
 - ビューハッシュに入るものはすべて、ホバーもクリックも入れ子の枠内のスクロールもなしに画面に出ている:
   操作を介してしか読めない契約内容を作らない。唯一の例外は description の正確な字面(Markdown として
@@ -169,7 +177,9 @@ Web UI が保つ不変条件。Web UI は 2 つの面を持つ 1 つのアプリ
   文字と同じ情報を重ねて表すだけで、色だけでステータスを伝えることはしない。自身の原因が複数あるノードには、
   当てはまる状態をすべて、On hold、Changed since accepted、Not established の順に示す。退けられていない
   defeater では、Defeater standing を先に示す。
-- `inka eval` が出力する件数(全ノード中の established なノード数)は常に見えている。
+- `inka eval` が出力する件数(全ノード中の established なノード数)は常に見えている。その横、hold のために
+  論証が合格しないことを示すところに、ポリシーのフィルタが除外したレコードの数を `inka eval` と同じ数え方で
+  示す。`established 4/5 · records left out by the policy: 2` である。1 つもなければ何も示さない。
 - レビューキューの状態(未受け入れ / 受け入れ後に変更あり / 他者が受け入れ済み / hold あり / blocked)は、
   同じ有効性判定をレビューする人の側から読んだものであり、ノードのステータスとキュー内の位置が食い違うことはない。
 

@@ -56,6 +56,24 @@ describe('App', () => {
     expect(screen.getByText('established 0/2')).toBeInTheDocument()
   })
 
+  test('says beside the count how many records the policy leaves out', async () => {
+    // Arrange
+    const built = snapshot([node('a', { mode: 'objective', root: true }), node('b'), edge('a', 'b')])
+    const rules = [{ rule: 'accept fiat *', filters: ['signed'] }]
+    built.left_out = [
+      { id: 'sha256:01', label: 'accept', by: unsigned('bob'), target: 'fiat:b', node: 'b', rules },
+      { id: 'sha256:02', label: 'accept', by: unsigned('carol'), target: 'fiat:b', node: 'b', rules },
+    ]
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ kind: 'argument', ...built })))
+
+    // Act
+    render(<App />)
+
+    // Assert
+    await waitFor(() => expect(screen.getByRole('navigation', { name: 'Review queue' })).toBeInTheDocument())
+    expect(screen.getByText('established 0/2 · records left out by the policy: 2')).toBeInTheDocument()
+  })
+
   test('says in one line that a page of format 2 could not be read again, until it is', async () => {
     // Arrange: read once, then the server cannot be reached, then it can.
     const built = snapshot([node('a', { mode: 'objective', root: true })])

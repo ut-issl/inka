@@ -24,7 +24,7 @@ import { pruneDrafts } from './model/remembered'
 import { QueueChoiceContext, useChoiceState } from './hooks/useQueueChoice'
 import { useSessionState } from './hooks/useSession'
 import { usePage } from './hooks/useView'
-import { person } from './model/wording'
+import { leftOutCount, person } from './model/wording'
 import { neutralize } from './text/neutralize'
 import { ReviewSurface } from './review/ReviewSurface'
 
@@ -158,6 +158,8 @@ function Masthead({
         established {snapshot.established}/{snapshot.total}
         {/* Every node carries its status, but the argument does not pass while such a hold stands. */}
         {snapshot.failing_holds.length > 0 ? ' · the argument does not pass' : null}
+        {/* Leaving records out only reduces what counts: how many is said beside the count, each on its node. */}
+        {snapshot.left_out.length > 0 ? ` · ${leftOutCount(snapshot.left_out.length)}` : null}
       </span>
     </header>
   )

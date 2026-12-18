@@ -33,7 +33,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::argument::Argument;
 use crate::eval::{
-    BlameReason, EvalError, HoldStanding, LeftOutOn, PhaseOrder, Standing, expired_deadline,
+    BlameReason, EvalError, HoldStanding, LeftOutOn, LeftOutRecord, PhaseOrder, Standing,
+    expired_deadline,
 };
 use crate::evidence::EvidenceSet;
 use crate::graph::Side;
@@ -478,6 +479,21 @@ impl<'a> HoldRuling<'a> {
         (!unmet.is_empty()).then_some(unmet)
     }
 
+    /// The releases of `releases`, which refer to `hold`, placed at
+    /// `placement`, that the filters of a `release` rule on it leave out,
+    /// each with every such rule. Without a policy, none.
+    fn releases_left_out<'r>(
+        &self,
+        hold: &Record,
+        placement: &Placement,
+        releases: &[&'r Record],
+    ) -> Vec<(&'r Record, Vec<LeftOut>)> {
+        self.rules
+            .as_ref()
+            .map(|rules| rules.releases_left_out(hold, &self.nodes(placement), releases))
+            .unwrap_or_default()
+    }
+
     /// The nodes of the view `placement` puts a hold on.
     fn nodes(&self, placement: &Placement) -> Vec<&'a ViewNode> {
         placement
@@ -711,6 +727,9 @@ struct InForce<'a> {
     /// The nodes it is in force on and stops nothing on, each with the
     /// `hold` rules that leave it out there, in the order of `in_force_on`.
     left_out: Vec<(String, Vec<LeftOut>)>,
+    /// The releases that refer to it and that the filters of a `release`
+    /// rule on it leave out, each with every such rule, in record order.
+    releases_left_out: Vec<(&'a Record, Vec<LeftOut>)>,
 }
 
 /// The counting rule of format 2 over one argument and one set of records.
@@ -778,11 +797,13 @@ impl<'a> Counting<'a> {
                     .map(|id| (id.clone(), ruling.left_out_by_id(record, id)))
                     .filter(|(_, rules)| !rules.is_empty())
                     .collect();
+                let releases_left_out = ruling.releases_left_out(record, &placement, of_it);
                 Some(InForce {
                     record,
                     placement,
                     unmet,
                     left_out,
+                    releases_left_out,
                 })
             })
             .collect();
@@ -861,6 +882,24 @@ fn acceptors(acceptances: &[&Record]) -> Vec<Acceptor> {
         .collect()
 }
 
+/// `record`, left out on the node `node` or of the hold `hold` by `rules`.
+fn left_out_record(
+    record: &Record,
+    node: Option<&str>,
+    hold: Option<&str>,
+    rules: Vec<LeftOut>,
+) -> LeftOutRecord {
+    LeftOutRecord {
+        id: record.id().to_string(),
+        label: record.label(),
+        by: Judge::of(record),
+        target: record.target().to_string(),
+        node: node.map(str::to_owned),
+        hold: hold.map(str::to_owned),
+        rules,
+    }
+}
+
 fn on_hold(hold: &InForce<'_>) -> BlameReason {
     BlameReason::OnHold {
         by: Judge::of(hold.record),
@@ -874,7 +913,7 @@ fn on_hold(hold: &InForce<'_>) -> BlameReason {
     }
 }
 
-impl Counting<'_> {
+impl<'a> Counting<'a> {
     /// How `node` stands, its current view hash being `hash`.
     pub(crate) fn standing(&self, node: &ViewNode, hash: ViewHash) -> Result<Standing, EvalError> {
         // A hold makes the judgement on its node fail, whatever else is
@@ -891,23 +930,7 @@ impl Counting<'_> {
             return Ok(Standing::Expired { until });
         }
 
-        // The label that is an acceptance on this node's side. A node no
-        // objective reaches is on neither, and nothing accepts it. A bind
-        // whose evidence is not imported takes none: only a dismissal, on
-        // the con side, counts for it, as a resolved does for any other
-        // counterclaim. Its text is another once the evidence is. A record
-        // the front ends would have refused — one written by hand or by
-        // another tool — counts for nothing either way.
-        let fitting = if self.without_evidence.contains(&node.id) {
-            (node.side == Some(Side::Con)).then_some(Label::Dismiss)
-        } else {
-            node.side.map(Label::acceptance_on)
-        };
-        let acceptances: Vec<&Record> = self
-            .last_judgements(node, hash)
-            .into_iter()
-            .filter(|record| Some(record.label()) == fitting)
-            .collect();
+        let acceptances = self.acceptances(node, hash);
         if !acceptances.is_empty() {
             let approvers = judges_of(acceptances.iter().copied());
             // Under a policy the acceptances must meet every rule that
@@ -951,6 +974,87 @@ impl Counting<'_> {
         } else {
             Standing::Stale { approvers }
         })
+    }
+
+    /// The acceptances of `node`, its current view hash being `hash`: the
+    /// last judgements on it whose label is an acceptance on its side.
+    fn acceptances(&self, node: &ViewNode, hash: ViewHash) -> Vec<&'a Record> {
+        // The label that is an acceptance on this node's side. A node no
+        // objective reaches is on neither, and nothing accepts it. A bind
+        // whose evidence is not imported takes none: only a dismissal, on
+        // the con side, counts for it, as a resolved does for any other
+        // counterclaim. Its text is another once the evidence is. A record
+        // the front ends would have refused — one written by hand or by
+        // another tool — counts for nothing either way.
+        let fitting = if self.without_evidence.contains(&node.id) {
+            (node.side == Some(Side::Con)).then_some(Label::Dismiss)
+        } else {
+            node.side.map(Label::acceptance_on)
+        };
+        self.last_judgements(node, hash)
+            .into_iter()
+            .filter(|record| Some(record.label()) == fitting)
+            .collect()
+    }
+
+    /// The acceptances of `node`, its current view hash being `hash`, that
+    /// the filters of a rule that applies to it leave out, each with every
+    /// such rule. They are found whatever else stands on the node — a hold
+    /// in force, a deadline passed — since what the filters do to a record
+    /// does not hang on those. Without a policy, none.
+    pub(crate) fn acceptances_left_out(
+        &self,
+        node: &ViewNode,
+        hash: ViewHash,
+    ) -> Vec<LeftOutRecord> {
+        let Some(rules) = &self.rules else {
+            return Vec::new();
+        };
+        let acceptances = self.acceptances(node, hash);
+        if acceptances.is_empty() {
+            return Vec::new();
+        }
+        rules
+            .judge(node, &acceptances)
+            .left_out
+            .into_iter()
+            .map(|(record, rules)| left_out_record(record, Some(&node.id), None, rules))
+            .collect()
+    }
+
+    /// The holds on `node` that the `hold` rules there leave out, in record
+    /// order.
+    pub(crate) fn holds_left_out(&self, node: &ViewNode) -> Vec<LeftOutRecord> {
+        self.holds
+            .iter()
+            .filter_map(|hold| {
+                let (_, rules) = hold.left_out.iter().find(|(id, _)| *id == node.id)?;
+                Some(left_out_record(
+                    hold.record,
+                    Some(&node.id),
+                    None,
+                    rules.clone(),
+                ))
+            })
+            .collect()
+    }
+
+    /// The releases of the holds in force that the filters of a `release`
+    /// rule on their hold leave out, in the record order of the holds and
+    /// then of the releases.
+    pub(crate) fn releases_left_out(&self) -> Vec<LeftOutRecord> {
+        self.holds
+            .iter()
+            .flat_map(|hold| {
+                let id = hold.record.id().to_string();
+                hold.releases_left_out
+                    .iter()
+                    .map(move |(record, rules)| {
+                        left_out_record(record, None, Some(&id), rules.clone())
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
     }
 
     /// What stops `node` whatever its hash is, for a node that has none: a

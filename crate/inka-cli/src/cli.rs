@@ -107,6 +107,10 @@ pub enum Command {
         /// names one.
         #[arg(long, value_name = "COMMIT", value_parser = clap::builder::NonEmptyStringValueParser::new())]
         since: Option<String>,
+        /// List each record the filters of the policy leave out, with the
+        /// rule and the filters it does not pass, instead of only how many.
+        #[arg(long, conflicts_with = "signed_by")]
+        verbose: bool,
         /// Evaluate nothing: list the records signed by the key with this
         /// fingerprint (`SHA256:…`, the `key_id` of a record), each with the
         /// commit that added it.
@@ -157,6 +161,10 @@ pub enum Command {
         /// What remains to review stays that of the whole argument.
         #[arg(long = "tag", value_name = "TAG", conflicts_with_all = ["target", "decision", "on", "to", "comment"], value_parser = clap::builder::NonEmptyStringValueParser::new())]
         tags: Vec<String>,
+        /// List each record the filters of the policy leave out, with the
+        /// rule and the filters it does not pass, instead of only how many.
+        #[arg(long, conflicts_with_all = ["sign_holds", "target", "decision", "on", "to", "comment"])]
+        verbose: bool,
         /// List and walk only the targets in this review state:
         /// not-accepted, changed, accepted-by-others, on-hold or blocked.
         /// Several are joined by "or". What remains to review stays that of
@@ -416,6 +424,49 @@ mod tests {
         for rest in [vec!["--since", "main"], vec!["--tag", "mass"]] {
             let mut args = vec!["inka", "eval", "--signed-by", fingerprint];
             args.extend(rest.iter().copied());
+            let error = Cli::try_parse_from(&args).expect_err("the flags do not go together");
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn verbose_goes_with_neither_signing_mode() {
+        // Control: `--verbose` is taken by both commands on its own.
+        for args in [
+            vec!["inka", "eval", "--verbose"],
+            vec!["inka", "review", "--as", "alice", "--list", "--verbose"],
+        ] {
+            let parsed = Cli::try_parse_from(&args);
+            assert!(parsed.is_ok(), "{args:?}: {parsed:?}");
+        }
+
+        // Act / Assert: with the check of the signatures of one key, or with
+        // the signing of the holds, it is a usage error, in either order.
+        let fingerprint = "SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8";
+        for args in [
+            vec!["inka", "eval", "--verbose", "--signed-by", fingerprint],
+            vec!["inka", "eval", "--signed-by", fingerprint, "--verbose"],
+            vec![
+                "inka",
+                "review",
+                "--as",
+                "alice",
+                "--verbose",
+                "--sign-holds",
+            ],
+            vec![
+                "inka",
+                "review",
+                "--as",
+                "alice",
+                "--sign-holds",
+                "--verbose",
+            ],
+        ] {
             let error = Cli::try_parse_from(&args).expect_err("the flags do not go together");
             assert_eq!(
                 error.kind(),

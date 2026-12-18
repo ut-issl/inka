@@ -90,6 +90,26 @@ fn who_and_where_are_worded_as_the_front_ends_are_tested_on() {
     assert_eq!(judges[2].person(), wording["recording_as"]["unsigned"]);
 }
 
+#[test]
+fn records_left_out_are_worded_as_the_front_ends_are_tested_on() {
+    use inka_core::eval::{LeftOutRecord, left_out_count, left_out_entry};
+
+    // Arrange
+    let wording = wording();
+    let cases = wording["left_out"]["entries"]
+        .as_array()
+        .expect("left-out entries");
+
+    // Act & Assert: the count, and an acceptance, a release and a hold
+    // left out, the last by two rules.
+    assert_eq!(left_out_count(cases.len()), wording["left_out"]["count"]);
+    for case in cases {
+        let record: LeftOutRecord =
+            serde_json::from_value(case["record"].clone()).expect("a record left out");
+        assert_eq!(left_out_entry(&record), case["text"], "{case}");
+    }
+}
+
 fn snapshot(name: &str) -> Snapshot {
     match page(&fixture_dir(name), None, Issuers::shipped()) {
         Page::Argument(snapshot) => snapshot,

@@ -80,6 +80,7 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             json,
             tags,
             since,
+            verbose,
             signed_by,
             online,
         } => {
@@ -88,6 +89,7 @@ fn run(cli: Cli) -> io::Result<Outcome> {
                 json,
                 tags: &tags,
                 since: since.as_deref(),
+                verbose,
                 online,
             };
             run_eval(&path, &shown, signed_by.as_deref(), color)
@@ -99,6 +101,7 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             all,
             sign_holds,
             tags,
+            verbose,
             states,
             namespaces,
             order,
@@ -114,6 +117,7 @@ fn run(cli: Cli) -> io::Result<Outcome> {
                 approver: identity.approver,
                 device: identity.device,
                 choice: inka_core::queue::QueueChoice::new(states, &tags, &namespaces, order),
+                verbose,
                 action,
             };
             run_review(
@@ -125,12 +129,7 @@ fn run(cli: Cli) -> io::Result<Outcome> {
         }
         Command::Fmt { path, check } => {
             let color = color_choice.resolve(no_color, io::stderr().is_terminal());
-            let mut out = io::BufWriter::new(io::stdout().lock());
-            let mut err = io::BufWriter::new(io::stderr().lock());
-            let outcome = fmt::run(&path, check, &mut out, &mut err, color)?;
-            err.flush()?;
-            out.flush()?;
-            Ok(outcome)
+            run_fmt(&path, check, color)
         }
         Command::Policy { command } => run_policy(command, color_choice, no_color),
         Command::Export { path } => {
@@ -143,6 +142,16 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             Ok(outcome)
         }
     }
+}
+
+/// Runs `inka fmt`, with both streams buffered and flushed once at the end.
+fn run_fmt(path: &std::path::Path, check: bool, color: bool) -> io::Result<Outcome> {
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    let mut err = io::BufWriter::new(io::stderr().lock());
+    let outcome = fmt::run(path, check, &mut out, &mut err, color)?;
+    err.flush()?;
+    out.flush()?;
+    Ok(outcome)
 }
 
 /// Runs `inka init`, listing the created paths on standard output.

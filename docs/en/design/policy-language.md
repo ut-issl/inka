@@ -213,6 +213,20 @@ Which records count is decided per node and rule, not once for the whole project
 many records the filters left out; with `--verbose` they list each, with the reason. Leaving records out only
 ever reduces what counts, so the full list is an option.
 
+- **What is counted.** A record is counted once for each node it is left out on, or, for a release, once for
+  the hold it refers to: an acceptance the filters of an `accept` or `resolved` rule applying to its node leave
+  out, a hold the `hold` rules of a node it is in force on leave out, and a release of a hold in force the
+  filters of a `release` rule on the hold leave out. A record one rule leaves out and another keeps is counted,
+  with the rule that leaves it out. An acceptance is counted whatever else stands on its node; a release of a
+  hold that has ended is not.
+- **How it is said.** Without `--verbose`, one line after the blame and the holds:
+  `records left out by the policy: 3 (--verbose lists them)`, and nothing when there is none. With it, each
+  record with the rules that leave it out and the filters it does not pass:
+  `` accept by ? bob in inka review on cell: left out by the rule `accept fiat *` of the policy: not
+  frontend(browser), signed ``; a release reads `release by … of hold sha256:…: …`. `inka eval --json` always
+  gives them as `left_out`. The commands are described in `cli.md` (Records left out by the policy), the page in
+  `web-ui.md` (The local view).
+
 ## Holds
 
 - **Who may release.** A hold ends when the counting releases that refer to it meet every `release` rule on the

@@ -687,6 +687,52 @@ hold は、置かれたノードがどうなっても、解除されるまで残
 | `without_target` | 置かれたノードが論証からなくなっているか |
 | `text` | hold を置いたときの局所ビュー。レコードの隣に保存したビューを、保存した形のまま出力する。保存されていなければ `null` |
 
+## ポリシーが除外したレコード
+
+規則のフィルタ(`only:`)は、その規則のもとで数えるものからレコードを除外する(`policy-language.md`、
+フィルタ)。`inka eval` と `inka review` は、何も黙って落とさないように除外した数を示し、`--verbose` を
+付けるとそれぞれを理由とともに並べる。
+
+- レコードは、除外されたノードごとに 1 つ、release なら指している hold について 1 つと数える。数えるのは、
+  ノードに適用される `accept` 規則や `resolved` 規則のフィルタが除外した受理、適用されているノードの
+  `hold` 規則が除外した hold、適用されている hold の `release` 規則のフィルタが除外した release である。
+  ある規則が除外し、別の規則が残すレコードも、除外した規則とともに数える。受理は、そのノードにほかに何が
+  あっても数える。適用されている hold があっても、期限が過ぎていても同じである。終わった hold の release
+  は数えない。
+- `--verbose` がなければ、blame と hold のあとの 1 行で数を示す。
+  `records left out by the policy: 3 (--verbose lists them)` である。1 つもなければ何も示さない。
+- `--verbose` を付けると、その行は `records left out by the policy: 3` となり、続けて各レコードを 1 行ずつ
+  字下げして並べる。何のレコードか、誰がどこで記録したか、除外されたノードか指している hold、そこで除外した
+  各規則と通らなかったフィルタである。規則が 2 つあればセミコロンで区切る。
+
+  ```text
+  records left out by the policy: 2
+    accept by ? bob in inka review on cell: left out by the rule `accept fiat *` of the policy: not frontend(browser), signed
+    release by ? dave on the command line of hold sha256:…: left out by the rule `release *` of the policy: not signed
+  ```
+
+- 受理と hold は論証の順にノードごとに並べ、release はそのあとに hold を記録した順に並べる。
+- `inka review --list` は hold のあとに同じことを示す。`--verbose` がなければ上の 1 行、付ければ
+  `Records left out by the policy (N)` という独立した節に、`inka eval --verbose` と同じ形で各レコードを並べる。
+- 対話的なレビューは、開始時に最初の対象の前で、終了時に `decisions recorded: …` のあとで、もう一度、
+  その 1 行を、`--verbose` を付ければ一覧を示す。ただし、対話的なレビューはまだフォーマット 3 の
+  プロジェクトでは動かず(#752)、ポリシーを持つのはフォーマット 3 のプロジェクトだけなので、
+  対話的なレビューのこの表示にはまだ到達できない。
+- `--verbose` は `inka eval` と、`inka review` の一覧か対話的なレビューと組み合わせる。判断のフラグ、
+  `--sign-holds`、`--signed-by` と組み合わせるのは、使い方の誤りである。
+- `inka eval --json` は、`--verbose` の有無によらず、除外したレコードをすべて `left_out` として出力する。
+  1 つもなければこのキーを出力しない。各要素は次のオブジェクトである。
+
+| キー | 値 |
+| --- | --- |
+| `id` | レコードの識別子 |
+| `label` | 何を述べるレコードか。`accept`、`resolved`、`dismiss`、`release`、`hold` |
+| `by` | 記録した人と、記録したフロントエンド。`reviewer`、`display_name`、`frontend`(「基盤」を参照) |
+| `target` | 記録したときの対象。`<kind>:<id>` |
+| `node` | 除外されたノード。release では省く |
+| `hold` | release が指している hold の識別子。release 以外では省く |
+| `rules` | そこで除外した各規則。ファイルの順に、見出しと通らなかったフィルタを `{"rule", "filters"}` で示す |
+
 ## レコードと履歴の照合
 
 `inka eval` は、プロジェクトのレコードを、読む前に git の履歴と照合する。HEAD の各親コミットが
@@ -945,8 +991,9 @@ jobs:
   不合格にしている hold として尋ねる。選択肢には `r[e]attach hold` が加わる。
 - 対象になるのは、表示する時点のプロジェクトでタグを持つノードである。セッションの途中でタグを失った
   対象は表示せず、そのことを示す。`fiat:twin no longer carries #mass: left out of this walk` である。
-- `inka eval --json` では、配列 `nodes`、`blame`、`holds` を絞り込み、`established` と `total` は絞り込まない。
-  `filter` がタグを持つ。`{"tags": ["mass"]}` である。タグの指定がなければ、このキーを出力しない。
+- `inka eval --json` では、配列 `nodes`、`blame`、`holds`、`left_out` を絞り込み、`established` と `total` は
+  絞り込まない。`filter` がタグを持つ。`{"tags": ["mass"]}` である。タグの指定がなければ、このキーを出力しない。
+- 示すポリシーが除外したレコードは、一覧に残ったノードのものと、一覧に残った hold の release である。
 - `--tag` は一覧か対話的なレビューと組み合わせる。判断のフラグと組み合わせるのは、使い方の誤りである。
 
 ## 状態と名前空間で絞り込む、並び順を選ぶ
@@ -973,6 +1020,9 @@ Web UI も同じものを同じ結果で提供する(`web-ui.md` の「絞り込
 - 対象のノードがなくなった hold は、状態も名前空間も持たない。`--state` か `--namespace` を指定している
   あいだは一覧に出さず、前述の行が hold の総数を示す。タグだけで絞り込んでいるときは、前節のとおり
   レコードのタグで見つかる。
+- ポリシーが除外したレコード(「ポリシーが除外したレコード」節)を絞り込むのはタグだけである。`--state` と
+  `--namespace` は絞り込まない。これらのフラグで一覧に出ないノードで除外されたレコードも、一覧に出ない hold の
+  release も、行の数に含め、`--verbose` では一覧に出す。
 - 表示する時点で絞り込みに合わなくなった対象(別の名前空間に移された場合など)は表示せず、そのことを
   示す。`fiat:twin is no longer listed: left out of this walk` である。
 - `--all` では、すでに判断した対象には拠るべき 1 つの状態がないので、`--state` は使わず、タグと名前空間の
