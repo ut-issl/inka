@@ -19,6 +19,7 @@ use crate::evidence::EvidenceSet;
 use crate::graph::Graph;
 use crate::manifest::Manifest;
 use crate::policy::ast::Policy;
+use crate::policy::canonical::{Canonical, canonical};
 use crate::project::{LoadError, LoadOutcome, load_project_with};
 use crate::source::{Diagnostics, Error, SourceMap, Warning};
 use crate::storage::{DiskText, ReadText};
@@ -39,6 +40,10 @@ pub struct Argument {
     pub source_map: SourceMap,
     /// Suspicions raised on the way; the argument is well-formed despite them.
     pub warnings: Vec<Warning>,
+    /// The canonical form of [`Argument::policy`], with its parts and
+    /// hashes: what a record names a version of and stores. `None` when the
+    /// project has no policy.
+    pub policy_canonical: Option<Canonical>,
 }
 
 /// Why a project has no presentable argument.
@@ -147,6 +152,7 @@ pub fn load_argument_with(project_dir: &Path, reader: &dyn ReadText) -> Result<A
 
     let view = ArgumentView::of_project(&project, &graph);
     Ok(Argument {
+        policy_canonical: project.policy.as_ref().map(canonical),
         manifest: project.manifest,
         evidence: project.evidence,
         view,

@@ -57,6 +57,7 @@ use crate::identity::{Device, Issuers, SignError, SignatureError};
 use crate::judge::{Judge, judges_of};
 use crate::manifest::{Format, PhasesSection};
 use crate::policy::ast::Policy;
+use crate::policy::canonical::Canonical;
 use crate::record::v2::{self, Frontend};
 use crate::record::{InvalidTarget, Timestamp};
 use crate::recording;
@@ -846,7 +847,7 @@ fn reviewed(
     reader: &dyn ReadText,
     reviewer: Option<Reviewing<'_>>,
 ) -> Reviewed {
-    let Records::V2(records) = records;
+    let records = records.on_nodes();
     let stored = |hash: ViewHash| {
         records::load_view_with(records_dir, hash, reader)
             .ok()
@@ -998,8 +999,15 @@ pub struct Reviewer<'a, S = WorkingTree> {
     pub records_dir: &'a Path,
     /// Who is reviewing.
     pub approver: &'a str,
-    /// The project's current phase, which every record carries.
+    /// The project's current phase, which every record carries; empty in a
+    /// project of format 3 without phases, whose records v3 then name none.
     pub phase: &'a str,
+    /// The policy in the file of a project of format 3, as the argument was
+    /// read with it ([`crate::argument::Argument::policy_canonical`]): a record v3 on
+    /// a node names its version, and a record on a part names one of its
+    /// parts and stores it. `None` in a project without a policy, and in
+    /// every project of format 2.
+    pub policy_canonical: Option<&'a Canonical>,
     /// The front end the decision is made in, which a record names.
     pub frontend: Frontend,
     /// The issuer keys the signed records of the store are verified under.
@@ -1080,14 +1088,32 @@ pub enum DecideError {
     /// record says which side its target is on.
     #[error("`{id}` is on neither side: no objective reaches it, so nothing can be recorded on it")]
     NoSide { id: String },
-    /// A record names the current phase, and the project has none: one of
-    /// format 3 without a policy, or whose policy declares no `phases`. The
-    /// record v3 is to let such a record say no phase.
+    /// A record on a part of the policy was asked for in a project that
+    /// has no policy, or of format 2.
+    #[error("the project has no policy: a part of the policy is recorded on in format 3 only")]
+    NoPolicy,
+    /// The policy in the file has no part of that name.
+    #[error("the policy has no part `{part}`")]
+    UnknownPart { part: String },
+    /// The policy in the file has more than one part of that name — two
+    /// rules under one heading, which load and which `inka check` reports —
+    /// and a record names a part by its name.
     #[error(
-        "nothing can be recorded yet in a project of format 3 without phases: a record names the \
-         current phase, so declare `phases` and `current` in the policy"
+        "the policy has more than one part `{part}`: a record names a part by its name, and \
+         would not say which of them it is on; `inka check` reports the parts that share a \
+         name, and the part is recorded on once the policy has one of that name"
     )]
-    NoPhase,
+    AmbiguousPart { part: String },
+    /// A record on a part of the policy was asked for under a device that
+    /// holds a certificate alone: its key signs outside the core, where no
+    /// record on a part is signed, so the draft would stay in the store
+    /// unsigned under a certificate, and the store would no longer load.
+    #[error(
+        "a record on a part of the policy is written signed with the key on this device, or \
+         unsigned: this device holds a certificate alone, and a record on a part is not signed \
+         where its key is kept; nothing was written"
+    )]
+    PartUnderCertificateAlone,
     #[error(transparent)]
     Store(#[from] StoreError),
     /// The policy cannot be read for what it says of holds: a rule names a
@@ -1278,12 +1304,13 @@ pub fn apply<S: Storage>(
             raise,
             timestamp,
         )
-        .map(Records::V2);
+        .map(|written| Records::on_nodes_of(argument.view.format, written));
     }
     // An operation that records a judgement and leaves the argument as it
     // is: it is decided on the view, the evidence and what the policy says
     // of holds.
-    recording::apply_to(reviewer, argument, expected.into(), operation, timestamp).map(Records::V2)
+    recording::apply_to(reviewer, argument, expected.into(), operation, timestamp)
+        .map(|written| Records::on_nodes_of(argument.view.format, written))
 }
 
 /// A step of what a session does when it starts.
@@ -1523,6 +1550,7 @@ fn start_notes<S: Storage>(
         records_dir: &store,
         approver,
         phase: &argument.manifest.phases.current,
+        policy_canonical: argument.policy_canonical.as_ref(),
         frontend,
         issuers,
         device,
@@ -1560,7 +1588,7 @@ fn start_notes<S: Storage>(
             timestamp.clone(),
         )
         .map_err(|error| error.to_string())?;
-        let Records::V2(written) = written;
+        let written = written.into_nodes();
         registered |= !covering && !written.is_empty();
         Ok(written
             .into_iter()

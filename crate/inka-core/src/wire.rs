@@ -991,6 +991,7 @@ pub fn decide_in<S: Storage>(
         records_dir: &records_dir,
         approver,
         phase: &argument.manifest.phases.current,
+        policy_canonical: argument.policy_canonical.as_ref(),
         frontend,
         issuers,
         device,
@@ -1005,12 +1006,11 @@ pub fn decide_in<S: Storage>(
     ) {
         Ok(written) => DecisionResponse::Recorded {
             defeaters: raised.map(|id| vec![format!("{}:{id}", Mode::Fiat.name())]),
-            records: match written {
-                records::Records::V2(written) => written
-                    .iter()
-                    .map(|record| record.id().to_string())
-                    .collect(),
-            },
+            records: written
+                .on_nodes()
+                .iter()
+                .map(|record| record.id().to_string())
+                .collect(),
         },
         Err(
             DecideError::Changed { .. }
@@ -1849,6 +1849,7 @@ mod tests {
             records_dir: &records_dir,
             approver: "iwata",
             phase: "M1",
+            policy_canonical: None,
             frontend: crate::record::v2::Frontend::Serve,
             issuers: crate::identity::Issuers::shipped(),
             device: None,
@@ -1985,6 +1986,7 @@ mod tests {
                 records_dir: &records_dir,
                 approver: "iwata",
                 phase: "M1",
+                policy_canonical: None,
                 frontend: crate::record::v2::Frontend::Serve,
                 issuers: crate::identity::Issuers::shipped(),
                 device: None,
@@ -2116,6 +2118,7 @@ mod tests {
                 records_dir: &records_dir,
                 approver: "iwata",
                 phase: "M1",
+                policy_canonical: None,
                 frontend: crate::record::v2::Frontend::Serve,
                 issuers: crate::identity::Issuers::shipped(),
                 device: None,
@@ -2523,6 +2526,94 @@ mod tests {
         assert_eq!(records[0].approver(), "iwata");
         assert_eq!(records[0].label(), crate::record::v2::Label::Accept);
         assert_eq!(node(&snapshot_of(dir.path()), "lonely").review, None);
+    }
+
+    /// A project of format 3 with one leaf under its objective, whose
+    /// policy is `policy`.
+    fn of_format_3(policy: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        fs::write(
+            dir.path().join("inka.toml"),
+            "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n[policy]\n\
+             file = \"project.inkapolicy\"\n",
+        )
+        .expect("the manifest is written");
+        fs::write(dir.path().join("project.inkapolicy"), policy).expect("the policy is written");
+        fs::create_dir(dir.path().join("argument")).expect("the argument directory is created");
+        fs::write(
+            dir.path().join("argument/a.inka"),
+            block("objective", "root", &["leaf"]) + &block("fiat", "leaf", &[]),
+        )
+        .expect("the argument is written");
+        dir
+    }
+
+    #[test]
+    fn a_decision_in_a_project_of_format_3_is_a_record_v3_that_names_the_policy() {
+        const RULES: &str = "accept fiat * {\n    require: any(1)\n}\n";
+        let with_phases = format!("phases {{ pdr, cdr }}\ncurrent pdr\n\n{RULES}");
+        for (policy, phase) in [(with_phases.as_str(), Some("pdr")), (RULES, None)] {
+            // Arrange
+            let dir = of_format_3(policy);
+            let version = crate::argument::load_argument(dir.path())
+                .unwrap_or_else(|rejected| panic!("it loads: {:?}", rejected.diagnostics))
+                .policy_canonical
+                .expect("the project has a policy")
+                .version;
+            let shown = hash_on_screen(dir.path(), "leaf");
+
+            // Act
+            let response = decide_with(
+                &crate::storage::WorkingTree::new(dir.path()),
+                dir.path(),
+                "iwata",
+                request(
+                    "leaf",
+                    &shown,
+                    DecisionData::Hold {
+                        comment: "not shown yet".to_owned(),
+                    },
+                ),
+                stamp(),
+                crate::identity::Issuers::shipped(),
+                None,
+            );
+
+            // Assert: the one record written is a record v3 on the node,
+            // with the version of the policy in the file and its current
+            // phase, or none where the policy declares no phases.
+            let DecisionResponse::Recorded { records, defeaters } = &response else {
+                panic!("the hold is recorded: {response:?}");
+            };
+            assert_eq!(*defeaters, None);
+            let stored = crate::records::load(
+                &dir.path().join(crate::records::RECORDS_DIR),
+                crate::manifest::Format::V3,
+                crate::identity::Issuers::shipped(),
+            )
+            .expect("the store reads");
+            let [record] = stored.on_nodes() else {
+                panic!("one record on a node: {stored:?}");
+            };
+            assert_eq!(*records, [record.id().to_string()]);
+            assert_eq!(record.version(), 3);
+            assert_eq!(record.policy_hash(), Some(version.to_string().as_str()));
+            assert_eq!(record.phase(), phase);
+            let line = fs::read_to_string(dir.path().join("records/iwata.jsonl"))
+                .expect("the record file reads");
+            let phase_written = phase.map_or("null".to_owned(), |phase| format!("\"{phase}\""));
+            assert!(
+                line.contains(&format!("\"phase\":{phase_written},")),
+                "{line}"
+            );
+            // The page reads the record back as the hold on the node.
+            let page = snapshot_of(dir.path());
+            let holds = &node(&page, "leaf").holds;
+            assert_eq!(holds.len(), 1, "{holds:?}");
+            assert_eq!(holds[0].id, records[0]);
+            assert_eq!(holds[0].by.reviewer, "iwata");
+            assert_eq!(holds[0].comment, "not shown yet");
+        }
     }
 
     #[test]

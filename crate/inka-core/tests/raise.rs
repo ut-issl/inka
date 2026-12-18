@@ -16,8 +16,8 @@ use inka_core::identity::test_issuer::{self, Grant};
 use inka_core::identity::{Device, Issuers, Provider};
 use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Label, Record};
+use inka_core::records;
 use inka_core::records::StoreError;
-use inka_core::records::{self, Records};
 use inka_core::review::{
     self, DecideError, Expected, Operation, Raise, RaiseError, Refusal, Reviewer,
 };
@@ -123,6 +123,7 @@ fn raise_signed(
         records_dir: &store,
         approver,
         phase: &argument.manifest.phases.current,
+        policy_canonical: argument.policy_canonical.as_ref(),
         frontend: Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
         device,
@@ -136,9 +137,7 @@ fn raise_signed(
         instant(second),
     );
     keep(storage, &reading);
-    written.map(|written| match written {
-        Records::V2(records) => records,
-    })
+    written.map(inka_core::records::Records::into_nodes)
 }
 
 /// Places a hold as `approver` on `target`.
@@ -151,6 +150,7 @@ fn hold(storage: &InMemory, approver: &str, target: &str, comment: &str, second:
         records_dir: &store,
         approver,
         phase: &argument.manifest.phases.current,
+        policy_canonical: argument.policy_canonical.as_ref(),
         frontend: Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,
@@ -168,8 +168,9 @@ fn hold(storage: &InMemory, approver: &str, target: &str, comment: &str, second:
     )
     .expect("the hold is recorded");
     keep(storage, &reading);
-    match written {
-        Records::V2(mut records) => records.remove(0),
+    {
+        let mut records = written.into_nodes();
+        records.remove(0)
     }
 }
 
@@ -287,7 +288,7 @@ fn a_defeater_is_written_after_the_block_it_argues_against_with_the_reviewers_ho
     );
     // It is registered by that hold: a session has nothing to add for it.
     let argument = load_argument_with(Path::new(PROJECT), &reading_of(&storage)).expect("loads");
-    let Ok(Records::V2(recorded)) = records::load_with(
+    let Ok(recorded) = records::load_with(
         &records::store_dir(Path::new(PROJECT), argument.view.format),
         argument.view.format,
         &reading_of(&storage),
@@ -295,6 +296,7 @@ fn a_defeater_is_written_after_the_block_it_argues_against_with_the_reviewers_ho
     ) else {
         panic!("the records read");
     };
+    let recorded = recorded.into_nodes();
     let ruling = inka_core::counting::HoldRuling::of(&argument).expect("the holds read");
     assert_eq!(review::unregistered(&ruling, &recorded), ["doubt"]);
 }
@@ -524,6 +526,7 @@ fn a_source_edited_after_it_was_read_stops_the_write_of_the_defeater_and_its_hol
         records_dir: &store,
         approver: "alice",
         phase: &argument.manifest.phases.current,
+        policy_canonical: argument.policy_canonical.as_ref(),
         frontend: Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,
@@ -565,6 +568,7 @@ fn a_defeater_handed_to_the_rules_without_the_project_is_refused_and_writes_noth
         records_dir: &store,
         approver: "alice",
         phase: &argument.manifest.phases.current,
+        policy_canonical: argument.policy_canonical.as_ref(),
         frontend: Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,
@@ -603,6 +607,7 @@ fn a_defeater_is_not_written_on_a_node_that_is_not_on_the_side_it_was_shown_on()
         records_dir: &store,
         approver: "alice",
         phase: &argument.manifest.phases.current,
+        policy_canonical: argument.policy_canonical.as_ref(),
         frontend: Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,

@@ -26,6 +26,7 @@ use std::collections::{BTreeSet, HashSet};
 use inka_core::eval::{Blame, Evaluation, HoldStanding, LeftOutRecord, NodeStatus, evaluate};
 use inka_core::hash::StoredView;
 use inka_core::history;
+use inka_core::manifest::Format;
 use inka_core::records;
 use inka_core::shell;
 use inka_core::source::{Diagnostics, Error, SourceMap, Warning};
@@ -80,7 +81,7 @@ pub fn run(
         Ok(range) => range,
         Err(outcome) => return Ok(outcome),
     };
-    let history = match against_the_history(project_dir, err, color)? {
+    let history = match against_the_history(project_dir, format, err, color)? {
         Ok(history) => history,
         Err(outcome) => return Ok(outcome),
     };
@@ -97,7 +98,7 @@ pub fn run(
                 named: since,
                 commit: &range.since_commit,
             };
-            if let Err(outcome) = online::check(project_dir, &tree, at, err, color)? {
+            if let Err(outcome) = online::check(project_dir, format, &tree, at, err, color)? {
                 return Ok(outcome);
             }
             true
@@ -249,15 +250,21 @@ enum HistoryCheck {
 /// record. `inka fmt` runs git only to read `HEAD`, stages and commits
 /// nothing, and rewrites the files in place, those git does not track or
 /// ignores among them.
-fn line_endings_help(project_dir: &Path) -> String {
+fn line_endings_help(project_dir: &Path, format: Format) -> String {
+    // A project of format 3 stores the versions of its policy too, which
+    // are compared byte for byte as the records and the views are.
+    let (count, versions) = match format {
+        Format::V2 => ("two", ""),
+        Format::V3 => ("three", "      records/policies/** -text\n"),
+    };
     format!(
         "\
 help: nothing is missing from these files. They have CRLF line endings in the working tree where HEAD has LF, which git's line-ending conversion writes.
   {} to give the record files LF line endings again, in place. Do not stage or commit a record before that, and do not delete `records/`.
-  So that git does not convert them again, add these two lines to `.gitattributes` in the project directory:
+  So that git does not convert them again, add these {count} lines to `.gitattributes` in the project directory:
       records/*.jsonl -text
       records/views/** -text
-",
+{versions}",
         fmt_command(project_dir)
     )
 }
@@ -299,6 +306,7 @@ help: some of these files have CRLF line endings in the working tree where HEAD 
 /// that cannot be read is one warning, and the evaluation goes on.
 fn against_the_history(
     project_dir: &Path,
+    format: Format,
     err: &mut impl Write,
     color: bool,
 ) -> io::Result<Result<Option<HistoryCheck>, Outcome>> {
@@ -313,7 +321,7 @@ fn against_the_history(
                 |missing: &history::Missing| missing.what == history::What::LineEndings;
             if missing.iter().any(of_line_endings) {
                 help = Some(if missing.iter().all(of_line_endings) {
-                    line_endings_help(project_dir)
+                    line_endings_help(project_dir, format)
                 } else {
                     LINE_ENDINGS_AND_MORE_HELP.to_owned()
                 });
@@ -829,7 +837,10 @@ mod tests {
             assert_eq!(shell::word(".", windows), ".");
             assert_eq!(shell::word("../my-argument", windows), "../my-argument");
         }
-        assert!(line_endings_help(Path::new("my-argument")).contains("`inka fmt my-argument`"));
+        assert!(
+            line_endings_help(Path::new("my-argument"), Format::V2)
+                .contains("`inka fmt my-argument`")
+        );
 
         // Act / Assert: quoted when it has a space or a quote in it.
         assert_eq!(shell::word("my argument", false), "'my argument'");
@@ -850,8 +861,33 @@ mod tests {
     }
 
     #[test]
+    fn the_help_of_a_project_of_format_3_has_the_line_of_the_stored_versions_too() {
+        // Act
+        let of_format_2 = line_endings_help(Path::new("p"), Format::V2);
+        let of_format_3 = line_endings_help(Path::new("p"), Format::V3);
+
+        // Assert: the lines of the records and the views in both, and that
+        // of the versions of the policy where there are some.
+        assert!(
+            of_format_2.ends_with(
+                "add these two lines to `.gitattributes` in the project directory:\n      \
+                 records/*.jsonl -text\n      records/views/** -text\n"
+            ),
+            "{of_format_2}"
+        );
+        assert!(
+            of_format_3.ends_with(
+                "add these three lines to `.gitattributes` in the project directory:\n      \
+                 records/*.jsonl -text\n      records/views/** -text\n      \
+                 records/policies/** -text\n"
+            ),
+            "{of_format_3}"
+        );
+    }
+
+    #[test]
     fn a_project_that_starts_with_a_dash_is_named_after_the_end_of_the_options() {
-        assert!(line_endings_help(Path::new("-proj")).contains("`inka fmt -- -proj`"));
+        assert!(line_endings_help(Path::new("-proj"), Format::V2).contains("`inka fmt -- -proj`"));
     }
 
     #[cfg(unix)]
@@ -864,7 +900,7 @@ mod tests {
         let path = Path::new(OsStr::from_bytes(b"argued\xff"));
 
         // Act
-        let help = line_endings_help(path);
+        let help = line_endings_help(path, Format::V2);
 
         // Assert: no command with another path in it.
         assert!(

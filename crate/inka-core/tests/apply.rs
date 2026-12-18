@@ -87,6 +87,7 @@ fn apply(
         records_dir: &store,
         approver,
         phase: &argument.manifest.phases.current,
+        policy_canonical: argument.policy_canonical.as_ref(),
         frontend: Frontend::ReviewArgs,
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,
@@ -105,7 +106,7 @@ fn apply(
 fn taken(storage: &InMemory, approver: &str, operation: Operation, second: u32) -> Vec<Record> {
     let shown = format!("{operation:?}");
     match apply(storage, approver, None, operation, second) {
-        Ok(Records::V2(written)) => written,
+        Ok(written) => written.into_nodes(),
         other => panic!("{shown} writes v2 records, got {other:?}"),
     }
 }
@@ -292,7 +293,7 @@ fn each_of_the_five_labels_is_recorded_through_the_function_that_applies_an_oper
     ] {
         assert_eq!(record.frontend(), Frontend::ReviewArgs, "{record:?}");
         assert_eq!(record.approver(), approver);
-        assert_eq!(record.phase(), "M1");
+        assert_eq!(record.phase(), Some("M1"));
         assert_eq!(record.signature(), None);
         assert!(
             lines(&storage, approver).contains(&as_line(record)),
@@ -460,6 +461,7 @@ fn a_record_that_lands_after_the_store_was_read_stops_the_operation() {
         records_dir: &store,
         approver: "alice",
         phase: "M1",
+        policy_canonical: None,
         frontend: Frontend::ReviewArgs,
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,
@@ -1453,6 +1455,7 @@ fn an_acceptance_is_not_recorded_on_a_node_that_changed_sides_under_the_hash_tha
             records_dir: &store,
             approver: "alice",
             phase: &argument.manifest.phases.current,
+            policy_canonical: argument.policy_canonical.as_ref(),
             frontend: Frontend::Serve,
             issuers: inka_core::identity::Issuers::shipped(),
             device: None,

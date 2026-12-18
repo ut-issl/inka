@@ -1,7 +1,8 @@
 //! What every record names, whatever its version: the target it judges and
 //! the instant it was written.
 //!
-//! The records themselves are v2 ([`v2`]), the only version inka reads and
+//! The records themselves are v2 ([`v2`]), which a project of format 2 reads
+//! and writes, and v3 ([`v3`]), which a project of format 3 reads and
 //! writes. The v1 records of format 1 are no longer read; their golden
 //! vectors under `tests/golden/record/v1/` stay as they were frozen.
 
@@ -13,6 +14,7 @@ use serde::{Serialize, Serializer};
 use crate::view::Mode;
 
 pub mod v2;
+pub mod v3;
 
 /// The node a record judges, spelled `<kind>:<id>`.
 ///

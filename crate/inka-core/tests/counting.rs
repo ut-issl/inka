@@ -118,6 +118,7 @@ impl Project {
             records_dir: &store,
             approver,
             phase: "M1",
+            policy_canonical: None,
             frontend: Frontend::Review,
             issuers: inka_core::identity::Issuers::shipped(),
             device: None,
@@ -354,7 +355,10 @@ fn fields_of(record: &Record) -> RecordFields {
         tags: record.tags().to_vec(),
         approver: record.approver().to_owned(),
         timestamp: record.timestamp().clone(),
-        phase: record.phase().to_owned(),
+        phase: record
+            .phase()
+            .expect("a record v2 names its phase")
+            .to_owned(),
         until: record.until().map(str::to_owned),
         policy_hash: record.policy_hash().map(str::to_owned),
         frontend: record.frontend(),
@@ -2399,6 +2403,7 @@ fn the_page_of_a_project_of_format_2_counts_the_records_its_reader_holds() {
             records_dir: &store,
             approver,
             phase: "M1",
+            policy_canonical: None,
             frontend: Frontend::Serve,
             issuers: inka_core::identity::Issuers::shipped(),
             device: None,

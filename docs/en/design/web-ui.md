@@ -61,13 +61,25 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
     on the device. A record is held to its form, not decided on: it is the session reviewer's, made in
     `inka serve`, stamped within five minutes of the server's clock, and unsigned or addressed to this key —
     written with its `key_id` and `cert` and `-` for `sig`, as the core in the page writes it for a session
-    that signs.
+    that signs. A record v2 and a record v3 on a node are signed alike, each read in the layout its `v`
+    names. A record v3 on a part of the policy is refused, as no page writes one:
+    `a page writes records on nodes; a record on a part of the policy is not one`.
   - `POST /api/write`, on a recording server: what a decision wrote, with the state of the snapshot it was
     computed from, written in one step if that state still holds and with nothing written otherwise. Only
     what a decision writes is written:
     - records of the session appended to the reviewer's file — signed with the device's key on a server that
       signs — sent as the lines appended, not as the file, so that a write stays small however long the
-      file grows; a last record with no line ending gets one before them;
+      file grows; a last record with no line ending gets one before them. The server reads the format of
+      the project from `inka.toml` as it is at the write, and the store holds the records of that format
+      alone. The write is conditional on that reading of `inka.toml` too, whether the state of the snapshot
+      holds the manifest or not: when `inka.toml` changes before the files are written, the state no
+      longer holds, and nothing is written. A line whose record version is not the format's is refused,
+      since the store would no longer load with it:
+      `a record v2 is not written to the records of this project, whose format holds records
+      v3`, or `a record v3 is not written to the records of this project, whose format holds records v2`.
+      When `inka.toml` cannot be read or does not parse, the format is not known, and the whole write is
+      refused: `inka.toml cannot be read: …`, or `inka.toml does not read: …`. Each refusal is answered
+      with status 422 and writes nothing;
     - stored views, whole, each held to the hash its name is, as the core stores them; one that is there and
       is that view is kept as it is, and one that is there and is not is replaced only when the snapshot
       read its bytes;

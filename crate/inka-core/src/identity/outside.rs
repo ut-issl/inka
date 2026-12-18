@@ -25,7 +25,7 @@ use super::{
     Issuers, LOGGED_IN_EXTENSION, NAMESPACE, SignError, SignatureError, UNSIGNED_SIG,
     certificate_of, certified_signer,
 };
-use crate::record::v2::{Record, RecordFields, Signature as RecordSignature};
+use crate::record::v2::{Record, Signature as RecordSignature};
 
 /// The bytes of an ed25519 signature.
 pub const SIGNATURE_BYTES: usize = 64;
@@ -209,14 +209,11 @@ pub fn with_signature(record: &Record, signature: &[u8]) -> Result<Record, SignE
     let (awaited, certificate) = awaited(record)?;
     let key = PublicKey::from(certificate.public_key().clone());
     let sshsig = sshsig(&key, NAMESPACE, &record.canonical_bytes(), signature)?;
-    Ok(Record::new(RecordFields {
-        signature: Some(RecordSignature {
-            key_id: awaited.key_id.clone(),
-            sig: encoded(&sshsig)?,
-            cert: awaited.cert.clone(),
-        }),
-        ..record.fields()
-    })?)
+    Ok(record.with_signature(Some(RecordSignature {
+        key_id: awaited.key_id.clone(),
+        sig: encoded(&sshsig)?,
+        cert: awaited.cert.clone(),
+    }))?)
 }
 
 #[cfg(test)]
@@ -367,6 +364,63 @@ mod tests {
     }
 
     #[test]
+    fn a_record_v3_signed_outside_is_the_record_v3_the_key_signs_natively() {
+        // Arrange: the fields of a record v3 on a node, in a project without
+        // phases, drafted by a certificate-only device.
+        let key = device_key(12);
+        let certificate = Grant {
+            reviewer: "iwata",
+            provider: Provider::GitHub,
+            account: "1001",
+            display_name: "Iwata Satoru",
+            valid_after: AT - 86_400,
+            valid_before: AT + 86_400,
+        }
+        .issue(key.public_key(), &test_issuer::current());
+        let v2 = fields();
+        let v3 = crate::record::v3::NodeFields {
+            target: v2.target,
+            view_hash: v2.view_hash,
+            side: v2.side,
+            label: v2.label,
+            comment: v2.comment,
+            re: v2.re,
+            ancestors: v2.ancestors,
+            tags: v2.tags,
+            reviewer: v2.approver,
+            timestamp: v2.timestamp,
+            phase: None,
+            until: None,
+            policy_hash: None,
+            frontend: v2.frontend,
+            signature: None,
+        };
+        let native = sign(v3.clone(), &key, &certificate).expect("signed natively");
+        let device = Device::certified(certificate, &test_issuer::issuers(), AT)
+            .expect("a certificate-only device");
+        let drafted = device.sign(v3).expect("drafted");
+
+        // Act
+        let signed = with_signature(&drafted, &raw(&key, NAMESPACE, &drafted.canonical_bytes()))
+            .expect("signed");
+
+        // Assert: the draft is a record v3 that waits for its signature, and
+        // signed it is the line the key writes, in the same layout.
+        assert_eq!(drafted.version(), 3);
+        assert_eq!(drafted.signature().expect("a signature").sig, UNSIGNED_SIG);
+        let line = serde_json::to_string(&signed).unwrap();
+        assert_eq!(line, serde_json::to_string(&native).unwrap());
+        assert_eq!(signed.id(), drafted.id());
+        assert_eq!(
+            crate::record::v3::node_from_line(&line).expect("a record"),
+            Some(signed.clone())
+        );
+        signed
+            .verified(&test_issuer::issuers())
+            .expect("the record verifies");
+    }
+
+    #[test]
     fn only_a_record_waiting_for_its_signature_is_signed_outside() {
         let (drafted, native, key) = drafted_and_native(10);
         // Signed already.
@@ -377,7 +431,7 @@ mod tests {
         // Unsigned altogether.
         let bare = Record::new(RecordFields {
             signature: None,
-            ..drafted.fields()
+            ..drafted.fields().expect("a record v2")
         })
         .expect("a record");
         assert!(matches!(
@@ -418,7 +472,7 @@ mod tests {
         change(&mut signature);
         Record::new(RecordFields {
             signature: Some(signature),
-            ..drafted.fields()
+            ..drafted.fields().expect("a record v2")
         })
         .expect("a record")
     }

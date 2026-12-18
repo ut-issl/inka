@@ -424,12 +424,19 @@ fn keeps(rule: &Rule, record: &Record, phases: &PhaseOrder) -> bool {
 fn filter_keeps(filter: &Filter, record: &Record, phases: &PhaseOrder) -> bool {
     match filter {
         // Recorded in the current phase. A project without phases has no
-        // current phase, and keeps nothing by it.
-        Filter::Fresh(None) => phases.current() == Some(record.phase()),
+        // current phase, and keeps nothing by it. A record v3 that names no
+        // phase was recorded in none: neither `fresh` nor `fresh(p)` keeps
+        // it.
+        Filter::Fresh(None) => record
+            .phase()
+            .is_some_and(|recorded| phases.current() == Some(recorded)),
         // Recorded in `p` or a later phase. A record whose phase the order
         // does not list cannot be shown to be that late, and is left out.
         Filter::Fresh(Some(phase)) => {
-            match (phases.ordinal(record.phase()), phases.ordinal(phase)) {
+            match (
+                record.phase().and_then(|recorded| phases.ordinal(recorded)),
+                phases.ordinal(phase),
+            ) {
                 (Some(recorded), Some(from)) => recorded >= from,
                 _ => false,
             }

@@ -15,9 +15,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::identity::Issuers;
+use crate::manifest::Format;
 use crate::record::Timestamp;
-use crate::record::v2::Record;
-use crate::records::{RECORDS_DIR, StoreError, load_placed_with, placed_in};
+use crate::record::v3::Recorded;
+use crate::records::{StoreError, load_lines_with, placed_in, store_dir, store_name};
 use crate::storage::{AddedLine, ReadText, Unread};
 
 /// The commit that added the line of a record.
@@ -35,7 +36,9 @@ pub enum Commit {
 /// One record a key signed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signed {
-    pub record: Record,
+    /// The record: on a node, or, in a project of format 3, on a part of
+    /// the policy.
+    pub record: Recorded,
     /// Its file, by the path the core forms for it.
     pub path: PathBuf,
     /// Its line in the file, from 1.
@@ -56,7 +59,7 @@ pub struct SignedBy {
     pub unread: Option<Unread>,
 }
 
-/// The records of the project of format 2 at `project_dir` whose `key_id` is
+/// The records of the project of `format` at `project_dir` whose `key_id` is
 /// `key_id`, read through `reader`, each signed one verified under
 /// `issuers`, and the commit that added each one's line.
 ///
@@ -65,30 +68,31 @@ pub struct SignedBy {
 ///
 /// # Errors
 ///
-/// Returns what loading the records returns ([`load_placed_with`]): a
+/// Returns what loading the records returns ([`load_lines_with`]): a
 /// store that does not load is an error, whichever key signed the line that
 /// is wrong.
 pub fn signed_by(
     project_dir: &Path,
+    format: Format,
     reader: &dyn ReadText,
     issuers: &Issuers,
     key_id: &str,
 ) -> Result<SignedBy, StoreError> {
-    with_commits(project_dir, reader, issuers, &|record| {
+    with_commits(project_dir, format, reader, issuers, &|record| {
         record
             .signature()
             .is_some_and(|signature| signature.key_id == key_id)
     })
 }
 
-/// The signed records of the project of format 2 at `project_dir`, read
+/// The signed records of the project of `format` at `project_dir`, read
 /// through `reader` and verified under `issuers`, that the record store did
 /// not hold at the commit `since`: each record the store in the working
 /// tree loads whose line was not among the records the store at `since`
 /// loaded, wherever it came from — a commit of the range, a file moved or
 /// renamed into the store, or the working tree alone.
 ///
-/// Both sides are the records the loader keeps ([`load_placed_with`],
+/// Both sides are the records the loader keeps ([`load_lines_with`],
 /// [`placed_in`]): the files directly under the store named `*.jsonl`, and
 /// of the lines of one identifier the first. A line the store held at
 /// `since` only where the loader did not read it — in another kind of file,
@@ -104,15 +108,16 @@ pub fn signed_by(
 ///
 /// # Errors
 ///
-/// Returns what loading the records returns ([`load_placed_with`]).
+/// Returns what loading the records returns ([`load_lines_with`]).
 pub fn added_since(
     project_dir: &Path,
+    format: Format,
     reader: &dyn ReadText,
     issuers: &Issuers,
     since: &str,
 ) -> Result<SignedBy, StoreError> {
-    let records_dir = project_dir.join(RECORDS_DIR);
-    let mut placed: Vec<_> = load_placed_with(&records_dir, reader, issuers)?
+    let records_dir = store_dir(project_dir, format);
+    let mut placed: Vec<_> = load_lines_with(&records_dir, format, reader, issuers)?
         .into_iter()
         .filter(|placed| placed.record.signature().is_some())
         .collect();
@@ -122,7 +127,7 @@ pub fn added_since(
             unread: None,
         });
     }
-    let before = match reader.files_at(project_dir, Path::new(RECORDS_DIR), since) {
+    let before = match reader.files_at(project_dir, Path::new(store_name(format)), since) {
         Ok(before) => before,
         Err(reason) => {
             return Ok(SignedBy {
@@ -131,7 +136,7 @@ pub fn added_since(
             });
         }
     };
-    let loaded_then = placed_in(&records_dir, &before, issuers);
+    let loaded_then = placed_in(&records_dir, format, &before, issuers);
     let held: HashSet<&[u8]> = loaded_then
         .iter()
         .map(|placed| without_carriage_return(&placed.source))
@@ -157,12 +162,13 @@ pub fn added_since(
 /// the commit that added its line, in the order of their timestamps.
 fn with_commits(
     project_dir: &Path,
+    format: Format,
     reader: &dyn ReadText,
     issuers: &Issuers,
-    keep: &dyn Fn(&Record) -> bool,
+    keep: &dyn Fn(&Recorded) -> bool,
 ) -> Result<SignedBy, StoreError> {
-    let records_dir = project_dir.join(RECORDS_DIR);
-    let placed: Vec<_> = load_placed_with(&records_dir, reader, issuers)?
+    let records_dir = store_dir(project_dir, format);
+    let placed: Vec<_> = load_lines_with(&records_dir, format, reader, issuers)?
         .into_iter()
         .filter(|placed| keep(&placed.record))
         .collect();
@@ -250,7 +256,8 @@ mod tests {
     use super::*;
     use crate::graph::Side;
     use crate::identity::test_issuer;
-    use crate::record::v2::{Frontend, Label, RecordFields};
+    use crate::record::v2::{Frontend, Label, Record, RecordFields};
+    use crate::record::v3::{NodeFields, Part, PartFields, PartRecord};
     use crate::storage::{AddedLine, InMemory};
 
     const PROJECT: &str = "proj";
@@ -318,8 +325,14 @@ mod tests {
     }
 
     fn listed(storage: &InMemory, key_id: &str) -> SignedBy {
-        signed_by(Path::new(PROJECT), storage, &test_issuer::issuers(), key_id)
-            .expect("the records load")
+        signed_by(
+            Path::new(PROJECT),
+            Format::V2,
+            storage,
+            &test_issuer::issuers(),
+            key_id,
+        )
+        .expect("the records load")
     }
 
     fn summary(listed: &SignedBy) -> Vec<(String, String, usize, Commit)> {
@@ -328,7 +341,7 @@ mod tests {
             .iter()
             .map(|signed| {
                 (
-                    signed.record.target().to_string(),
+                    signed.record.target(),
                     signed.record.timestamp().to_string(),
                     signed.line,
                     signed.commit.clone(),
@@ -421,6 +434,184 @@ mod tests {
         );
         assert_eq!(listed.records[0].path, file("iwata"));
         assert_eq!(listed.records[0].record.label(), Label::Hold);
+    }
+
+    /// The fields of a record v3 on the node `target` by `reviewer`.
+    fn on_a_node(reviewer: &str, target: &str, timestamp: &str) -> NodeFields {
+        let v2 = fields(reviewer, target, Label::Accept, timestamp);
+        NodeFields {
+            target: v2.target,
+            view_hash: v2.view_hash,
+            side: v2.side,
+            label: v2.label,
+            comment: None,
+            re: None,
+            ancestors: Vec::new(),
+            tags: Vec::new(),
+            reviewer: v2.approver,
+            timestamp: v2.timestamp,
+            phase: None,
+            until: None,
+            policy_hash: None,
+            frontend: v2.frontend,
+            signature: None,
+        }
+    }
+
+    /// The fields of an accept of the part `part` by `reviewer`.
+    fn on_a_part(reviewer: &str, part: Part, timestamp: &str) -> PartFields {
+        let node = on_a_node(reviewer, "fiat:any", timestamp);
+        PartFields {
+            part,
+            view_hash: node.view_hash,
+            label: Label::Accept,
+            comment: None,
+            re: None,
+            reviewer: node.reviewer,
+            timestamp: node.timestamp,
+            phase: None,
+            until: None,
+            policy_hash: None,
+            frontend: node.frontend,
+            signature: None,
+        }
+    }
+
+    fn line_v3(record: &Recorded) -> String {
+        serde_json::to_string(record).expect("JSON")
+    }
+
+    /// A store of format 3 with the lines given for each reviewer.
+    fn store_v3(files: &[(&str, &[&Recorded])]) -> InMemory {
+        let storage = InMemory::new();
+        for (reviewer, records) in files {
+            let content: String = records
+                .iter()
+                .flat_map(|record| [line_v3(record), "\n".to_owned()])
+                .collect();
+            storage.put(file(reviewer), content);
+        }
+        storage
+    }
+
+    fn added_v3(lines: &[(&Recorded, &str)]) -> Vec<AddedLine> {
+        lines
+            .iter()
+            .map(|(record, commit)| AddedLine {
+                line: line_v3(record).into_bytes(),
+                commit: (*commit).to_owned(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn in_a_project_of_format_3_the_records_of_the_key_on_nodes_and_on_parts_are_listed() {
+        // Arrange: a key with a record on a node and records on parts, in
+        // two files and out of time order; beside them a record on a part
+        // of another key and an unsigned one. HEAD has every line but the
+        // last of the key's.
+        let key = 1;
+        let node = Recorded::Node(test_issuer::signed(
+            on_a_node("iwata", "fiat:leaf", "2026-12-08T10:00:00Z"),
+            "1001",
+            key,
+        ));
+        let role = Recorded::Part(test_issuer::signed(
+            on_a_part(
+                "iwata",
+                Part::Role("chief".to_owned()),
+                "2026-12-07T08:30:00Z",
+            ),
+            "1001",
+            key,
+        ));
+        let other = Recorded::Part(test_issuer::signed(
+            on_a_part("iwata", Part::Phases, "2026-12-07T00:00:00Z"),
+            "1001",
+            2,
+        ));
+        let list = Recorded::Part(test_issuer::signed(
+            on_a_part("noda", Part::List, "2026-12-09T09:00:00Z"),
+            "1001",
+            key,
+        ));
+        let unsigned = Recorded::Part(
+            PartRecord::new(on_a_part("noda", Part::Current, "2026-12-01T00:00:00Z"))
+                .expect("a record"),
+        );
+        let storage = store_v3(&[
+            ("iwata", &[&node, &other, &role]),
+            ("noda", &[&unsigned, &list]),
+        ]);
+        storage.set_added_lines(Ok(BTreeMap::from([
+            (
+                file("iwata"),
+                added_v3(&[(&node, "1a2b3c4"), (&other, "1a2b3c4"), (&role, "5d6e7f8")]),
+            ),
+            (file("noda"), added_v3(&[(&unsigned, "5d6e7f8")])),
+        ])));
+        let key_id = node.signature().expect("signed").key_id.clone();
+
+        // Act
+        let listed = signed_by(
+            Path::new(PROJECT),
+            Format::V3,
+            &storage,
+            &test_issuer::issuers(),
+            &key_id,
+        )
+        .expect("the records load");
+
+        // Assert: the three of the key, by their timestamps, each where it
+        // stands and with the commit of its line.
+        assert_eq!(listed.unread, None);
+        let found: Vec<_> = listed
+            .records
+            .iter()
+            .map(|signed| {
+                (
+                    signed.record.target(),
+                    signed.path.clone(),
+                    signed.line,
+                    signed.commit.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "policy:role:chief".to_owned(),
+                    file("iwata"),
+                    3,
+                    Commit::Added("5d6e7f8".to_owned())
+                ),
+                (
+                    "fiat:leaf".to_owned(),
+                    file("iwata"),
+                    1,
+                    Commit::Added("1a2b3c4".to_owned())
+                ),
+                (
+                    "policy:list".to_owned(),
+                    file("noda"),
+                    2,
+                    Commit::NotCommitted
+                ),
+            ]
+        );
+        // Each is the record of its line, on a part or on a node, verified.
+        for (signed, record) in listed.records.iter().zip([&role, &node, &list]) {
+            assert_eq!(line_v3(&signed.record), line_v3(record));
+            assert_eq!(
+                matches!(signed.record, Recorded::Part(_)),
+                matches!(record, Recorded::Part(_))
+            );
+        }
+        assert!(listed.records.iter().all(|signed| match &signed.record {
+            Recorded::Node(record) => record.signer().is_some(),
+            Recorded::Part(record) => record.signer().is_some(),
+        }));
     }
 
     #[test]
@@ -524,6 +715,7 @@ mod tests {
         // Act
         let listed = added_since(
             Path::new(PROJECT),
+            Format::V2,
             &storage,
             &test_issuer::issuers(),
             "main",
@@ -549,6 +741,7 @@ mod tests {
         storage.set_files_at(Err(Unread::Earlier));
         let unread = added_since(
             Path::new(PROJECT),
+            Format::V2,
             &storage,
             &test_issuer::issuers(),
             "main",
@@ -556,6 +749,82 @@ mod tests {
         .expect("the records load");
         assert_eq!(unread.unread, Some(Unread::Earlier));
         assert_eq!(unread.records, Vec::new());
+    }
+
+    #[test]
+    fn in_a_project_of_format_3_added_since_lists_the_signed_records_on_nodes_and_on_parts() {
+        // Arrange: at `since` the store held a signed record on a node and a
+        // signed record on a part. Since then it gained a signed record on
+        // a part and an unsigned one in the same file, and a signed record
+        // on a node in another file.
+        let node_before = Recorded::Node(test_issuer::signed(
+            on_a_node("iwata", "fiat:before", "2026-12-05T00:00:00Z"),
+            "1001",
+            1,
+        ));
+        let part_before = Recorded::Part(test_issuer::signed(
+            on_a_part("iwata", Part::Phases, "2026-12-06T00:00:00Z"),
+            "1001",
+            1,
+        ));
+        let part_added = Recorded::Part(test_issuer::signed(
+            on_a_part("iwata", Part::List, "2026-12-07T00:00:00Z"),
+            "1001",
+            1,
+        ));
+        let unsigned = Recorded::Part(
+            PartRecord::new(on_a_part("iwata", Part::Current, "2026-12-08T00:00:00Z"))
+                .expect("a record"),
+        );
+        let node_added = Recorded::Node(test_issuer::signed(
+            on_a_node("noda", "fiat:added", "2026-12-09T00:00:00Z"),
+            "1002",
+            2,
+        ));
+        let storage = store_v3(&[
+            (
+                "iwata",
+                &[&node_before, &part_before, &unsigned, &part_added],
+            ),
+            ("noda", &[&node_added]),
+        ]);
+        storage.set_files_at(Ok(BTreeMap::from([(
+            "main".to_owned(),
+            BTreeMap::from([(
+                file("iwata"),
+                format!("{}\n{}\n", line_v3(&node_before), line_v3(&part_before)).into_bytes(),
+            )]),
+        )])));
+
+        // Act
+        let listed = added_since(
+            Path::new(PROJECT),
+            Format::V3,
+            &storage,
+            &test_issuer::issuers(),
+            "main",
+        )
+        .expect("the records load");
+
+        // Assert: the two signed records added, on a part and on a node,
+        // each with its file and its line.
+        assert_eq!(listed.unread, None);
+        assert_eq!(
+            listed
+                .records
+                .iter()
+                .map(|signed| (
+                    signed.record.clone(),
+                    signed.path.clone(),
+                    signed.line,
+                    signed.commit.clone()
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                (part_added, file("iwata"), 4, Commit::Unknown),
+                (node_added, file("noda"), 1, Commit::Unknown),
+            ]
+        );
     }
 
     #[test]
@@ -596,6 +865,7 @@ mod tests {
         // Act
         let listed = added_since(
             Path::new(PROJECT),
+            Format::V2,
             &storage,
             &test_issuer::issuers(),
             "main",
@@ -649,6 +919,7 @@ mod tests {
         // Act
         let listed = added_since(
             Path::new(PROJECT),
+            Format::V2,
             &storage,
             &test_issuer::issuers(),
             "main",
@@ -690,6 +961,7 @@ mod tests {
         // Act
         let listed = added_since(
             Path::new(PROJECT),
+            Format::V2,
             &storage,
             &test_issuer::issuers(),
             "main",
@@ -700,7 +972,7 @@ mod tests {
         assert_eq!(listed.records.len(), 1);
         assert_eq!(listed.records[0].path, file("IWATA"));
         assert_eq!(listed.records[0].line, 1);
-        assert_eq!(line_of(&listed.records[0].record), line_of(&planted));
+        assert_eq!(listed.records[0].record, Recorded::Node(planted.clone()));
 
         // Had the loader kept `first` now as then, nothing would be added.
         let unchanged = store(&[("iwata", &[&first, &planted])]);
@@ -713,6 +985,7 @@ mod tests {
         )])));
         let none = added_since(
             Path::new(PROJECT),
+            Format::V2,
             &unchanged,
             &test_issuer::issuers(),
             "main",
@@ -728,6 +1001,7 @@ mod tests {
 
         let listed = added_since(
             Path::new(PROJECT),
+            Format::V2,
             &storage,
             &test_issuer::issuers(),
             "main",
@@ -854,6 +1128,7 @@ mod tests {
         // Act
         let listed = signed_by(
             Path::new(PROJECT),
+            Format::V2,
             &changing,
             &test_issuer::issuers(),
             &key_of(&record),

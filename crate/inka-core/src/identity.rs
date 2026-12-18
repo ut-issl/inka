@@ -32,9 +32,117 @@ use ssh_key::encoding::base64::{Base64, Encoding};
 use ssh_key::encoding::{Decode, Decoder, Encode};
 use ssh_key::{Algorithm, Certificate, Fingerprint, HashAlg, PrivateKey, PublicKey, SshSig};
 
+use crate::record::Timestamp;
 use crate::record::v2::{
     ApproverNameError, Record, RecordError, RecordFields, Signature, approver_name, same_name,
 };
+use crate::record::v3::{NodeFields, PartFields, PartRecord};
+
+/// A record as a signature sees it: the bytes signed, who it names as its
+/// reviewer, the instant it states, and the three fields of its signature.
+/// A record v2, a record v3 on a node and a record on a part are signed and
+/// verified alike.
+pub trait Signable {
+    /// The bytes the signature is over.
+    fn canonical_bytes(&self) -> Vec<u8>;
+    /// The reviewer the certificate must name: the `approver` of a record
+    /// v2, the `reviewer` of a record v3.
+    fn reviewer(&self) -> &str;
+    /// The instant held against the certificate's validity.
+    fn timestamp(&self) -> &Timestamp;
+    /// The signature fields as written, `None` on an unsigned record.
+    fn signature(&self) -> Option<&Signature>;
+    /// The record with its signature verified under `issuers`, carrying who
+    /// signed it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`SignatureError`] that says why it does not verify.
+    fn verified(self, issuers: &Issuers) -> Result<Self, SignatureError>
+    where
+        Self: Sized;
+}
+
+impl Signable for Record {
+    fn canonical_bytes(&self) -> Vec<u8> {
+        Record::canonical_bytes(self)
+    }
+    fn reviewer(&self) -> &str {
+        self.approver()
+    }
+    fn timestamp(&self) -> &Timestamp {
+        Record::timestamp(self)
+    }
+    fn signature(&self) -> Option<&Signature> {
+        Record::signature(self)
+    }
+    fn verified(self, issuers: &Issuers) -> Result<Self, SignatureError> {
+        Record::verified(self, issuers)
+    }
+}
+
+impl Signable for PartRecord {
+    fn canonical_bytes(&self) -> Vec<u8> {
+        PartRecord::canonical_bytes(self)
+    }
+    fn reviewer(&self) -> &str {
+        PartRecord::reviewer(self)
+    }
+    fn timestamp(&self) -> &Timestamp {
+        PartRecord::timestamp(self)
+    }
+    fn signature(&self) -> Option<&Signature> {
+        PartRecord::signature(self)
+    }
+    fn verified(self, issuers: &Issuers) -> Result<Self, SignatureError> {
+        PartRecord::verified(self, issuers)
+    }
+}
+
+/// The fields a record is built from, before it is signed: what [`sign`]
+/// takes.
+pub trait Unsigned: Clone {
+    /// The record the fields build.
+    type Record: Signable;
+    /// The reviewer the fields name.
+    fn reviewer(&self) -> &str;
+    /// The record of these fields with `signature` in place of theirs.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`RecordError`] of fields that make no record.
+    fn build(self, signature: Option<Signature>) -> Result<Self::Record, RecordError>;
+}
+
+impl Unsigned for RecordFields {
+    type Record = Record;
+    fn reviewer(&self) -> &str {
+        &self.approver
+    }
+    fn build(self, signature: Option<Signature>) -> Result<Record, RecordError> {
+        Record::new(RecordFields { signature, ..self })
+    }
+}
+
+impl Unsigned for NodeFields {
+    type Record = Record;
+    fn reviewer(&self) -> &str {
+        &self.reviewer
+    }
+    fn build(self, signature: Option<Signature>) -> Result<Record, RecordError> {
+        Record::new_v3(NodeFields { signature, ..self })
+    }
+}
+
+impl Unsigned for PartFields {
+    type Record = PartRecord;
+    fn reviewer(&self) -> &str {
+        &self.reviewer
+    }
+    fn build(self, signature: Option<Signature>) -> Result<PartRecord, RecordError> {
+        PartRecord::new(PartFields { signature, ..self })
+    }
+}
 
 /// The sshsig namespace of a record's signature, so that a signature the
 /// same key made for another purpose — a git commit, say — is not the
@@ -309,7 +417,7 @@ pub enum SignatureError {
 /// # Errors
 ///
 /// Returns the first [`SignatureError`] found, in the order above.
-pub fn verify(record: &Record, issuers: &Issuers) -> Result<Option<Signer>, SignatureError> {
+pub fn verify(record: &impl Signable, issuers: &Issuers) -> Result<Option<Signer>, SignatureError> {
     let Some(signature) = record.signature() else {
         return Ok(None);
     };
@@ -344,7 +452,7 @@ pub fn verify(record: &Record, issuers: &Issuers) -> Result<Option<Signer>, Sign
         });
     }
 
-    let signer = signer(&certificate, record.approver())?;
+    let signer = signer(&certificate, record.reviewer())?;
 
     let certified = PublicKey::new(certificate.public_key().clone(), "");
     let fingerprint = certified.fingerprint(HashAlg::Sha256).to_string();
@@ -533,11 +641,11 @@ pub enum SignError {
 /// Returns [`SignError::NotEd25519`] when `key` is not an ed25519 key,
 /// [`SignError::AnotherKey`] when `certificate` does not certify it, and
 /// [`SignError::Record`] when the fields do not make a record.
-pub fn sign(
-    fields: RecordFields,
+pub fn sign<F: Unsigned>(
+    fields: F,
     key: &PrivateKey,
     certificate: &Certificate,
-) -> Result<Record, SignError> {
+) -> Result<F::Record, SignError> {
     if key.algorithm() != Algorithm::Ed25519 {
         return Err(SignError::NotEd25519);
     }
@@ -552,28 +660,22 @@ pub fn sign(
         .map_err(|error| SignError::Certificate(error.to_string()))?;
     // The canonical bytes leave `sig` and `cert` out, so they are those of
     // the record with any value in their place.
-    let unsigned = Record::new(RecordFields {
-        signature: Some(Signature {
-            key_id: key_id.clone(),
-            sig: "-".to_owned(),
-            cert: cert.clone(),
-        }),
-        ..fields.clone()
-    })?;
+    let unsigned = fields.clone().build(Some(Signature {
+        key_id: key_id.clone(),
+        sig: "-".to_owned(),
+        cert: cert.clone(),
+    }))?;
     let sig = key
         .sign(NAMESPACE, HashAlg::Sha512, &unsigned.canonical_bytes())
         .map_err(|error| SignError::Signing(error.to_string()))?;
     let sig = sig
         .encode_vec()
         .map_err(|error| SignError::Signing(error.to_string()))?;
-    Ok(Record::new(RecordFields {
-        signature: Some(Signature {
-            key_id,
-            sig: Base64::encode_string(&sig),
-            cert,
-        }),
-        ..fields
-    })?)
+    Ok(fields.build(Some(Signature {
+        key_id,
+        sig: Base64::encode_string(&sig),
+        cert,
+    }))?)
 }
 
 /// The key on a device and its certificate, found fit to sign records at an
@@ -822,17 +924,30 @@ impl Device {
     /// # Errors
     ///
     /// As [`sign`].
-    pub fn sign(&self, fields: RecordFields) -> Result<Record, SignError> {
+    pub fn sign<F: Unsigned>(&self, fields: F) -> Result<F::Record, SignError> {
         match &self.key {
             Some(key) => sign(fields, key, &self.certificate),
-            None => Ok(Record::new(RecordFields {
-                signature: Some(Signature {
-                    key_id: self.key_id(),
-                    sig: UNSIGNED_SIG.to_owned(),
-                    cert: self.certificate_line()?,
-                }),
-                ..fields
-            })?),
+            None => Ok(fields.build(Some(Signature {
+                key_id: self.key_id(),
+                sig: UNSIGNED_SIG.to_owned(),
+                cert: self.certificate_line()?,
+            }))?),
+        }
+    }
+
+    /// [`Device::sign`] of the fields of `record`, in the layout it is
+    /// written in: the record a page drafted, signed by this device.
+    ///
+    /// # Errors
+    ///
+    /// As [`sign`].
+    pub fn sign_record(&self, record: &Record) -> Result<Record, SignError> {
+        match (record.v3_fields(), record.fields()) {
+            (Some(fields), _) => self.sign(fields),
+            (None, Some(fields)) => self.sign(fields),
+            (None, None) => Err(SignError::Record(RecordError::UnsupportedVersion {
+                found: record.version(),
+            })),
         }
     }
 }
@@ -865,8 +980,7 @@ pub mod test_issuer {
     use ssh_key::private::Ed25519Keypair;
     use ssh_key::{Certificate, PrivateKey, PublicKey};
 
-    use super::{DISPLAY_NAME_EXTENSION, Issuers, Provider, sign};
-    use crate::record::v2::{Record, RecordFields};
+    use super::{DISPLAY_NAME_EXTENSION, Issuers, Provider, Signable, Unsigned, sign};
 
     /// The seeds of the test issuer keys: an earlier one and the one that
     /// replaced it, so a test can tell that a record certified under a
@@ -982,8 +1096,8 @@ pub mod test_issuer {
     ///
     /// Panics if the fields do not make a record.
     #[must_use]
-    pub fn signed(fields: RecordFields, account: &str, device: u8) -> Record {
-        let display_name = fields.approver.clone();
+    pub fn signed<F: Unsigned>(fields: F, account: &str, device: u8) -> F::Record {
+        let display_name = fields.reviewer().to_owned();
         signed_as(fields, account, device, &display_name)
     }
 
@@ -994,15 +1108,15 @@ pub mod test_issuer {
     ///
     /// Panics if the fields do not make a record.
     #[must_use]
-    pub fn signed_as(
-        fields: RecordFields,
+    pub fn signed_as<F: Unsigned>(
+        fields: F,
         account: &str,
         device: u8,
         display_name: &str,
-    ) -> Record {
+    ) -> F::Record {
         let key = device_key(device);
         let certificate = Grant {
-            reviewer: &fields.approver,
+            reviewer: fields.reviewer(),
             provider: Provider::GitHub,
             account,
             display_name,
@@ -1010,10 +1124,11 @@ pub mod test_issuer {
             valid_before: u64::MAX,
         }
         .issue(key.public_key(), &current());
-        sign(fields, &key, &certificate)
-            .expect("the fields make a record")
-            .verified(&issuers())
-            .expect("a record signed under a test issuer key verifies")
+        Signable::verified(
+            sign(fields, &key, &certificate).expect("the fields make a record"),
+            &issuers(),
+        )
+        .expect("a record signed under a test issuer key verifies")
     }
 }
 

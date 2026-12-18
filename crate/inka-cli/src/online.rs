@@ -18,6 +18,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use inka_core::identity::Issuers;
+use inka_core::manifest::Format;
 use inka_core::public_log::{Finding, PublicLog};
 use inka_core::signed::added_since;
 use inka_core::source::{Diagnostics, Error, SourceMap};
@@ -49,12 +50,19 @@ pub struct At<'a> {
 /// Propagates any I/O error from writing to `err`.
 pub fn check(
     project_dir: &Path,
+    format: Format,
     reader: &dyn ReadText,
     at: At<'_>,
     err: &mut impl Write,
     color: bool,
 ) -> io::Result<Result<(), Outcome>> {
-    let errors = match findings(project_dir, reader, at, &auth::Endpoints::of_this_build) {
+    let errors = match findings(
+        project_dir,
+        format,
+        reader,
+        at,
+        &auth::Endpoints::of_this_build,
+    ) {
         Ok(errors) if errors.is_empty() => return Ok(Ok(())),
         Ok(errors) => errors,
         Err(reason) => vec![reason],
@@ -72,6 +80,7 @@ pub fn check(
 /// the check cannot be made, as the `Err`.
 fn findings(
     project_dir: &Path,
+    format: Format,
     reader: &dyn ReadText,
     at: At<'_>,
     endpoints: &dyn Fn() -> Result<auth::Endpoints, String>,
@@ -80,7 +89,7 @@ fn findings(
     let cannot = |reason: &dyn std::fmt::Display| {
         format!("the records added since `{since}` cannot be checked online: {reason}")
     };
-    let added = added_since(project_dir, reader, Issuers::shipped(), at.commit)
+    let added = added_since(project_dir, format, reader, Issuers::shipped(), at.commit)
         .map_err(|error| error.to_string())?;
     if let Some(reason) = added.unread {
         return Err(cannot(&format_args!(
@@ -106,7 +115,7 @@ fn findings(
         .records
         .iter()
         .filter_map(|signed| {
-            let found = log.findings(&signed.record, now);
+            let found = log.findings_of(signed.record.signature(), now);
             if found.is_empty() {
                 return None;
             }
@@ -195,6 +204,7 @@ mod tests {
         // Act
         let found = findings(
             project,
+            Format::V2,
             &storage,
             At {
                 named: "main",
@@ -269,6 +279,7 @@ mod tests {
         // Act
         let found = findings(
             project,
+            Format::V2,
             &reader,
             At {
                 named: "main",

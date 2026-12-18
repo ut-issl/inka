@@ -1807,7 +1807,10 @@ mod tests {
             tags: written.tags().to_vec(),
             approver: "carol".to_owned(),
             timestamp: written.timestamp().clone(),
-            phase: written.phase().to_owned(),
+            phase: written
+                .phase()
+                .expect("a record v2 names its phase")
+                .to_owned(),
             until: None,
             policy_hash: None,
             frontend: written.frontend(),
@@ -1951,6 +1954,7 @@ mod tests {
                 records_dir: &store,
                 approver: "bob",
                 phase: &argument.manifest.phases.current,
+                policy_canonical: argument.policy_canonical.as_ref(),
                 frontend: inka_core::record::v2::Frontend::ReviewArgs,
                 issuers: inka_core::identity::Issuers::shipped(),
                 device: None,
@@ -2049,6 +2053,7 @@ mod tests {
                 records_dir: &store,
                 approver: "bob",
                 phase: &argument.manifest.phases.current,
+                policy_canonical: argument.policy_canonical.as_ref(),
                 frontend: inka_core::record::v2::Frontend::ReviewArgs,
                 issuers: inka_core::identity::Issuers::shipped(),
                 device: None,
@@ -2063,7 +2068,7 @@ mod tests {
             crate::review::now(),
         )
         .expect("a hold");
-        let inka_core::records::Records::V2(written) = written;
+        let written = written.into_nodes();
         let hold = written[0].id();
         let hash = written[0].view_hash().to_string();
         let hex = hash.rsplit(':').next().expect("a digest");
@@ -2117,6 +2122,7 @@ mod tests {
             records_dir: &store,
             approver: "bob",
             phase: &argument.manifest.phases.current,
+            policy_canonical: argument.policy_canonical.as_ref(),
             frontend: inka_core::record::v2::Frontend::ReviewArgs,
             issuers: inka_core::identity::Issuers::shipped(),
             device: None,
@@ -3639,7 +3645,7 @@ mod tests {
             std::str::from_utf8(line).expect("UTF-8").trim_end(),
         )
         .expect("a record");
-        let mut fields = record.fields();
+        let mut fields = record.fields().expect("a record v2");
         fields.comment = Some("said again".to_owned());
         serde_json::to_string(&inka_core::record::v2::Record::new(fields).expect("a record"))
             .expect("a record serializes")
@@ -4144,6 +4150,153 @@ mod tests {
                 .verified(inka_core::identity::Issuers::shipped())
                 .expect("it verifies");
         assert_eq!(record.signature().expect("signed").key_id, device.key_id());
+    }
+
+    /// A project of format 3 with a policy and a defeater no record
+    /// registers.
+    fn project_of_format_3() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        std::fs::write(
+            dir.path().join("inka.toml"),
+            "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+             [policy]\nfile = \"project.inkapolicy\"\n",
+        )
+        .expect("the manifest is written");
+        std::fs::write(
+            dir.path().join("project.inkapolicy"),
+            "phases { draft, pdr }\ncurrent pdr\n",
+        )
+        .expect("the policy is written");
+        std::fs::create_dir(dir.path().join("argument")).expect("the directory is created");
+        std::fs::write(
+            dir.path().join("argument/a.inka"),
+            "objective root {\n    ```\n    the claim\n    ```\n    supporters: cell\n    \
+             defeaters: doubt\n}\n\nfiat cell {\n    ```\n    the cell\n    ```\n}\n\n\
+             fiat doubt {\n    ```\n    the claim is too strong\n    ```\n}\n",
+        )
+        .expect("the argument is written");
+        dir
+    }
+
+    #[tokio::test]
+    async fn a_page_of_a_project_of_format_3_has_its_records_v3_signed_and_written() {
+        // Arrange
+        let dir = project_of_format_3();
+        let device = iwata_s_device();
+        let app = recording_signed("iwata", Some(iwata_s_device()), dir.path());
+
+        // Act: the page starts the session, which registers the defeater:
+        // the core drafts a record v3, the server signs it and writes it.
+        let (started, written) = start_through_the_page(&app).await;
+
+        // Assert: the store of the project loads, and holds the record v3,
+        // signed with the key on the device.
+        assert_eq!(started.failed, None);
+        assert_eq!(written, Some(StatusCode::OK));
+        let stored = inka_core::records::load(
+            &dir.path().join("records"),
+            inka_core::manifest::Format::V3,
+            inka_core::identity::Issuers::shipped(),
+        )
+        .expect("the store loads");
+        let [record] = stored.on_nodes() else {
+            panic!("one record: {stored:?}");
+        };
+        assert_eq!(record.version(), 3);
+        assert_eq!(record.target().to_string(), "fiat:doubt");
+        assert_eq!(record.signature().expect("signed").key_id, device.key_id());
+        assert!(record.signer().is_some(), "verified as it was loaded");
+    }
+
+    #[tokio::test]
+    async fn a_record_of_another_version_than_the_format_holds_is_not_written() {
+        // Arrange: a page of a project of format 3, and a record v2 of the
+        // session's reviewer, made in `inka serve` now.
+        let dir = project_of_format_3();
+        let app = || recording(dir.path());
+        let snapshot = snapshot_of(app()).await;
+        let v2 = inka_core::record::v2::Record::new(inka_core::record::v2::RecordFields {
+            target: "fiat:doubt".parse().expect("a target"),
+            view_hash: "sha256:46cfe84b61664b78e7a65838113d1969e348a105508d33931c5aacf59dcbff29"
+                .parse()
+                .expect("a hash"),
+            side: inka_core::graph::Side::Con,
+            label: inka_core::record::v2::Label::Hold,
+            comment: Some("why".to_owned()),
+            re: None,
+            ancestors: Vec::new(),
+            tags: Vec::new(),
+            approver: "iwata".to_owned(),
+            timestamp: crate::review::now(),
+            phase: "pdr".to_owned(),
+            until: None,
+            policy_hash: None,
+            frontend: inka_core::record::v2::Frontend::Serve,
+            signature: None,
+        })
+        .expect("a record v2");
+        let mut writes = Files::new();
+        writes.insert(
+            "records/iwata.jsonl".to_owned(),
+            format!("{}\n", serde_json::to_string(&v2).expect("JSON")).into_bytes(),
+        );
+
+        // Act
+        let response = send(
+            app(),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot, &writes)),
+        )
+        .await;
+
+        // Assert: refused, with the versions named, and nothing written.
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let said = body_of(response).await;
+        assert!(
+            said.contains(
+                "a record v2 is not written to the records of this project, whose format holds \
+                 records v3"
+            ),
+            "{said}"
+        );
+        assert!(!dir.path().join("records/iwata.jsonl").exists());
+    }
+
+    #[tokio::test]
+    async fn a_manifest_of_another_format_since_the_page_read_it_makes_the_write_a_change() {
+        // Arrange: a page of a project of format 2 decides, and writes a
+        // record v2. Before it is written the manifest becomes one of
+        // format 3, whose store takes no record v2.
+        let dir = project_of_format_2();
+        let snapshot = snapshot_of(recording(dir.path())).await;
+        let decided = decided_on(&files_of_snapshot(&snapshot), "iwata", None);
+        std::fs::write(
+            dir.path().join("inka.toml"),
+            "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n",
+        )
+        .expect("the manifest is written");
+
+        // Act
+        let response = send(
+            recording(dir.path()),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot, &decided.writes)),
+        )
+        .await;
+
+        // Assert: the project changed, which the page reads again for; it is
+        // not told that its record is of the wrong version.
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let said = body_of(response).await;
+        assert!(
+            said.contains("inka.toml changed after it was read; nothing was written"),
+            "{said}"
+        );
+        assert!(!dir.path().join("records").exists());
     }
 
     #[tokio::test]

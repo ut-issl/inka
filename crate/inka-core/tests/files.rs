@@ -471,7 +471,9 @@ fn a_session_under_a_certificate_alone_decides_as_the_device_does_and_the_key_co
     let signature = record.signature().expect("addressed to the key");
     assert_eq!(signature.key_id, device.key_id());
     assert_eq!(signature.sig, inka_core::identity::UNSIGNED_SIG);
-    let signed = device.sign(record.fields()).expect("the key signs");
+    let signed = device
+        .sign(record.fields().expect("a record v2"))
+        .expect("the key signs");
     assert_eq!(signed.id(), record.id(), "signing keeps the identifier");
 
     let on_disk = fs::read_to_string(dir.path().join(path)).expect("the record file");
@@ -613,6 +615,33 @@ fn a_certificate_alone_registers_a_defeater_whose_hold_rule_keeps_signed_holds()
     assert_eq!(drafted.failed, None);
     assert_eq!(drafted.holds, signed.holds);
     assert!(drafted.more);
+
+    // What is drafted is the record v3 of the project's format, waiting
+    // for its signature; signed by the key, it is the line the device
+    // writes.
+    let lines = |started: &files::Started| -> Vec<String> {
+        String::from_utf8(started.writes["records/iwata.jsonl"].clone())
+            .expect("UTF-8")
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    };
+    let completed: Vec<String> = lines(&drafted)
+        .iter()
+        .map(|line| {
+            let draft = inka_core::record::v3::node_from_line(line)
+                .expect("a record")
+                .expect("on a node");
+            assert_eq!(draft.version(), 3, "{line}");
+            assert_eq!(
+                draft.signature().expect("a signature").sig,
+                inka_core::identity::UNSIGNED_SIG
+            );
+            serde_json::to_string(&device.sign_record(&draft).expect("the key signs"))
+                .expect("a record serializes")
+        })
+        .collect();
+    assert_eq!(completed, lines(&signed));
 }
 
 #[test]
@@ -725,7 +754,7 @@ fn the_unsigned_record_signed_with_the_key_is_the_record_the_key_writes() {
         .expect("a line");
     let record = Record::from_line(unsigned_line).expect("an unsigned record");
     assert!(record.signature().is_none());
-    let mut fields = record.fields();
+    let mut fields = record.fields().expect("a record v2");
     fields.signature = None;
     let signed = device.sign(fields).expect("the key signs");
 
@@ -740,7 +769,7 @@ fn the_unsigned_record_signed_with_the_key_is_the_record_the_key_writes() {
     // them, it is the same line.
     let read = Record::from_line(signed_line).expect("a signed record");
     assert!(read.signature().is_some());
-    let again = Record::new(read.fields()).expect("the fields make a record");
+    let again = Record::new(read.fields().expect("a record v2")).expect("the fields make a record");
     assert_eq!(again.signature(), read.signature());
     assert_eq!(
         serde_json::to_string(&again).expect("a record serializes"),
@@ -902,7 +931,9 @@ fn a_start_under_a_certificate_alone_covers_on_the_start_made_again() {
                             signature.sig == inka_core::identity::UNSIGNED_SIG
                         }) {
                             serde_json::to_string(
-                                &device.sign(record.fields()).expect("the key signs"),
+                                &device
+                                    .sign(record.fields().expect("a record v2"))
+                                    .expect("the key signs"),
                             )
                             .expect("a record serializes")
                         } else {
@@ -1041,8 +1072,12 @@ fn a_start_under_a_certificate_alone_signed_by_the_key_is_what_the_device_writes
                     .signature()
                     .is_some_and(|signature| signature.sig == inka_core::identity::UNSIGNED_SIG)
                 {
-                    serde_json::to_string(&device.sign(record.fields()).expect("the key signs"))
-                        .expect("a record serializes")
+                    serde_json::to_string(
+                        &device
+                            .sign(record.fields().expect("a record v2"))
+                            .expect("the key signs"),
+                    )
+                    .expect("a record serializes")
                 } else {
                     line.to_owned()
                 }

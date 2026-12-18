@@ -429,8 +429,16 @@ pub fn sshsig(
 /// signature.
 #[wasm_bindgen(js_name = recordToSign)]
 pub fn record_to_sign(line: &str) -> Result<Vec<u8>, JsValue> {
-    let record = Record::from_line(line).map_err(|failure| error(&failure.to_string()))?;
+    let record = drafted(line)?;
     outside::record_signed_data(&record).map_err(|failure| error(&failure.to_string()))
+}
+
+/// The record on a node `line` holds, in the layout it names: a record v2,
+/// or the record v3 on a node a project of format 3 keeps.
+fn drafted(line: &str) -> Result<Record, JsValue> {
+    inka_core::record::v3::node_from_line(line)
+        .map_err(|failure| error(&failure.to_string()))?
+        .ok_or_else(|| error("a record on a part of the policy is not signed here"))
 }
 
 /// `line`, a drafted record, with the raw ed25519 `signature` of its
@@ -445,7 +453,7 @@ pub fn record_to_sign(line: &str) -> Result<Vec<u8>, JsValue> {
 #[wasm_bindgen(js_name = recordWithSignature)]
 pub fn record_with_signature(line: &str, signature: &[u8]) -> Result<String, JsValue> {
     let fail = |failure: &dyn std::fmt::Display| error(&failure.to_string());
-    let record = Record::from_line(line).map_err(|failure| fail(&failure))?;
+    let record = drafted(line)?;
     let signed = outside::with_signature(&record, signature)
         .map_err(|failure| fail(&failure))?
         .verified(Issuers::shipped())

@@ -91,6 +91,7 @@ fn apply(
         records_dir: &store,
         approver,
         phase: &argument.manifest.phases.current,
+        policy_canonical: argument.policy_canonical.as_ref(),
         frontend: Frontend::ReviewArgs,
         issuers,
         device: None,
@@ -112,7 +113,7 @@ fn apply(
 /// The acceptance of `leaf`, written unsigned by `zed` and returned as
 /// `carol`'s, signed under a certificate of the test issuer.
 fn signed_accept(storage: &InMemory) -> Record {
-    let Ok(Records::V2(mut written)) = apply(
+    let Ok(written) = apply(
         storage,
         "zed",
         Operation::Accept {
@@ -124,7 +125,7 @@ fn signed_accept(storage: &InMemory) -> Record {
     ) else {
         panic!("the accept is recorded");
     };
-    let written = written.remove(0);
+    let written = written.into_nodes().remove(0);
     test_issuer::signed(
         RecordFields {
             approver: "carol".to_owned(),
@@ -147,7 +148,10 @@ fn fields_of(record: &Record) -> RecordFields {
         tags: record.tags().to_vec(),
         approver: record.approver().to_owned(),
         timestamp: record.timestamp().clone(),
-        phase: record.phase().to_owned(),
+        phase: record
+            .phase()
+            .expect("a record v2 names its phase")
+            .to_owned(),
         until: record.until().map(str::to_owned),
         policy_hash: record.policy_hash().map(str::to_owned),
         frontend: record.frontend(),

@@ -627,17 +627,24 @@ Format 3 uses the record v3. It is the record v2, with these differences.
   `list`, or `rule:<heading>` with the heading in its canonical text, and the
   view hash is the hash of the part. A record on a part has `side`,
   `ancestors` and `tags` empty (`null`, `[]`, `[]`), and its labels are
-  `accept`, `hold`, `abstain` and `release`.
+  `accept`, `hold`, `abstain` and `release`. An accept, a hold and an abstain
+  name the part, so the policy has exactly one part of that name when they
+  are written: two rules under one heading, which `inka check` reports, have
+  one name, and a record on it is refused. A release and an abstain of a
+  hold name the hold by its record id, and are not.
 - `phase`: the `current` of the policy when the record was written, and
   `null` when the project has no phases — it has no policy, or its policy
-  declares no `phases`. Until the record v3 is built, a project of format 3
-  writes the record v2, whose `phase` cannot be empty, so nothing is recorded
-  in a project of format 3 without phases.
+  declares no `phases`. A project of format 3 without phases records like
+  any other, with `phase` `null`.
 - `policy_hash`: on a record on a node, the hash of the version of the policy
   in the file when it was written; on a record on a part, the hash of the
-  version that is replaced. It is `null` when there is no such version: in a
-  project without a policy, and on the acceptances of a first version or a
-  restart. The roles of the record's reviewer are read from that version.
+  version that is replaced when it is written. A release or an abstain of a
+  hold on a part names it as any record on a part does: the version that is
+  replaced when the release or the abstain is written, which may be the
+  version the hold names or another one. It is not copied from the hold. It
+  is `null` when there is no such version: in a project without a policy, and
+  on the acceptances of a first version or a restart. The roles of the
+  record's reviewer are read from that version.
 - Stored local views. A stored local view of format 3 also holds the tags and
   the item table and positions of the node — for a figure, the digest of its
   image, not the image — so the hash recomputed from the file still equals its
@@ -646,9 +653,21 @@ Format 3 uses the record v3. It is the record v2, with these differences.
   hash v3, as `[]` when the node has no tags, and on no stored view of the
   hash v2: its presence is what says the view is of the layout v3. The keys of
   the item table and positions sit beside it.
-- Stored versions. Writing a record on a part also writes the canonical text of
-  the version it accepts to `records/policies/<hash in hex>.inkapolicy`, so
+- Stored versions. Writing a record on a part, whatever its label, also writes
+  the canonical text of the version of the policy in the file to
+  `records/policies/<hash in hex>.inkapolicy`, unless it is stored already, so
   the hash recomputed from a file equals its name. The directory is add-only.
+  The record and the version are written in one conditional write. A write
+  that fails and cannot be undone may still leave the record without the
+  version: the same operation made again is refused as the record that is
+  there already, and stores the version first when it is not stored.
+  `inka check` recomputes the hash of each stored version and fails on one
+  that is not its name. A version that is its name once its CRLF line endings
+  are taken for LF was not edited — git's line-ending conversion wrote it so —
+  and is reported as that, with what repairs it: `inka fmt`, and the line
+  `records/policies/** -text` in `.gitattributes`. A version that HEAD itself
+  holds with CRLF was committed so, and `inka fmt` leaves it as it is: the
+  report says that, and does not name `inka fmt` as what repairs it.
 - A project of format 3 reads no record v2.
 - The vectors live in `tests/golden/record/v3/`.
 
@@ -947,7 +966,8 @@ the key on the device, sign records with that key.
 - The check before a shared branch. eval is offline and a timestamp is
   self-declared, so "now" is checked online, by `inka eval --since <commit>
   --online`, meant for the checks that guard a shared branch. For each signed
-  record added since the commit, it confirms that the certificate is valid
+  record added since the commit, a record v2 or a record v3, on a node or on
+  a part of the policy, it confirms that the certificate is valid
   now, that it is in the issuer's public log, and that the key has not been
   stopped, and fails otherwise (`cli.md`, Checking added records online). A
   project that does not run it, and eval on its own, do not stop such
@@ -1004,7 +1024,13 @@ record can be written.
     out what such a key signs for a record, or for the sshsig of a request
     to the issuer, and wraps the 64 bytes of signature it gets back into the
     signed record or the sshsig: what the browser's key makes is byte for
-    byte what a key the core holds makes.
+    byte what a key the core holds makes. A record v3 on a node is signed so
+    as a record v2 is: the draft is read in the layout its `v` names, and
+    what the key signs are the bytes of that layout. A record on a part of
+    the policy is not signed this way: it is written signed with a key the
+    core holds, or unsigned. For a device that holds a certificate alone the
+    core refuses it before anything is written, since the draft would stay
+    in the store unsigned, and a store with such a line does not load.
   - The two builds are compared on each change: the native build writes what
     it computes from the fixtures, the Wasm build is handed the same files
     and requests and must answer the same bytes, and the golden vectors of

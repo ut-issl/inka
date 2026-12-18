@@ -2542,6 +2542,7 @@ fn accept_leaf_after(
         records_dir: &store,
         approver: "iwata",
         phase: &argument.manifest.phases.current,
+        policy_canonical: argument.policy_canonical.as_ref(),
         frontend: Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,

@@ -40,11 +40,12 @@ use axum::response::{IntoResponse, Response};
 use inka_core::identity::{Issuers, UNSIGNED_SIG};
 use inka_core::manifest::Format;
 use inka_core::record::v2::{Frontend, Label, Record};
+use inka_core::record::v3;
 use inka_core::recording::RAISED_IN_REVIEW;
 use inka_core::records;
 use inka_core::storage::{
-    FileWrite, ReadState, Storage, WireState, WireStateError, WorkingTree, WriteError, path_under,
-    read_regular,
+    FileWrite, Read, ReadState, Storage, WireState, WireStateError, WorkingTree, WriteError,
+    path_under, read_regular,
 };
 use inka_core::view::Mode;
 use inka_core::wire;
@@ -326,7 +327,7 @@ fn signed(recording: &Recording, lines: &[String]) -> Result<Vec<String>, String
                 }
             }
             let signed = device
-                .sign(record.fields())
+                .sign_record(&record)
                 .map_err(|failure| failure.to_string())?
                 .verified(Issuers::shipped())
                 .map_err(|failure| format!("the signed record does not verify: {failure}"))?;
@@ -335,11 +336,30 @@ fn signed(recording: &Recording, lines: &[String]) -> Result<Vec<String>, String
         .collect()
 }
 
+/// The record on a node `line` holds, read in the layout it names: a record
+/// v2, or the record v3 on a node a project of format 3 keeps. A record on a
+/// part of the policy is none a page writes.
+fn on_a_node(line: &str) -> Result<Record, String> {
+    v3::node_from_line(line)
+        .map_err(|failure| format!("not a record: {failure}"))?
+        .ok_or_else(|| {
+            "a page writes records on nodes; a record on a part of the policy is not one".to_owned()
+        })
+}
+
+/// The version of the records the store of a project of `format` holds.
+fn record_version(format: Format) -> u64 {
+    match format {
+        Format::V2 => inka_core::record::v2::RECORD_VERSION,
+        Format::V3 => v3::RECORD_VERSION,
+    }
+}
+
 /// The record `line` holds, when it is one this session may sign or write:
 /// of its reviewer, made in `inka serve`, at an instant within
 /// [`TIMESTAMP_WINDOW`] of `now`.
 fn held(recording: &Recording, line: &str, now: i64) -> Result<Record, String> {
-    let record = Record::from_line(line).map_err(|failure| format!("not a record: {failure}"))?;
+    let record = on_a_node(line)?;
     if record.approver() != recording.approver {
         return Err(format!(
             "a record of `{}` is not this session's, which records as `{}`",
@@ -442,6 +462,19 @@ fn written(
     project_dir: &Path,
     request: &WriteRequest,
 ) -> Result<WriteOutcome, String> {
+    written_through(recording, project_dir, request, |state, files| {
+        WorkingTree::new(project_dir).write(state, files)
+    })
+}
+
+/// As [`written`], with the conditional write of the working tree made by
+/// `write`, which is handed the state the write is conditional on.
+fn written_through(
+    recording: &Recording,
+    project_dir: &Path,
+    request: &WriteRequest,
+    write: impl FnOnce(&ReadState, &[FileWrite<'_>]) -> Result<(), WriteError>,
+) -> Result<WriteOutcome, String> {
     let state =
         ReadState::from_wire(&request.state, project_dir).map_err(|failure| match failure {
             WireStateError::Unrepresentable(_) => failure.to_string(),
@@ -455,7 +488,21 @@ fn written(
             message: format!("{failure}; nothing was written"),
         });
     }
-    let format = Format::V2;
+    // The manifest says which records the store holds, and what the page
+    // wrote, it wrote for the manifest it read: under another one a record
+    // of the page is of the wrong version, or goes to another store. That is
+    // a project that changed, which the page reads again, and no record to
+    // refuse.
+    let manifest = project_dir.join("inka.toml");
+    if state.observed(&manifest) && changed_since(&state, &manifest) {
+        return Ok(changed("inka.toml"));
+    }
+    // The format is read here whether the page read the manifest or not,
+    // and the write is conditional on that reading too: a manifest that
+    // names another format by the time the files are written makes the
+    // write a change, and no record is appended to a store that has stopped
+    // holding its version.
+    let (format, read) = format_of(project_dir, &state)?;
     let store = records::store_dir(project_dir, format);
     let own = format!(
         "{}/{}.jsonl",
@@ -468,7 +515,7 @@ fn written(
     let mut raised: Vec<(String, String)> = Vec::new();
     if !request.append.is_empty() {
         let path = path_under(project_dir, &own).map_err(|failure| failure.to_string())?;
-        match appended(recording, &state, &path, &own, &request.append, now) {
+        match appended(recording, format, &state, &path, &own, &request.append, now) {
             Ok(content) => writes.push((path, content)),
             Err(Disallowed::Changed) => return Ok(changed(&own)),
             Err(Disallowed::Refused(message)) => return Err(message),
@@ -522,9 +569,7 @@ fn written(
         .iter()
         .map(|(path, content)| FileWrite { path, content })
         .collect();
-    Ok(outcome_of(
-        WorkingTree::new(project_dir).write(&state, &files),
-    ))
+    Ok(outcome_of(write(&read, &files)))
 }
 
 /// What the page is told of a write: written, a change it reads the
@@ -551,7 +596,7 @@ fn outcome_of(written: Result<(), WriteError>) -> WriteOutcome {
 fn holds_raised(lines: &[String], id: &str) -> bool {
     lines
         .iter()
-        .filter_map(|line| Record::from_line(line).ok())
+        .filter_map(|line| on_a_node(line).ok())
         .any(|record| {
             let target = record.target();
             record.label() == Label::Hold
@@ -653,6 +698,7 @@ fn now_holding(state: &ReadState, path: &Path, name: &str) -> Result<Option<Vec<
 /// is a record this session may write.
 fn appended(
     recording: &Recording,
+    format: Format,
     state: &ReadState,
     path: &Path,
     name: &str,
@@ -678,6 +724,17 @@ fn appended(
             return Err(format!("a record appended to `{name}` is one line").into());
         }
         let record = held(recording, line, now)?;
+        // The store of a project holds the records of its format alone: one
+        // line of another version and it would no longer load.
+        if record.version() != record_version(format) {
+            return Err(format!(
+                "a record v{} is not written to the records of this project, whose format \
+                 holds records v{}",
+                record.version(),
+                record_version(format)
+            )
+            .into());
+        }
         match (&recording.device, record.signature()) {
             (None, None) => {}
             (None, Some(_)) => {
@@ -792,6 +849,30 @@ fn allowed(
     .into())
 }
 
+/// The format of the project, as its manifest names it: which records its
+/// store holds. With it, `state` and this reading of the manifest in one
+/// state: what a write that rests on the format is conditional on. A
+/// manifest `state` saw otherwise makes that state one that matches nothing.
+fn format_of(project_dir: &Path, state: &ReadState) -> Result<(Format, ReadState), String> {
+    let path = project_dir.join("inka.toml");
+    // Read as every file of the project is: a pipe is not waited on.
+    let outcome = read_regular(&path, true);
+    let mut read = state.clone();
+    WorkingTree::new(project_dir).take_in(
+        &mut read,
+        Read::File {
+            path: &path,
+            outcome: &outcome,
+        },
+    );
+    let manifest = outcome.map_err(|failure| format!("inka.toml cannot be read: {failure}"))?;
+    let manifest = String::from_utf8(manifest).map_err(|_| "inka.toml is not UTF-8".to_owned())?;
+    let format = inka_core::manifest::parse_manifest(&manifest)
+        .map(|manifest| manifest.project.format)
+        .map_err(|failure| format!("inka.toml does not read: {failure}"))?;
+    Ok((format, read))
+}
+
 /// The project's values, which decide how the description of a defeater is
 /// laid out.
 fn values_of(project_dir: &Path) -> Result<std::collections::HashMap<String, String>, String> {
@@ -812,6 +893,106 @@ fn values_of(project_dir: &Path) -> Result<std::collections::HashMap<String, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MANIFEST_OF_FORMAT_2: &str = "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n";
+    const MANIFEST_OF_FORMAT_3: &str =
+        "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n";
+
+    /// A project of format 2 whose one node is `leaf`.
+    fn project_of_format_2() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        std::fs::write(dir.path().join("inka.toml"), MANIFEST_OF_FORMAT_2).expect("the manifest");
+        std::fs::create_dir(dir.path().join("argument")).expect("the directory");
+        std::fs::write(
+            dir.path().join("argument/a.inka"),
+            "fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
+        )
+        .expect("the argument");
+        dir
+    }
+
+    /// A session that records as `iwata`, unsigned.
+    fn iwata() -> Recording {
+        Recording {
+            approver: "iwata".to_owned(),
+            device: None,
+            token: String::new(),
+            hosts: Vec::new(),
+        }
+    }
+
+    /// A request that appends one record v2 of `iwata` to a record file its
+    /// state saw missing. The state says nothing of the manifest.
+    fn appending_a_record_v2() -> WriteRequest {
+        use inka_core::record::v2::RecordFields;
+        let record = Record::new(RecordFields {
+            target: "fiat:leaf".parse().expect("a target"),
+            view_hash: "sha256:46cfe84b61664b78e7a65838113d1969e348a105508d33931c5aacf59dcbff29"
+                .parse()
+                .expect("a hash"),
+            side: inka_core::graph::Side::Pro,
+            label: Label::Accept,
+            comment: None,
+            re: None,
+            ancestors: Vec::new(),
+            tags: Vec::new(),
+            approver: "iwata".to_owned(),
+            timestamp: now(),
+            phase: "M1".to_owned(),
+            until: None,
+            policy_hash: None,
+            frontend: Frontend::Serve,
+            signature: None,
+        })
+        .expect("a record v2");
+        let mut state = WireState::default();
+        state.files.insert("records/iwata.jsonl".to_owned(), None);
+        WriteRequest {
+            state,
+            files: BTreeMap::new(),
+            append: vec![serde_json::to_string(&record).expect("JSON")],
+        }
+    }
+
+    #[test]
+    fn a_manifest_the_page_did_not_read_that_changes_before_the_write_makes_it_a_change() {
+        // Arrange: a write that appends a record v2, on a state without the
+        // manifest. The server reads the format, 2, and admits the record;
+        // before the files are written the manifest becomes one of format
+        // 3, whose store takes no record v2.
+        let dir = project_of_format_2();
+        let manifest = dir.path().join("inka.toml");
+        let request = appending_a_record_v2();
+
+        // Act
+        let outcome = written_through(&iwata(), dir.path(), &request, |state, files| {
+            std::fs::write(&manifest, MANIFEST_OF_FORMAT_3).expect("the manifest changes");
+            WorkingTree::new(dir.path()).write(state, files)
+        });
+
+        // Assert: the project changed, and nothing is written.
+        let Ok(WriteOutcome::Changed { message }) = &outcome else {
+            panic!("a change: {outcome:?}");
+        };
+        assert!(message.contains("inka.toml"), "{message}");
+        assert!(!dir.path().join("records").exists());
+    }
+
+    #[test]
+    fn a_manifest_the_page_did_not_read_that_stays_as_it_is_lets_the_write_through() {
+        // Arrange
+        let dir = project_of_format_2();
+        let request = appending_a_record_v2();
+
+        // Act
+        let outcome = written(&iwata(), dir.path(), &request);
+
+        // Assert
+        assert!(matches!(outcome, Ok(WriteOutcome::Written)), "{outcome:?}");
+        let written =
+            std::fs::read_to_string(dir.path().join("records/iwata.jsonl")).expect("the records");
+        assert_eq!(written, format!("{}\n", request.append[0]));
+    }
 
     #[test]
     fn a_write_that_left_a_staging_file_is_a_partial_failure_that_names_it() {

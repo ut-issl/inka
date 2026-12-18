@@ -773,7 +773,8 @@ commit of HEAD has under `records/` must still be in HEAD, and what HEAD has mus
     path `inka eval` was given (quoted when a shell would split it), which gives the record files LF line
     endings again in place; that no record is to be staged or committed before that and `records/` is not to
     be deleted; and to add the two lines `records/*.jsonl -text` and `records/views/** -text` to
-    `.gitattributes` in the project directory, so that git does not convert the files again. For
+    `.gitattributes` in the project directory, so that git does not convert the files again. In a project of
+    format 3 the lines are three, with `records/policies/** -text` for the stored versions of the policy. For
     `inka eval my-argument` the command reads ``Run `inka fmt my-argument` to give the record files LF line
     endings again, in place.`` The path is quoted when the shell would change it — on Unix a backslash too
     — and follows `--` when it starts with `-`, so that it is not taken for an option. A path that is not
@@ -869,7 +870,8 @@ exits with 2.
   `<commit>` where it was not read — in another kind of file, or after a line of the same record — is
   checked when it is read now. The records are compared across the whole store, so one that moved from one
   file of the store to another is not checked again. Unsigned records are not checked. When no signed record
-  was added, nothing is asked and the network is not used.
+  was added, nothing is asked and the network is not used. In a project of format 3 the records are records
+  v3, and those on parts of the policy are checked as those on nodes are.
 - The issuer's public log is read whole, `GET /log` page by page, and held to its chain from the first row,
   as the issuer forms it (`issuer.md`, The public log). For each record, three things are confirmed:
   1. the certificate it carries is in the log, which is what refuses one made with a leaked issuer key;

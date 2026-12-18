@@ -12,7 +12,7 @@ use inka_core::eval::{Evaluation, evaluate};
 use inka_core::hash::LocalView;
 use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Label, Record};
-use inka_core::records::{self, Records};
+use inka_core::records;
 use inka_core::review::{self, DecideError, Expected, Operation, Refusal, Reviewer};
 use inka_core::storage::{InMemory, ReadText};
 
@@ -127,6 +127,7 @@ fn apply_on(
         records_dir: &store,
         approver,
         phase: &argument.manifest.phases.current,
+        policy_canonical: argument.policy_canonical.as_ref(),
         frontend: Frontend::ReviewArgs,
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,
@@ -139,9 +140,7 @@ fn apply_on(
         operation,
         instant(second),
     )
-    .map(|written| match written {
-        Records::V2(written) => written,
-    })
+    .map(inka_core::records::Records::into_nodes)
 }
 
 fn refusal(error: DecideError) -> Refusal {

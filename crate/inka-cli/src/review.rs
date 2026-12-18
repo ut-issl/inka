@@ -299,6 +299,7 @@ pub fn run(
         records_dir: &records_dir,
         approver: &request.approver,
         phase: &argument.manifest.phases.current,
+        policy_canonical: argument.policy_canonical.as_ref(),
         // A decision given on the command line is one no page was shown for.
         frontend: match request.action {
             Action::Single { .. } => Frontend::ReviewArgs,
@@ -412,6 +413,7 @@ impl Reading {
             records_dir: &self.store,
             approver: &request.approver,
             phase: &self.argument.manifest.phases.current,
+            policy_canonical: self.argument.policy_canonical.as_ref(),
             frontend: Frontend::Review,
             issuers: Issuers::shipped(),
             device: request.device.as_ref(),
@@ -1868,6 +1870,7 @@ mod tests {
             records_dir: &store,
             approver,
             phase: &argument.manifest.phases.current,
+            policy_canonical: argument.policy_canonical.as_ref(),
             frontend: Frontend::Review,
             issuers: inka_core::identity::Issuers::shipped(),
             device: None,

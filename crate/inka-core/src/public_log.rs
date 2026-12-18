@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use ssh_key::Certificate;
 use ssh_key::encoding::base64::{Base64, Encoding};
 
-use crate::record::v2::Record;
+use crate::record::v2::{Record, Signature};
 
 /// The `previous_hash` of the first row: 32 zero bytes.
 pub const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -144,7 +144,14 @@ impl PublicLog {
     /// and for an unsigned record.
     #[must_use]
     pub fn findings(&self, record: &Record, now: u64) -> Vec<Finding> {
-        let Some(signature) = record.signature() else {
+        self.findings_of(record.signature(), now)
+    }
+
+    /// [`PublicLog::findings`] for the signature of a record of any kind:
+    /// on a node, or, in a project of format 3, on a part of the policy.
+    #[must_use]
+    pub fn findings_of(&self, signature: Option<&Signature>, now: u64) -> Vec<Finding> {
+        let Some(signature) = signature else {
             return Vec::new();
         };
         let mut findings = Vec::new();

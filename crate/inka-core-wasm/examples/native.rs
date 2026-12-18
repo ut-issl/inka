@@ -40,6 +40,13 @@
 //! valid at [`TIMESTAMP`]: a record drafted under either must not be
 //! completed, though the key's signature over it verifies.
 //!
+//! `<out>/files/record-v3/` holds records v3, which no fixture of
+//! [`FIXTURES`] has: `draft`, a record on a node drafted under
+//! [`certificate`] by the session that holds the certificate alone;
+//! `signed`, the same record signed by the session that holds the key; and
+//! `part-draft`, a record on a part of the policy with the `sig` of a draft,
+//! which is signed nowhere outside the core.
+//!
 //! Besides the fixtures of the repository, [`NEW_DEFEATER`] is written
 //! under `<out>/files/` and computed as the others: `format-2` with a
 //! defeater no record registers, so that a start places a hold.
@@ -287,10 +294,66 @@ fn refused_certificates(out: &Path) {
     );
 }
 
+/// Writes the records v3 of `<out>/files/record-v3/`: a record on a node as
+/// the session that holds the certificate alone drafts it and as the
+/// session that holds the key signs it, and the draft of a record on a part.
+fn records_v3(out: &Path) {
+    use inka_core::record::v2::{Frontend, Label};
+    use inka_core::record::v3::{NodeFields, Part, PartFields};
+
+    let view_hash = "sha256:46cfe84b61664b78e7a65838113d1969e348a105508d33931c5aacf59dcbff29"
+        .parse()
+        .expect("a hash");
+    let on_a_node = || NodeFields {
+        target: "fiat:leaf".parse().expect("a target"),
+        view_hash,
+        side: inka_core::graph::Side::Pro,
+        label: Label::Accept,
+        comment: Some("as the page showed it".to_owned()),
+        re: None,
+        ancestors: Vec::new(),
+        tags: vec!["power".to_owned()],
+        reviewer: SIGNER.to_owned(),
+        timestamp: TIMESTAMP.parse().expect("a timestamp"),
+        phase: Some("pdr".to_owned()),
+        until: None,
+        policy_hash: Some(view_hash.to_string()),
+        frontend: Frontend::Serve,
+        signature: None,
+    };
+    let on_a_part = PartFields {
+        part: Part::List,
+        view_hash,
+        label: Label::Accept,
+        comment: None,
+        re: None,
+        reviewer: SIGNER.to_owned(),
+        timestamp: TIMESTAMP.parse().expect("a timestamp"),
+        phase: Some("pdr".to_owned()),
+        until: None,
+        policy_hash: None,
+        frontend: Frontend::Serve,
+        signature: None,
+    };
+    let dir = out.join("files").join("record-v3");
+    let draft = certified().sign(on_a_node()).expect("a draft");
+    let signed = keyed().sign(on_a_node()).expect("a signed record");
+    let part_draft = certified().sign(on_a_part).expect("a draft");
+    write(&dir.join("draft"), line(&draft).as_bytes());
+    write(&dir.join("signed"), line(&signed).as_bytes());
+    write(&dir.join("part-draft"), line(&part_draft).as_bytes());
+}
+
+/// A record as the one JSON line the store holds.
+fn line(record: &impl serde::Serialize) -> String {
+    serde_json::to_string(record).expect("a record serializes")
+}
+
 fn main() {
     let out = PathBuf::from(std::env::args().nth(1).expect("the directory to write to"));
     let made = new_defeater(&out);
     refused_certificates(&out);
+    records_v3(&out);
     let fixtures = FIXTURES
         .iter()
         .map(|fixture| (*fixture).to_owned())

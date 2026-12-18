@@ -6,8 +6,10 @@ use std::path::PathBuf;
 
 use inka_core::argument::{Argument, load_argument};
 use inka_core::eval::{BlameReason, Evaluation, HoldStanding, evaluate};
+use inka_core::manifest::Format;
 use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Record, RecordFields};
+use inka_core::record::v3::NodeFields;
 use inka_core::recording::{self, Operation};
 use inka_core::records::{self, RECORDS_DIR};
 use inka_core::review::{DecideError, Reviewer};
@@ -174,6 +176,7 @@ impl Project {
             records_dir: &store,
             approver,
             phase: &argument.manifest.phases.current,
+            policy_canonical: argument.policy_canonical.as_ref(),
             frontend: Frontend::Review,
             issuers: inka_core::identity::Issuers::shipped(),
             device,
@@ -194,6 +197,7 @@ impl Project {
             records_dir: &store,
             approver,
             phase: &argument.manifest.phases.current,
+            policy_canonical: argument.policy_canonical.as_ref(),
             frontend: Frontend::Review,
             issuers: inka_core::identity::Issuers::shipped(),
             device: None,
@@ -256,21 +260,53 @@ impl Project {
         )
     }
 
-    /// Appends a record built in the test, past the rules.
+    /// Appends a record built in the test, past the rules, in the version
+    /// the project's format reads: in a project of format 3 the fields make
+    /// a record v3 on a node, which names no phase when `phase` is empty.
     pub fn append(&mut self, fields: RecordFields) -> Record {
-        let record = Record::new(RecordFields {
-            timestamp: self.now(),
-            ..fields
-        })
+        let timestamp = self.now();
+        let format = load_argument(self.dir.path())
+            .map_or_else(|_| Format::V2, |argument| argument.view.format);
+        let record = match format {
+            Format::V2 => Record::new(RecordFields {
+                timestamp,
+                ..fields
+            }),
+            Format::V3 => Record::new_v3(NodeFields {
+                target: fields.target,
+                view_hash: fields.view_hash,
+                side: fields.side,
+                label: fields.label,
+                comment: fields.comment,
+                re: fields.re,
+                ancestors: fields.ancestors,
+                tags: fields.tags,
+                reviewer: fields.approver,
+                timestamp,
+                phase: (!fields.phase.is_empty()).then_some(fields.phase),
+                until: fields.until,
+                policy_hash: fields.policy_hash,
+                frontend: fields.frontend,
+                signature: fields.signature,
+            }),
+        }
         .expect("a valid record");
         let storage = inka_core::storage::WorkingTree::new(self.dir.path());
         records::append(&storage, &self.store(), &record).expect("the record appends");
         record
     }
 
+    /// The records on nodes, in the version the project's format reads.
     pub fn records(&self) -> Vec<Record> {
-        records::load_dir(&self.store(), inka_core::identity::Issuers::shipped())
-            .expect("the store loads")
+        let format = load_argument(self.dir.path())
+            .map_or_else(|_| Format::V2, |argument| argument.view.format);
+        records::load(
+            &self.store(),
+            format,
+            inka_core::identity::Issuers::shipped(),
+        )
+        .expect("the store loads")
+        .into_nodes()
     }
 
     pub fn evaluate(&self) -> Evaluation {
