@@ -492,6 +492,13 @@ fn write_holds(holds: &[ShownHold<'_>], out: &mut impl Write) -> io::Result<()> 
             hold.comment,
             place_of_a_hold(shown.without_target, &hold.in_force_on)
         )?;
+        let left_out = hold
+            .left_out_on
+            .iter()
+            .map(|left| (left.node.as_str(), left.rules.as_slice()));
+        for note in hold_notes(&hold.unmet, left_out) {
+            writeln!(out, "    {note}")?;
+        }
     }
     let failing: Vec<&HoldStanding> = holds
         .iter()
@@ -522,6 +529,26 @@ pub(crate) fn place_of_a_hold(without_target: bool, in_force_on: &[String]) -> S
     } else {
         place
     }
+}
+
+/// What is said under a hold beyond where it is, as `inka eval` and `inka
+/// review` both say it: each `release` rule its releases do not meet
+/// (`unmet`), and each node it is in force on and stops nothing on, with
+/// the `hold` rules that leave it out there (`left_out`).
+pub(crate) fn hold_notes<'h>(
+    unmet: &[String],
+    left_out: impl Iterator<Item = (&'h str, &'h [String])>,
+) -> Vec<String> {
+    let mut notes: Vec<String> = unmet
+        .iter()
+        .map(|rule| inka_core::eval::release_not_met(rule))
+        .collect();
+    for (node, rules) in left_out {
+        for rule in rules {
+            notes.push(format!("on {node}: {}", inka_core::eval::left_out_by(rule)));
+        }
+    }
+    notes
 }
 
 /// Why a hold that fails the overall result does, `lost_at` being where its

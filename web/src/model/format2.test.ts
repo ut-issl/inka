@@ -4,7 +4,7 @@ import type { HoldData } from '../generated/HoldData'
 import type { Judge } from '../generated/Judge'
 import type { NodeData } from '../generated/NodeData'
 import { node, signed, snapshot, unsigned } from '../test/factory'
-import { remainingAfter, remainingHolds, statusName } from './format2'
+import { holdNotes, remainingAfter, remainingHolds, statusName } from './format2'
 import { groupHeading, reviewLabel } from './wording'
 
 /** A defeater that stands with `holds` in force on it, held, as the core says, by `holders`. */
@@ -26,6 +26,7 @@ function hold(id: string, approver: string): HoldData {
     target: 'fiat:doubt',
     text: null,
     abstained: false,
+    released: false,
     tags: [],
     without_target: false,
     same_as_now: false,
@@ -89,6 +90,12 @@ describe('the words of a review', () => {
     expect(
       remainingAfter(defeaterStanding([leaving, ...abes]), leaving, new Set(['sha256:b'])),
     ).toBe('released, 1 hold would remain on fiat:doubt')
+    // One of them that the page read since says was released, and stays in
+    // force, remains.
+    const stays = { ...hold('sha256:b', 'abe'), released: true, unmet: ['release *'] }
+    expect(remainingAfter(defeaterStanding([leaving, stays]), leaving, new Set(['sha256:b']))).toBe(
+      'released, 1 hold would remain on fiat:doubt: by ? abe in inka serve',
+    )
     expect(remainingHolds(defeaterStanding([]))).toBe('no hold remains on fiat:doubt: it can be removed')
     expect(remainingHolds(defeaterStanding([one]))).toBe('1 hold remains on fiat:doubt: by ? sato in inka serve')
 
@@ -97,6 +104,18 @@ describe('the words of a review', () => {
     settled.status = { state: 'defeater_resolved' }
     expect(remainingHolds(settled)).toBeNull()
     expect(remainingAfter(settled, one)).toBeNull()
+  })
+
+  test('a hold says the release rules it is held by and the hold rules that leave it out', () => {
+    const kept = { ...hold('sha256:aa', 'sato'), unmet: ['release *'] }
+    const leftOut = { ...hold('sha256:bb', 'kato'), left_out_by: ['hold * #power'] }
+
+    expect(holdNotes(kept)).toEqual(['the releases do not meet the rule `release *` of the policy'])
+    expect(holdNotes(leftOut)).toEqual([
+      'left out by the rule `hold * #power` of the policy: it stops nothing here',
+    ])
+    // A hold left out holds nothing: it is not one that remains.
+    expect(remainingHolds(defeaterStanding([leftOut], []))).toBe('no hold remains on fiat:doubt: it can be removed')
   })
 
   test('names the holders the core groups, and groups none itself', () => {

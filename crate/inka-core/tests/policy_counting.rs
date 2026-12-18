@@ -765,8 +765,14 @@ fn a_reviewer_whose_acceptance_a_rule_leaves_out_is_still_asked() {
 
 #[test]
 fn a_rule_that_names_a_phase_the_policy_does_not_list_stops_the_evaluation() {
-    // Arrange
-    let project = project("accept * {\n    require: any(1)\n    only: fresh(flight)\n}\n");
+    // Arrange: the rule is written once the counterclaims are registered,
+    // which a policy that does not read would refuse too.
+    let project = project("");
+    policy(
+        &project,
+        "pdr",
+        "accept * {\n    require: any(1)\n    only: fresh(flight)\n}\n",
+    );
     let argument = project.argument();
     let records = records::load(&project.store(), argument.view.format, Issuers::shipped())
         .expect("the store loads");

@@ -13,7 +13,7 @@ import type { HoldData } from '../generated/HoldData'
 import type { StoredEntry } from '../generated/StoredEntry'
 import type { StoredView } from '../generated/StoredView'
 import { Description } from '../components/Description'
-import { EVIDENCE_NOT_THERE, holdLine } from '../model/format2'
+import { EVIDENCE_NOT_THERE, holdLine, holdNotes } from '../model/format2'
 import { neutralize } from '../text/neutralize'
 
 /** Who placed `hold`, on what and why, and the text it was placed on. */
@@ -32,6 +32,11 @@ export function HoldCard({
       {heading ? <h3 className="hold__name">{heading}</h3> : null}
       <p className="hold__id">{neutralize(hold.id)}</p>
       <p className="hold__line">{neutralize(holdLine(hold))}</p>
+      {holdNotes(hold).map((note) => (
+        <p key={note} className="hold__note">
+          {neutralize(note)}
+        </p>
+      ))}
       <HoldText hold={hold} whole={whole} />
     </section>
   )

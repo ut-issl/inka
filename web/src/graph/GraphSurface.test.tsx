@@ -168,6 +168,7 @@ describe('Deciding from the graph', () => {
           target: 'structure:branch',
           text: null,
           abstained: false,
+          released: false,
           tags: [],
           without_target: false,
           same_as_now: false,

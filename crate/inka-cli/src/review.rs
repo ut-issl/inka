@@ -636,7 +636,7 @@ fn write_queue(
             "{}",
             screen.group(Group::OnHold).bold().apply_to(heading)
         )?;
-        for InForce { hold, on } in &holds {
+        for InForce { hold, on, left_out } in &holds {
             writeln!(
                 out,
                 "  {} by {} on {}: {} ({})",
@@ -646,11 +646,14 @@ fn write_queue(
                 sanitize(&hold.comment),
                 sanitize(&crate::eval::place_of_a_hold(hold.without_target, on))
             )?;
+            for note in crate::eval::hold_notes(&hold.unmet, left_out.iter().copied()) {
+                writeln!(out, "    {}", sanitize(&note))?;
+            }
         }
     }
     if !failing.is_empty() {
         writeln!(out)?;
-        write_failing_holds(&failing, screen, out)?;
+        write_failing_holds(&failing, &page.snapshot.nodes, screen, out)?;
     }
     Ok(())
 }
@@ -660,6 +663,8 @@ fn write_queue(
 struct InForce<'p> {
     hold: &'p inka_core::wire::HoldData,
     on: Vec<String>,
+    /// The nodes of `on` whose `hold` rules leave it out, with those rules.
+    left_out: Vec<(&'p str, &'p [String])>,
 }
 
 /// Every hold in force on a node of `nodes` that the page does not list as
@@ -671,11 +676,17 @@ fn holds_in_force<'p>(nodes: &'p [NodeData], failing: &[FailingHold]) -> Vec<InF
             if failing.iter().any(|failing| failing.id == hold.id) {
                 continue;
             }
+            let left_out = (!hold.left_out_by.is_empty())
+                .then_some((node.id.as_str(), hold.left_out_by.as_slice()));
             match found.iter_mut().find(|known| known.hold.id == hold.id) {
-                Some(known) => known.on.push(node.id.clone()),
+                Some(known) => {
+                    known.on.push(node.id.clone());
+                    known.left_out.extend(left_out);
+                }
                 None => found.push(InForce {
                     hold,
                     on: vec![node.id.clone()],
+                    left_out: left_out.into_iter().collect(),
                 }),
             }
         }
@@ -727,8 +738,11 @@ fn listed(page: &PageData, narrowed: &ReviewQueue, (holds, all_holds): (usize, u
 /// The holds that fail the overall result, one to a line: the identifier a
 /// release names the hold by, who placed it, on what, why, and why it fails.
 /// Shown, not acted on: nothing here releases a hold or places it elsewhere.
+/// `nodes` are the nodes of the page, which say where a `hold` rule leaves a
+/// hold out.
 fn write_failing_holds(
     failing: &[FailingHold],
+    nodes: &[NodeData],
     screen: Screen,
     out: &mut impl Write,
 ) -> io::Result<()> {
@@ -739,15 +753,22 @@ fn write_failing_holds(
         screen.group(Group::OnHold).bold().apply_to(heading)
     )?;
     for hold in failing {
-        write_failing_hold(hold, screen, out)?;
+        write_failing_hold(hold, nodes, screen, out)?;
     }
     Ok(())
 }
 
 /// One hold that fails the overall result: the identifier a release names
 /// it by, who placed it, on what and why, where it is in force, and why it
-/// fails.
-fn write_failing_hold(hold: &FailingHold, screen: Screen, out: &mut impl Write) -> io::Result<()> {
+/// fails. A hold that fails for a branch it lost is still in force on the
+/// nodes of `nodes` it climbed to, and the `hold` rules that leave it out
+/// there are said under it, as under a hold that does not fail.
+fn write_failing_hold(
+    hold: &FailingHold,
+    nodes: &[NodeData],
+    screen: Screen,
+    out: &mut impl Write,
+) -> io::Result<()> {
     {
         let place = sanitize(&crate::eval::place_of_a_hold(
             hold.without_target,
@@ -768,6 +789,14 @@ fn write_failing_hold(hold: &FailingHold, screen: Screen, out: &mut impl Write) 
                 .dim()
                 .apply_to(sanitize(&crate::eval::why_a_hold_fails(&hold.lost_at)))
         )?;
+        let left_out = nodes.iter().filter_map(|node| {
+            let on_node = node.holds.iter().find(|on_node| on_node.id == hold.id)?;
+            (!on_node.left_out_by.is_empty())
+                .then_some((node.id.as_str(), on_node.left_out_by.as_slice()))
+        });
+        for note in crate::eval::hold_notes(&hold.unmet, left_out) {
+            writeln!(out, "    {}", sanitize(&note))?;
+        }
     }
     Ok(())
 }
@@ -2765,6 +2794,38 @@ fiat leaf {
     const ARGUED: &str = "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n    defeaters: doubt\n}\n\n\
                           fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
                           fiat doubt {\n    ```\n    the claim is too strong\n    ```\n}\n";
+
+    #[test]
+    fn a_session_whose_registration_hold_a_hold_rule_leaves_out_writes_none_and_says_why() {
+        // Arrange: a project of format 3 whose policy keeps only signed
+        // holds on `doubt`.
+        let dir = project_with(ARGUED);
+        fs::write(
+            dir.path().join("inka.toml"),
+            "[project]\nname = \"review-scenario\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+             [policy]\nfile = \"project.inkapolicy\"\n",
+        )
+        .expect("the manifest writes");
+        fs::write(
+            dir.path().join("project.inkapolicy"),
+            "phases { M0 }\ncurrent M0\n\nhold doubt {\n    only: signed\n}\n",
+        )
+        .expect("the policy writes");
+
+        // Act: alice, unsigned, starts a session and leaves.
+        let (_, transcript) = run_interactive_as("alice", dir.path(), b"q\n");
+
+        // Assert: no hold is written, and the session says why.
+        assert!(
+            transcript.starts_with(
+                "did not register fiat:doubt from source: a hold of this session would be left \
+                 out by the rule `hold doubt` (only: signed) of the policy, and would register \
+                 nothing; a session whose hold the rule keeps registers it\n"
+            ),
+            "{transcript}"
+        );
+        assert!(record_lines(dir.path()).is_empty(), "{transcript}");
+    }
 
     /// What `inka check` says of `dir`, and whether it passes.
     fn checked(dir: &Path) -> (bool, String) {

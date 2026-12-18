@@ -145,8 +145,9 @@ pub enum Command {
         /// only those that still take a decision.
         #[arg(long, conflicts_with_all = ["list", "target", "decision", "on", "to", "comment"])]
         all: bool,
-        /// Offer each unsigned hold that no signed release refers to, one at
-        /// a time, to be signed again: a signed hold that says the same is
+        /// Offer each unsigned hold that its signed releases do not end under
+        /// the policy, one at a time, to be signed again: a signed hold that
+        /// says the same is
         /// appended under the reviewer of the certificate on this device,
         /// which this needs, and the unsigned one is left as it is.
         #[arg(long, conflicts_with_all = ["list", "all", "tags", "target", "decision", "on", "to", "comment"])]

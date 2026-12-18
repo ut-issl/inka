@@ -21,6 +21,7 @@ use std::collections::{HashSet, VecDeque};
 use std::io::{self, Write};
 use std::path::Path;
 
+use inka_core::counting::HoldRuling;
 use inka_core::graph::Side;
 use inka_core::hash::{StoredView, ViewHash};
 use inka_core::lines::{LineChange, LineDifference};
@@ -34,7 +35,7 @@ use inka_core::storage::WorkingTree;
 use inka_core::view::Mode;
 use inka_core::wire::{Deadlines, FailingHold, HoldData, NodeData, Status, ViewDifference};
 
-use super::single::{covering_on, line_v2, places_line, remaining_on};
+use super::single::{covering_on, line_v2, places_line, remaining_on, stays_in_force};
 use super::{
     Frame, Group, Heading, Reading, Request, Screen, Session, blocked_line, every_hold, fail,
     filter_line, frame, has_changed, holds_in_force as holds_of_the_page, listed, prompt_comment,
@@ -328,7 +329,13 @@ pub fn register(
     timestamp: &inka_core::record::Timestamp,
 ) -> Result<Vec<String>, StartFailed> {
     let storage = WorkingTree::new(project_dir);
-    let line = |started: &core_review::StartRecord| {
+    let line = |note: &core_review::StartNote| {
+        let started = match note {
+            core_review::StartNote::Wrote(started) => started,
+            // A defeater whose `hold` rules would leave this session's hold
+            // out is not registered by it, and that is said.
+            core_review::StartNote::Skipped(skipped) => return sanitize(&skipped.to_string()),
+        };
         let record = &started.record;
         let target = sanitize(&record.target().to_string());
         let file = &started.file;
@@ -346,7 +353,7 @@ pub fn register(
             _ => format!("registered {target} from source: recorded a hold on it in {file}"),
         }
     };
-    core_review::start_session(
+    core_review::start_session_noting(
         &storage,
         project_dir,
         approver,
@@ -384,23 +391,22 @@ pub fn uncovered(project_dir: &Path) -> Result<Vec<Uncovered>, String> {
     let store = records::store_dir(project_dir, format);
     match records::load(&store, format, inka_core::identity::Issuers::shipped()) {
         Ok(Records::V2(recorded)) => {
-            Ok(
-                core_review::uncovered(&argument.view, &argument.evidence, &recorded)
-                    .into_iter()
-                    .map(|gap| {
-                        let text_not_stored = gap.held_text.is_some_and(|(_, hash)| {
-                            records::load_view_with(&store, hash, &inka_core::storage::DiskText)
-                                .ok()
-                                .flatten()
-                                .is_none()
-                        });
-                        Uncovered {
-                            gap,
-                            text_not_stored,
-                        }
-                    })
-                    .collect(),
-            )
+            let ruling = HoldRuling::of(&argument).map_err(|error| error.to_string())?;
+            Ok(core_review::uncovered(&ruling, &recorded)
+                .into_iter()
+                .map(|gap| {
+                    let text_not_stored = gap.held_text.is_some_and(|(_, hash)| {
+                        records::load_view_with(&store, hash, &inka_core::storage::DiskText)
+                            .ok()
+                            .flatten()
+                            .is_none()
+                    });
+                    Uncovered {
+                        gap,
+                        text_not_stored,
+                    }
+                })
+                .collect())
         }
         Err(error) => Err(error.to_string()),
     }
@@ -449,13 +455,27 @@ pub fn unregistered(project_dir: &Path) -> Result<Vec<String>, String> {
         format,
         inka_core::identity::Issuers::shipped(),
     ) {
-        Ok(Records::V2(recorded)) => Ok(core_review::unregistered(
-            &argument.view,
-            &argument.evidence,
-            &recorded,
-        )),
+        Ok(Records::V2(recorded)) => {
+            let ruling = HoldRuling::of(&argument).map_err(|error| error.to_string())?;
+            Ok(core_review::unregistered(&ruling, &recorded))
+        }
         Err(error) => Err(error.to_string()),
     }
+}
+
+/// What is said under a hold asked about on a node: each `release` rule
+/// its releases do not meet, and each `hold` rule of the node that leaves
+/// it out.
+fn hold_notes_here(hold: &HoldData) -> Vec<String> {
+    hold.unmet
+        .iter()
+        .map(|rule| inka_core::eval::release_not_met(rule))
+        .chain(
+            hold.left_out_by
+                .iter()
+                .map(|rule| inka_core::eval::left_out_by(rule)),
+        )
+        .collect()
 }
 
 /// What is said when a session of a project of format 2 finds the project
@@ -571,7 +591,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             .cloned()
             .collect();
         if !abstained.is_empty() {
-            write_failing_holds(&abstained, screen, self.out)?;
+            write_failing_holds(&abstained, &page.snapshot.nodes, screen, self.out)?;
             writeln!(self.out)?;
         }
         if !all {
@@ -844,7 +864,11 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                         writeln!(self.out, "{line}")?;
                     }
                     if let Some(released) = &released {
-                        for line in covering_on(&self.reading.page.snapshot, released) {
+                        let snapshot = &self.reading.page.snapshot;
+                        for line in stays_in_force(snapshot, released)
+                            .into_iter()
+                            .chain(covering_on(snapshot, released))
+                        {
                             writeln!(self.out, "{line}")?;
                         }
                     }
@@ -1260,7 +1284,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             .width
             .saturating_sub(console::measure_text_width(&header));
         writeln!(self.out, "\n{header}{}", rule.apply_to("─".repeat(fill)))?;
-        write_failing_hold(hold, screen, self.out)?;
+        write_failing_hold(hold, &self.reading.page.snapshot.nodes, screen, self.out)?;
         self.text_as_it_was(hold.text.as_ref())?;
         writeln!(self.out)
     }
@@ -1595,6 +1619,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 .skip(from)
                 .find(|(_, hold)| {
                     !hold.abstained
+                        && !hold.released
                         && Some(&hold.id) != placed.as_ref()
                         && !self.placed.contains(&hold.id)
                         && !self.asked_at_start.contains(&hold.id)
@@ -1622,6 +1647,9 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 sanitize(&hold.target),
                 sanitize(&hold.comment)
             )?;
+            for note in hold_notes_here(&hold) {
+                writeln!(self.out, "    {}", sanitize(&note))?;
+            }
             self.text_as_it_was(hold.text.as_ref())?;
             let offers = [RELEASE_HOLD, ABSTAIN, TURN_INTO_DEFEATER, SKIP, QUIT];
             let operation = match self.choose(&offers)? {

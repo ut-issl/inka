@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useEffect, useMemo, useState } from 'react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
@@ -63,6 +63,7 @@ function hold(id: string, approver: string, comment: string, overrides: Partial<
     target: 'fiat:leaf',
     text: stored('the leaf as it was'),
     abstained: false,
+    released: false,
     tags: [],
     without_target: false,
     same_as_now: false,
@@ -82,6 +83,7 @@ function failing(id: string, overrides: Partial<FailingHold> = {}): FailingHold 
     side: 'pro',
     text: stored('the gone claim'),
     abstained: false,
+    released: false,
     tags: [],
     without_target: true,
     destinations: ['leaf', 'root'],
@@ -560,6 +562,36 @@ describe('the review of a project of format 2', () => {
     expect(screen.getByText('released, no hold would remain on fiat:doubt: it could be removed')).toBeInTheDocument()
   })
 
+  test('a hold whose release on this visit did not end it still counts in what a later release would leave', async () => {
+    // Arrange: the release of sato's hold does not meet a `release` rule,
+    // and the page read after it lists the hold as released and in force.
+    const user = userEvent.setup()
+    answer()
+    const page = format2()
+    find(page, 'doubt').holds = [
+      hold('sha256:aa', 'sato', 'raised', { target: 'fiat:doubt' }),
+      hold('sha256:bb', 'abe', 'raised too', { target: 'fiat:doubt' }),
+    ]
+    const after = format2()
+    find(after, 'doubt').holds = [
+      hold('sha256:aa', 'sato', 'raised', { target: 'fiat:doubt', released: true, unmet: ['release *'] }),
+      hold('sha256:bb', 'abe', 'raised too', { target: 'fiat:doubt', remaining_holders: [unsigned('sato')] }),
+    ]
+    renderAt('/review/doubt', [page, after])
+    await user.click(screen.getByRole('button', { name: 'Skip judgement' }))
+
+    // Act
+    await user.type(screen.getByLabelText('Comment'), 'answered')
+    await user.click(screen.getByRole('button', { name: 'Release hold' }))
+
+    // Assert: abe's hold is asked about, and sato's would remain after it.
+    await screen.findByText('by ? abe in inka serve on fiat:doubt: raised too')
+    expect(
+      await screen.findByText('released, 1 hold would remain on fiat:doubt: by ? sato in inka serve'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/no hold would remain/)).not.toBeInTheDocument()
+  })
+
   test('a judgement left waiting is dropped when the target is left, and that is said', async () => {
     const user = userEvent.setup()
     answer()
@@ -652,6 +684,97 @@ describe('the review of a project of format 2', () => {
     const held = await screen.findByRole('region', { name: 'A hold in force on the node' })
     expect(held).toHaveTextContent('by ? iwata in inka serve on fiat:leaf: placed last week')
     expect(held).not.toHaveTextContent('not shown')
+  })
+
+  test('goes on to the queue after a release that does not end a failing hold, which stays listed', async () => {
+    const user = userEvent.setup()
+    const fetcher = answer()
+    const page = format2()
+    page.failing_holds = [failing('sha256:ff')]
+    // The release is recorded and does not meet the `release` rule on the
+    // hold: the hold still fails the overall result.
+    const after = format2()
+    after.failing_holds = [failing('sha256:ff', { released: true, unmet: ['release *'] })]
+    renderAt('/review', [page, after])
+    expect(where()).toBe('/review/hold/sha256%3Aff')
+
+    await user.type(screen.getByLabelText('Comment'), 'no longer an objection')
+    await user.click(screen.getByRole('button', { name: 'Release hold' }))
+
+    await waitFor(() =>
+      expect(sentAll(fetcher)).toEqual([
+        {
+          target: null,
+          view_hash: null,
+          decision: { label: 'release', hold: 'sha256:ff', comment: 'no longer an objection' },
+        },
+      ]),
+    )
+    // The reviewer is not asked about it again: the walk goes on.
+    await waitFor(() => expect(where()).toBe('/review/leaf'))
+    // The hold is still listed, as one the reviewer released.
+    const listed = screen.getByRole('alert', { name: 'Holds that fail the overall result' })
+    expect(listed).toHaveTextContent('sha256:ff')
+    expect(listed).toHaveTextContent('(you released it: it stays in force)')
+  })
+
+  test('a failing hold the reviewer released without ending it is not asked about on a later page read', () => {
+    const page = format2()
+    page.failing_holds = [
+      failing('sha256:ff', { released: true, unmet: ['release *'] }),
+      failing('sha256:gg', { comment: 'too weak' }),
+    ]
+    renderAt('/review', page)
+
+    // The walk starts with the hold that is still to be dealt with.
+    expect(where()).toBe('/review/hold/sha256%3Agg')
+    // Both are listed for information.
+    const listed = screen.getByRole('alert', { name: 'Holds that fail the overall result' })
+    expect(listed).toHaveTextContent('sha256:ff')
+    expect(listed).toHaveTextContent('sha256:gg')
+  })
+
+  test('goes on to the hold after the one shown when a page read between them says it was released', async () => {
+    // Arrange: three holds fail the overall result. The reviewer skips the
+    // first; while the second is on screen, a page read on the window coming
+    // back says they released it elsewhere, without ending it.
+    const user = userEvent.setup()
+    const page = format2()
+    page.failing_holds = [failing('sha256:ff'), failing('sha256:gg'), failing('sha256:hh')]
+    const refreshed = format2()
+    refreshed.failing_holds = [
+      failing('sha256:ff'),
+      failing('sha256:gg', { released: true, unmet: ['release *'] }),
+      failing('sha256:hh'),
+    ]
+    renderAt('/review', [page, refreshed])
+    await user.click(screen.getByRole('button', { name: 'Skip' }))
+    expect(where()).toBe('/review/hold/sha256%3Agg')
+    act(() => {
+      window.dispatchEvent(new Event('focus'))
+    })
+    expect(
+      await screen.findByText('You released it, and it stays in force: it stays listed while it stands.'),
+    ).toBeInTheDocument()
+
+    // Act
+    await user.click(screen.getByRole('button', { name: 'Skip' }))
+
+    // Assert: the walk goes on to the third, not back to the first.
+    expect(where()).toBe('/review/hold/sha256%3Ahh')
+  })
+
+  test('a hold the reviewer released without ending it, opened, still takes its operations and says so', () => {
+    const page = format2()
+    page.failing_holds = [failing('sha256:ff', { released: true, unmet: ['release *'] })]
+    renderAt('/review/hold/sha256%3Aff', page)
+
+    expect(
+      screen.getByText('You released it, and it stays in force: it stays listed while it stands.'),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Release hold' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Reattach hold' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Abstain' })).toBeInTheDocument()
   })
 
   test('a comment typed for a release goes with the hold to a reattachment, and back', async () => {

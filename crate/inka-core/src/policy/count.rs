@@ -16,11 +16,15 @@
 //! the counting tells reviewers apart, so one reviewer is one member of the
 //! set, and may satisfy several predicates of it.
 //!
-//! Holds, the expiry of `until:` and evidence are not read here: they stay
+//! The rules on holds are read here as well ([`HoldRules`]): a `release`
+//! rule says whose releases end a hold, and a `hold` rule which holds stop
+//! the nodes it selects (`policy-language.md` → Holds). Where a hold is in
+//! force, the expiry of `until:` and evidence are not read here: they stay
 //! as the counting and the evaluation decide them.
 
 use std::collections::HashMap;
 
+use crate::counting::same_approver;
 use crate::eval::{EvalError, PhaseOrder};
 use crate::graph::Side;
 use crate::record::v2::{Record, same_name};
@@ -30,7 +34,7 @@ use super::ast::{
     Atom, Compare, Declaration, DeclarationKind, Entry, Expr, Filter, Label, Member, Owner, Policy,
     Role, Rule, Selector, Target,
 };
-use super::{canonical, select};
+use super::{canonical, print, select};
 
 /// The rules of a policy that ask for acceptances of nodes, as they apply
 /// in the current phase.
@@ -80,24 +84,26 @@ impl<'a> NodeRules<'a> {
     /// `fresh(p)` of such a rule names a phase the declared order does not
     /// list: it cannot be compared, and `inka check` reports it.
     pub(crate) fn new(policy: &'a Policy, phases: &'a PhaseOrder) -> Result<Self, EvalError> {
-        let mut by_name = HashMap::new();
         let mut rules = Vec::new();
-        for declaration in &policy.declarations {
-            match &declaration.kind {
-                DeclarationKind::Role(role) => {
-                    by_name.entry(role.name.value.as_str()).or_insert(role);
-                }
-                DeclarationKind::Rule(rule) => {
-                    if let Some(rule) = node_rule(declaration, rule, phases)? {
-                        rules.push(rule);
-                    }
-                }
-                DeclarationKind::Phases(_) | DeclarationKind::Current(_) => {}
-            }
+        for (declaration, rule) in rules_of(policy) {
+            let Some(applying) = applying(declaration, rule, phases)? else {
+                continue;
+            };
+            let side = match rule.label.value {
+                Label::Accept => Side::Pro,
+                Label::Resolved => Side::Con,
+                Label::Release | Label::Hold => continue,
+            };
+            rules.push(NodeRule {
+                rule,
+                selector: applying.selector,
+                side,
+                heading: applying.heading,
+            });
         }
         Ok(Self {
             rules,
-            roles: by_name,
+            roles: roles_of(policy),
             phases,
         })
     }
@@ -112,12 +118,13 @@ impl<'a> NodeRules<'a> {
                 node.side == Some(rule.side) && select::selects_node(rule.selector, node)
             })
             .collect();
+        let subject = Subject::Node(node);
         let mut unmet = Vec::new();
         for rule in &applying {
             let kept: Vec<&Record> = acceptances
                 .iter()
                 .copied()
-                .filter(|record| self.keeps(rule.rule, record))
+                .filter(|record| keeps(rule.rule, record, self.phases))
                 .collect();
             // A rule on nodes without `require:` is an error of `inka
             // check`; until it is mended it asks for what cannot be given.
@@ -125,7 +132,7 @@ impl<'a> NodeRules<'a> {
                 .rule
                 .require
                 .as_ref()
-                .is_some_and(|require| self.met(&require.value, &kept, node));
+                .is_some_and(|require| met(&require.value, &kept, &subject, &self.roles));
             if !met {
                 unmet.push(rule.heading.clone());
             }
@@ -133,7 +140,11 @@ impl<'a> NodeRules<'a> {
         let kept = acceptances
             .iter()
             .copied()
-            .filter(|record| applying.iter().all(|rule| self.keeps(rule.rule, record)))
+            .filter(|record| {
+                applying
+                    .iter()
+                    .all(|rule| keeps(rule.rule, record, self.phases))
+            })
             .collect();
         Verdict {
             applies: !applying.is_empty(),
@@ -141,82 +152,325 @@ impl<'a> NodeRules<'a> {
             kept,
         }
     }
+}
 
-    /// Whether the filters of `rule` keep `record`. A rule without `only:`
-    /// keeps every record.
-    fn keeps(&self, rule: &Rule, record: &Record) -> bool {
-        let Some(only) = &rule.only else {
-            return true;
-        };
-        only.value
+/// The rules of a policy on holds, as they apply in the current phase: the
+/// `release` rules, which say whose releases end a hold, and the `hold`
+/// rules, which say which holds stop the nodes they select
+/// (`policy-language.md` → Holds).
+#[derive(Debug)]
+pub(crate) struct HoldRules<'a> {
+    /// The `release` rules whose `when` holds, in the order of the file.
+    release: Vec<OnHolds<'a>>,
+    /// The `hold` rules whose `when` holds, in the order of the file.
+    hold: Vec<OnHolds<'a>>,
+    roles: HashMap<&'a str, &'a Role>,
+    phases: PhaseOrder,
+}
+
+/// One rule on holds, with the heading blame names it by.
+#[derive(Debug)]
+struct OnHolds<'a> {
+    rule: &'a Rule,
+    selector: &'a Selector,
+    heading: String,
+}
+
+impl<'a> HoldRules<'a> {
+    /// The rules of `policy` on holds, in the current phase of `phases`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EvalError::UnknownPolicyPhase`] when a `when` or a
+    /// `fresh(p)` of a rule names a phase the declared order does not list.
+    pub(crate) fn new(policy: &'a Policy, phases: PhaseOrder) -> Result<Self, EvalError> {
+        let mut release = Vec::new();
+        let mut hold = Vec::new();
+        for (declaration, rule) in rules_of(policy) {
+            let Some(applying) = applying(declaration, rule, &phases)? else {
+                continue;
+            };
+            let on_holds = OnHolds {
+                rule,
+                selector: applying.selector,
+                heading: applying.heading,
+            };
+            match rule.label.value {
+                Label::Release => release.push(on_holds),
+                Label::Hold => hold.push(on_holds),
+                Label::Accept | Label::Resolved => {}
+            }
+        }
+        Ok(Self {
+            release,
+            hold,
+            roles: roles_of(policy),
+            phases,
+        })
+    }
+
+    /// The headings of the `release` rules on `hold`, in force on the nodes
+    /// `in_force_on`, that `releases`, the releases that refer to it, do not
+    /// meet, in the order of the file. With none on the hold, none.
+    ///
+    /// A `release` rule is on a hold when its selector selects a node the
+    /// hold is in force on — or, for a hold in force on none, the node it
+    /// was placed on, with the kind, the id and the tags its record carries
+    /// — and the hold was recorded with every tag after `held`. A rule is
+    /// met when its requirement holds of the reviewers of the releases its
+    /// filters keep, one per reviewer.
+    pub(crate) fn release(
+        &self,
+        hold: &Record,
+        in_force_on: &[&ViewNode],
+        releases: &[&Record],
+    ) -> Vec<String> {
+        let applying: Vec<&OnHolds<'a>> = self
+            .release
             .iter()
-            .all(|filter: &Entry<Filter>| self.filter_keeps(&filter.value, record))
-    }
-
-    fn filter_keeps(&self, filter: &Filter, record: &Record) -> bool {
-        match filter {
-            // Recorded in the current phase. A project without phases has
-            // no current phase, and keeps nothing by it.
-            Filter::Fresh(None) => self.phases.current() == Some(record.phase()),
-            // Recorded in `p` or a later phase. A record whose phase the
-            // order does not list cannot be shown to be that late, and is
-            // left out.
-            Filter::Fresh(Some(phase)) => {
-                match (
-                    self.phases.ordinal(record.phase()),
-                    self.phases.ordinal(phase),
-                ) {
-                    (Some(recorded), Some(from)) => recorded >= from,
-                    _ => false,
-                }
+            .filter(|rule| {
+                rule.rule
+                    .held
+                    .iter()
+                    .all(|tag| hold.tags().contains(&tag.value))
+                    && selects_hold(rule.selector, hold, in_force_on)
+            })
+            .collect();
+        let subject = Subject::Hold { hold, in_force_on };
+        let mut unmet = Vec::new();
+        for rule in &applying {
+            let kept = one_per_reviewer(
+                releases
+                    .iter()
+                    .copied()
+                    .filter(|record| keeps(rule.rule, record, &self.phases)),
+            );
+            // A `release` rule without `require:` is an error of `inka
+            // check`; until it is mended it lets no one release.
+            let met = rule
+                .rule
+                .require
+                .as_ref()
+                .is_some_and(|require| met(&require.value, &kept, &subject, &self.roles));
+            if !met {
+                unmet.push(rule.heading.clone());
             }
-            // Its signature is verified: it is signed, and its certificate
-            // was read as it was verified when the records were loaded.
-            Filter::Signed => record.signature().is_some() && record.signer().is_some(),
-            Filter::Frontend(names) => names.iter().any(|name| name == record.frontend().name()),
         }
+        unmet
     }
 
-    /// Whether `expr` holds of the reviewers of `set`, one per record.
-    fn met(&self, expr: &Expr, set: &[&Record], node: &ViewNode) -> bool {
-        match expr {
-            Expr::Or(operands) => operands.iter().any(|operand| self.met(operand, set, node)),
-            Expr::And(operands) => operands.iter().all(|operand| self.met(operand, set, node)),
-            Expr::Atom(atom) => self.atom(&atom.value, set, node),
-        }
-    }
-
-    fn atom(&self, atom: &Atom, set: &[&Record], node: &ViewNode) -> bool {
-        match atom {
-            Atom::Any(count) => at_least(set.len(), *count),
-            Atom::Role { name, count } => {
-                let holding = self.roles.get(name.as_str()).map_or(0, |role| {
-                    set.iter().filter(|record| holds_role(role, record)).count()
-                });
-                at_least(holding, count.unwrap_or(1))
-            }
-            Atom::Including(member) => set.iter().any(|record| is_member(member, record)),
-            Atom::Owner(Owner::Node) => set.iter().any(|record| {
-                self.roles.values().any(|role| {
-                    role.tags.iter().any(|tag| node.tags.contains(&tag.value))
-                        && holds_role(role, record)
+    /// The `hold` rules on `node` whose filters leave `hold` out, in the
+    /// order of the file: `hold` stops `node`, a node it is in force on,
+    /// only when there is none. With no `hold` rule on the node, every hold
+    /// does.
+    pub(crate) fn left_out_by(&self, hold: &Record, node: &ViewNode) -> Vec<LeftOut> {
+        self.hold
+            .iter()
+            .filter(|rule| select::selects_node(rule.selector, node))
+            .filter_map(|rule| {
+                let only = rule.rule.only.as_ref()?;
+                let filters: Vec<String> = only
+                    .value
+                    .iter()
+                    .filter(|filter| !filter_keeps(&filter.value, hold, &self.phases))
+                    .map(|filter| print::filter(&filter.value))
+                    .collect();
+                (!filters.is_empty()).then(|| LeftOut {
+                    rule: rule.heading.clone(),
+                    filters,
                 })
-            }),
-            // `owner(hold)` and `holder` speak of a hold, which a rule on
-            // nodes does not have: `inka check` rejects them outside a
-            // `release` rule. `forbidden` is never met.
-            Atom::Owner(Owner::Hold) | Atom::Holder | Atom::Forbidden => false,
-        }
+            })
+            .collect()
     }
 }
 
-/// The rule `declaration` declares, when it is a rule on nodes that asks for
-/// acceptances and its `when` holds in the current phase of `phases`.
-fn node_rule<'a>(
+/// A `hold` rule that leaves a hold out of the holds that stop a node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftOut {
+    /// The heading of the rule in canonical form.
+    pub rule: String,
+    /// The filters of its `only:` the hold does not pass, as written.
+    pub filters: Vec<String>,
+}
+
+/// Whether `selector` selects a node `hold` stands at: one of
+/// `in_force_on`, the nodes it is in force on, or, when it is in force on
+/// none, the node it was placed on, as its record describes it.
+fn selects_hold(selector: &Selector, hold: &Record, in_force_on: &[&ViewNode]) -> bool {
+    if in_force_on.is_empty() {
+        return select::selects_recorded(
+            selector,
+            hold.target().kind(),
+            hold.target().id(),
+            hold.tags(),
+        );
+    }
+    in_force_on
+        .iter()
+        .any(|node| select::selects_node(selector, node))
+}
+
+/// `records`, the first of each reviewer only, as the counting tells
+/// reviewers apart ([`same_approver`]): a reviewer is one member of the set
+/// a requirement is asked of, however often they recorded.
+fn one_per_reviewer<'r>(records: impl Iterator<Item = &'r Record>) -> Vec<&'r Record> {
+    let mut kept: Vec<&Record> = Vec::new();
+    for record in records {
+        if !kept.iter().any(|earlier| same_approver(earlier, record)) {
+            kept.push(record);
+        }
+    }
+    kept
+}
+
+/// What a requirement is asked about: a node, for the rules that ask for
+/// its acceptances, or a hold, for the rules that say who may release it.
+#[derive(Debug, Clone, Copy)]
+enum Subject<'s> {
+    Node(&'s ViewNode),
+    Hold {
+        hold: &'s Record,
+        /// The nodes the hold is in force on.
+        in_force_on: &'s [&'s ViewNode],
+    },
+}
+
+/// Every rule of `policy`, with the declaration that declares it, in the
+/// order of the file.
+fn rules_of(policy: &Policy) -> impl Iterator<Item = (&Declaration, &Rule)> {
+    policy
+        .declarations
+        .iter()
+        .filter_map(|declaration| match &declaration.kind {
+            DeclarationKind::Rule(rule) => Some((declaration, &**rule)),
+            DeclarationKind::Role(_) | DeclarationKind::Phases(_) | DeclarationKind::Current(_) => {
+                None
+            }
+        })
+}
+
+/// Each role of `policy` by name: the first declaration of a name, as `inka
+/// check` reads a name declared twice.
+fn roles_of(policy: &Policy) -> HashMap<&str, &Role> {
+    let mut by_name = HashMap::new();
+    for declaration in &policy.declarations {
+        if let DeclarationKind::Role(role) = &declaration.kind {
+            by_name.entry(role.name.value.as_str()).or_insert(role);
+        }
+    }
+    by_name
+}
+
+/// Whether the filters of `rule` keep `record`. A rule without `only:`
+/// keeps every record.
+fn keeps(rule: &Rule, record: &Record, phases: &PhaseOrder) -> bool {
+    let Some(only) = &rule.only else {
+        return true;
+    };
+    only.value
+        .iter()
+        .all(|filter: &Entry<Filter>| filter_keeps(&filter.value, record, phases))
+}
+
+fn filter_keeps(filter: &Filter, record: &Record, phases: &PhaseOrder) -> bool {
+    match filter {
+        // Recorded in the current phase. A project without phases has no
+        // current phase, and keeps nothing by it.
+        Filter::Fresh(None) => phases.current() == Some(record.phase()),
+        // Recorded in `p` or a later phase. A record whose phase the order
+        // does not list cannot be shown to be that late, and is left out.
+        Filter::Fresh(Some(phase)) => {
+            match (phases.ordinal(record.phase()), phases.ordinal(phase)) {
+                (Some(recorded), Some(from)) => recorded >= from,
+                _ => false,
+            }
+        }
+        // Its signature is verified: it is signed, and its certificate was
+        // read as it was verified when the records were loaded.
+        Filter::Signed => record.signature().is_some() && record.signer().is_some(),
+        Filter::Frontend(names) => names.iter().any(|name| name == record.frontend().name()),
+    }
+}
+
+/// Whether `expr` holds of the reviewers of `set`, one per record, asked
+/// about `subject`.
+fn met(expr: &Expr, set: &[&Record], subject: &Subject<'_>, roles: &HashMap<&str, &Role>) -> bool {
+    match expr {
+        Expr::Or(operands) => operands
+            .iter()
+            .any(|operand| met(operand, set, subject, roles)),
+        Expr::And(operands) => operands
+            .iter()
+            .all(|operand| met(operand, set, subject, roles)),
+        Expr::Atom(atom) => atom_met(&atom.value, set, subject, roles),
+    }
+}
+
+fn atom_met(
+    atom: &Atom,
+    set: &[&Record],
+    subject: &Subject<'_>,
+    roles: &HashMap<&str, &Role>,
+) -> bool {
+    // Whether a reviewer of the set holds a role in charge of a tag for
+    // which `tagged` answers.
+    let owner = |tagged: &dyn Fn(&str) -> bool| {
+        set.iter().any(|record| {
+            roles.values().any(|role| {
+                role.tags.iter().any(|tag| tagged(&tag.value)) && holds_role(role, record)
+            })
+        })
+    };
+    match (atom, subject) {
+        (Atom::Any(count), _) => at_least(set.len(), *count),
+        (Atom::Role { name, count }, _) => {
+            let holding = roles.get(name.as_str()).map_or(0, |role| {
+                set.iter().filter(|record| holds_role(role, record)).count()
+            });
+            at_least(holding, count.unwrap_or(1))
+        }
+        (Atom::Including(member), _) => set.iter().any(|record| is_member(member, record)),
+        (Atom::Owner(Owner::Node), Subject::Node(node)) => {
+            owner(&|tag| node.tags.iter().any(|carried| carried == tag))
+        }
+        // In a `release` rule, a tag of any node the hold is in force on.
+        (Atom::Owner(Owner::Node), Subject::Hold { in_force_on, .. }) => owner(&|tag| {
+            in_force_on
+                .iter()
+                .any(|node| node.tags.iter().any(|carried| carried == tag))
+        }),
+        // A tag the hold was recorded with: those of the node it was placed
+        // on, at that time.
+        (Atom::Owner(Owner::Hold), Subject::Hold { hold, .. }) => {
+            owner(&|tag| hold.tags().iter().any(|carried| carried == tag))
+        }
+        // The reviewer who placed the hold released it, told apart as the
+        // counting tells reviewers apart.
+        (Atom::Holder, Subject::Hold { hold, .. }) => {
+            set.iter().any(|record| same_approver(record, hold))
+        }
+        // `owner(hold)` and `holder` speak of a hold, which a rule on nodes
+        // does not have: `inka check` rejects them outside a `release` rule.
+        // `forbidden` is never met.
+        (Atom::Owner(Owner::Hold) | Atom::Holder, Subject::Node(_)) | (Atom::Forbidden, _) => false,
+    }
+}
+
+/// A rule on nodes that applies in the current phase, with what is read of
+/// it to select what it applies to.
+struct Applying<'a> {
+    selector: &'a Selector,
+    /// The heading in canonical form, by which a rule is told apart.
+    heading: String,
+}
+
+/// The rule `declaration` declares, when it selects nodes and its `when`
+/// holds in the current phase of `phases`.
+fn applying<'a>(
     declaration: &'a Declaration,
     rule: &'a Rule,
     phases: &PhaseOrder,
-) -> Result<Option<NodeRule<'a>>, EvalError> {
+) -> Result<Option<Applying<'a>>, EvalError> {
     // Every phase the rule names is checked, whether or not it applies now:
     // a rule cannot be quietly read as not applying for a phase it misspells.
     if let Some(only) = &rule.only {
@@ -226,11 +480,6 @@ fn node_rule<'a>(
             }
         }
     }
-    let side = match rule.label.value {
-        Label::Accept => Side::Pro,
-        Label::Resolved => Side::Con,
-        Label::Release | Label::Hold => return Ok(None),
-    };
     let Target::Nodes(selector) = &rule.target.value else {
         return Ok(None);
     };
@@ -250,10 +499,8 @@ fn node_rule<'a>(
             return Ok(None);
         }
     }
-    Ok(Some(NodeRule {
-        rule,
+    Ok(Some(Applying {
         selector,
-        side,
         heading: canonical::heading(declaration),
     }))
 }

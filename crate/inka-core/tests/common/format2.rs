@@ -178,14 +178,27 @@ impl Project {
             issuers: inka_core::identity::Issuers::shipped(),
             device,
         };
-        recording::apply(
-            &reviewer,
-            &argument.view,
-            &argument.evidence,
-            None,
-            operation,
-            timestamp,
-        )
+        recording::apply_to(&reviewer, &argument, None, operation, timestamp)
+    }
+
+    /// The defeaters a session of `approver`, unsigned, does not register
+    /// since its hold would be left out by their `hold` rules.
+    #[allow(dead_code)]
+    pub fn unregistrable(&mut self, approver: &str) -> Vec<recording::Unregistrable> {
+        let timestamp = self.now();
+        let argument = self.argument();
+        let store = self.store();
+        let storage = inka_core::storage::WorkingTree::new(self.dir.path());
+        let reviewer = Reviewer {
+            storage: &storage,
+            records_dir: &store,
+            approver,
+            phase: &argument.manifest.phases.current,
+            frontend: Frontend::Review,
+            issuers: inka_core::identity::Issuers::shipped(),
+            device: None,
+        };
+        recording::unregistrable(&reviewer, &argument, timestamp).expect("the records read")
     }
 
     /// The one record an operation that must be taken writes.

@@ -216,13 +216,26 @@ ever reduces what counts, so the full list is an option.
 ## Holds
 
 - **Who may release.** A hold ends when the counting releases that refer to it meet every `release` rule on the
-  hold. Until they do, the hold stays in force, and the blame says which rule is not met. With no `release` rule
-  on a hold, any one counting release ends it.
+  hold. Until they do, the hold stays in force, and the blame says which rule is not met: after what it says of
+  the hold, `` ; the releases do not meet the rule `release *` of the policy ``, once for each such rule, and nothing
+  while no release refers to the hold. With no `release` rule on a hold, any one counting release ends it.
+- **Which rules are on a hold.** A `release` rule is on a hold when its `when` holds, the hold was recorded with
+  every tag after `held`, and its selector selects a node the hold is in force on. A hold in force on no node is
+  selected by the node it was placed on, as its record describes it: its kind, its id, and the tags it was
+  recorded with.
 - **Which holds stop.** A `hold` rule selects nodes and filters the holds on them with `only`. A hold left out
   stops nothing. With no `hold` rule on a node, every hold on it counts. A hold counts only when it passes every
   `hold` rule on its node.
+- **A hold left out is still listed.** It stays wherever the holds in force are listed, marked on each node it is
+  left out on with the rule that leaves it out: `` left out by the rule `hold * #power` of the policy: it
+  stops nothing here ``. Whether it fails the overall result is decided as for any hold, by where it is in force.
 - **Defeaters.** The registration of a defeater is a hold on it, so it follows the `hold` rules of the defeater. A
-  defeater whose only holds are left out is not registered.
+  defeater whose only holds are left out is not registered. A session does not write a registration hold that
+  those rules would leave out, since it would register nothing and another would be written at every start; it
+  says so instead, with the rule and the filters the hold would not pass, and the defeater waits for a session
+  whose hold the rules keep. Where the device of the session has only a certificate, and the key signs the
+  hold after the core drafts it, as under a page, the hold is judged as the record that key will sign: `signed`
+  keeps it (`spec.md`, Recording).
 - An acceptance rule asks for more the more rules there are. A `hold` rule asks for less: it reduces the holds that
   count. It is a part of the policy like any rule, so adding one changes the list and needs its acceptance (see
   [Reviewing the policy](#reviewing-the-policy)).

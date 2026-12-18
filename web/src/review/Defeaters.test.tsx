@@ -50,6 +50,7 @@ function hold(comment: string): HoldData {
     target: 'fiat:leaf',
     text: null,
     abstained: false,
+    released: false,
     tags: [],
     without_target: false,
     same_as_now: true,

@@ -555,6 +555,67 @@ fn a_session_under_a_certificate_alone_started_once_returns_its_registrations() 
 }
 
 #[test]
+fn a_certificate_alone_registers_a_defeater_whose_hold_rule_keeps_signed_holds() {
+    // Arrange: a project of format 3 whose policy keeps only signed holds
+    // on its defeater, which no record registers.
+    let files: Files = [
+        (
+            "inka.toml",
+            "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+             [policy]\nfile = \"project.inkapolicy\"\n",
+        ),
+        (
+            "project.inkapolicy",
+            "phases { draft, pdr }\ncurrent pdr\n\nhold doubt {\n    only: signed\n}\n",
+        ),
+        (
+            "argument/main.inka",
+            "objective root {\n    ```\n    the claim\n    ```\n    supporters: cell\n    \
+             defeaters: doubt\n}\n\nfiat cell {\n    ```\n    the cell\n    ```\n}\n\n\
+             fiat doubt {\n    ```\n    the claim is too strong\n    ```\n}\n",
+        ),
+    ]
+    .into_iter()
+    .map(|(path, content)| (path.to_owned(), content.as_bytes().to_vec()))
+    .collect();
+    let device = iwata_s_device();
+    let certified = Device::certified(
+        device.certificate().clone(),
+        Issuers::shipped(),
+        1_797_292_800,
+    )
+    .expect("the certificate holds");
+
+    // Act: a session without a device, one under the certificate alone,
+    // and one of the device that signs.
+    let start = |device: Option<&Device>| {
+        files::start(&files, "iwata", &stamp(), Issuers::shipped(), device)
+            .expect("paths inside the project")
+    };
+    let unsigned = start(None);
+    let drafted = start(Some(&certified));
+    let signed = start(Some(&device));
+
+    // Assert: the rule leaves the unsigned hold out, so it is not written;
+    // the draft is held to the rule as the record its key will sign, and is
+    // registered as the device registers it.
+    assert_eq!(unsigned.failed, None);
+    assert_eq!(unsigned.holds, []);
+    assert_eq!(signed.failed, None);
+    assert_eq!(
+        signed
+            .holds
+            .iter()
+            .map(|hold| hold.target.as_str())
+            .collect::<Vec<_>>(),
+        ["fiat:doubt"]
+    );
+    assert_eq!(drafted.failed, None);
+    assert_eq!(drafted.holds, signed.holds);
+    assert!(drafted.more);
+}
+
+#[test]
 fn a_repeat_under_a_certificate_alone_must_say_why_as_one_by_the_key_must() {
     let device = iwata_s_device();
     let certified = Device::certified(

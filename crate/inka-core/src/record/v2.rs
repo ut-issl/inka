@@ -328,6 +328,19 @@ impl Record {
         }
     }
 
+    /// The record as it reads once the key `signer`'s certificate certifies
+    /// has signed it: what the rules of a policy are asked about for a
+    /// draft under a certificate alone ([`crate::identity::Device::sign`]),
+    /// which is no one's until then. Nothing here verifies; it is for
+    /// asking, and what is written is the draft.
+    #[must_use]
+    pub(crate) fn as_signed_by(&self, signer: &Signer) -> Self {
+        Self {
+            signer: Verified(Some(signer.clone())),
+            ..self.clone()
+        }
+    }
+
     /// The one place every record invariant is spelled: construction and
     /// deserialization both end here.
     fn validate(&self) -> Result<(), RecordError> {

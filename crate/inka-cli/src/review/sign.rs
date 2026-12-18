@@ -13,6 +13,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use inka_core::argument::{Argument, load_argument_with};
+use inka_core::counting::HoldRuling;
 use inka_core::hash::ViewHash;
 use inka_core::identity::{Issuers, Signer};
 use inka_core::judge::{self, Judge};
@@ -61,11 +62,24 @@ impl Reading {
     }
 
     /// The holds offered to `signer` that this session has not passed by.
-    fn offered(&self, signer: &Signer, passed: &HashSet<RecordId>) -> Vec<&Record> {
-        sign_again::offered(&self.records, signer)
+    ///
+    /// # Errors
+    ///
+    /// Says why the holds cannot be read under the policy of the project,
+    /// such as a rule that names a phase the policy does not declare:
+    /// nothing is then known to be offered, which is not the same as
+    /// nothing being offered.
+    fn offered(&self, signer: &Signer, passed: &HashSet<RecordId>) -> Result<Vec<&Record>, String> {
+        let ruling = HoldRuling::of(&self.argument).map_err(|error| error.to_string())?;
+        Ok(sign_again::offered(&ruling, &self.records, signer)
             .into_iter()
             .filter(|hold| !passed.contains(&hold.id()))
-            .collect()
+            .collect())
+    }
+
+    /// How many holds are offered to `signer`, those passed by included.
+    fn left(&self, signer: &Signer) -> Result<usize, String> {
+        Ok(self.offered(signer, &HashSet::new())?.len())
     }
 }
 
@@ -108,11 +122,17 @@ pub(super) fn run(
             Ok(reading) => reading,
             Err(message) => return fail(&message, err, color),
         };
-        let offered = reading.offered(signer, &passed);
+        let offered = match reading.offered(signer, &passed) {
+            Ok(offered) => offered,
+            Err(message) => return fail(&message, err, color),
+        };
         let Some(hold) = offered.first().copied() else {
             if introduced {
                 // The holds passed by are still unsigned.
-                let left = reading.offered(signer, &HashSet::new()).len();
+                let left = match reading.left(signer) {
+                    Ok(left) => left,
+                    Err(message) => return fail(&message, err, color),
+                };
                 writeln!(out, "holds signed: {taken}; {}", left_to_sign(left))?;
             } else {
                 writeln!(out, "no unsigned hold to sign")?;
@@ -144,7 +164,10 @@ pub(super) fn run(
                 continue;
             }
             _ => {
-                let left = reading.offered(signer, &HashSet::new()).len();
+                let left = match reading.left(signer) {
+                    Ok(left) => left,
+                    Err(message) => return fail(&message, err, color),
+                };
                 writeln!(out, "holds signed: {taken}; {}", left_to_sign(left))?;
                 break;
             }
@@ -247,9 +270,10 @@ fn changed(error: &DecideError, project_dir: &Path, signer: &Signer, id: RecordI
     has_changed(error)
         || (matches!(error, DecideError::Refused(_))
             && Reading::take(project_dir).is_ok_and(|now| {
-                !now.offered(signer, &HashSet::new())
-                    .iter()
-                    .any(|hold| hold.id() == id)
+                // A project whose holds no longer read is not known to
+                // have stopped offering the hold: the refusal is said.
+                now.offered(signer, &HashSet::new())
+                    .is_ok_and(|offered| !offered.iter().any(|hold| hold.id() == id))
             }))
 }
 
@@ -453,6 +477,24 @@ mod tests {
         .expect("the manifest writes");
         fs::create_dir(dir.path().join("argument")).expect("the directory creates");
         fs::write(dir.path().join("argument/arg.inka"), argument).expect("the argument writes");
+        dir
+    }
+
+    /// A project of format 3 whose argument is `ARGUMENT`, under a policy
+    /// with the phase `M0` and `rules`.
+    fn project_under(rules: &str) -> tempfile::TempDir {
+        let dir = project();
+        fs::write(
+            dir.path().join("inka.toml"),
+            "[project]\nname = \"sign\"\nformat = 3\n\n[values]\nfiles = []\n\n[policy]\nfile = \
+             \"project.inkapolicy\"\n",
+        )
+        .expect("the manifest writes");
+        fs::write(
+            dir.path().join("project.inkapolicy"),
+            format!("phases {{ M0 }}\ncurrent M0\n\n{rules}"),
+        )
+        .expect("the policy writes");
         dir
     }
 
@@ -711,6 +753,82 @@ mod tests {
     }
 
     #[test]
+    fn a_hold_whose_only_signed_release_a_release_rule_does_not_allow_is_offered() {
+        // Only the holder releases: suzuki's signed release of sato's hold
+        // ends nothing, and settles nothing.
+        let dir = project_under("release * {\n    require: holder\n}\n");
+        let held = hold(dir.path(), "sato", "leaf", "not given yet");
+        let suzuki = device_in(configured("suzuki", "2002", 7).path());
+        decide(
+            dir.path(),
+            "suzuki",
+            Some(suzuki),
+            Decision::Release {
+                hold: held.clone(),
+                comment: Some("given now".to_owned()),
+            },
+        );
+
+        let (outcome, out, err) = sign_holds(dir.path(), iwata(), "s\n");
+
+        assert!(matches!(outcome, Outcome::Ok), "{out}{err}");
+        assert_eq!(offered(&out), [held], "{out}");
+    }
+
+    #[test]
+    fn a_policy_whose_rule_names_a_phase_it_does_not_declare_fails_and_says_why() {
+        // An unsigned hold recorded while the policy read; a `release` rule
+        // then names `MISSING`, which `phases` does not list.
+        let dir = project_under("release * {\n    require: holder\n}\n");
+        hold(dir.path(), "sato", "leaf", "not given yet");
+        let before = store(dir.path());
+        fs::write(
+            dir.path().join("project.inkapolicy"),
+            "phases { M0 }\ncurrent M0\n\nrelease * when phase == MISSING {\n    require: \
+             any(1)\n}\n",
+        )
+        .expect("the policy writes");
+
+        let (outcome, out, err) = sign_holds(dir.path(), iwata(), "g\n");
+
+        // The hold is not said to be absent: the command fails with the
+        // rule's fault, and writes nothing.
+        assert!(matches!(outcome, Outcome::Failed), "{out}{err}");
+        assert!(!out.contains("no unsigned hold to sign"), "{out}");
+        assert!(
+            err.contains(
+                "a rule of the policy names the phase `MISSING`, which its `phases` does not list"
+            ),
+            "{err}"
+        );
+        assert_eq!(store(dir.path()), before);
+    }
+
+    #[test]
+    fn a_hold_whose_only_signed_release_was_made_in_a_front_end_left_out_is_offered() {
+        // Releases count when made in the browser; suzuki's was made in
+        // `inka review`.
+        let dir =
+            project_under("release * {\n    require: any(1)\n    only: frontend(browser)\n}\n");
+        let held = hold(dir.path(), "sato", "leaf", "not given yet");
+        let suzuki = device_in(configured("suzuki", "2002", 7).path());
+        decide(
+            dir.path(),
+            "suzuki",
+            Some(suzuki),
+            Decision::Release {
+                hold: held.clone(),
+                comment: Some("given now".to_owned()),
+            },
+        );
+
+        let (outcome, out, err) = sign_holds(dir.path(), iwata(), "s\n");
+
+        assert!(matches!(outcome, Outcome::Ok), "{out}{err}");
+        assert_eq!(offered(&out), [held], "{out}");
+    }
+
+    #[test]
     fn signing_appends_one_signed_hold_that_says_the_same_and_leaves_every_line_as_it_was() {
         // Arrange: iwata has a signed record already, so the file the hold
         // is appended to is not new.
@@ -883,7 +1001,7 @@ mod tests {
         // for the change it is.
         assert!(
             out.contains(&format!(
-                "> the hold {released} is not signed again: a signed release refers to it; the \
+                "> the hold {released} is not signed again: signed releases end it; the \
                  records have changed since this hold was shown: showing what is offered as they \
                  read now\n"
             )),

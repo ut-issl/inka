@@ -35,6 +35,24 @@ text: StoredView | null,
  */
 abstained: boolean,
 /**
+ * Whether the page's reviewer has released it, and the releases did
+ * not end it: they are not asked about it again. `false` on a page
+ * read for no reviewer.
+ */
+released: boolean,
+/**
+ * The `release` rules on it that the releases referring to it do not
+ * meet, by their headings in canonical form: what keeps it in force
+ * after a release. Left out when no release refers to it.
+ */
+unmet?: Array<string>,
+/**
+ * The `hold` rules on the node it is listed under that leave it out,
+ * by their headings in canonical form: it is in force there and stops
+ * nothing. Left out when it stops the node.
+ */
+left_out_by?: Array<string>,
+/**
  * The tags the node it was placed on carried when it was recorded:
  * what holds are found by. They decide nothing about where it is in
  * force.

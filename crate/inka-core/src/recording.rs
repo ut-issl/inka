@@ -8,14 +8,17 @@
 //! - A comment is required on a hold, on a release, and on any record whose
 //!   target already has a record from the same approver. A first accept and
 //!   a first abstain need none.
-//! - While a hold that has not been released is in force on a node, an
-//!   accept or a resolved on it is not recorded. A hold and an abstain can
-//!   always be recorded.
+//! - While a hold that has not been released stops a node, an accept or a
+//!   resolved on it is not recorded. A hold the `hold` rules of the node
+//!   leave out stops nothing. A hold and an abstain can always be recorded.
 //! - An acceptance is an accept on a node of the pro side and a resolved on
 //!   one of the con side; the label is not the reviewer's to choose.
-//! - A release ends the hold it names, and nothing else ends one. With no
-//!   policy, anyone may release. An abstain may name a hold instead of
-//!   judging a node: the hold stays in force.
+//! - Releases end the hold they name, and nothing else ends one. With no
+//!   policy, or no `release` rule on the hold, any one release ends it;
+//!   otherwise the releases must meet every `release` rule on it, and one
+//!   that does not is recorded all the same and leaves the hold in force,
+//!   to be released further. An abstain may name a hold instead of judging
+//!   a node: the hold stays in force.
 //! - A release and an abstain on a hold carry the target, the view hash and
 //!   the side of the hold they refer to.
 //! - Reattaching a hold that fails the overall result is a new hold on a
@@ -34,12 +37,13 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use crate::argument::Argument;
-use crate::counting::{Current, Reviewing, held_nodes, place};
+use crate::counting::{HoldRuling, LeftOut, Reviewing, held_nodes};
 use crate::eval::EvalError;
 use crate::evidence::EvidenceSet;
 use crate::graph::Side;
 use crate::hash::ViewHash;
 use crate::judge::Judge;
+use crate::manifest::PhasesSection;
 use crate::record::v2::{Label, Record, RecordFields, RecordId};
 use crate::record::{Target, Timestamp};
 use crate::records;
@@ -275,7 +279,7 @@ fn source_with(
 }
 
 /// Checks that the hold `from` can be turned into a defeater on the node
-/// `on`: that it is there, not released, and in force on that node as the
+/// `on`: that it is there, not ended, and in force on that node as the
 /// argument reads now — where the hold is, not where it was addressed, so
 /// that one that followed a renamed node converts. It is checked before
 /// anything is edited: the release that goes with the defeater would
@@ -290,17 +294,11 @@ fn in_force_on_the_node(
         .iter()
         .find(|record| record.label() == Label::Hold && record.id() == from)
         .ok_or(Refusal::NoSuchHold { id: from })?;
-    let released = existing
-        .iter()
-        .any(|record| record.label() == Label::Release && record.re() == Some(from));
-    if released {
+    let ruling = HoldRuling::of(argument).map_err(decide_error)?;
+    if ruling.ended(hold, existing) {
         return Err(Refusal::AlreadyReleased { id: from }.into());
     }
-    let current = Current::of(&argument.view, &argument.evidence).map_err(|error| match error {
-        EvalError::LocalView(error) => DecideError::LocalView(error),
-        other => unreachable!("reading the argument for holds only hashes it: {other}"),
-    })?;
-    let in_force_on = place(hold, &current).in_force_on;
+    let in_force_on = ruling.place(hold).in_force_on;
     if !in_force_on.contains(on) {
         return Err(Refusal::NotInForceOn {
             id: from,
@@ -419,10 +417,7 @@ pub(crate) fn raise<S: Storage>(
         view: &after.view,
         evidence: &after.evidence,
         existing,
-        current: Current::of(&after.view, &after.evidence).map_err(|error| match error {
-            EvalError::LocalView(error) => DecideError::LocalView(error),
-            other => unreachable!("reading the argument for holds only hashes it: {other}"),
-        })?,
+        ruling: HoldRuling::of(&after).map_err(decide_error)?,
         timestamp,
     };
     // The new block is written in the namespace of the block it argues
@@ -458,12 +453,14 @@ pub(crate) fn raise<S: Storage>(
 pub const REGISTERED_FROM_SOURCE: &str = "registered from source";
 
 /// The defeaters of the source that are not registered, by id, in the order
-/// of the view.
+/// of the view of `ruling`.
 ///
 /// A defeater is a node some node lists under `defeaters:`. A hold in
 /// `records`, released or not, is *of* a defeater when it either is
 /// addressed to its id or holds a text whose kind and view hash are the
-/// defeater's. The defeater is registered when, for each node that lists it
+/// defeater's, and it passes the `hold` rules of the defeater: the
+/// registration is a hold on it, and a hold those rules leave out registers
+/// nothing ([`HoldRuling::stops`]). The defeater is registered when, for each node that lists it
 /// now, some hold of it records the edge from that node to the node the
 /// hold is addressed to: the first step of the hold's recorded ancestry.
 ///
@@ -482,11 +479,9 @@ pub const REGISTERED_FROM_SOURCE: &str = "registered from source";
 /// not asked for one. A bind whose evidence is not imported is hashed with
 /// its reference, and is registered as any other defeater is.
 #[must_use]
-pub fn unregistered(
-    view: &ArgumentView,
-    evidence: &EvidenceSet,
-    records: &[Record],
-) -> Vec<String> {
+pub fn unregistered(ruling: &HoldRuling<'_>, records: &[Record]) -> Vec<String> {
+    let view = ruling.view();
+    let evidence = ruling.evidence();
     let listed: HashSet<&str> = view
         .nodes
         .iter()
@@ -507,8 +502,9 @@ pub fn unregistered(
             let of_it: Vec<&&Record> = holds
                 .iter()
                 .filter(|hold| {
-                    held_nodes(hold).contains(node.id.as_str())
-                        || (hold.target().kind() == node.mode && hold.view_hash() == hash)
+                    (held_nodes(hold).contains(node.id.as_str())
+                        || (hold.target().kind() == node.mode && hold.view_hash() == hash))
+                        && ruling.stops(hold, node)
                 })
                 .collect();
             let names = |lister: &str| {
@@ -523,6 +519,70 @@ pub fn unregistered(
         })
         .map(|node| node.id.clone())
         .collect()
+}
+
+/// A defeater a session does not register: the hold it would place on it
+/// is left out by the `hold` rules of the defeater, and so would register
+/// nothing (`policy-language.md` → Holds).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unregistrable {
+    /// The defeater, `<kind>:<id>`.
+    pub target: String,
+    /// The `hold` rules that leave the session's hold out, with the filters
+    /// it does not pass.
+    pub left_out: Vec<LeftOut>,
+}
+
+impl std::fmt::Display for Unregistrable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let rules: Vec<String> = self
+            .left_out
+            .iter()
+            .map(|left| format!("`{}` (only: {})", left.rule, left.filters.join(", ")))
+            .collect();
+        write!(
+            f,
+            "did not register {} from source: a hold of this session would be left out by the \
+             {} {} of the policy, and would register nothing; a session whose hold {} keeps \
+             registers it",
+            self.target,
+            if rules.len() == 1 { "rule" } else { "rules" },
+            rules.join(", "),
+            if rules.len() == 1 {
+                "the rule"
+            } else {
+                "the rules"
+            },
+        )
+    }
+}
+
+/// The defeaters a session of `reviewer` does not register when it starts
+/// at `timestamp`, in the order of the view: those whose `hold` rules
+/// would leave its registration hold out ([`Unregistrable`]).
+///
+/// # Errors
+///
+/// As [`apply_to`].
+pub fn unregistrable<S: Storage>(
+    reviewer: &Reviewer<'_, S>,
+    argument: &Argument,
+    timestamp: Timestamp,
+) -> Result<Vec<Unregistrable>, DecideError> {
+    let ruling = HoldRuling::of(argument).map_err(decide_error)?;
+    let state = State {
+        reviewer,
+        view: &argument.view,
+        evidence: &argument.evidence,
+        existing: records::load_dir_to_record_with(
+            reviewer.records_dir,
+            reviewer.storage,
+            reviewer.issuers,
+        )?,
+        ruling,
+        timestamp,
+    };
+    Ok(state.registration_plan()?.2)
 }
 
 /// A node whose text an unreleased hold has, listed by nodes that no
@@ -546,7 +606,8 @@ pub struct Uncovered {
 }
 
 /// The places an unreleased hold stands by its text and does not reach, in
-/// the order of the view.
+/// the order of the view of `ruling`. A hold is unreleased while the
+/// releases that refer to it do not end it ([`HoldRuling::ended`]).
 ///
 /// A hold is in force on every node of its kind and view hash, and reaches
 /// what lists a node that is taken away only through the ancestry a record
@@ -570,23 +631,13 @@ pub struct Uncovered {
 /// released, reattached or abstained on before anything else in a review;
 /// a further hold beside it would only stand in the way of that.
 #[must_use]
-pub fn uncovered(
-    view: &ArgumentView,
-    evidence: &EvidenceSet,
-    records: &[Record],
-) -> Vec<Uncovered> {
-    let released: HashSet<RecordId> = records
-        .iter()
-        .filter(|record| record.label() == Label::Release)
-        .filter_map(Record::re)
-        .collect();
+pub fn uncovered(ruling: &HoldRuling<'_>, records: &[Record]) -> Vec<Uncovered> {
+    let view = ruling.view();
+    let evidence = ruling.evidence();
     let unreleased: Vec<&Record> = records
         .iter()
-        .filter(|record| record.label() == Label::Hold && !released.contains(&record.id()))
+        .filter(|record| record.label() == Label::Hold && !ruling.ended(record, records))
         .collect();
-    let Ok(current) = Current::of(view, evidence) else {
-        return Vec::new();
-    };
     let mut found = Vec::new();
     for node in view.nodes.iter().filter(|node| node.side.is_some()) {
         let Ok(local) = current_local(view, node, evidence) else {
@@ -604,7 +655,7 @@ pub fn uncovered(
         let standing: Vec<&Record> = of_text
             .iter()
             .copied()
-            .filter(|hold| !place(hold, &current).fails())
+            .filter(|hold| !ruling.place(hold).fails())
             .collect();
         if !standing.is_empty() {
             found.extend(place_of(view, node, &of_text, of_text[0], None));
@@ -638,7 +689,7 @@ pub fn uncovered(
             let Some(first) = of_it
                 .iter()
                 .copied()
-                .find(|hold| !place(hold, &current).fails())
+                .find(|hold| !ruling.place(hold).fails())
             else {
                 continue;
             };
@@ -887,25 +938,22 @@ struct State<'a, S> {
     view: &'a ArgumentView,
     evidence: &'a EvidenceSet,
     existing: Vec<Record>,
-    current: Current,
+    /// Which holds are ended, and which nodes a hold stops, under the
+    /// policy of the project.
+    ruling: HoldRuling<'a>,
     timestamp: Timestamp,
 }
 
 impl<S> State<'_, S> {
-    /// The holds no release refers to.
+    /// The holds the releases that refer to them do not end: a release the
+    /// `release` rules on a hold do not let end it leaves it unreleased.
     fn unreleased(&self) -> impl Iterator<Item = &Record> {
-        let released: HashSet<RecordId> = self
-            .existing
-            .iter()
-            .filter(|record| record.label() == Label::Release)
-            .filter_map(Record::re)
-            .collect();
-        self.existing
-            .iter()
-            .filter(move |record| record.label() == Label::Hold && !released.contains(&record.id()))
+        self.existing.iter().filter(|record| {
+            record.label() == Label::Hold && !self.ruling.ended(record, &self.existing)
+        })
     }
 
-    /// The hold `id` names, which must be there and not released.
+    /// The hold `id` names, which must be there and not ended.
     fn hold(&self, id: RecordId) -> Result<&Record, Refusal> {
         let hold = self
             .existing
@@ -1097,7 +1145,7 @@ impl<S> State<'_, S> {
         expected: Expected,
     ) -> Result<(Vec<(ViewHash, crate::hash::StoredView)>, Vec<Record>), DecideError> {
         let old = self.hold(hold)?;
-        let placement = place(old, &self.current);
+        let placement = self.ruling.place(old);
         if !placement.fails() {
             return Err(Refusal::NotFailing {
                 id: old.id(),
@@ -1186,7 +1234,7 @@ impl<S> State<'_, S> {
     ) -> Result<(Vec<(ViewHash, crate::hash::StoredView)>, Vec<Record>), DecideError> {
         let mut views = Vec::new();
         let mut written: Vec<Record> = Vec::new();
-        for gap in uncovered(self.view, self.evidence, &self.existing) {
+        for gap in uncovered(&self.ruling, &self.existing) {
             if let Some(text) = gap.held_text {
                 // A hold that stands on the node by its id: the hold that
                 // covers it carries the text of the holds it covers, whose
@@ -1277,15 +1325,52 @@ impl<S> State<'_, S> {
     fn registrations(
         &self,
     ) -> Result<(Vec<(ViewHash, crate::hash::StoredView)>, Vec<Record>), DecideError> {
+        let (views, written, _) = self.registration_plan()?;
+        Ok((views, written))
+    }
+
+    /// [`State::registrations`], and the defeaters left unregistered since
+    /// the hold this session would place on one is left out by its `hold`
+    /// rules: such a hold registers nothing, and a hold written at each
+    /// start would pile up.
+    #[allow(clippy::type_complexity)]
+    fn registration_plan(
+        &self,
+    ) -> Result<
+        (
+            Vec<(ViewHash, crate::hash::StoredView)>,
+            Vec<Record>,
+            Vec<Unregistrable>,
+        ),
+        DecideError,
+    > {
         let mut views = Vec::new();
         let mut written: Vec<Record> = Vec::new();
-        for id in unregistered(self.view, self.evidence, &self.existing) {
+        let mut skipped = Vec::new();
+        for id in unregistered(&self.ruling, &self.existing) {
             let (record, stored) = self.judgement(
                 &id,
                 Some(Label::Hold),
                 Some(REGISTERED_FROM_SOURCE.to_owned()),
                 Expected::default(),
             )?;
+            let node = self.node(&id)?;
+            // A draft under a certificate alone is held to the rules as the
+            // record its key will sign: unverified, it would pass no filter
+            // on who signed.
+            let left_out = match self.reviewer.device {
+                Some(device) if !device.signs() => self
+                    .ruling
+                    .left_out_by(&record.as_signed_by(device.signer()), node),
+                _ => self.ruling.left_out_by(&record, node),
+            };
+            if !left_out.is_empty() {
+                skipped.push(Unregistrable {
+                    target: record.target().to_string(),
+                    left_out,
+                });
+                continue;
+            }
             // A hold for each: two defeaters of one kind and text are under
             // their own listers, and each hold records its own. The view
             // they share is stored once.
@@ -1294,7 +1379,7 @@ impl<S> State<'_, S> {
             }
             written.push(record);
         }
-        Ok((views, written))
+        Ok((views, written, skipped))
     }
 
     /// Whether `node`, on `side`, takes `label` as its evidence stands: a
@@ -1419,9 +1504,13 @@ impl<S> State<'_, S> {
             tags: node.tags.clone(),
         })?;
         if matches!(label, Label::Accept | Label::Resolved) {
+            // A hold the `hold` rules of the node leave out stops nothing.
             let holds: Vec<HoldInForce> = self
                 .unreleased()
-                .filter(|hold| place(hold, &self.current).in_force_on.contains(&node.id))
+                .filter(|hold| {
+                    self.ruling.place(hold).in_force_on.contains(&node.id)
+                        && self.ruling.stops(hold, node)
+                })
                 .map(|hold| HoldInForce {
                     by: Judge::of(hold),
                     comment: hold.comment().unwrap_or_default().to_owned(),
@@ -1455,7 +1544,9 @@ impl<S> State<'_, S> {
             .iter()
             .find(|record| record.label() == Label::Hold && record.id() == id)
             .ok_or(Refusal::NoSuchHold { id })?;
-        if let Some(why) = crate::sign_again::not_offered(&self.existing, hold, device.signer()) {
+        if let Some(why) =
+            crate::sign_again::not_offered(&self.ruling, &self.existing, hold, device.signer())
+        {
             return Err(Refusal::NotSignedAgain { id, why }.into());
         }
         self.record(Said {
@@ -1527,7 +1618,49 @@ pub fn apply<S: Storage>(
     operation: Operation,
     timestamp: Timestamp,
 ) -> Result<Vec<Record>, DecideError> {
-    let expected = expected.into();
+    let ruling =
+        HoldRuling::new(view, evidence, &PhasesSection::default(), None).map_err(decide_error)?;
+    apply_ruled(reviewer, ruling, expected.into(), operation, timestamp)
+}
+
+/// [`apply`] under the policy of `argument`: its `release` rules say whether
+/// a hold a release or a reattachment names is ended already, and its
+/// `hold` rules which holds stop an acceptance and register a defeater
+/// (`policy-language.md` → Holds). Without a policy it is [`apply`].
+///
+/// # Errors
+///
+/// As [`apply`], and [`DecideError::Policy`] when a rule of the policy
+/// names a phase that is not declared.
+pub fn apply_to<S: Storage>(
+    reviewer: &Reviewer<'_, S>,
+    argument: &Argument,
+    expected: impl Into<Expected>,
+    operation: Operation,
+    timestamp: Timestamp,
+) -> Result<Vec<Record>, DecideError> {
+    let ruling = HoldRuling::of(argument).map_err(decide_error)?;
+    apply_ruled(reviewer, ruling, expected.into(), operation, timestamp)
+}
+
+/// What reading the holds of an argument under its policy fails with, as
+/// an operation is refused for it.
+fn decide_error(error: EvalError) -> DecideError {
+    match error {
+        EvalError::LocalView(error) => DecideError::LocalView(error),
+        other => DecideError::Policy(other),
+    }
+}
+
+fn apply_ruled<S: Storage>(
+    reviewer: &Reviewer<'_, S>,
+    ruling: HoldRuling<'_>,
+    expected: Expected,
+    operation: Operation,
+    timestamp: Timestamp,
+) -> Result<Vec<Record>, DecideError> {
+    let view = ruling.view();
+    let evidence = ruling.evidence();
     let store = reviewer.records_dir;
     // The write of this operation is conditional on what this operation
     // read, and on nothing another operation has read or written since. A
@@ -1546,10 +1679,7 @@ pub fn apply<S: Storage>(
         view,
         evidence,
         existing: records::load_dir_to_record_with(store, storage, reviewer.issuers)?,
-        current: Current::of(view, evidence).map_err(|error| match error {
-            EvalError::LocalView(error) => DecideError::LocalView(error),
-            other => unreachable!("reading the argument for holds only hashes it: {other}"),
-        })?,
+        ruling,
         timestamp,
     };
 

@@ -32,6 +32,7 @@ import {
   needsReason,
   remainingAfter,
   remainingHolds,
+  stoppingHolds,
   targetOf,
   type Judgement,
 } from '../model/format2'
@@ -172,6 +173,7 @@ export function Steps({
   const toGoThrough = (node?.holds ?? []).filter(
     (hold) =>
       !hold.abstained &&
+      !hold.released &&
       !failing.has(hold.id) &&
       !passed.has(hold.id) &&
       !placed.has(hold.id),
@@ -352,7 +354,7 @@ export function Steps({
     }
     if (!node) return notRecorded(`${target} is no longer in the argument`)
     if (!node.situation) return notRecorded(`${target} takes no decision now`)
-    const left = node.holds.length
+    const left = stoppingHolds(node).length
     if (left > 0) return notRecorded(`${left === 1 ? '1 hold remains' : `${left} holds remain`} on ${target}`)
     const response = await send(
       { id: node.id, hash: pending.hash, side: pending.side },
@@ -522,7 +524,7 @@ function Judging({
   const draft = useDraft(project, node.id, hash)
   // A defeater is raised on the pro side and answers on the con side.
   const writes = [{ name: node.side === 'pro' ? 'Raise defeater' : 'Answer defeater', act: onWrite }]
-  const holds = node.holds
+  const holds = stoppingHolds(node)
   return (
     <section className="steps" aria-label="Judgement">
       <h3 ref={heading} tabIndex={-1} className="steps__heading">

@@ -46,7 +46,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::argument::Argument;
-use crate::counting::{self, Reviewing};
+use crate::counting::{self, HoldRuling, Reviewing};
 use crate::eval::{
     EvalError, Evaluation, PhaseOrder, Standing, evaluate, expired_deadline, rule_of,
 };
@@ -724,6 +724,9 @@ pub(crate) struct Reviewed {
     pub targets: HashSet<String>,
     /// The unreleased holds the reviewer has abstained on, by identifier.
     pub abstained: HashSet<String>,
+    /// The unreleased holds the reviewer has released, by identifier: their
+    /// releases did not meet the `release` rules on the hold.
+    pub released: HashSet<String>,
     /// Who holds each node a hold is in force on, by its id, as judges are
     /// listed ([`crate::judge::judges_of`]).
     pub holders: HashMap<String, Vec<Judge>>,
@@ -858,9 +861,12 @@ fn reviewed(
             .collect(),
         ..Reviewed::default()
     };
-    found.unregistered =
-        crate::recording::unregistered(&argument.view, &argument.evidence, records);
-    found.uncovered = crate::recording::uncovered(&argument.view, &argument.evidence, records);
+    // The page is read after the evaluation, which reads the policy the
+    // ruling does: it reads here as it read there.
+    if let Ok(ruling) = HoldRuling::of(argument) {
+        found.unregistered = crate::recording::unregistered(&ruling, records);
+        found.uncovered = crate::recording::uncovered(&ruling, records);
+    }
     found.not_stored = found
         .uncovered
         .iter()
@@ -878,8 +884,11 @@ fn reviewed(
         let Some(record) = held.get(&hold.id) else {
             continue;
         };
+        // A hold the `hold` rules of a node leave out holds nothing there.
         for node in &hold.in_force_on {
-            on.entry(node.as_str()).or_default().push(record);
+            if !hold.left_out_on.iter().any(|left| &left.node == node) {
+                on.entry(node.as_str()).or_default().push(record);
+            }
         }
     }
     for (node, holds) in &on {
@@ -909,6 +918,9 @@ fn reviewed(
         }
         if reviewer.is_some_and(|reviewer| counting::abstained_on(records, record.id(), reviewer)) {
             found.abstained.insert(hold.id.clone());
+        }
+        if reviewer.is_some_and(|reviewer| counting::released_by(records, record.id(), reviewer)) {
+            found.released.insert(hold.id.clone());
         }
     }
     let Some(reviewer) = reviewer else {
@@ -1078,6 +1090,10 @@ pub enum DecideError {
     NoPhase,
     #[error(transparent)]
     Store(#[from] StoreError),
+    /// The policy cannot be read for what it says of holds: a rule names a
+    /// phase that is not declared. `inka check` reports it.
+    #[error(transparent)]
+    Policy(EvalError),
     /// The record could not be signed with the key on the device.
     #[error("the record cannot be signed: {0}")]
     Sign(#[from] SignError),
@@ -1219,7 +1235,7 @@ pub(crate) fn ancestors_of(view: &ArgumentView, ids: &[&str]) -> Vec<[String; 2]
 /// The operation is any of those a review is made of ([`Operation`]): the
 /// five labels a record can carry, the hold a release or an abstain refers
 /// to, the reattachment of a hold, and a defeater raised into the source.
-/// It passes through [`recording::apply`], or [`recording::raise`] for a
+/// It passes through [`recording::apply_to`], or [`recording::raise`] for a
 /// defeater, which writes the records it stands for — one, or the two of a
 /// reattachment — or refuses it with the rule that is not met. A refused
 /// operation writes nothing.
@@ -1241,7 +1257,7 @@ pub(crate) fn ancestors_of(view: &ArgumentView, ids: &[&str]) -> Vec<[String; 2]
 /// operation, [`DecideError::UnknownTarget`] when the view has no node the
 /// operation names, [`DecideError::Changed`] when `expected` is not the
 /// current hash, [`DecideError::SideChanged`] when it is not the node's
-/// side, and otherwise whatever [`current_hash`] or [`recording::apply`]
+/// side, and otherwise whatever [`current_hash`] or [`recording::apply_to`]
 /// return.
 pub fn apply<S: Storage>(
     reviewer: &Reviewer<'_, S>,
@@ -1264,14 +1280,10 @@ pub fn apply<S: Storage>(
         )
         .map(Records::V2);
     }
-    judge(
-        reviewer,
-        &argument.view,
-        &argument.evidence,
-        expected.into(),
-        operation,
-        timestamp,
-    )
+    // An operation that records a judgement and leaves the argument as it
+    // is: it is decided on the view, the evidence and what the policy says
+    // of holds.
+    recording::apply_to(reviewer, argument, expected.into(), operation, timestamp).map(Records::V2)
 }
 
 /// A step of what a session does when it starts.
@@ -1412,6 +1424,89 @@ pub fn start_session_until<S: Storage>(
     issuers: &Issuers,
     pause: bool,
 ) -> Result<Vec<StartRecord>, StartFailed<StartRecord>> {
+    let written = |notes: Vec<StartNote>| -> Vec<StartRecord> {
+        notes
+            .into_iter()
+            .filter_map(|note| match note {
+                StartNote::Wrote(record) => Some(*record),
+                StartNote::Skipped(_) => None,
+            })
+            .collect()
+    };
+    start_notes(
+        storage,
+        project_dir,
+        approver,
+        device,
+        frontend,
+        timestamp,
+        issuers,
+        pause,
+        false,
+    )
+    .map(written)
+    .map_err(|failed| StartFailed {
+        done: written(failed.done),
+        step: failed.step,
+        message: failed.message,
+    })
+}
+
+/// What the start of a session says of one defeater or one place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartNote {
+    /// A record the start wrote.
+    Wrote(Box<StartRecord>),
+    /// A defeater the session does not register, since its `hold` rules
+    /// would leave the session's hold out.
+    Skipped(recording::Unregistrable),
+}
+
+/// [`start_session`], saying too which defeaters the session does not
+/// register ([`recording::unregistrable`]): after the registrations, and
+/// before what covers a place.
+///
+/// # Errors
+///
+/// As [`start_session`]; what was said before the step that failed is
+/// returned with it.
+pub fn start_session_noting<S: Storage>(
+    storage: &S,
+    project_dir: &Path,
+    approver: &str,
+    device: Option<&Device>,
+    frontend: Frontend,
+    timestamp: &Timestamp,
+    issuers: &Issuers,
+) -> Result<Vec<StartNote>, StartFailed<StartNote>> {
+    start_notes(
+        storage,
+        project_dir,
+        approver,
+        device,
+        frontend,
+        timestamp,
+        issuers,
+        false,
+        true,
+    )
+}
+
+/// The start of a session, as [`start_session_until`] makes it. With
+/// `noting`, the defeaters the session does not register are said after the
+/// registrations.
+#[allow(clippy::too_many_arguments)]
+fn start_notes<S: Storage>(
+    storage: &S,
+    project_dir: &Path,
+    approver: &str,
+    device: Option<&Device>,
+    frontend: Frontend,
+    timestamp: &Timestamp,
+    issuers: &Issuers,
+    pause: bool,
+    noting: bool,
+) -> Result<Vec<StartNote>, StartFailed<StartNote>> {
     let before = |message: String| StartFailed {
         done: Vec::new(),
         step: StartStep::Registering,
@@ -1446,6 +1541,16 @@ pub fn start_session_until<S: Storage>(
         if covering && pause && registered {
             return Ok(Vec::new());
         }
+        // What the session leaves unregistered is read before its own
+        // registrations are written: a draft under a certificate alone
+        // does not read back, and a defeater is left out whatever else is
+        // registered.
+        let skipped = if noting && !covering {
+            recording::unregistrable(&reviewer, &argument, timestamp.clone())
+                .map_err(|error| error.to_string())?
+        } else {
+            Vec::new()
+        };
         let written = apply(
             &reviewer,
             project_dir,
@@ -1459,27 +1564,16 @@ pub fn start_session_until<S: Storage>(
         registered |= !covering && !written.is_empty();
         Ok(written
             .into_iter()
-            .map(|record| StartRecord {
-                covering,
-                record,
-                file: file.clone(),
+            .map(|record| {
+                StartNote::Wrote(Box::new(StartRecord {
+                    covering,
+                    record,
+                    file: file.clone(),
+                }))
             })
+            .chain(skipped.into_iter().map(StartNote::Skipped))
             .collect())
     })
-}
-
-/// [`apply`] for an operation that records a judgement and leaves the
-/// argument as it is: it is decided on the view and the evidence alone. A
-/// defeater cannot be written through it, and is refused.
-fn judge<S: Storage>(
-    reviewer: &Reviewer<'_, S>,
-    view: &ArgumentView,
-    evidence: &EvidenceSet,
-    expected: Expected,
-    operation: Operation,
-    timestamp: Timestamp,
-) -> Result<Records, DecideError> {
-    recording::apply(reviewer, view, evidence, expected, operation, timestamp).map(Records::V2)
 }
 
 #[cfg(test)]

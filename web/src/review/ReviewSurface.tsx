@@ -7,8 +7,8 @@
  * from the server; nothing here decides what is queued or in what order.
  *
  * The walk starts with the holds that fail the overall result and that the
- * reviewer has not abstained on, each on a screen of its own, every time the
- * page is read; then come the targets of the queue, one local view at a
+ * reviewer has neither abstained on nor released without ending them, each
+ * on a screen of its own, every time the page is read; then come the targets of the queue, one local view at a
  * time, each taken in the five steps of {@link Steps}. Any target can be
  * opened directly; one the reviewer has judged offers Change decision.
  *
@@ -71,8 +71,11 @@ export function ReviewSurface({
   const { id: requestedId, hold: requestedHold } = useParams()
   const walk = snapshot.queue.walk
   const failing = snapshot.failing_holds
-  // Every page read puts the holds that fail the overall result first.
-  const toAsk = reviewer === null ? [] : failing.filter((hold) => !hold.abstained)
+  // Every page read puts the holds that fail the overall result first. One
+  // the reviewer has abstained on, or has released without ending it, is
+  // not asked about again: it stays listed above.
+  const asked = (hold: FailingHold) => reviewer !== null && !hold.abstained && !hold.released
+  const toAsk = failing.filter(asked)
   const { outcome, setOutcome, say } = useOutcome()
   const reload = useCallback(() => onReload?.(), [onReload])
 
@@ -114,12 +117,14 @@ export function ReviewSurface({
   }, [currentId, navigate])
   // The holds are gone through in their order, each once on a walk: the one
   // after the hold shown, and after the last of them, the first target. One
-  // skipped stays listed above.
-  const nextAfterHold = useCallback(() => {
-    const index = toAsk.findIndex((candidate) => candidate.id === requestedHold)
-    const following = toAsk[index + 1]
+  // skipped stays listed above. The hold shown is found among all of them:
+  // a page read meanwhile may say it is no longer one to ask about, and the
+  // walk goes on from where it is all the same.
+  const nextAfterHold = () => {
+    const index = failing.findIndex((candidate) => candidate.id === requestedHold)
+    const following = failing.slice(index + 1).find(asked)
     void navigate(following ? holdPath(following.id) : walk[0] ? reviewPath(walk[0]) : '/review')
-  }, [toAsk, requestedHold, walk, navigate])
+  }
 
   // After a release, the page read after it says how many holds remain on
   // the defeater it was on, as `inka review` says it; kept when the walk moves on.
@@ -403,6 +408,7 @@ function FailingHolds({ holds }: { holds: readonly FailingHold[] }) {
             <br />
             <span>{neutralize(whyAHoldFails(hold))}</span>
             {hold.abstained ? <span> (you abstained on it)</span> : null}
+            {hold.released ? <span> (you released it: it stays in force)</span> : null}
           </li>
         ))}
       </ul>

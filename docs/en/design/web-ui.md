@@ -138,7 +138,9 @@ The local view is the unit both surfaces present a node in. It is what an accept
 - The holds in force on the node itself are shown with the local view and apart from it: who placed each one,
   its comment, and the text as it was when the hold was placed — for a bind whose evidence was not there then,
   with the reference it was hashed with, said to be without its evidence. A hold whose own node is gone, and
-  that is now in force here, says which node it was placed on. Holds are not contract content.
+  that is now in force here, says which node it was placed on. A hold the `hold` rules of the node leave out is
+  shown too, marked as `inka eval` marks it, and is not counted among the holds that keep a judgement waiting;
+  a hold whose releases do not meet a `release` rule says which rule. Holds are not contract content.
 - A node the reviewer accepted in an earlier version shows what has changed since the text they accepted.
 - Everything that enters the view hash is on screen without a hover, a click or a scroll inside a nested box:
   no contract content is reachable only through an interaction. The one exception is the exact spacing of a
@@ -264,7 +266,9 @@ The reviewer can narrow the queue and choose its order, with the same result as 
 - A server started without an reviewer shows everything a recording one shows and offers no operation, and
   says in one sentence that it was started without `--as`.
 - The defeaters of the source that no hold registers yet are named on the page, with what registers them: a
-  review session, when it starts.
+  review session, when it starts. A session that signs has only the certificate in the core, and its hold is
+  judged as the record its key will sign, so it registers a defeater whose `hold` rules keep only signed holds;
+  a defeater whose rules would leave the session's hold out stays named here (`spec.md`, Recording).
 - So are the places a hold stands on, by its text or by its id after an edit, and does not reach (`spec.md`,
   Recording), a line for each node and text, with what covers them: a review session, or `inka serve` with
   `--as`, when it starts. A line reads `hold <id> does not cover <kind>:<id> under <kind>:<id>`; when the hold
@@ -281,11 +285,13 @@ The reviewer can narrow the queue and choose its order, with the same result as 
 
 A hold that fails the overall result — in force on no node, or with a lost branch — is not dealt with in any
 one target's local view, so a session starts with them: every reading of the page puts those the reviewer
-has not abstained on at the head of the walk, one to a screen. One whose own node is gone is named Hold
+has neither abstained on nor released at the head of the walk, one to a screen. One whose own node is gone is named Hold
 without a target; one that is still in force somewhere and lost a branch is named Hold that fails the overall
 result. Each is shown with who placed it, its comment and the text as it was, and offers three operations.
 
-- Release hold ends it.
+- Release hold ends it. Where the releases do not meet a `release` rule of the policy on it, it stays in force:
+  the session goes on to the queue, and the reviewer is not asked about that hold again; it stays in the list,
+  marked as released by them.
 - Reattach hold places it on a node the reviewer chooses, among the nodes of the hold's side: a new hold that
   quotes the old one, and a release of the old one that names the new (`spec.md`, Recording). For a hold with a
   lost branch, the node it is still in force on is among the choices; choosing it keeps the hold where it is
@@ -306,7 +312,7 @@ separate, recorded steps.
    that stands is the one made on the view as it was last shown, and that view's hash is the one it names.
 2. The defeaters that were added are recorded. The judgement is recorded if it was a hold or an abstain.
 3. Each hold already in force on the node is shown, one at a time, with Release hold, Abstain, and Turn into
-   defeater.
+   defeater. A hold the reviewer has released, and that stays in force, is not shown again.
 4. The choice for each hold is recorded.
 5. If the judgement in step 1 was Accept or Mark resolved, it is recorded when every hold has been released;
    otherwise nothing is recorded for it, and the page says so. When step 3 turned a hold into a defeater, the

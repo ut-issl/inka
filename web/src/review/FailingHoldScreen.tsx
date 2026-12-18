@@ -6,7 +6,8 @@
  * fails, and the text it was placed on; and it takes Release hold, Reattach
  * hold or Abstain. Reattaching places it on a node the core offers for it:
  * the nodes of its side that take a record. A hold the reviewer has abstained
- * on is not walked again; opened, it still takes the three.
+ * on, or has released without ending it, is not walked again; opened, it
+ * still takes the three.
  */
 
 import { useEffect, useId, useRef, useState } from 'react'
@@ -83,6 +84,9 @@ export function FailingHoldScreen({ hold, nodes, reviewer, record, reload, say, 
       <p className="hold__place">{neutralize(place)}</p>
       <p className="hold__why">{neutralize(whyAHoldFails(hold))}</p>
       {hold.abstained ? <p className="steps__note">You abstained on it: it stays listed while it stands.</p> : null}
+      {hold.released ? (
+        <p className="steps__note">You released it, and it stays in force: it stays listed while it stands.</p>
+      ) : null}
       {reviewer === null ? null : asked ? (
         <ReasonNeeded asked={asked} reviewer={reviewer} />
       ) : reattaching ? (
