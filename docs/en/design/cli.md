@@ -853,7 +853,9 @@ commit of HEAD has under `records/` must still be in HEAD, and what HEAD has mus
     path `inka eval` was given (quoted when a shell would split it), which gives the record files LF line
     endings again in place; that no record is to be staged or committed before that and `records/` is not to
     be deleted; and to add the two lines `records/*.jsonl -text` and `records/views/** -text` to
-    `.gitattributes` in the project directory, so that git does not convert the files again. For
+    `.gitattributes` in the project directory, so that git does not convert the files again. In a project of
+    format 3, and whenever a stored version of the policy is among the files reported, the lines are three,
+    with `records/policies/** -text` for the stored versions of the policy. For
     `inka eval my-argument` the command reads ``Run `inka fmt my-argument` to give the record files LF line
     endings again, in place.`` The path is quoted when the shell would change it — on Unix a backslash too
     — and follows `--` when it starts with `-`, so that it is not taken for an option. A path that is not

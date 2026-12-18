@@ -27,6 +27,7 @@ use inka_core::eval::{Blame, Evaluation, HoldStanding, LeftOutRecord, NodeStatus
 use inka_core::hash::StoredView;
 use inka_core::history;
 use inka_core::identity::Issuers;
+use inka_core::manifest::Format;
 use inka_core::policy::formal::{NotFormal, PartHold};
 use inka_core::records;
 use inka_core::shell;
@@ -82,7 +83,7 @@ pub fn run(
         Ok(range) => range,
         Err(outcome) => return Ok(outcome),
     };
-    let history = match against_the_history(project_dir, err, color)? {
+    let history = match against_the_history(project_dir, format, err, color)? {
         Ok(history) => history,
         Err(outcome) => return Ok(outcome),
     };
@@ -301,6 +302,18 @@ help: some of these files have CRLF line endings in the working tree where HEAD 
   Put back what is missing or changed first. Do not stage or commit a record until `inka eval` reports line endings alone.
 ";
 
+/// Whether the help for line endings gives the attribute line of the stored
+/// versions of the policy: in a project of `format` 3, which stores them,
+/// and whenever one of them is among `missing` — a working tree that went
+/// back to format 2 is still held to those a parent of format 3 has.
+fn names_versions(project_dir: &Path, format: Format, missing: &[history::Missing]) -> bool {
+    let versions = records::store_dir(project_dir, Format::V3).join(records::POLICIES_DIR);
+    matches!(format, Format::V3)
+        || missing
+            .iter()
+            .any(|missing| missing.path.starts_with(&versions))
+}
+
 /// Checks the records of the project against the history
 /// (`inka_core::history`).
 ///
@@ -314,6 +327,7 @@ help: some of these files have CRLF line endings in the working tree where HEAD 
 /// files, that fails: what is missing is an error all the same.
 fn against_the_history(
     project_dir: &Path,
+    format: Format,
     err: &mut impl Write,
     color: bool,
 ) -> io::Result<Result<Option<HistoryCheck>, Outcome>> {
@@ -338,12 +352,7 @@ fn against_the_history(
                 |missing: &history::Missing| missing.what == history::What::LineEndings;
             if missing.iter().any(of_line_endings) {
                 help = Some(if missing.iter().all(of_line_endings) {
-                    let versions = records::store_dir(project_dir, inka_core::manifest::Format::V3)
-                        .join(records::POLICIES_DIR);
-                    let with_versions = missing
-                        .iter()
-                        .any(|missing| missing.path.starts_with(&versions));
-                    line_endings_help(project_dir, with_versions)
+                    line_endings_help(project_dir, names_versions(project_dir, format, &missing))
                 } else {
                     LINE_ENDINGS_AND_MORE_HELP.to_owned()
                 });
@@ -906,6 +915,34 @@ mod tests {
         assert_eq!(
             shell::word(r"C:\work\my-argument", true),
             r"C:\work\my-argument"
+        );
+    }
+
+    #[test]
+    fn the_help_of_a_project_of_format_3_has_the_line_of_the_stored_versions_too() {
+        // Arrange: nothing of the stored versions is reported.
+        let project = Path::new("p");
+
+        // Act
+        let of_format_2 = line_endings_help(project, names_versions(project, Format::V2, &[]));
+        let of_format_3 = line_endings_help(project, names_versions(project, Format::V3, &[]));
+
+        // Assert: the lines of the records and the views in both, and that
+        // of the versions of the policy where there are some.
+        assert!(
+            of_format_2.ends_with(
+                "add these two lines to `.gitattributes` in the project directory:\n      \
+                 records/*.jsonl -text\n      records/views/** -text\n"
+            ),
+            "{of_format_2}"
+        );
+        assert!(
+            of_format_3.ends_with(
+                "add these three lines to `.gitattributes` in the project directory:\n      \
+                 records/*.jsonl -text\n      records/views/** -text\n      \
+                 records/policies/** -text\n"
+            ),
+            "{of_format_3}"
         );
     }
 

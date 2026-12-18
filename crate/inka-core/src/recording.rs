@@ -1883,7 +1883,11 @@ pub enum Replaced {
 /// ([`Reviewer::policy_canonical`]), for `reviewer`: writes the record it stands for
 /// and the canonical text of that version of the policy, under
 /// `records/policies/`, in one conditional write ([`records::record_on_parts`]),
-/// and returns the record — or refuses, and writes nothing.
+/// and returns the record — or refuses, and writes nothing, but for the
+/// version of a record that is there without it: an operation that is the
+/// same record again is refused as [`Refusal::AlreadyRecorded`], and stores
+/// the version in the file first when it is not stored, which is how a
+/// record that a failed write left without its version gets it back.
 ///
 /// The version the record replaces, which it names as its `policy_hash`,
 /// is the one `replaced` states, held to being formal; once the version in
@@ -1902,6 +1906,9 @@ pub enum Replaced {
 ///
 /// Returns [`DecideError::NoPolicy`] in a project of format 2 or without a
 /// policy, [`DecideError::UnknownPart`] when the policy has no such part,
+/// [`DecideError::AmbiguousPart`] when it has more than one of that name,
+/// [`DecideError::PartUnderCertificateAlone`] when the reviewer's device
+/// holds a certificate alone, which signs no record on a part,
 /// [`DecideError::ReplacedVersionNotFormal`] when the version stated as
 /// replaced is not formal, [`DecideError::Refused`] with the rule that
 /// refuses the operation, and [`DecideError::Store`] when the records
@@ -1913,6 +1920,14 @@ pub fn apply_on_part<S: Storage>(
     timestamp: Timestamp,
 ) -> Result<PartRecord, DecideError> {
     let policy = reviewer.policy_canonical.ok_or(DecideError::NoPolicy)?;
+    // Before anything is read or written. A device that holds a certificate
+    // alone gives a draft, which the key signs where it is kept: a page has
+    // the records on nodes signed so, and no front end a record on a part.
+    // Written here, the draft would stay as it is, and a store with one
+    // line that does not verify does not load.
+    if reviewer.device.is_some_and(|device| !device.signs()) {
+        return Err(DecideError::PartUnderCertificateAlone);
+    }
     let store = reviewer.records_dir;
     // As in `apply`: the store is read into the state, which is then held.
     records::load_to_record_with(store, Format::V3, reviewer.storage, reviewer.issuers)?;
@@ -1962,6 +1977,12 @@ pub fn apply_on_part<S: Storage>(
     )?;
     let id = record.id();
     if existing.iter().any(|earlier| earlier.id() == id) {
+        // The record is there, and its version may not be: a write that
+        // failed and could not be undone leaves the one without the other
+        // ([`StoreError::WriteLeft`]). The same operation made again stores
+        // the version, which is then all it writes, and is refused as the
+        // record it is.
+        records::record_on_parts(storage, store, (policy.version, &policy.text), &[])?;
         return Err(Refusal::AlreadyRecorded { id, label }.into());
     }
     let session = reviewer.reviewing();
@@ -2005,14 +2026,20 @@ fn on_part(
     existing: &[PartRecord],
     operation: PartOperation,
 ) -> Result<OnPart, DecideError> {
+    // The one part of that name. Two rules under one heading load — it is
+    // `inka check` that reports them — and have one name and two hashes: a
+    // record on that name would be on whichever comes first.
     let part_of = |name: &str| {
-        policy
-            .parts
-            .iter()
-            .find(|part| part.name == name)
-            .ok_or_else(|| DecideError::UnknownPart {
+        let mut named = policy.parts.iter().filter(|part| part.name == name);
+        match (named.next(), named.next()) {
+            (Some(part), None) => Ok(part),
+            (Some(_), Some(_)) => Err(DecideError::AmbiguousPart {
                 part: name.to_owned(),
-            })
+            }),
+            (None, _) => Err(DecideError::UnknownPart {
+                part: name.to_owned(),
+            }),
+        }
     };
     // A record about a hold, a release or an abstain: the hold is there and
     // not released yet, and the record carries its target and its view

@@ -1479,3 +1479,409 @@ fn a_signed_record_on_a_part_is_one_the_device_signs_and_the_store_verifies() {
         "{refused:?}"
     );
 }
+
+/// A device that holds the certificate of `iwata` alone: the key that would
+/// sign is kept elsewhere.
+fn iwata_s_certificate_alone() -> Device {
+    let key = test_issuer::device_key(4);
+    let certificate = test_issuer::Grant {
+        reviewer: "iwata",
+        provider: Provider::GitHub,
+        account: "1001",
+        display_name: "Iwata",
+        valid_after: 0,
+        valid_before: u64::MAX,
+    }
+    .issue(key.public_key(), &test_issuer::current());
+    Device::certified(certificate, Issuers::shipped(), 0).expect("the certificate holds")
+}
+
+#[test]
+fn a_part_is_not_recorded_on_under_a_certificate_alone_and_the_store_still_loads() {
+    // Arrange: a device with the certificate and without its key. What it
+    // builds is a draft, which nothing signs for a record on a part.
+    let project = format_3(Some(POLICY));
+    let certified = iwata_s_certificate_alone();
+
+    // Act
+    let refused = on_part(&project, "iwata", Some(&certified), accept_part("list"), 1);
+
+    // Assert: refused in words that say who writes such a record, with
+    // neither the record nor the version written, and the store loads.
+    let refused = refused.expect_err("a certificate alone signs no record on a part");
+    assert!(
+        matches!(refused, DecideError::PartUnderCertificateAlone),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.to_string(),
+        "a record on a part of the policy is written signed with the key on this device, or \
+         unsigned: this device holds a certificate alone, and a record on a part is not signed \
+         where its key is kept; nothing was written"
+    );
+    assert!(!project.store().join("iwata.jsonl").exists());
+    assert!(!project.store().join(POLICIES_DIR).exists());
+    assert!(
+        records::load(&project.store(), Format::V3, Issuers::shipped()).is_ok(),
+        "the store loads"
+    );
+
+    // And a device that signs, and a reviewer without one, still record.
+    let device = iwata();
+    let signed = on_part(&project, "iwata", Some(&device), accept_part("list"), 2)
+        .expect("a device with its key records");
+    let unsigned =
+        on_part(&project, "sato", None, accept_part("list"), 3).expect("unsigned records");
+    assert!(signed.signature().is_some());
+    assert!(unsigned.signature().is_none());
+    assert_eq!(load(&project).on_parts(), [signed, unsigned]);
+}
+
+/// [`POLICY`] with a second rule under the heading of its last: both load,
+/// and canonicalize to two parts of one name with two hashes.
+const POLICY_WITH_ONE_HEADING_TWICE: &str = "role chief { iwata, sato }\n\nphases { pdr, cdr }\ncurrent pdr\n\n\
+     accept policy {\n    require: role(chief)\n}\n\n\
+     accept fiat * {\n    require: any(1)\n}\n\n\
+     accept fiat * {\n    require: any(2)\n}\n";
+
+#[test]
+fn a_part_whose_name_two_parts_of_the_policy_have_takes_no_accept_hold_or_abstain() {
+    // Arrange: a hold on the rule while the policy has one rule under its
+    // heading, and then a second rule under the same heading.
+    let project = format_3(Some(POLICY));
+    let name = "rule:accept fiat *";
+    let hold = on_part(
+        &project,
+        "sato",
+        None,
+        PartOperation::Hold {
+            part: name.to_owned(),
+            comment: Some("one is too few".to_owned()),
+        },
+        1,
+    )
+    .expect("a hold while the name is of one part");
+    fs::write(
+        project.dir.path().join("project.inkapolicy"),
+        POLICY_WITH_ONE_HEADING_TWICE,
+    )
+    .expect("the policy writes");
+    let policy = argument(&project).policy_canonical.expect("it loads");
+    let hashes: Vec<_> = policy
+        .parts
+        .iter()
+        .filter(|part| part.name == name)
+        .map(|part| part.hash)
+        .collect();
+    assert_eq!(hashes.len(), 2, "two parts of one name");
+    assert_ne!(hashes[0], hashes[1], "with two hashes");
+    let before = fs::read(project.store().join("sato.jsonl")).expect("the records");
+
+    // Act
+    let comment = || Some("which one".to_owned());
+    let refusals = [
+        PartOperation::Accept {
+            part: name.to_owned(),
+            comment: comment(),
+        },
+        PartOperation::Hold {
+            part: name.to_owned(),
+            comment: comment(),
+        },
+        PartOperation::Abstain {
+            part: name.to_owned(),
+            comment: comment(),
+        },
+    ]
+    .map(|operation| on_part(&project, "iwata", None, operation, 2));
+
+    // Assert: each is refused by the name, and nothing is written.
+    for refused in refusals {
+        let refused = refused.expect_err("the name is of two parts");
+        assert!(
+            matches!(&refused, DecideError::AmbiguousPart { part } if part == name),
+            "{refused:?}"
+        );
+        assert_eq!(
+            refused.to_string(),
+            "the policy has more than one part `rule:accept fiat *`: a record names a part by \
+             its name, and would not say which of them it is on; `inka check` reports the parts \
+             that share a name, and the part is recorded on once the policy has one of that name"
+        );
+    }
+    assert!(!project.store().join("iwata.jsonl").exists());
+    assert_eq!(
+        fs::read(project.store().join("sato.jsonl")).expect("the records"),
+        before
+    );
+    assert!(stored_version(&project, policy.version).is_none());
+
+    // And a release names its hold by the id of the record, and a part of
+    // another name is recorded on as before.
+    let release = on_part(
+        &project,
+        "iwata",
+        None,
+        PartOperation::Release {
+            hold: hold.id(),
+            comment: Some("two rules now".to_owned()),
+        },
+        3,
+    )
+    .expect("the hold is named by its id");
+    assert_eq!(release.re(), Some(hold.id()));
+    assert_eq!(release.view_hash(), hold.view_hash());
+    on_part(&project, "iwata", None, accept_part("phases"), 4)
+        .expect("a name of one part is recorded on");
+}
+
+/// The files of one write: each path with its content.
+type Written = Vec<(PathBuf, Vec<u8>)>;
+
+/// A working tree that keeps the paths and the content of every write made
+/// through it, and runs `before_write` just before each.
+struct Capturing<'s, F: Fn()> {
+    inner: &'s WorkingTree,
+    written: std::sync::Mutex<Vec<Written>>,
+    before_write: F,
+}
+
+impl<F: Fn()> ReadText for Capturing<'_, F> {
+    fn read(&self, path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+        self.inner.read(path)
+    }
+
+    fn list(&self, dir: &std::path::Path) -> std::io::Result<Vec<Entry>> {
+        self.inner.list(dir)
+    }
+
+    fn is_file(&self, path: &std::path::Path) -> bool {
+        self.inner.is_file(path)
+    }
+
+    fn real_path(&self, path: &std::path::Path) -> std::io::Result<PathBuf> {
+        self.inner.real_path(path)
+    }
+}
+
+impl<F: Fn()> Storage for Capturing<'_, F> {
+    type State = <WorkingTree as Storage>::State;
+
+    fn state(&self) -> Self::State {
+        self.inner.state()
+    }
+
+    fn take_in(&self, state: &mut Self::State, read: Read<'_>) {
+        self.inner.take_in(state, read);
+    }
+
+    fn take_in_written(&self, state: &mut Self::State, files: &[FileWrite<'_>]) {
+        self.inner.take_in_written(state, files);
+    }
+
+    fn write(&self, state: &Self::State, files: &[FileWrite<'_>]) -> Result<(), WriteError> {
+        self.written.lock().expect("no test panicked").push(
+            files
+                .iter()
+                .map(|file| (file.path.to_owned(), file.content.to_owned()))
+                .collect(),
+        );
+        (self.before_write)();
+        self.inner.write(state, files)
+    }
+}
+
+#[test]
+fn a_record_on_a_part_and_its_version_are_written_in_one_conditional_write() {
+    // Arrange
+    let project = format_3(Some(POLICY));
+    let policy = argument(&project).policy_canonical.expect("a policy");
+    let hex = policy.version.to_string()["sha256:".len()..].to_owned();
+    let version = project
+        .store()
+        .join(POLICIES_DIR)
+        .join(format!("{hex}.inkapolicy"));
+    let records = project.store().join("sato.jsonl");
+    let inner = WorkingTree::new(project.dir.path());
+    let storage = Capturing {
+        inner: &inner,
+        written: std::sync::Mutex::default(),
+        before_write: || {},
+    };
+
+    // Act
+    let record = on_part_through(&project, &storage, "sato", None, accept_part("list"), 1)
+        .expect("recorded");
+
+    // Assert: one write, of the version with its canonical text and of the
+    // reviewer's file with the record.
+    let written = storage.written.into_inner().expect("no test panicked");
+    let line = format!("{}\n", serde_json::to_string(&record).expect("serializes"));
+    assert_eq!(
+        written,
+        [vec![
+            (version, policy.text.clone().into_bytes()),
+            (records, line.into_bytes()),
+        ]]
+    );
+}
+
+#[test]
+fn a_store_changed_before_the_write_gets_neither_the_record_nor_the_version() {
+    // Arrange: a reviewer's file is there, and another record is appended to
+    // it between the reading of the store and the write.
+    let project = format_3(Some(POLICY));
+    let argument = argument(&project);
+    let policy = argument.policy_canonical.expect("a policy");
+    on_node(
+        &project,
+        "iwata",
+        None,
+        Operation::Accept {
+            target: "leaf".to_owned(),
+            comment: None,
+        },
+        1,
+    )
+    .expect("a record on a node");
+    let others = project.store().join("iwata.jsonl");
+    let before = fs::read(&others).expect("the records");
+    let mut after = before.clone();
+    after.extend_from_slice(&before);
+    let inner = WorkingTree::new(project.dir.path());
+    let storage = Capturing {
+        inner: &inner,
+        written: std::sync::Mutex::default(),
+        before_write: || fs::write(&others, &after).expect("the file writes"),
+    };
+
+    // Act
+    let refused = on_part_through(&project, &storage, "sato", None, accept_part("list"), 2);
+
+    // Assert: the one write is refused as a whole. Neither file is made,
+    // and the file that changed is left as it changed.
+    assert!(
+        matches!(refused, Err(DecideError::Store(StoreError::Changed { .. }))),
+        "{refused:?}"
+    );
+    let written = storage.written.into_inner().expect("no test panicked");
+    assert_eq!(written.len(), 1, "one write was asked for: {written:?}");
+    assert_eq!(written[0].len(), 2, "of both files: {written:?}");
+    assert!(!project.store().join("sato.jsonl").exists());
+    assert!(stored_version(&project, policy.version).is_none());
+    assert!(!project.store().join(POLICIES_DIR).exists());
+    assert_eq!(fs::read(&others).expect("the records"), after);
+}
+
+#[test]
+fn the_same_record_made_again_stores_the_version_a_failed_write_left_it_without() {
+    // Arrange: a record on a part whose version is gone, as a write that
+    // failed after both files and could not put the record file back leaves
+    // them.
+    let project = format_3(Some(POLICY));
+    let policy = argument(&project).policy_canonical.expect("a policy");
+    let record = on_part(&project, "sato", None, accept_part("list"), 1).expect("recorded");
+    let hex = policy.version.to_string()["sha256:".len()..].to_owned();
+    let version = project
+        .store()
+        .join(POLICIES_DIR)
+        .join(format!("{hex}.inkapolicy"));
+    fs::remove_file(&version).expect("the version is removed");
+    let records = fs::read(project.store().join("sato.jsonl")).expect("the records");
+
+    // Act: the same operation, at the same instant.
+    let again = on_part(&project, "sato", None, accept_part("list"), 1);
+
+    // Assert: refused as the record that is there, which is not written a
+    // second time, and the version is stored again.
+    assert!(
+        matches!(
+            &again,
+            Err(DecideError::Refused(Refusal::AlreadyRecorded { id, .. })) if *id == record.id()
+        ),
+        "{again:?}"
+    );
+    assert_eq!(
+        fs::read(project.store().join("sato.jsonl")).expect("the records"),
+        records
+    );
+    assert_eq!(
+        stored_version(&project, policy.version).as_deref(),
+        Some(policy.text.as_str())
+    );
+    let checked = records::check(project.dir.path(), Format::V3);
+    assert_eq!(checked.errors.len(), 0, "{:?}", checked.errors);
+}
+
+#[test]
+fn a_stored_version_with_crlf_is_reported_as_line_endings_and_an_edited_one_as_edited() {
+    // Arrange: two stored versions, as a checkout that converts line
+    // endings leaves them; one of them was edited as well.
+    let project = format_3(Some(POLICY));
+    let first = argument(&project).policy_canonical.expect("a policy");
+    on_part(&project, "sato", None, accept_part("list"), 1).expect("recorded");
+    move_on_to_cdr(&project);
+    let second = argument(&project).policy_canonical.expect("a policy");
+    on_part(&project, "sato", None, accept_part("current"), 2).expect("recorded");
+    let file = |version: inka_core::hash::ViewHash| {
+        let hex = version.to_string()["sha256:".len()..].to_owned();
+        project
+            .store()
+            .join(POLICIES_DIR)
+            .join(format!("{hex}.inkapolicy"))
+    };
+    assert!(first.text.contains('\n') && !first.text.contains('\r'));
+    fs::write(file(first.version), first.text.replace('\n', "\r\n")).expect("the file writes");
+    fs::write(
+        file(second.version),
+        second
+            .text
+            .replace("iwata", "mallory")
+            .replace('\n', "\r\n"),
+    )
+    .expect("the file writes");
+
+    // Act
+    let checked = records::check(project.dir.path(), Format::V3);
+
+    // Assert: the converted one is said to be that, with what repairs it;
+    // the edited one hashes to another value with LF too, and is said to
+    // be edited.
+    let mut messages: Vec<(PathBuf, String)> = checked
+        .errors
+        .iter()
+        .map(|error| {
+            let (path, message) = error
+                .message
+                .split_once(": ")
+                .expect("a path and a message");
+            (PathBuf::from(path), message.to_owned())
+        })
+        .collect();
+    messages.sort();
+    let mut expected = vec![
+        (
+            file(first.version),
+            "the stored version of the policy has CRLF line endings, which git's line-ending \
+             conversion writes, and matches its name with LF: nothing of it was edited; run \
+             `inka fmt` to give it LF line endings again, and add `records/policies/** -text` \
+             to `.gitattributes` in the project directory, so that git does not convert it again"
+                .to_owned(),
+        ),
+        (
+            file(second.version),
+            format!(
+                "the stored version of the policy does not match its name: its text hashes to \
+                 {}; a stored version is never edited",
+                version_hash(
+                    &second
+                        .text
+                        .replace("iwata", "mallory")
+                        .replace('\n', "\r\n")
+                )
+            ),
+        ),
+    ];
+    expected.sort();
+    assert_eq!(messages, expected);
+}

@@ -475,6 +475,15 @@ fn written(
             message: format!("{failure}; nothing was written"),
         });
     }
+    // The manifest says which records the store holds, and what the page
+    // wrote, it wrote for the manifest it read: under another one a record
+    // of the page is of the wrong version, or goes to another store. That is
+    // a project that changed, which the page reads again, and no record to
+    // refuse.
+    let manifest = project_dir.join("inka.toml");
+    if state.observed(&manifest) && changed_since(&state, &manifest) {
+        return Ok(changed("inka.toml"));
+    }
     let format = format_of(project_dir)?;
     let store = records::store_dir(project_dir, format);
     let own = format!(
