@@ -323,8 +323,10 @@ fn names_versions(project_dir: &Path, format: Format, missing: &[history::Missin
 /// what HEAD or a parent of it holds and the check of the versions of the
 /// policy cannot read — a manifest, the policy file it names, the stored
 /// versions, the records of a parent — so that the versions were not
-/// checked, and so is a second reading of the history, for the policy
-/// files, that fails: what is missing is an error all the same.
+/// checked, and so is a reading of the history for the manifests, or for
+/// the policy files they name, that fails: the record lines and the stored
+/// views are read apart, and what is missing of them is an error all the
+/// same.
 fn against_the_history(
     project_dir: &Path,
     format: Format,

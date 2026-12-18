@@ -98,17 +98,24 @@
 //!
 //! The history is read through the storage interface
 //! ([`ReadText::committed`], [`ReadText::committed_since`]); this module only
-//! compares. It reads twice, the manifests and then the policy files they
-//! name, and each reading names `HEAD` anew: readings that name other
+//! compares. Each reading names `HEAD` anew: readings that name other
 //! commits are not put together ([`Unread::Moved`]).
 //!
-//! The record lines and the stored files are compared on what the first
-//! reading gave, which is all they need. In [`check`], a second reading
-//! that fails takes nothing from that comparison: the versions of the
-//! policy alone are said not to be checked ([`What::PoliciesUnread`]).
-//! [`check_since`] reads the files of its range in its second reading, and
-//! a range that cannot be read is an error, never a check that is passed
-//! over.
+//! [`check`] reads three times, each reading apart. The first is of the
+//! records directory and of nothing else, and the record lines and the
+//! stored views are compared on it before anything more is asked
+//! ([`check_records`]): which paths are compared is told from the paths
+//! alone ([`Covered::Records`]). Everything the versions of the policy need
+//! beyond it comes after: the manifests, then the policy files they name.
+//! A failure of either takes nothing from the comparison that was made:
+//! the versions of the policy alone are said not to be checked
+//! ([`What::PoliciesUnread`]), the stored versions among them, since
+//! whether a commit keeps any is what its manifest says.
+//!
+//! [`check_since`] reads the manifests of its range, and then its files in
+//! one reading. A reading that fails there is an error, and nothing is
+//! reported as a check: a range that cannot be read is never a check that
+//! is passed over.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -251,12 +258,13 @@ pub enum What {
     VersionsUnreadable,
     /// The same for the stored versions of a parent of the commit.
     ParentVersionsUnreadable,
-    /// The manifest of `HEAD`: the policy files the manifests of `HEAD`
-    /// and of its parents name were asked of the history, and that reading
-    /// failed, for the reason given. The versions of the policy were not
-    /// checked; the record lines and the stored files, which were read
-    /// before, were compared all the same. Said by the check of one step
-    /// only ([`check`]): a range that cannot be read is an error.
+    /// The manifest of `HEAD`: the manifests of `HEAD` and of its parents,
+    /// or the policy files they name, were asked of the history, and that
+    /// reading failed, for the reason given. The versions of the policy
+    /// were not checked, the stored versions among them; the record lines
+    /// and the stored views, which were read before and apart, were
+    /// compared all the same. Said by the check of one step only
+    /// ([`check`]): a range that cannot be read is an error.
     PoliciesUnread(Unread),
 }
 
@@ -352,9 +360,9 @@ impl What {
                  versions of the policy of {commit} were not checked against the history"
             ),
             What::PoliciesUnread(reason) => format!(
-                "{path}: the policy files the manifests name could not be read from the \
-                 history ({reason}), so the versions of the policy of {commit} were not checked \
-                 against the history"
+                "{path}: the manifests of {commit} and of its parents, or the policy files they \
+                 name, could not be read from the history ({reason}), so the versions of the \
+                 policy of {commit} were not checked against the history"
             ),
             _ => return None,
         })
@@ -455,28 +463,166 @@ impl fmt::Display for Missing {
 /// the lines, then of the commits, `HEAD` last; nothing when the check
 /// holds. A history without a commit has nothing to compare.
 ///
-/// Only record files and stored views are read from the working tree: a
-/// file the check does not cover is not opened. One of those that cannot be
-/// read counts as gone.
+/// Only record files and stored views are read from the working tree, and
+/// in format 3 the stored versions of the policy: a file the check does not
+/// cover is not opened. One of those that cannot be read counts as gone.
 ///
-/// The history is read a second time for the policy files the manifests
-/// name. When that reading fails, what the first gave is compared all the
-/// same, the record lines and the stored files, and the versions of the
-/// policy alone are said not to be checked ([`What::PoliciesUnread`]).
+/// The record lines and the stored views are compared on a reading of
+/// their own, of the records directory and of nothing else, before
+/// anything more is asked of the history ([`check_records`]). Everything
+/// the versions of the policy need beyond it — the manifests, then the
+/// policy files they name — is read afterwards, each apart. When one of
+/// those readings fails, the versions of the policy alone are said not to
+/// be checked ([`What::PoliciesUnread`]), stored versions included, and
+/// what was compared before stands as it is.
 ///
 /// # Errors
 ///
-/// Returns the reason the history cannot be read, the first time; the
-/// check is then not made. Or [`Unread::Moved`], when `HEAD` names another
-/// commit, or has other parents, the second time the history is read, for
-/// the policy files: nothing is then compared.
+/// Returns the reason the records directory cannot be read from the
+/// history; the check is then not made. Or [`Unread::Moved`], when `HEAD`
+/// names another commit, or has other parents, at a later reading than at
+/// the first: nothing is then reported.
 pub fn check(
     project_dir: &Path,
     reader: &dyn ReadText,
     issuers: &Issuers,
 ) -> Result<Vec<Missing>, Unread> {
+    let records = reader.committed(project_dir, &[Path::new(RECORDS_DIR)])?;
+    // Compared here, before a manifest or a policy file is asked for:
+    // nothing those readings give, and no failure of them, is there to
+    // change what is found.
+    let mut missing = stored_held(project_dir, reader, &records, Covered::Records);
+    let head = records.parents.len();
+    let of_versions = match with_policies(project_dir, reader, records) {
+        Ok(committed) => {
+            missing.extend(stored_held(
+                project_dir,
+                reader,
+                &committed,
+                Covered::Versions,
+            ));
+            let parents: Vec<State> = committed.parents.iter().map(State::of_parent).collect();
+            versions_held(project_dir, State::of(&committed), &parents, issuers)
+        }
+        Err(Unread::Moved) => return Err(Unread::Moved),
+        // The versions are not held to states that were not read whole,
+        // and that alone is said.
+        Err(reason) => vec![(project_dir.join(MANIFEST), What::PoliciesUnread(reason))],
+    };
+    // Record lines of `HEAD` that do not read are in the working tree as
+    // well, or are reported as missing from it: the evaluation that
+    // follows says which line does not read, and why. A symbolic link is
+    // named above. Stored versions that do not read are said here
+    // ([`What::VersionsUnreadable`]): the evaluation of a working tree of
+    // format 2 does not read them.
+    let of_versions = (of_versions.into_iter()).filter(|(_, what)| *what != What::Unreadable);
+    missing.extend(of_versions.map(|(path, what)| {
+        let found = Missing {
+            path,
+            what,
+            held_by: Holder::Head,
+            from_working_tree: FromWorkingTree::No,
+        };
+        (head, found)
+    }));
+    Ok(in_order(missing))
+}
+
+/// The part of [`check`] that needs the records directory alone: the
+/// record lines and the stored views of each parent commit of `HEAD`
+/// against `HEAD`, and of `HEAD` against the working tree, with the
+/// symbolic links a commit holds where they go. Nothing of the versions of
+/// the policy is read or said, in any format: neither a manifest, nor a
+/// policy file, nor what a commit holds under the directory of the stored
+/// versions.
+///
+/// It is the check of a reader that is handed what the commits hold under
+/// the records directory and nothing else, as a page in the browser is.
+///
+/// # Errors
+///
+/// Returns the reason the history cannot be read; the check is then not
+/// made.
+pub fn check_records(project_dir: &Path, reader: &dyn ReadText) -> Result<Vec<Missing>, Unread> {
+    let records = reader.committed(project_dir, &[Path::new(RECORDS_DIR)])?;
+    Ok(in_order(stored_held(
+        project_dir,
+        reader,
+        &records,
+        Covered::Records,
+    )))
+}
+
+/// What was found, each with the place of its commit among the parents,
+/// `HEAD` last, in the order it is reported: the files, then the lines,
+/// then the commits.
+fn in_order(mut missing: Vec<(usize, Missing)>) -> Vec<Missing> {
+    missing.sort_by(|(left_order, left), (right_order, right)| {
+        (&left.path, left.what, left_order).cmp(&(&right.path, right.what, right_order))
+    });
+    missing.into_iter().map(|(_, missing)| missing).collect()
+}
+
+/// One of the two parts of what the commits hold under the records
+/// directory, which are compared apart ([`stored_held`]): no file and no
+/// symbolic link is of both.
+#[derive(Clone, Copy)]
+enum Covered {
+    /// The record files and the stored views, with their directories:
+    /// what every format has, and what is compared whatever else of the
+    /// history reads. Which paths these are is told from the path alone:
+    /// nothing a commit holds — its manifest least of all — is looked at.
+    Records,
+    /// The stored versions of the policy, with their directory, in a
+    /// commit that keeps them, as its manifest says ([`keeps_versions`]):
+    /// compared once the manifests are read.
+    Versions,
+}
+
+impl Covered {
+    /// Whether the part is compared at all in the commit that holds
+    /// `files`, in the project at `project_dir`.
+    fn is_kept(self, project_dir: &Path, files: &Files) -> bool {
+        match self {
+            Covered::Records => true,
+            Covered::Versions => keeps_versions(project_dir, files),
+        }
+    }
+
+    /// What the file at `path` is, when it is of the part.
+    fn kind(self, records_dir: &Path, path: &Path) -> Option<Kind> {
+        match self {
+            Covered::Records => kind_in(records_dir, path, false),
+            Covered::Versions => {
+                kind_in(records_dir, path, true).filter(|kind| matches!(kind, Kind::Version))
+            }
+        }
+    }
+
+    /// What a symbolic link at `path` stands in the place of, when that is
+    /// of the part.
+    fn link(self, records_dir: &Path, path: &Path) -> Option<What> {
+        let of_the_records = link_of(records_dir, path, false);
+        match self {
+            Covered::Records => of_the_records,
+            Covered::Versions if of_the_records.is_none() => link_of(records_dir, path, true),
+            Covered::Versions => None,
+        }
+    }
+}
+
+/// What `committed` holds of `part` that is not as it was in what follows
+/// it, in the project at `project_dir`: each parent commit against `HEAD`,
+/// and `HEAD` against the working tree, read through `reader`; and what a
+/// commit holds as a symbolic link where the part goes. Each with the
+/// place of its commit among the parents, `HEAD` last.
+fn stored_held(
+    project_dir: &Path,
+    reader: &dyn ReadText,
+    committed: &Committed,
+    part: Covered,
+) -> Vec<(usize, Missing)> {
     let records_dir = project_dir.join(RECORDS_DIR);
-    let (committed, policies_unread) = committed_with_policies(project_dir, reader)?;
     // What the working tree has at a path the history names. Only a regular
     // file is opened: a pipe in the place of a record file would be waited
     // on for ever. Anything else there counts as gone, as a file that
@@ -487,12 +633,14 @@ pub fn check(
             .then(|| reader.read(path).ok())
             .flatten()
     };
-    let mut missing = links_held(project_dir, &committed);
+    let mut missing = links_held(project_dir, committed, part);
     for (order, parent) in committed.parents.iter().enumerate() {
-        let versions = keeps_versions(project_dir, &parent.files);
+        if !part.is_kept(project_dir, &parent.files) {
+            continue;
+        }
         for (path, before) in &parent.files {
             // Before anything of the working tree is read.
-            let Some(kind) = kind_in(&records_dir, path, versions) else {
+            let Some(kind) = part.kind(&records_dir, path) else {
                 continue;
             };
             let head = committed.head.get(path).map(Vec::as_slice);
@@ -526,9 +674,11 @@ pub fn check(
             }));
         }
     }
-    let versions = keeps_versions(project_dir, &committed.head);
+    if !part.is_kept(project_dir, &committed.head) {
+        return missing;
+    }
     for (path, before) in &committed.head {
-        let Some(kind) = kind_in(&records_dir, path, versions) else {
+        let Some(kind) = part.kind(&records_dir, path) else {
             continue;
         };
         let tree = in_tree(path);
@@ -557,39 +707,12 @@ pub fn check(
             )
         }));
     }
-    let parents: Vec<State> = committed.parents.iter().map(State::of_parent).collect();
-    let of_versions = match policies_unread {
-        // Everything above was compared on what the first reading gave.
-        // The versions are not held to states whose policy files were not
-        // read, and that alone is said.
-        Some(reason) => vec![(project_dir.join(MANIFEST), What::PoliciesUnread(reason))],
-        None => versions_held(project_dir, State::of(&committed), &parents, issuers),
-    };
-    // Record lines of `HEAD` that do not read are in the working tree as
-    // well, or are reported as missing from it: the evaluation that
-    // follows says which line does not read, and why. A symbolic link is
-    // named above. Stored versions that do not read are said here
-    // ([`What::VersionsUnreadable`]): the evaluation of a working tree of
-    // format 2 does not read them.
-    let of_versions = (of_versions.into_iter()).filter(|(_, what)| *what != What::Unreadable);
-    missing.extend(of_versions.map(|(path, what)| {
-        let found = Missing {
-            path,
-            what,
-            held_by: Holder::Head,
-            from_working_tree: FromWorkingTree::No,
-        };
-        (committed.parents.len(), found)
-    }));
-    missing.sort_by(|(left_order, left), (right_order, right)| {
-        (&left.path, left.what, left_order).cmp(&(&right.path, right.what, right_order))
-    });
-    Ok(missing.into_iter().map(|(_, missing)| missing).collect())
+    missing
 }
 
-/// What `committed` and its parents hold as a symbolic link, where the
-/// check looks, each with the place of its commit among them, `HEAD` last.
-fn links_held(project_dir: &Path, committed: &Committed) -> Vec<(usize, Missing)> {
+/// What `committed` and its parents hold as a symbolic link, where `part`
+/// goes, each with the place of its commit among them, `HEAD` last.
+fn links_held(project_dir: &Path, committed: &Committed, part: Covered) -> Vec<(usize, Missing)> {
     let records_dir = project_dir.join(RECORDS_DIR);
     let mut missing = Vec::new();
     // What a commit holds as a symbolic link, where the check looks.
@@ -605,9 +728,11 @@ fn links_held(project_dir: &Path, committed: &Committed) -> Vec<(usize, Missing)
         })
         .chain([(Holder::Head, &committed.links, &committed.head)]);
     for (order, (held_by, links, files)) in holders.enumerate() {
-        let versions = keeps_versions(project_dir, files);
+        if !part.is_kept(project_dir, files) {
+            continue;
+        }
         for path in links {
-            if let Some(what) = link_of(&records_dir, path, versions) {
+            if let Some(what) = part.link(&records_dir, path) {
                 missing.push((
                     order,
                     Missing {
@@ -623,59 +748,59 @@ fn links_held(project_dir: &Path, committed: &Committed) -> Vec<(usize, Missing)
     missing
 }
 
-/// What `HEAD` and each of its parents hold of what the check reads in the
-/// project at `project_dir`: everything under the records directory, the
-/// manifest, and the policy file the manifest of each names, with what is
-/// at the names a `..` of its path steps over.
+/// `records`, what `HEAD` and each of its parents hold under the records
+/// directory of the project at `project_dir`, with everything else the
+/// check of the versions of the policy reads of them: the manifest of
+/// each, and the policy file each manifest names, with what is at the
+/// names a `..` of its path steps over.
 ///
-/// The policy files are a second reading. When it fails, what the first
-/// gave is returned as it is, with the reason: the record lines and the
-/// stored files are all there, and only the policy files are not.
+/// The manifests are one reading and the policy files another, each of
+/// its own: `records` was read before either, and is not read again.
 ///
 /// # Errors
 ///
-/// Returns the reason the first reading failed; or [`Unread::Moved`] when
-/// the second names other commits than the first.
-fn committed_with_policies(
+/// Returns the reason a reading failed: the versions of the policy are
+/// then not checked, and nothing else depends on it. Or [`Unread::Moved`]
+/// when a reading names other commits than `records` does.
+fn with_policies(
     project_dir: &Path,
     reader: &dyn ReadText,
-) -> Result<(Committed, Option<Unread>), Unread> {
-    let mut committed =
-        reader.committed(project_dir, &[Path::new(RECORDS_DIR), Path::new(MANIFEST)])?;
+    mut committed: Committed,
+) -> Result<Committed, Unread> {
+    let manifests = reader.committed(project_dir, &[Path::new(MANIFEST)])?;
+    put_together(&mut committed, manifests)?;
     // The policy file of each commit, which its manifest names: read once
     // the manifests are, and only where there is one.
     let mut policies = BTreeSet::new();
     policies_named(project_dir, &committed, &mut policies);
     if !policies.is_empty() {
         let policies: Vec<&Path> = policies.iter().map(PathBuf::as_path).collect();
-        let read = match reader.committed(project_dir, &policies) {
-            Ok(read) => read,
-            Err(Unread::Moved) => return Err(Unread::Moved),
-            Err(reason) => return Ok((committed, Some(reason))),
-        };
-        // Each reading names `HEAD` anew. One that names another commit
-        // the second time, or other parents, is of another commit, and the
-        // two are not put together as one: the history moved, and the
-        // check is not made.
-        if read.id != committed.id {
-            return Err(Unread::Moved);
-        }
-        if !committed
-            .parents
-            .iter()
-            .map(|parent| &parent.id)
-            .eq(read.parents.iter().map(|parent| &parent.id))
-        {
-            return Err(Unread::Moved);
-        }
-        committed.head.extend(read.head);
-        committed.links.extend(read.links);
-        for (parent, same) in committed.parents.iter_mut().zip(read.parents) {
-            parent.files.extend(same.files);
-            parent.links.extend(same.links);
-        }
+        let files = reader.committed(project_dir, &policies)?;
+        put_together(&mut committed, files)?;
     }
-    Ok((committed, None))
+    Ok(committed)
+}
+
+/// Adds to `committed` what another reading of the history, `read`, gave
+/// of the same commits.
+///
+/// Each reading names `HEAD` anew. One that names another commit than the
+/// first did, or other parents, is of another commit, and the two are not
+/// put together as one: the history moved ([`Unread::Moved`]), and the
+/// check is not made.
+fn put_together(committed: &mut Committed, read: Committed) -> Result<(), Unread> {
+    let same_parents = (committed.parents.iter().map(|parent| &parent.id))
+        .eq(read.parents.iter().map(|parent| &parent.id));
+    if read.id != committed.id || !same_parents {
+        return Err(Unread::Moved);
+    }
+    committed.head.extend(read.head);
+    committed.links.extend(read.links);
+    for (parent, same) in committed.parents.iter_mut().zip(read.parents) {
+        parent.files.extend(same.files);
+        parent.links.extend(same.links);
+    }
+    Ok(())
 }
 
 /// What of `before`, the lines `HEAD` has in a record file, the working
@@ -2844,16 +2969,62 @@ mod tests {
         assert_eq!(parts, [record]);
     }
 
-    /// A history whose first reading gives `first`, and every later one
-    /// fails: of `HEAD` with `Unread::Parent`, of a range with the commit
-    /// that cannot be read. The working tree holds `tree`.
-    struct ReadOnce {
-        first: Committed,
+    /// A history of which some paths cannot be read: a reading that asks
+    /// for one of `unreadable`, paths inside the project, fails — of `HEAD`
+    /// with `Unread::Parent`, of a range with the commit that cannot be
+    /// read — as a reading does when a blob it asks for is not in the
+    /// repository. Every other reading gives what `history` holds at the
+    /// paths it asks for, as the one commit of the range too. The paths of
+    /// each reading are noted in `asked`. The working tree holds `tree`.
+    struct PartlyRead {
+        history: Committed,
         tree: BTreeMap<PathBuf, Vec<u8>>,
-        readings: std::cell::Cell<usize>,
+        unreadable: &'static [&'static str],
+        asked: std::cell::RefCell<Vec<Vec<PathBuf>>>,
     }
 
-    impl ReadText for ReadOnce {
+    impl PartlyRead {
+        /// What the history holds at `paths`, or `None` when one of them
+        /// cannot be read.
+        fn reading(&self, project: &Path, paths: &[&Path]) -> Option<Committed> {
+            (self.asked.borrow_mut()).push(paths.iter().map(|path| (*path).to_owned()).collect());
+            if (paths.iter()).any(|path| self.unreadable.iter().any(|not| Path::new(not) == *path))
+            {
+                return None;
+            }
+            let asked = |path: &PathBuf| paths.iter().any(|at| path.starts_with(project.join(at)));
+            let files = |files: &BTreeMap<PathBuf, Vec<u8>>| {
+                (files.iter())
+                    .filter(|(path, _)| asked(path))
+                    .map(|(path, content)| (path.clone(), content.clone()))
+                    .collect()
+            };
+            Some(Committed {
+                id: self.history.id.clone(),
+                head: files(&self.history.head),
+                links: BTreeSet::new(),
+                parents: (self.history.parents.iter())
+                    .map(|parent| Parent {
+                        id: parent.id.clone(),
+                        files: files(&parent.files),
+                        links: BTreeSet::new(),
+                    })
+                    .collect(),
+            })
+        }
+
+        fn asked(&self) -> Vec<Vec<String>> {
+            (self.asked.borrow().iter())
+                .map(|paths| {
+                    (paths.iter())
+                        .map(|path| path.display().to_string())
+                        .collect()
+                })
+                .collect()
+        }
+    }
+
+    impl ReadText for PartlyRead {
         fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
             (self.tree.get(path).cloned()).ok_or_else(|| std::io::ErrorKind::NotFound.into())
         }
@@ -2862,98 +3033,168 @@ mod tests {
             Ok(Vec::new())
         }
 
-        fn committed(&self, _: &Path, _: &[&Path]) -> Result<Committed, Unread> {
-            match self.readings.replace(self.readings.get() + 1) {
-                0 => Ok(self.first.clone()),
-                _ => Err(Unread::Parent),
-            }
+        fn committed(&self, project: &Path, paths: &[&Path]) -> Result<Committed, Unread> {
+            self.reading(project, paths).ok_or(Unread::Parent)
         }
 
         fn committed_since(
             &self,
-            _: &Path,
-            _: &[&Path],
+            project: &Path,
+            paths: &[&Path],
             _: &str,
             each: &mut dyn FnMut(Step),
         ) -> Result<crate::storage::Ends, RangeError> {
-            match self.readings.replace(self.readings.get() + 1) {
-                0 => {
-                    each(Step {
-                        id: "aaaaaaa".to_owned(),
-                        committed: self.first.clone(),
-                    });
-                    Ok(crate::storage::Ends {
-                        since: "0000000".to_owned(),
-                        since_commit: "0000000".to_owned(),
-                        head: "0000000".to_owned(),
-                    })
-                }
-                _ => Err(RangeError::Commit("aaaaaaa".to_owned())),
-            }
+            let id = self.history.id.clone();
+            let committed =
+                (self.reading(project, paths)).ok_or_else(|| RangeError::Commit(id.clone()))?;
+            each(Step {
+                id: id.clone(),
+                committed,
+            });
+            Ok(crate::storage::Ends {
+                since: "0000000".to_owned(),
+                since_commit: "0000000".to_owned(),
+                head: id,
+            })
         }
     }
 
     /// A `HEAD` that dropped the first record line of its parent, in a
-    /// project whose manifests name a policy file, read once.
-    fn dropped_a_line_and_read_once() -> ReadOnce {
+    /// project whose manifests name a policy file, of whose history
+    /// `unreadable` cannot be read.
+    fn dropped_a_line(unreadable: &'static [&'static str]) -> PartlyRead {
         let before = [("project/inka.toml", WITH_A_POLICY), (ALICE, "one\ntwo\n")];
         let after = [("project/inka.toml", WITH_A_POLICY), (ALICE, "two\n")];
-        ReadOnce {
-            first: Committed {
+        PartlyRead {
+            history: Committed {
                 id: "aaaaaaa".to_owned(),
                 head: files(&after),
                 links: BTreeSet::new(),
                 parents: vec![parent("1111111", &before)],
             },
             tree: files(&after),
-            readings: std::cell::Cell::new(0),
+            unreadable,
+            asked: std::cell::RefCell::default(),
         }
     }
 
+    /// What [`check`] says of `storage`, with whether each thing said is
+    /// that something was not checked.
+    fn said_of(storage: &PartlyRead) -> Vec<(String, bool)> {
+        check(Path::new("project"), storage, &Issuers::default())
+            .expect("the records directory is read")
+            .iter()
+            .map(|found| (found.to_string(), found.what.is_not_checked()))
+            .collect()
+    }
+
+    const LINE_DROPPED: &str = "project/records/alice.jsonl: line 1 of parent commit 1111111 is \
+                                missing from HEAD and from the working tree";
+    const VERSIONS_NOT_CHECKED: &str = "project/inka.toml: the manifests of HEAD and of its parents, or the policy files they \
+         name, could not be read from the history (a parent commit of HEAD cannot be read), so \
+         the versions of the policy of HEAD were not checked against the history";
+
     #[test]
-    fn a_second_reading_that_fails_leaves_the_record_lines_checked_and_the_versions_not() {
-        // Arrange: the manifests name a policy file, so the history is read
-        // a second time for it, and that reading fails: a blob it asks for
-        // is not in the repository. The first reading gave the record
-        // files, and `HEAD` lacks a line of its parent.
-        let storage = dropped_a_line_and_read_once();
+    fn a_manifest_the_history_cannot_give_leaves_the_record_lines_checked_and_the_versions_not() {
+        // Arrange: the blob of a manifest is not in the repository, so no
+        // reading that asks for the manifests is made. `HEAD` lacks a line
+        // of its parent.
+        let storage = dropped_a_line(&["inka.toml"]);
 
         // Act
-        let found = check(Path::new("project"), &storage, &Issuers::default())
-            .expect("the first reading is enough to compare the record lines");
+        let said = said_of(&storage);
 
-        // Assert: the line is reported as it is when both readings are
-        // made, and the versions alone are said not to be checked, with
-        // the reason.
-        let said: Vec<String> = found.iter().map(ToString::to_string).collect();
+        // Assert: the record lines were read apart, before the manifests
+        // were asked for, and the line is reported as it is when
+        // everything reads; the versions alone are said not to be checked.
         assert_eq!(
             said,
             [
-                "project/inka.toml: the policy files the manifests name could not be read \
-                 from the history (a parent commit of HEAD cannot be read), so the versions of \
-                 the policy of HEAD were not checked against the history",
-                "project/records/alice.jsonl: line 1 of parent commit 1111111 is missing from \
-                 HEAD and from the working tree",
+                (VERSIONS_NOT_CHECKED.to_owned(), true),
+                (LINE_DROPPED.to_owned(), false),
             ]
         );
-        let not_checked: Vec<bool> = (found.iter())
-            .map(|found| found.what.is_not_checked())
-            .collect();
-        assert_eq!(not_checked, [true, false]);
-        assert_eq!(storage.readings.get(), 2);
+        assert_eq!(storage.asked(), [["records"], ["inka.toml"]]);
     }
 
     #[test]
-    fn a_range_whose_second_reading_fails_is_an_error_and_is_not_passed_over() {
-        // Arrange: the range is read for its manifests, and cannot be read
-        // for its files.
-        let storage = dropped_a_line_and_read_once();
+    fn a_policy_file_the_history_cannot_give_leaves_the_record_lines_checked_and_the_versions_not()
+    {
+        // Arrange: the manifests read and name a policy file, whose blob is
+        // not in the repository. `HEAD` lacks a line of its parent.
+        let storage = dropped_a_line(&["project.inkapolicy"]);
+
+        // Act
+        let said = said_of(&storage);
+
+        // Assert: as when the manifests are not read.
+        assert_eq!(
+            said,
+            [
+                (VERSIONS_NOT_CHECKED.to_owned(), true),
+                (LINE_DROPPED.to_owned(), false),
+            ]
+        );
+        assert_eq!(
+            storage.asked(),
+            [["records"], ["inka.toml"], ["project.inkapolicy"]]
+        );
+    }
+
+    #[test]
+    fn the_record_lines_are_read_alone_and_compared_whatever_else_of_the_history_reads() {
+        // Arrange: nothing but the records directory can be read.
+        let storage = dropped_a_line(&["inka.toml", "project.inkapolicy"]);
+
+        // Act
+        let of_records = check_records(Path::new("project"), &storage)
+            .expect("the records directory is read")
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+
+        // Assert: one reading, of the records directory, and nothing said
+        // of the versions.
+        assert_eq!(of_records, [LINE_DROPPED]);
+        assert_eq!(storage.asked(), [["records"]]);
+    }
+
+    #[test]
+    fn a_range_whose_files_cannot_be_read_is_an_error_and_is_not_passed_over() {
+        // Arrange: a range of one commit, whose manifest names a policy
+        // file: the range is read for its manifests, `HEAD` for its own,
+        // and the range cannot be read for its files, the policy file
+        // among them.
+        let storage = dropped_a_line(&["project.inkapolicy"]);
 
         // Act
         let checked = check_since(Path::new("project"), &storage, &Issuers::default(), "base");
 
-        // Assert: `inka eval --since` fails on it.
+        // Assert: `inka eval --since` fails on it, and the reading that
+        // failed is the one that asked for the policy file the manifests
+        // of the range name.
         assert_eq!(checked, Err(RangeError::Commit("aaaaaaa".to_owned())));
+        assert_eq!(
+            storage.asked(),
+            [
+                vec!["inka.toml"],
+                vec!["inka.toml"],
+                vec!["records", "inka.toml", "project.inkapolicy"],
+            ]
+        );
+    }
+
+    #[test]
+    fn a_range_whose_manifests_cannot_be_read_is_an_error_and_is_not_passed_over() {
+        // Arrange: the first reading of the range fails.
+        let storage = dropped_a_line(&["inka.toml"]);
+
+        // Act
+        let checked = check_since(Path::new("project"), &storage, &Issuers::default(), "base");
+
+        // Assert
+        assert_eq!(checked, Err(RangeError::Commit("aaaaaaa".to_owned())));
+        assert_eq!(storage.asked(), [["inka.toml"]]);
     }
 
     #[test]

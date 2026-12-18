@@ -562,8 +562,9 @@ with GitHub.
   of a project of format 3 are not checked here: that takes the manifest, the policy file and the stored
   versions of each commit, and the page hands the core only what the commits hold under the store of records.
   The page says so in one more line, after what is missing, and does not pass the project as one without a
-  policy: `inka.toml: the policy files the manifests name could not be read from the history (this storage
-  keeps no history), so the versions of the policy of HEAD were not checked against the history`. `inka eval`
+  policy: `inka.toml: the manifests of HEAD and of its parents, or the policy files they name, could not be
+  read from the history (this storage keeps no history), so the versions of the policy of HEAD were not
+  checked against the history`. `inka eval`
   on a checkout makes that check (`cli.md`, Records against the history).
 - **Held until sent.** Judgements made and defeaters written are held in the browser until they are sent, as
   signed records, the local views stored with them, and changes to the argument — what the lines not yet

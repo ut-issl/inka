@@ -1687,9 +1687,9 @@ fn the_check_of_one_step_says_the_versions_of_a_policy_of_format_3_are_not_check
         in_format_3,
         [
             in_format_2[0].clone(),
-            "inka.toml: the policy files the manifests name could not be read from the history \
-             (this storage keeps no history), so the versions of the policy of HEAD were not \
-             checked against the history"
+            "inka.toml: the manifests of HEAD and of its parents, or the policy files they name, \
+             could not be read from the history (this storage keeps no history), so the \
+             versions of the policy of HEAD were not checked against the history"
                 .to_owned(),
         ]
     );

@@ -549,8 +549,9 @@ Raise defeater・Answer defeater・Turn into defeater は、論証に書き込�
   ここでは照合しない。その照合には各コミットのマニフェスト、ポリシーのファイル、保存したバージョンが要るが、
   ページがコアに渡すのは、各コミットがレコードの置き場所の下に持つものだけだからである。ページは、足りない
   もののあとにもう 1 行でそのことを示し、ポリシーのないプロジェクトとして通すことはしない。
-  `inka.toml: the policy files the manifests name could not be read from the history (this storage keeps no
-  history), so the versions of the policy of HEAD were not checked against the history` である。チェックアウトに
+  `inka.toml: the manifests of HEAD and of its parents, or the policy files they name, could not be read from
+  the history (this storage keeps no history), so the versions of the policy of HEAD were not checked against
+  the history` である。チェックアウトに
   対する `inka eval` は、この照合をする(`cli.md` の「レコードと履歴の照合」)。
 - **送信するまで保持する。** 下した判断と、書いた defeater は、送信するまで、ブラウザの中に保持する。
   保持する形は署名されたレコード、それとともに保存する局所ビュー、論証への変更である。手元の

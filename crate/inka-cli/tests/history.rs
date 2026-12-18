@@ -918,6 +918,56 @@ fn a_head_whose_commit_cannot_be_read_is_not_a_branch_without_commits() {
     );
 }
 
+#[test]
+fn a_manifest_that_is_not_in_the_repository_does_not_keep_a_dropped_line_from_being_an_error() {
+    // Arrange: a commit drops a record line of its parent and changes the
+    // manifest; then the manifest of the parent is taken out of the
+    // repository, as an object a partial clone lacks is. Everything the
+    // commits hold under `records/` is still there.
+    let sandbox = committed();
+    let parent = sandbox.git(&sandbox.repo(), &["rev-parse", "--short", "HEAD"]);
+    let manifest = sandbox.git(&sandbox.repo(), &["rev-parse", "HEAD:argued/inka.toml"]);
+    let records = sandbox.records("alice");
+    let lines = lines_of(&records);
+    write_lines(&records, &lines[..1]);
+    let path = sandbox.project().join("inka.toml");
+    let text = fs::read_to_string(&path).expect("the manifest reads");
+    fs::write(&path, text.replace("files = []", "files  = []")).expect("the manifest writes");
+    sandbox.commit("a line is dropped");
+    let object = sandbox
+        .repo()
+        .join(".git")
+        .join("objects")
+        .join(&manifest[..2])
+        .join(&manifest[2..]);
+    // git keeps its objects read-only, which stops a removal on Windows.
+    let mut permissions = fs::metadata(&object)
+        .expect("the object is there")
+        .permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    fs::set_permissions(&object, permissions).expect("the permissions set");
+    fs::remove_file(&object).expect("the object removes");
+
+    // Act
+    let evaluated = sandbox.evaluated();
+
+    // Assert: the line is an error, as it is when the manifest reads, and
+    // the versions of the policy alone are said not to be checked.
+    assert_eq!(
+        evaluated.stderr,
+        with_native_separators(&format!(
+            "error: {}\n\
+             warning: ./inka.toml: the manifests of HEAD and of its parents, or the policy files \
+             they name, could not be read from the history (a parent commit of HEAD cannot be \
+             read), so the versions of the policy of HEAD were not checked against the history\n",
+            of_parent("alice.jsonl", 2, &parent, FROM_BOTH)
+        ))
+    );
+    assert_eq!(evaluated.stdout, "");
+    assert_eq!(evaluated.code, Some(1));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_records_directory_that_is_a_link_into_another_repository_is_checked_in_the_projects() {

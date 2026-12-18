@@ -886,13 +886,14 @@ hold は、置かれたノードがどうなっても、解除されるまで残
     this system`
   - ``warning: the records were not checked against the history: `git` cannot be run``。`git` がパスに
     ないときである
-- 形式 3 のプロジェクトでは、マニフェストが指すポリシーのファイルのために、履歴をもう 1 度読む。
-  このとき読めなければ、ポリシーの版のほかは検査する。欠けているものや変更されたものは上のとおり
-  報告し、`history_check` は `"made"` である。検査しなかったものは、理由とともに `warning:` の 1 行で
-  示す。
-  - `warning: ./inka.toml: the policy files the manifests name could not be read from the history (a parent
-    commit of HEAD cannot be read), so the versions of the policy of HEAD were not checked against the
-    history`
+- レコードの行と保存されたビューは、`records/` だけを読んで比べる。HEAD とその親のマニフェストと、
+  マニフェストが指すポリシーのファイルは、そのあとで履歴から別々に読む。このどちらかを読めなければ、
+  ポリシーのバージョンのほかは検査する。欠けたり変更されたりしたレコードの行と保存されたビューは
+  上のとおり報告し、`history_check` は `"made"` である。検査しなかったものは、理由とともに `warning:` の
+  1 行で示す。このとき、保存されたポリシーのバージョンは比べない。
+  - `warning: ./inka.toml: the manifests of HEAD and of its parents, or the policy files they name, could
+    not be read from the history (a parent commit of HEAD cannot be read), so the versions of the policy of
+    HEAD were not checked against the history`
 - 形式 3 のプロジェクトでは、HEAD をその親に対して、ポリシーのバージョンについても検査する
   (`policy-language.md` の「ポリシーのレビュー」にある履歴との照合)。失敗するものは、上と同じように
   それぞれ `error:` の 1 行で示し、コマンドは 1 で終了する。その 1 つが、第 1 親で有効なバージョンから

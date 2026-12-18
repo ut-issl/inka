@@ -895,13 +895,15 @@ commit of HEAD has under `records/` must still be in HEAD, and what HEAD has mus
     this system`
   - ``warning: the records were not checked against the history: `git` cannot be run``, when `git` is not
     on the path
-- In a project of format 3 the history is read a second time, for the policy files the manifests name. When
-  that reading fails, the check is made but for the versions of the policy: what is missing or changed is
-  reported as above, `history_check` is `"made"`, and one `warning:` line says what was not checked, with
-  the reason.
-  - `warning: ./inka.toml: the policy files the manifests name could not be read from the history (a parent
-    commit of HEAD cannot be read), so the versions of the policy of HEAD were not checked against the
-    history`
+- The record lines and the stored views are compared on a reading of `records/` alone. The manifests of
+  HEAD and of its parents, and then the policy files they name, are read from the history afterwards, each
+  apart. When one of those readings fails, the check is made but for the versions of the policy: a record
+  line or a stored view that is missing or changed is reported as above, `history_check` is `"made"`, and
+  one `warning:` line says what was not checked, with the reason. The stored versions of the policy are
+  not compared then.
+  - `warning: ./inka.toml: the manifests of HEAD and of its parents, or the policy files they name, could
+    not be read from the history (a parent commit of HEAD cannot be read), so the versions of the policy of
+    HEAD were not checked against the history`
 - In a project of format 3, HEAD is also held to the versions of the policy against its parents
   (`policy-language.md`, Reviewing the policy, the check against the history). Each thing that fails is one
   `error:` line as above, and the command exits with 1. One of them is a policy that does not continue from the

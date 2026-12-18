@@ -1431,18 +1431,23 @@ record can be written.
       of a working tree of format 2 does not read them. Under `--since` it
       is an error.
 
-      The history is read twice: what is under `records/` and the
-      manifests, and then the policy files the manifests name. The
-      comparison of the record lines and of the stored files needs the
-      first reading alone, and `inka eval` makes it whatever the second
-      does. When the second reading fails — an object it asks for is not
-      in the repository — the versions of the policy are reported as not
-      checked, once, with `inka.toml` and the reason, as a warning, and
-      everything else of the check is made and reported as it is when both
-      readings are made. A history that moves between the two readings is
-      not checked at all (Not made, below). Under `--since` the files of
-      the range are read in the second reading, and a range that cannot be
-      read is an error. Two things
+      The history is read in separate readings. The first is of what is
+      under `records/` and of nothing else, and the record lines and the
+      stored views are compared on it before anything more is asked of the
+      history. Which paths are compared is told from the paths alone, so
+      nothing the check of the versions reads, and no failure to read it,
+      changes that comparison. The manifests are read next, and then the
+      policy files they name, each in a reading of its own. When one of
+      these fails — an object it asks for is not in the repository — the
+      versions of the policy are reported as not checked, once, with
+      `inka.toml` and the reason, as a warning. The stored versions under
+      `records/policies/` are not compared then either, since whether a
+      commit keeps any is what its manifest says. The record lines and the
+      stored views are reported as they are when every reading is made. A
+      history that moves between the readings is not checked at all (Not
+      made, below). Under `--since` the manifests of the range are read,
+      and then its files in one reading; a reading that fails is an error,
+      and nothing is reported as a check. Two things
       are not told from a commit. A `..` that steps back over a name the
       commit holds as a file, or does not hold, is taken as one over a
       directory: the evaluation of a checkout may fail to open the file,
@@ -1503,10 +1508,11 @@ record can be written.
     repository, when the commit at HEAD or a parent of it cannot be read,
     and when `git` cannot be run. A shallow clone that holds the parents of
     HEAD is checked like any other. A HEAD that names a commit that cannot
-    be read is not a repository without commits. When they are read and
-    the policy files the manifests name cannot be read afterwards, the
-    check is made but for the versions of the policy (What is read of a
-    commit, above). A history that moves
+    be read is not a repository without commits. When what they hold
+    under `records/` is read and their manifests, or the policy files the
+    manifests name, cannot be read afterwards, the check is made but for
+    the versions of the policy (What is read of a commit, above). A
+    history that moves
     while it is read — HEAD names another commit at one reading of the
     check than at another — is not checked either, and eval says so: the
     readings are not put together, and the check is not tried again.
