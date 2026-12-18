@@ -75,7 +75,8 @@ export function ReviewSurface({
   // Every page read puts the holds that fail the overall result first. One
   // the reviewer has abstained on, or has released without ending it, is
   // not asked about again: it stays listed above.
-  const toAsk = reviewer === null ? [] : failing.filter((hold) => !hold.abstained && !hold.released)
+  const asked = (hold: FailingHold) => reviewer !== null && !hold.abstained && !hold.released
+  const toAsk = failing.filter(asked)
   const { outcome, setOutcome, say } = useOutcome()
   const reload = useCallback(() => onReload?.(), [onReload])
 
@@ -117,12 +118,14 @@ export function ReviewSurface({
   }, [currentId, navigate])
   // The holds are gone through in their order, each once on a walk: the one
   // after the hold shown, and after the last of them, the first target. One
-  // skipped stays listed above.
-  const nextAfterHold = useCallback(() => {
-    const index = toAsk.findIndex((candidate) => candidate.id === requestedHold)
-    const following = toAsk[index + 1]
+  // skipped stays listed above. The hold shown is found among all of them:
+  // a page read meanwhile may say it is no longer one to ask about, and the
+  // walk goes on from where it is all the same.
+  const nextAfterHold = () => {
+    const index = failing.findIndex((candidate) => candidate.id === requestedHold)
+    const following = failing.slice(index + 1).find(asked)
     void navigate(following ? holdPath(following.id) : walk[0] ? reviewPath(walk[0]) : '/review')
-  }, [toAsk, requestedHold, walk, navigate])
+  }
 
   // After a release, the page read after it says how many holds remain on
   // the defeater it was on, as `inka review` says it; kept when the walk moves on.
