@@ -314,7 +314,9 @@ acceptance of the whole file would invite accepting without reading.
     are formal. The merge keeps the version of the branch it is made on, and a later change replaces that one: the
     check against the history fails a step that puts the other in the file.
   - *A part taken back to an earlier text.* The acceptance of that part names the version being replaced. It is
-    also on a part of the earlier version, which is formal already, and makes no other version formal.
+    also on a part of the earlier version, which is formal already and does not need it. It counts for every
+    version that has the part with that text and replaces the version named, so one acceptance can make more
+    than one such version formal.
   - *A record written by hand.* It counts only toward replacing the version it names, under the rules and roles
     of that version, and only when that version is formal. One that names a version that is not formal counts
     for nothing and holds no role.

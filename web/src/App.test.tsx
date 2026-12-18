@@ -105,6 +105,24 @@ describe('App', () => {
     )
   })
 
+  test('says nothing of the policy on a page of an earlier core, which has no such field', async () => {
+    // Arrange: a page as a core before the formal versions of a policy gives it.
+    const { policy_not_formal: _, ...earlier } = snapshot([
+      node('a', { mode: 'objective', root: true }),
+      node('b'),
+      edge('a', 'b'),
+    ])
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ kind: 'argument', ...earlier })))
+
+    // Act
+    render(<App />)
+
+    // Assert
+    await waitFor(() => expect(screen.getByRole('navigation', { name: 'Review queue' })).toBeInTheDocument())
+    expect(screen.getByText('established 0/2')).toBeInTheDocument()
+    expect(screen.queryByRole('status', { name: 'The policy is not accepted' })).toBeNull()
+  })
+
   test('says in one line that a page of format 2 could not be read again, until it is', async () => {
     // Arrange: read once, then the server cannot be reached, then it can.
     const built = snapshot([node('a', { mode: 'objective', root: true })])

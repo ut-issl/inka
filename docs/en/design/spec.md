@@ -643,13 +643,14 @@ Format 3 uses the record v3. It is the record v2, with these differences.
   version is being replaced is stated by whoever records, and found by
   nothing: a record is refused unless the version stated is formal (see
   [Policy language](policy-language.md), Reviewing the policy). A release or
-  an abstain of a hold on a part names a version as any record on a part
-  does, by the version in the file when the release or the abstain is
-  written, which may be the version the hold names or another one. It is not
-  copied from the hold. It is `null` when there is no such version: in a
-  project without a policy, and on the records written on the parts of a
-  first version or a restart before it is formal. The roles of the record's
-  reviewer are read from that version.
+  an abstain of a hold on a part names a version by the same rule, and does
+  not copy the hash of the hold: while the version in the file when it is
+  written is not formal, it names the formal version its writer states as
+  replaced, and once the version in the file is formal, that version itself.
+  Either may be the version the hold names or another one. It is `null` when
+  there is no such version: in a project without a policy, and on the records
+  written on the parts of a first version or a restart before it is formal.
+  The roles of the record's reviewer are read from that version.
 - Stored local views. A stored local view of format 3 also holds the tags and
   the item table and positions of the node — for a figure, the digest of its
   image, not the image — so the hash recomputed from the file still equals its

@@ -2090,41 +2090,135 @@ fn a_page_computed_from_the_files_of_a_project_reads_its_formal_policy_as_the_di
     use inka_core::queue::QueueChoice;
     use inka_core::storage::WorkingTree;
 
-    // Arrange: a project whose policy is formal, with its version stored
-    // beside the records that accept its parts.
-    let project = founded(FIRST);
+    // Arrange: a first version, and the version in the file, which changes
+    // the role `lead` and is formal by an acceptance that names the first:
+    // the rule that acceptance is counted under is read from the first,
+    // which is in the store alone.
+    let mut project = founded(FIRST);
+    let first = version(&project);
+    write(&project, &second());
+    project.accept_part("carol", "role:lead", stated(&first));
     let dir = project.dir.path();
     let stored = format!(
         "records/policies/{}.inkapolicy",
-        version(&project).trim_start_matches("sha256:")
+        first.trim_start_matches("sha256:")
     );
 
     // Act: the files a page under `inka serve` is handed, those a page that
-    // reads a listing fetches, and the pages computed from the files and on
-    // the disk.
+    // reads a listing fetches, and the pages computed from the files, from
+    // the files without the stored first version, and on the disk.
     let snapshot = files::snapshot(&WorkingTree::new(dir), dir).expect("the project reads");
     let listed: Vec<String> = walked(dir);
     let wanted = files::wanted(snapshot.get("inka.toml").map(Vec::as_slice), &listed)
         .expect("the names resolve");
-    let of_files = files::page(&snapshot, None, Issuers::shipped(), &QueueChoice::default())
-        .expect("paths inside the project");
+    let page_of = |files: &files::Files| {
+        let page = files::page(files, None, Issuers::shipped(), &QueueChoice::default())
+            .expect("paths inside the project");
+        serde_json::to_value(page).expect("a page serializes")
+    };
+    let of_files = page_of(&snapshot);
+    let mut without = snapshot.clone();
+    without.remove(&stored);
+    let without_the_first = page_of(&without);
     let on_disk =
         inka_core::wire::page_chosen(dir, None, Issuers::shipped(), &QueueChoice::default());
 
     // Assert: the stored version travels with the records, so the policy
-    // is formal for the page as it is for `inka eval`.
+    // is formal for the page as it is for `inka eval`; a page that is not
+    // handed it does not read the policy as formal.
     assert!(snapshot.contains_key(&stored), "{:?}", snapshot.keys());
     assert_eq!(wanted, snapshot.keys().cloned().collect::<Vec<_>>());
-    let json =
-        |page: &inka_core::wire::Page| serde_json::to_value(page).expect("a page serializes");
-    assert_eq!(json(&of_files), json(&on_disk));
-    let page = json(&of_files);
-    assert_eq!(page["kind"], "argument", "{page}");
     assert_eq!(
-        page.get("policy_not_formal"),
-        Some(&serde_json::Value::Null),
-        "{page}"
+        of_files,
+        serde_json::to_value(&on_disk).expect("a page serializes")
     );
+    assert_eq!(of_files["kind"], "argument", "{of_files}");
+    assert_eq!(
+        of_files.get("policy_not_formal"),
+        Some(&serde_json::Value::Null),
+        "{of_files}"
+    );
+    assert_eq!(without_the_first["kind"], "argument", "{without_the_first}");
+    assert!(
+        without_the_first["policy_not_formal"].is_object(),
+        "{without_the_first}"
+    );
+}
+
+/// A working tree whose listing could not find out what the entries
+/// `unknown` picks are: a metadata lookup that was refused.
+struct KindsUnknown<'a> {
+    tree: WorkingTree,
+    unknown: &'a dyn Fn(&std::path::Path) -> bool,
+}
+
+impl inka_core::storage::ReadText for KindsUnknown<'_> {
+    fn read(&self, path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+        self.tree.read(path)
+    }
+
+    fn list(&self, dir: &std::path::Path) -> std::io::Result<Vec<inka_core::storage::Entry>> {
+        use inka_core::storage::EntryKind;
+        let mut entries = self.tree.list(dir)?;
+        for entry in &mut entries {
+            if (self.unknown)(&entry.path) {
+                entry.kind = EntryKind::Uninspected(std::io::ErrorKind::PermissionDenied);
+            }
+        }
+        Ok(entries)
+    }
+}
+
+#[test]
+fn a_stored_version_whose_kind_is_unknown_fails_the_snapshot() {
+    use inka_core::files;
+
+    // Arrange: a project whose first version is stored, with a file of
+    // another extension and a directory beside it.
+    let project = founded(FIRST);
+    let dir = project.dir.path();
+    let policies = dir.join("records/policies");
+    fs::write(policies.join("notes.txt"), "").expect("the note writes");
+    fs::create_dir(policies.join("nested")).expect("the directory is made");
+    fs::write(policies.join("nested/inner.inkapolicy"), FIRST).expect("the file writes");
+    let is_version = |path: &std::path::Path| {
+        path.parent() == Some(policies.as_path())
+            && path.extension().is_some_and(|found| found == "inkapolicy")
+    };
+    let beside = |path: &std::path::Path| path.starts_with(&policies) && !is_version(path);
+
+    // Act: the listing cannot say what the stored version is, and then
+    // what the entries beside it are.
+    let of_the_version = files::snapshot(
+        &KindsUnknown {
+            tree: WorkingTree::new(dir),
+            unknown: &is_version,
+        },
+        dir,
+    );
+    let of_the_others = files::snapshot(
+        &KindsUnknown {
+            tree: WorkingTree::new(dir),
+            unknown: &beside,
+        },
+        dir,
+    );
+
+    // Assert: a version that may be there is not passed over, as the
+    // project on the disk does not load without it; what the snapshot never
+    // reads is left out whatever it is.
+    let failure = of_the_version.expect_err("a stored version that cannot be inspected");
+    assert!(
+        std::path::Path::new(&failure.path).starts_with(&policies)
+            && failure.path.ends_with(".inkapolicy"),
+        "{failure}"
+    );
+    let handed = of_the_others.expect("the project reads");
+    let stored: Vec<&String> = handed
+        .keys()
+        .filter(|name| name.starts_with("records/policies/"))
+        .collect();
+    assert_eq!(stored.len(), 1, "{stored:?}");
 }
 
 /// Every file under `dir`, relative to it and written with `/`, as the

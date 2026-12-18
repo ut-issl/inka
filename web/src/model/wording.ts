@@ -163,6 +163,16 @@ export function leftOutEntry(record: LeftOutRecord): string {
 }
 
 /**
+ * What the page `snapshot` says of a policy that is not formal; `null` when it
+ * says nothing. A page computed by an earlier core, which a project can name
+ * as the version it is computed with, has no such field: it says nothing of
+ * the policy, and that is read as nothing to say.
+ */
+export function policyNotFormal(snapshot: { policy_not_formal?: NotFormal | null }): NotFormal | null {
+  return snapshot.policy_not_formal ?? null
+}
+
+/**
  * A policy that is not formal, as `inka eval` reports it, one line each: that
  * the policy is not accepted, then, for each version an acceptance of its
  * parts names as the one it replaces, the parts whose acceptances are missing,
