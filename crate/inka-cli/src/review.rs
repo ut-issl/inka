@@ -665,7 +665,7 @@ fn write_queue(
     }
     if !failing.is_empty() {
         writeln!(out)?;
-        write_failing_holds(&failing, screen, out)?;
+        write_failing_holds(&failing, &page.snapshot.nodes, screen, out)?;
     }
     write_left_out(&left_out_shown(page, &choice.tags), verbose, screen, out)?;
     write_policy_not_formal(page.snapshot.policy_not_formal.as_ref(), out)
@@ -843,8 +843,11 @@ fn listed(page: &PageData, narrowed: &ReviewQueue, (holds, all_holds): (usize, u
 /// The holds that fail the overall result, one to a line: the identifier a
 /// release names the hold by, who placed it, on what, why, and why it fails.
 /// Shown, not acted on: nothing here releases a hold or places it elsewhere.
+/// `nodes` are the nodes of the page, which say where a `hold` rule leaves a
+/// hold out.
 fn write_failing_holds(
     failing: &[FailingHold],
+    nodes: &[NodeData],
     screen: Screen,
     out: &mut impl Write,
 ) -> io::Result<()> {
@@ -855,15 +858,22 @@ fn write_failing_holds(
         screen.group(Group::OnHold).bold().apply_to(heading)
     )?;
     for hold in failing {
-        write_failing_hold(hold, screen, out)?;
+        write_failing_hold(hold, nodes, screen, out)?;
     }
     Ok(())
 }
 
 /// One hold that fails the overall result: the identifier a release names
 /// it by, who placed it, on what and why, where it is in force, and why it
-/// fails.
-fn write_failing_hold(hold: &FailingHold, screen: Screen, out: &mut impl Write) -> io::Result<()> {
+/// fails. A hold that fails for a branch it lost is still in force on the
+/// nodes of `nodes` it climbed to, and the `hold` rules that leave it out
+/// there are said under it, as under a hold that does not fail.
+fn write_failing_hold(
+    hold: &FailingHold,
+    nodes: &[NodeData],
+    screen: Screen,
+    out: &mut impl Write,
+) -> io::Result<()> {
     {
         let place = sanitize(&crate::eval::place_of_a_hold(
             hold.without_target,
@@ -884,7 +894,12 @@ fn write_failing_hold(hold: &FailingHold, screen: Screen, out: &mut impl Write) 
                 .dim()
                 .apply_to(sanitize(&crate::eval::why_a_hold_fails(&hold.lost_at)))
         )?;
-        for note in crate::eval::hold_notes(&hold.unmet, std::iter::empty()) {
+        let left_out = nodes.iter().filter_map(|node| {
+            let on_node = node.holds.iter().find(|on_node| on_node.id == hold.id)?;
+            (!on_node.left_out_by.is_empty())
+                .then_some((node.id.as_str(), on_node.left_out_by.as_slice()))
+        });
+        for note in crate::eval::hold_notes(&hold.unmet, left_out) {
             writeln!(out, "    {}", sanitize(&note))?;
         }
     }
