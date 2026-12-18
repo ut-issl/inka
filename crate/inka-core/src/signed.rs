@@ -752,6 +752,82 @@ mod tests {
     }
 
     #[test]
+    fn in_a_project_of_format_3_added_since_lists_the_signed_records_on_nodes_and_on_parts() {
+        // Arrange: at `since` the store held a signed record on a node and a
+        // signed record on a part. Since then it gained a signed record on
+        // a part and an unsigned one in the same file, and a signed record
+        // on a node in another file.
+        let node_before = Recorded::Node(test_issuer::signed(
+            on_a_node("iwata", "fiat:before", "2026-12-05T00:00:00Z"),
+            "1001",
+            1,
+        ));
+        let part_before = Recorded::Part(test_issuer::signed(
+            on_a_part("iwata", Part::Phases, "2026-12-06T00:00:00Z"),
+            "1001",
+            1,
+        ));
+        let part_added = Recorded::Part(test_issuer::signed(
+            on_a_part("iwata", Part::List, "2026-12-07T00:00:00Z"),
+            "1001",
+            1,
+        ));
+        let unsigned = Recorded::Part(
+            PartRecord::new(on_a_part("iwata", Part::Current, "2026-12-08T00:00:00Z"))
+                .expect("a record"),
+        );
+        let node_added = Recorded::Node(test_issuer::signed(
+            on_a_node("noda", "fiat:added", "2026-12-09T00:00:00Z"),
+            "1002",
+            2,
+        ));
+        let storage = store_v3(&[
+            (
+                "iwata",
+                &[&node_before, &part_before, &unsigned, &part_added],
+            ),
+            ("noda", &[&node_added]),
+        ]);
+        storage.set_files_at(Ok(BTreeMap::from([(
+            "main".to_owned(),
+            BTreeMap::from([(
+                file("iwata"),
+                format!("{}\n{}\n", line_v3(&node_before), line_v3(&part_before)).into_bytes(),
+            )]),
+        )])));
+
+        // Act
+        let listed = added_since(
+            Path::new(PROJECT),
+            Format::V3,
+            &storage,
+            &test_issuer::issuers(),
+            "main",
+        )
+        .expect("the records load");
+
+        // Assert: the two signed records added, on a part and on a node,
+        // each with its file and its line.
+        assert_eq!(listed.unread, None);
+        assert_eq!(
+            listed
+                .records
+                .iter()
+                .map(|signed| (
+                    signed.record.clone(),
+                    signed.path.clone(),
+                    signed.line,
+                    signed.commit.clone()
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                (part_added, file("iwata"), 4, Commit::Unknown),
+                (node_added, file("noda"), 1, Commit::Unknown),
+            ]
+        );
+    }
+
+    #[test]
     fn a_line_brought_into_the_store_from_outside_it_is_added() {
         // Arrange: at `since` the store held `kept` and nothing else;
         // `moved` was outside it, in a file renamed into it since.

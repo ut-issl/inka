@@ -682,3 +682,170 @@ fn online_needs_since() {
         .code(2)
         .stdout("");
 }
+
+/// A certificate of `reviewer` for device key `device`, valid now, with the
+/// key it certifies.
+fn certified(reviewer: &str, device: u8) -> (ssh_key::PrivateKey, ssh_key::Certificate) {
+    let key = test_issuer::device_key(device);
+    let (valid_after, valid_before) = current();
+    let certificate = Grant {
+        reviewer,
+        provider: Provider::GitHub,
+        account: "1001",
+        display_name: reviewer,
+        valid_after,
+        valid_before,
+    }
+    .issue(key.public_key(), &test_issuer::current());
+    (key, certificate)
+}
+
+/// The line of a record v3 by `reviewer`, signed with `key` under
+/// `certificate` a minute ago: on the node `fiat:<on>`, or, when `on` is the
+/// name of a part of the policy, on that part.
+fn line_v3(
+    reviewer: &str,
+    on: &str,
+    (key, certificate): &(ssh_key::PrivateKey, ssh_key::Certificate),
+) -> String {
+    use inka_core::record::v2::{Frontend, Label};
+    use inka_core::record::v3::{NodeFields, Part, PartFields};
+
+    let view_hash = "sha256:46cfe84b61664b78e7a65838113d1969e348a105508d33931c5aacf59dcbff29"
+        .parse()
+        .expect("a hash");
+    let timestamp = instant(now() - 60).parse().expect("a timestamp");
+    if let Ok(part) = on.parse::<Part>() {
+        let fields = PartFields {
+            part,
+            view_hash,
+            label: Label::Accept,
+            comment: None,
+            re: None,
+            reviewer: reviewer.to_owned(),
+            timestamp,
+            phase: Some("M0".to_owned()),
+            until: None,
+            policy_hash: None,
+            frontend: Frontend::Review,
+            signature: None,
+        };
+        let record = sign(fields, key, certificate).expect("the fields make a record");
+        return serde_json::to_string(&record).expect("JSON");
+    }
+    let fields = NodeFields {
+        target: format!("fiat:{on}").parse().expect("a target"),
+        view_hash,
+        side: inka_core::graph::Side::Pro,
+        label: Label::Accept,
+        comment: None,
+        re: None,
+        ancestors: Vec::new(),
+        tags: Vec::new(),
+        reviewer: reviewer.to_owned(),
+        timestamp,
+        phase: Some("M0".to_owned()),
+        until: None,
+        policy_hash: None,
+        frontend: Frontend::Review,
+        signature: None,
+    };
+    let record = sign(fields, key, certificate).expect("the fields make a record");
+    serde_json::to_string(&record).expect("JSON")
+}
+
+#[test]
+fn in_a_project_of_format_3_the_records_added_on_nodes_and_on_parts_are_checked() {
+    // Arrange: a project of format 3. Before the range, alice has a record
+    // on a node and one on a part under a certificate the issuer never
+    // logged. The range adds, under that certificate, a record on a node;
+    // under certificates the issuer logged, a record on a part and one on a
+    // node; and a record on a part under another certificate it never
+    // logged.
+    let issuer = Issuer::start();
+    let sandbox = Sandbox::new();
+    let project = sandbox.project();
+    fs::write(
+        project.join("inka.toml"),
+        "[project]\nname = \"argued\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("the manifest writes");
+    fs::write(
+        project.join("project.inkapolicy"),
+        "phases { M0, M1 }\ncurrent M0\n",
+    )
+    .expect("the policy writes");
+    fs::create_dir(project.join("records")).expect("the store creates");
+    let never_logged = certified("alice", 1);
+    let logged = certified("alice", 2);
+    let bob_s = certified("bob", 3);
+    let bob_s_never_logged = certified("bob", 4);
+    for (_, certificate) in [&logged, &bob_s] {
+        let line = certificate.to_openssh().expect("a certificate line");
+        issuer.append(
+            certificate_hash(&line),
+            &certificate
+                .public_key()
+                .fingerprint(HashAlg::Sha256)
+                .to_string(),
+        );
+    }
+    let before = [
+        line_v3("alice", "leaf", &never_logged),
+        line_v3("alice", "phases", &never_logged),
+    ];
+    fs::write(sandbox.records("alice"), format!("{}\n", before.join("\n")))
+        .expect("the records write");
+    let base = sandbox.commit("a project of format 3 with two signed records");
+    let added = [
+        line_v3("alice", "current", &logged),
+        line_v3("alice", "other", &never_logged),
+    ];
+    fs::write(
+        sandbox.records("alice"),
+        format!("{}\n{}\n", before.join("\n"), added.join("\n")),
+    )
+    .expect("the records write");
+    fs::write(
+        sandbox.records("bob"),
+        format!(
+            "{}\n{}\n",
+            line_v3("bob", "leaf", &bob_s),
+            line_v3("bob", "list", &bob_s_never_logged)
+        ),
+    )
+    .expect("the records write");
+    sandbox.commit("four more");
+
+    // Act
+    let offline = sandbox.evaluated(&issuer.url, &base, &[]);
+    let online = sandbox.evaluated(&issuer.url, &base, &["--online"]);
+
+    // Assert: offline the evaluation reports. Online it stops on the two
+    // records added under a certificate that is not in the log, one on a
+    // node and one on a part; the lines from before the range, under the
+    // same certificate as one of them, are not checked.
+    assert!(offline.stdout.starts_with("established "), "{offline:?}");
+    let errors: Vec<&str> = online
+        .stderr
+        .lines()
+        .filter(|line| line.starts_with("error: "))
+        .collect();
+    assert_eq!(
+        errors,
+        [
+            with_native_separators(
+                "error: records/alice.jsonl:4: the certificate is not in the public log of the \
+                 issuer"
+            ),
+            with_native_separators(
+                "error: records/bob.jsonl:2: the certificate is not in the public log of the \
+                 issuer"
+            ),
+        ]
+    );
+    assert_eq!(online.stdout, "");
+    assert_eq!(online.code, Some(1));
+    assert_eq!(issuer.asked(), vec!["/log?after=0&limit=100".to_owned()]);
+}

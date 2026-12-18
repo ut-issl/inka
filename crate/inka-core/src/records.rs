@@ -1467,19 +1467,34 @@ pub fn check(project_dir: &Path, format: Format) -> Diagnostics {
 
 /// Recomputes the hash of one stored version of the policy and holds it
 /// against its name.
+///
+/// A version that is its name once each carriage return before a line feed
+/// is taken away was not edited: git's conversion of line endings wrote it
+/// so on checkout. It is reported as that, with what brings the LF back and
+/// what keeps git from converting it again.
 fn check_version(path: &Path) -> Result<(), String> {
     let text = DiskText
         .read_text(path)
         .map_err(|error| format!("cannot be read: {error}"))?;
+    let named = |hash: ViewHash| version_file(Path::new(""), hash).file_name() == path.file_name();
     let hash = canonical::version_hash(&text);
-    if version_file(Path::new(""), hash).file_name() == path.file_name() {
-        Ok(())
-    } else {
-        Err(format!(
-            "the stored version of the policy does not match its name: its text hashes to \
-             {hash}; a stored version is never edited"
-        ))
+    if named(hash) {
+        return Ok(());
     }
+    let with_lf = String::from_utf8(without_carriage_returns(text.as_bytes()));
+    if with_lf.is_ok_and(|with_lf| named(canonical::version_hash(&with_lf))) {
+        return Err(
+            "the stored version of the policy has CRLF line endings, which git's line-ending \
+             conversion writes, and matches its name with LF: nothing of it was edited; run \
+             `inka fmt` to give it LF line endings again, and add `records/policies/** -text` \
+             to `.gitattributes` in the project directory, so that git does not convert it again"
+                .to_owned(),
+        );
+    }
+    Err(format!(
+        "the stored version of the policy does not match its name: its text hashes to \
+         {hash}; a stored version is never edited"
+    ))
 }
 
 /// Recomputes the hash of one stored view and holds it against its name.

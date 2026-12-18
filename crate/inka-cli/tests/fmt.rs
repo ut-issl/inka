@@ -644,3 +644,52 @@ fn the_policy_a_project_of_format_3_names_in_the_root_is_formatted_once() {
         .failure()
         .stdout(common::with_native_separators("./project.inkapolicy\n"));
 }
+
+#[test]
+fn a_stored_version_of_the_policy_with_crlf_is_reported_by_check_and_repaired_by_fmt() {
+    // Arrange: a project of format 3 with a stored version of its policy
+    // that a checkout gave CRLF line endings.
+    let dir = project(&[(
+        "main.inka",
+        "objective root {\n    ```\n    the root claim\n    ```\n    supporters: a\n}\n\n\
+         fiat a {\n    ```\n    a leaf\n    ```\n}\n",
+    )]);
+    fs::write(
+        dir.path().join("inka.toml"),
+        "[project]\nname = \"demo\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("write the manifest");
+    let text = "phases { P0, P1 }\ncurrent P0\n";
+    fs::write(dir.path().join("project.inkapolicy"), text).expect("write the policy");
+    let hash = inka_core::policy::canonical::version_hash(text).to_string();
+    let hex = hash.strip_prefix("sha256:").expect("a digest");
+    let policies = dir.path().join("records/policies");
+    fs::create_dir_all(&policies).expect("create records/policies/");
+    let stored = policies.join(format!("{hex}.inkapolicy"));
+    fs::write(&stored, text.replace('\n', "\r\n")).expect("write the stored version");
+
+    // Act & Assert: the check says it is the line endings, and what to do.
+    inka()
+        .arg("check")
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(format!(
+            "{hex}.inkapolicy: the stored version of the policy has CRLF line endings, which \
+             git's line-ending conversion writes, and matches its name with LF: nothing of it \
+             was edited; run `inka fmt` to give it LF line endings again, and add \
+             `records/policies/** -text` to `.gitattributes` in the project directory, so that \
+             git does not convert it again"
+        )));
+
+    // Act & Assert: `inka fmt` gives the LF back, and the check passes.
+    inka().arg("fmt").arg(dir.path()).assert().success();
+    assert_eq!(fs::read_to_string(&stored).expect("read back"), text);
+    inka()
+        .arg("check")
+        .arg(dir.path())
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("error").not());
+}
