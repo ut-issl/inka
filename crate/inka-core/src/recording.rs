@@ -1901,9 +1901,20 @@ pub fn apply_on_part<S: Storage>(
         label,
         comment,
         re,
+        released,
     } = on_part(policy, existing, operation)?;
+    // A hold that is released already takes no further release or abstain.
+    // That is said below, after the record is looked for in the store: the
+    // same operation made again is about such a hold whenever it is a
+    // release, and is answered as the record that is there.
+    let already_released = re
+        .filter(|_| released)
+        .map(|id| Refusal::AlreadyReleased { id });
     if matches!(label, Label::Hold | Label::Release) && comment.is_none() {
-        return Err(Refusal::CommentRequired { label }.into());
+        // No record is there without its reason, so none is looked for.
+        return Err(already_released
+            .unwrap_or(Refusal::CommentRequired { label })
+            .into());
     }
     let part: Part = part.parse().map_err(crate::record::v2::RecordError::from)?;
     let record = built(
@@ -1932,6 +1943,9 @@ pub fn apply_on_part<S: Storage>(
         // record it is.
         records::record_on_parts(storage, store, (policy.version, &policy.text), &[])?;
         return Err(Refusal::AlreadyRecorded { id, label }.into());
+    }
+    if let Some(refusal) = already_released {
+        return Err(refusal.into());
     }
     let session = reviewer.reviewing();
     let again = existing.iter().any(|earlier| {
@@ -1963,12 +1977,15 @@ struct OnPart {
     label: Label,
     comment: Option<String>,
     re: Option<RecordId>,
+    /// Whether the hold `re` names is released already. A record about
+    /// such a hold is refused, unless it is in the store already.
+    released: bool,
 }
 
 /// What `operation` says of a part of `policy`, the records on parts
 /// `existing` being those of the store: the part it names, or, for a
-/// release or an abstain of a hold, the part of that hold, which must be
-/// unreleased.
+/// release or an abstain of a hold, the part of that hold, with whether it
+/// is released already.
 fn on_part(
     policy: &crate::policy::canonical::Canonical,
     existing: &[PartRecord],
@@ -1989,9 +2006,10 @@ fn on_part(
             }),
         }
     };
-    // A record about a hold, a release or an abstain: the hold is there and
-    // not released yet, and the record carries its target and its view
-    // hash, as one about a hold on a node does.
+    // A record about a hold, a release or an abstain: the hold is there,
+    // and the record carries its target and its view hash, as one about a
+    // hold on a node does. Whether the hold is released is left to the
+    // caller, which refuses a new record about one that is.
     let about = |hold: RecordId, label: Label, comment: Option<String>| {
         let held = existing
             .iter()
@@ -2000,25 +2018,37 @@ fn on_part(
         let released = existing
             .iter()
             .any(|record| record.label() == Label::Release && record.re() == Some(hold));
-        if released {
-            return Err(Refusal::AlreadyReleased { id: hold });
-        }
-        Ok((
+        Ok::<_, DecideError>((
             held.part().to_string(),
             held.view_hash(),
             label,
             comment,
             Some(hold),
+            released,
         ))
     };
-    let (part, view_hash, label, comment, re) = match operation {
+    let (part, view_hash, label, comment, re, released) = match operation {
         PartOperation::Accept { part, comment } => {
             let found = part_of(&part)?;
-            (found.name.clone(), found.hash, Label::Accept, comment, None)
+            (
+                found.name.clone(),
+                found.hash,
+                Label::Accept,
+                comment,
+                None,
+                false,
+            )
         }
         PartOperation::Hold { part, comment } => {
             let found = part_of(&part)?;
-            (found.name.clone(), found.hash, Label::Hold, comment, None)
+            (
+                found.name.clone(),
+                found.hash,
+                Label::Hold,
+                comment,
+                None,
+                false,
+            )
         }
         PartOperation::Abstain { part, comment } => {
             let found = part_of(&part)?;
@@ -2028,6 +2058,7 @@ fn on_part(
                 Label::Abstain,
                 comment,
                 None,
+                false,
             )
         }
         PartOperation::AbstainOnHold { hold, comment } => about(hold, Label::Abstain, comment)?,
@@ -2039,5 +2070,6 @@ fn on_part(
         label,
         comment,
         re,
+        released,
     })
 }
