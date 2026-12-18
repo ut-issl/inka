@@ -1813,6 +1813,131 @@ fn the_same_record_made_again_stores_the_version_a_failed_write_left_it_without(
     assert_eq!(checked.errors.len(), 0, "{:?}", checked.errors);
 }
 
+/// Removes the stored `version` of `project`, as a write that failed after
+/// both files and could not put the record file back leaves the store.
+fn lose_version(project: &Project, version: inka_core::hash::ViewHash) {
+    let hex = version.to_string()["sha256:".len()..].to_owned();
+    let file = project
+        .store()
+        .join(POLICIES_DIR)
+        .join(format!("{hex}.inkapolicy"));
+    fs::remove_file(file).expect("the version is removed");
+}
+
+#[test]
+fn the_same_release_made_again_stores_the_version_a_failed_write_left_it_without() {
+    // Arrange: a hold and its release, whose version is gone. The release
+    // is itself what makes the hold a released one.
+    let project = format_3(Some(POLICY));
+    let policy = argument(&project).policy_canonical.expect("a policy");
+    let hold = on_part(
+        &project,
+        "sato",
+        None,
+        PartOperation::Hold {
+            part: "phases".to_owned(),
+            comment: Some("cdr comes too early".to_owned()),
+        },
+        1,
+    )
+    .expect("the hold");
+    let release = || PartOperation::Release {
+        hold: hold.id(),
+        comment: Some("agreed in the review".to_owned()),
+    };
+    let released = on_part(&project, "iwata", None, release(), 2).expect("the release");
+    lose_version(&project, policy.version);
+    let records = fs::read(project.store().join("iwata.jsonl")).expect("the records");
+
+    // Act: the same release at the same instant, and another one.
+    let again = on_part(&project, "iwata", None, release(), 2);
+    let another = on_part(&project, "iwata", None, release(), 3);
+
+    // Assert: the first is refused as the record that is there, and stores
+    // the version again; a new release of the hold is refused as before.
+    assert!(
+        matches!(
+            &again,
+            Err(DecideError::Refused(Refusal::AlreadyRecorded { id, .. })) if *id == released.id()
+        ),
+        "{again:?}"
+    );
+    assert!(
+        matches!(
+            &another,
+            Err(DecideError::Refused(Refusal::AlreadyReleased { id })) if *id == hold.id()
+        ),
+        "{another:?}"
+    );
+    assert_eq!(
+        fs::read(project.store().join("iwata.jsonl")).expect("the records"),
+        records
+    );
+    assert_eq!(
+        stored_version(&project, policy.version).as_deref(),
+        Some(policy.text.as_str())
+    );
+    let checked = records::check(project.dir.path(), Format::V3);
+    assert_eq!(checked.errors.len(), 0, "{:?}", checked.errors);
+}
+
+#[test]
+fn the_same_abstain_of_a_hold_made_again_stores_the_version_though_the_hold_is_released_since() {
+    // Arrange: an abstain of a hold, the release of that hold by another
+    // reviewer after it, and the version gone.
+    let project = format_3(Some(POLICY));
+    let policy = argument(&project).policy_canonical.expect("a policy");
+    let hold = on_part(
+        &project,
+        "sato",
+        None,
+        PartOperation::Hold {
+            part: "phases".to_owned(),
+            comment: Some("cdr comes too early".to_owned()),
+        },
+        1,
+    )
+    .expect("the hold");
+    let abstain = || PartOperation::AbstainOnHold {
+        hold: hold.id(),
+        comment: None,
+    };
+    let abstained = on_part(&project, "iwata", None, abstain(), 2).expect("the abstain");
+    on_part(
+        &project,
+        "sato",
+        None,
+        PartOperation::Release {
+            hold: hold.id(),
+            comment: Some("agreed in the review".to_owned()),
+        },
+        3,
+    )
+    .expect("the release");
+    lose_version(&project, policy.version);
+    let records = fs::read(project.store().join("iwata.jsonl")).expect("the records");
+
+    // Act
+    let again = on_part(&project, "iwata", None, abstain(), 2);
+
+    // Assert
+    assert!(
+        matches!(
+            &again,
+            Err(DecideError::Refused(Refusal::AlreadyRecorded { id, .. })) if *id == abstained.id()
+        ),
+        "{again:?}"
+    );
+    assert_eq!(
+        fs::read(project.store().join("iwata.jsonl")).expect("the records"),
+        records
+    );
+    assert_eq!(
+        stored_version(&project, policy.version).as_deref(),
+        Some(policy.text.as_str())
+    );
+}
+
 #[test]
 fn a_stored_version_with_crlf_is_reported_as_line_endings_and_an_edited_one_as_edited() {
     // Arrange: two stored versions, as a checkout that converts line

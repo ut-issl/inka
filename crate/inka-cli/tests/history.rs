@@ -2510,3 +2510,94 @@ fn signed_by_lists_nothing_when_a_line_of_the_store_is_malformed() {
     // Act / Assert
     refused_listing(&sandbox, "records/noda.jsonl:2");
 }
+
+#[test]
+fn a_stored_version_committed_with_crlf_is_not_said_to_be_repaired_by_fmt() {
+    // Arrange: a project of format 3 with two stored versions of the policy
+    // that have CRLF line endings. HEAD holds the first with them; the
+    // second is in the working tree alone.
+    let sandbox = Sandbox::new();
+    let project = sandbox.project();
+    for directory in ["argument", "records/policies"] {
+        fs::create_dir_all(project.join(directory)).expect("the directories create");
+    }
+    fs::write(
+        project.join("inka.toml"),
+        "[project]\nname = \"argued\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("the manifest writes");
+    fs::write(
+        project.join("argument/main.inka"),
+        "objective root {\n    ```\n    the root claim\n    ```\n    supporters: a\n}\n\n\
+         fiat a {\n    ```\n    a leaf\n    ```\n}\n",
+    )
+    .expect("the argument writes");
+    let committed = "phases { P0, P1 }\ncurrent P0\n";
+    let later = "phases { P0, P1 }\ncurrent P1\n";
+    fs::write(project.join("project.inkapolicy"), later).expect("the policy writes");
+    let stored = |text: &str| {
+        let hash = inka_core::policy::canonical::version_hash(text).to_string();
+        let hex = hash.strip_prefix("sha256:").expect("a digest");
+        let path = project.join(format!("records/policies/{hex}.inkapolicy"));
+        fs::write(&path, text.replace('\n', "\r\n")).expect("the stored version writes");
+        path
+    };
+    let of_head = stored(committed);
+    sandbox.commit("a stored version with CRLF line endings");
+    let of_the_working_tree = stored(later);
+    let name = |path: &Path| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .expect("a name")
+            .to_owned()
+    };
+
+    // Act
+    let checked = sandbox
+        .inka(&project)
+        .args(["check", "."])
+        .output()
+        .expect("inka runs");
+    let stderr = String::from_utf8(checked.stderr).expect("the findings are UTF-8");
+
+    // Assert: `inka fmt` is named for the version it gives LF line endings,
+    // and not for the one HEAD holds with CRLF.
+    assert_eq!(checked.status.code(), Some(1), "{stderr}");
+    let of = |path: &Path| {
+        let name = name(path);
+        stderr
+            .lines()
+            .find(|line| line.contains(&name))
+            .unwrap_or_else(|| panic!("no error names {name}: {stderr}"))
+            .split_once(&format!("{name}: "))
+            .expect("a message")
+            .1
+            .to_owned()
+    };
+    assert_eq!(
+        of(&of_head),
+        "the stored version of the policy has CRLF line endings and matches its name with LF: \
+         nothing else of it was edited; HEAD holds it with CRLF line endings too, so it was \
+         committed with them, and `inka fmt`, which leaves a file as HEAD holds it, does not \
+         repair it"
+    );
+    assert_eq!(
+        of(&of_the_working_tree),
+        "the stored version of the policy has CRLF line endings, which git's line-ending \
+         conversion writes, and matches its name with LF: nothing of it was edited; run \
+         `inka fmt` to give it LF line endings again, and add `records/policies/** -text` to \
+         `.gitattributes` in the project directory, so that git does not convert it again"
+    );
+
+    // Act / Assert: `inka fmt` does as the check said of each.
+    sandbox.inka(&project).args(["fmt", "."]).assert().success();
+    assert_eq!(
+        fs::read_to_string(&of_head).expect("the file reads"),
+        committed.replace('\n', "\r\n")
+    );
+    assert_eq!(
+        fs::read_to_string(&of_the_working_tree).expect("the file reads"),
+        later
+    );
+}
