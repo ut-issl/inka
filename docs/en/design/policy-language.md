@@ -171,7 +171,9 @@ An `accept` or `resolved` rule is evaluated over a set of reviewers: those of th
 node (`spec.md`, Evaluation semantics), after the filters of `only`. A `resolved` rule counts both `resolved` and
 `dismiss`, since a dismiss counts as a resolved does. For a `release` rule the set is the reviewers of the
 counting releases that refer to the hold. Reviewers are told apart as `spec.md`, Recording, defines the same
-reviewer.
+reviewer. A reviewer who released a hold more than once is one reviewer of the set, and satisfies a predicate by
+any one of those releases: each carries the roles of the version it names, so a release made before joining a
+role does not hide one made since, and one made in a role still counts after leaving it.
 
 | Predicate | Satisfied when |
 | --- | --- |
@@ -286,16 +288,65 @@ acceptance of the whole file would invite accepting without reading.
 - **Versions.** Each canonical form is a *version* of the policy, named by its hash. Recording on a part stores
   the canonical text of the version under `records/policies/`, so every version that was ever accepted can be
   read without the history.
-- **Formal versions.** A version becomes *formal* when each of its parts either is in the version it replaces with
-  the same hash, or has acceptances that name the replaced version and satisfy that version's `accept policy`
-  rules, with that version's roles, and no part of it has a hold in force. A version therefore cannot loosen the
-  terms on which it becomes formal. The
-  versions form a tree, and two branches may each replace the same version; nothing compares versions in order or
-  by time.
-- **Holds on parts.** A reviewer can hold a part, as a node, to stop a version they object to. A hold in force on
-  a part keeps every version that has the part with that hash from becoming formal, whether the part changed or
-  not; a version that is formal already stays formal, and eval reports the hold. `hold` and `release` rules select
-  nodes, so on a part every hold counts and any one counting release ends it.
+- **What the evaluation reads.** The policy in the file, the stored versions and the records, and nothing else.
+  Nothing is compared by time or by order. A record is data that anyone who can write to the repository can add,
+  so what follows holds for any set of well-formed records.
+- **Formal versions.** A version V is *formal* exactly when there is a replaced version P — none, or a version
+  that is itself formal — that an acceptance on a part of V names, such that every part of V either is in P with
+  the same hash, or has acceptances that name P and meet P's `accept policy` rules, with P's roles. With no P,
+  `any(1)` is asked of every part. The formal versions are the least set this gives, starting from none: versions
+  that name each other in a circle are never formal by that alone. A version therefore cannot loosen the terms
+  on which it becomes formal. A hold in force can keep a version from being formal (Holds on parts, below).
+- **The replaced version.** A record on a part names, as its `policy_hash`, the version the policy in the file
+  replaces. Whoever records states it. The core checks only that the version named is formal, and refuses the
+  record otherwise. `null` is stated for a first version or a restart. On a part of a version that is already
+  formal, a record names that version itself.
+- **What the evaluation does not do.** It does not find a latest version, does not put branches in an order, and
+  does not decide which of several formal versions a change should replace. Choosing the replaced version is the
+  reviewer's act. Proposing one, such as the version of the policy in the parent commit, is a front end's.
+  What holds the choice to the parent commit is the check against the history, below, which comes with #585 and
+  is not made yet.
+- **Cases.** Each follows from the above, with nothing added for it.
+  - *A first version.* No version is formal. Its records name `null`, and it is formal once every part has an
+    acceptance.
+  - *A restart.* Records name `null` while a version is formal. The version becomes formal as a first version
+    does. The check against the history, which comes with #585 and is not made yet, fails the pull request that
+    contains it.
+  - *Two branches that replace the same version.* The records of each name that version, and after a merge both
+    are formal. A later change replaces the one its reviewer states.
+  - *A part taken back to an earlier text.* The acceptance of that part names the version being replaced. It is
+    also on a part of the earlier version, which is formal already and does not need it. It counts for every
+    version that has the part with that text and replaces the version named, so one acceptance can make more
+    than one such version formal.
+  - *A record written by hand.* It counts only toward replacing the version it names, under the rules and roles
+    of that version, and only when that version is formal. One that names a version that is not formal counts
+    for nothing and holds no role.
+  - *A hold placed by hand.* It can keep versions from being formal and can make none formal, and only a release
+    ends it (Two holds on one part, below).
+- **What counts for a part.** Of the judgements on a part that name the replaced version, each reviewer's last one
+  counts, when it is an accept. A later judgement of the same reviewer that names another version does not take
+  back an acceptance that names this one. A stored version whose text does not read as a policy is never formal,
+  and a stored version whose text does not hash to its name stops every reading of the records, as a broken
+  record line does.
+- **Holds on parts.** A reviewer can hold a part, as a node, to stop a version they object to. A hold names, as
+  every record on a part does, the version that is being replaced, or the version in the file itself once that
+  one is formal. While the hold is in force, the version it names and the versions that one rests on — the
+  version it replaced, the one that one replaced, and so on — stay formal, and every other version that has the
+  part with that hash is kept from being formal, whether the part changed or not. So a version that was formal
+  when the hold was written stays formal, and eval reports the hold; a hold that names no version, or one that
+  is not formal, keeps every version that has the part from being formal. A version does not rest on one that is
+  formal only with it: the acceptance of a part taken back names the later version and is on a part of the
+  earlier one, and a hold that names the earlier version does not let the later one stay. Nothing here compares
+  versions in time. `hold` and `release` rules select nodes, so on a part every hold counts and any one counting
+  release ends it.
+- **Two holds on one part.** Each hold in force is read alone, and a version that one hold lets stay is still
+  kept out by another that does not. Two branches that each adopted a version and each placed a hold on the same
+  unchanged part therefore keep out, once merged, each other's version: neither is formal, the version both
+  replaced stays formal, and the records that name either hold no role until a release. Eval reports the policy
+  as not accepted and names both holds; releasing one makes the version the other names formal again. Stopping
+  wins because a hold is ended only by a release. Nothing orders two holds from two branches, so neither can be
+  said to have been placed after the version the other names was formal. And if staying won, a hold could be
+  undone without a release, by placing a second hold that names the version it stops.
 - **Rules from now, roles from then.** What a target needs is read from the policy in the file. The roles an
   reviewer holds are read from the version named by the `policy_hash` of their record. An acceptance by someone who
   was the chief stays the chief's acceptance after they leave the role, and an acceptance given before joining a role
@@ -304,8 +355,15 @@ acceptance of the whole file would invite accepting without reading.
   since carry the roles their reviewers held when they made them. A rule cannot ask for the roles of the present
   version instead.
 - **A policy that is not formal.** eval computes with the policy in the file, reports that the policy is not
-  accepted, names the parts whose acceptances are missing, and does not report the argument as established. Records
-  written meanwhile name that version, and hold its roles once it is formal.
+  accepted, and does not report the argument as established. It reports what the version in the file lacks to
+  replace each version that an acceptance of one of its parts names, when the version named does not have that
+  part with that hash: the parts whose acceptances are missing, and the rules they do not meet. It reports the
+  same under no policy when an acceptance that names no version is on a part that no formal version has with
+  that hash. When a version so named is not formal itself, eval says so, with the holds that keep it out: those
+  on its own parts, and, apart from them, those on the parts of each version it rests on that a hold keeps out,
+  under that version. When there is none to report, it says that no acceptance of a part names a version to
+  replace yet. The holds in force on the parts of the version in the file come last. Records on nodes written
+  meanwhile name that version, and hold its roles once it is formal.
 - **The first version and a restart.** The first version is accepted under no policy: the acceptances of its parts
   carry `null`, and `any(1)` applies. Who may start a policy is decided, as who may be a reviewer is, by the
   permissions of the place that hosts the repository. When everyone the rules ask for has left, the policy can be
@@ -322,6 +380,8 @@ acceptance of the whole file would invite accepting without reading.
   policy cannot be reached from the version that was formal in the parent commit is a restart, and fails it. So
   only the pull request that contains a restart fails its checks, and whether it is merged is decided by the
   repository.
+  This check of versions comes with #585 and is not made yet: until then no record line fails for the version it
+  names, and no step fails as a restart.
 - **Where.** The parts of a policy are reviewed apart from the argument: with `inka review --policy`, and on a page
   of their own in the Web UI. Each changed part is shown with the difference of the canonical forms from the
   replaced version. For a rule, the review also shows the number of nodes it selects and the nodes whose
@@ -355,6 +415,9 @@ Errors, each with its position in the file:
   `current` or the reverse; an `until:` in a project without a policy.
 - `holder`, `owner(hold)` or `held` outside a `release` rule; `require` in a `hold` rule; `owner(...)`, `held` or
   `when` in a rule on the policy.
+- `fresh` without a phase in a rule on the policy: a record on a part is written in the phase of the version it
+  accepts, which cannot be compared with the current phase of the version that is replaced. `fresh(p)` can be
+  used, and is read as on a node. The evaluation reads a rule with such a `fresh` as met by nothing.
 - Two rules with the same heading.
 - A member named by a name that no record can carry as its reviewer name, in a role or in `including(...)`. The
   error is at the name and gives the record's reason: `` no record can carry the name `"Alice Smith"` as its
@@ -389,10 +452,12 @@ before the version becomes formal.
   when each can. One evaluation per part is enough, and no search over sets of reviewers is needed.
 - The filters of a rule count too: a rule whose filters admit no record cannot be met, whatever its requirement.
   Filters are joined, so two `frontend(...)` filters with no front end in common admit none. The check is made at
-  the `current` phase of the version: a rule whose `when` does not hold there does not apply, and `fresh(p)` with
-  `p` later than `current` admits no record, since no record can be made in a phase not yet reached. `fresh`,
-  `fresh(p)` with `p` not later than `current`, and `signed` admit some record, since a reviewer can still sign and
-  record in the current phase.
+  the `current` phase of the version: a rule whose `when` does not hold there does not apply, and in a rule on
+  nodes or holds `fresh(p)` with `p` later than `current` admits no record, since no record can be made in a
+  phase not yet reached. `fresh`, `fresh(p)` with `p` not later than `current`, and `signed` admit some record,
+  since a reviewer can still sign and record in the current phase. In a rule on the policy, `fresh(p)` admits
+  some record for every phase `p` of `phases`: a record on a part is written in the phase of the version it
+  accepts, and a later version can advance `current` to `p`.
 - A part of the policy whose `accept policy` rules cannot be met is an error: once such a version were formal, no
   later version could be. Every formal version having passed, there is always, by the text, a next version that
   could become formal.

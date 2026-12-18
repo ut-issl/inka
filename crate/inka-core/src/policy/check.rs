@@ -265,6 +265,16 @@ impl<'a, D> Checker<'a, D> {
         }
         if let Some(only) = &rule.only {
             for entry in &only.value {
+                if on_policy && matches!(entry.value, Filter::Fresh(None)) {
+                    self.error(
+                        entry.span,
+                        "a rule on the policy cannot filter by `fresh`: a record on a part is \
+                         written in the phase of the version it accepts, which cannot be \
+                         compared with the current phase of the version that is replaced; \
+                         `fresh(p)` can be used"
+                            .to_owned(),
+                    );
+                }
                 self.filter(&entry.value, entry.span);
             }
         }
@@ -671,10 +681,14 @@ impl<'a, D> Checker<'a, D> {
 
     /// Why the filters of `rule` admit no record. `signed`, `fresh`, and
     /// `fresh(p)` with `p` not later than `current` admit some, since a
-    /// reviewer can still sign and record in the current phase. A filter
-    /// that names an unknown phase or front end is an error of its own and
-    /// is not read here.
+    /// reviewer can still sign and record in the current phase. In a rule
+    /// on the policy `fresh(p)` admits some for every phase of `phases`: a
+    /// record on a part is written in the phase of the version it accepts,
+    /// and a later version can advance `current` to `p`. A filter that
+    /// names an unknown phase or front end is an error of its own and is
+    /// not read here.
     fn filters_admit_none(&self, rule: &Rule) -> Vec<String> {
+        let on_policy = matches!(rule.target.value, Target::Policy(_));
         let Some(only) = &rule.only else {
             return Vec::new();
         };
@@ -690,7 +704,7 @@ impl<'a, D> Checker<'a, D> {
                      current one"
                         .to_owned(),
                 ),
-                Filter::Fresh(Some(phase)) => {
+                Filter::Fresh(Some(phase)) if !on_policy => {
                     if let (Some(current), Some(from)) = (current, index.get(phase.as_str()))
                         && from > current
                     {
@@ -1758,23 +1772,54 @@ accept policy { require: role(chief) or including(\"carol@example.com\") }
     }
 
     #[test]
-    fn fresh_of_a_phase_after_current_admits_no_record() {
-        // Arrange, Act: the policy is in `pdr`.
-        let later = check_rules("accept policy current { require: any(1) only: fresh(cdr) }\n");
+    fn fresh_of_a_phase_after_current_admits_no_record_in_a_rule_on_nodes_only() {
+        // Arrange, Act: the policy is in `pdr`. A record on a part is
+        // written in the phase of the version it accepts, so a later
+        // version that advances `current` to `cdr` meets the rule on the
+        // policy (`tests/policy_formal.rs`); no record on a node is in
+        // `cdr` yet.
+        let on_the_policy =
+            check_rules("accept policy current { require: any(1) only: fresh(cdr) }\n");
+        let on_another_part =
+            check_rules("accept policy role chief { require: any(1) only: fresh(cdr) }\n");
         let reached = check_rules(
-            "accept policy current { require: any(1) only: fresh, fresh(draft), fresh(pdr), signed }\n",
+            "accept policy current { require: any(1) only: fresh(draft), fresh(pdr), signed }\n",
         );
+        let on_nodes = check_rules_with("accept fiat * { require: any(1) only: fresh(cdr) }\n");
 
         // Assert
+        assert_eq!(on_the_policy, []);
+        assert_eq!(on_another_part, []);
+        assert_eq!(reached, []);
         assert_eq!(
-            later,
-            [locks(
-                "accept policy current",
-                "`current`",
+            on_nodes,
+            [unmeetable(
+                "accept fiat *",
                 "`fresh(cdr)` admits no record before phase `cdr`, and the policy is in `pdr`"
             )]
         );
-        assert_eq!(reached, []);
+    }
+
+    #[test]
+    fn a_bare_fresh_in_a_rule_on_the_policy_is_an_error_and_fresh_of_a_phase_is_not() {
+        // Arrange, Act
+        let bare = check_rules("accept policy current { require: any(1) only: fresh, signed }\n");
+        let of_a_phase =
+            check_rules("accept policy current { require: any(1) only: fresh(pdr) }\n");
+        let on_nodes = check_rules("accept fiat * #power { require: any(1) only: fresh }\n");
+
+        // Assert: the error is at the filter, and says what to write.
+        assert_eq!(
+            bare,
+            [error(
+                "a rule on the policy cannot filter by `fresh`: a record on a part is written \
+                 in the phase of the version it accepts, which cannot be compared with the \
+                 current phase of the version that is replaced; `fresh(p)` can be used",
+                "fresh"
+            )]
+        );
+        assert_eq!(of_a_phase, []);
+        assert_eq!(on_nodes, []);
     }
 
     #[test]
@@ -1782,9 +1827,11 @@ accept policy { require: role(chief) or including(\"carol@example.com\") }
         // Arrange, Act
         let found = check_policy("accept policy { require: any(1) only: fresh }\n");
 
-        // Assert
+        // Assert: beside the error every bare `fresh` in a rule on the
+        // policy is.
+        assert_eq!(found.len(), 2, "{found:?}");
         assert_eq!(
-            found,
+            found[1..],
             [locks(
                 "accept policy",
                 "any part of the policy",

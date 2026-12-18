@@ -103,8 +103,8 @@ fn unregistered(storage: &InMemory) -> Vec<String> {
     ) else {
         panic!("the records read");
     };
+    let ruling = inka_core::counting::HoldRuling::of(&argument, &recorded).expect("the holds read");
     let recorded = recorded.into_nodes();
-    let ruling = inka_core::counting::HoldRuling::of(&argument).expect("the holds read");
     review::unregistered(&ruling, &recorded)
 }
 

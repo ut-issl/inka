@@ -14,6 +14,7 @@ use lsp_types::{CodeLens, Command, Range};
 
 use inka_core::eval::{Blame, evaluate};
 use inka_core::graph::Graph;
+use inka_core::policy::formal::NotFormal;
 use inka_core::project::Project;
 use inka_core::records;
 use inka_core::source::FileId;
@@ -60,7 +61,14 @@ pub fn lenses(root: &Path, project: &Project, file: FileId) -> Option<Vec<CodeLe
         .map(|blame| (blame.node.as_str(), blame))
         .collect();
 
-    let mut found = Vec::new();
+    // A policy that is not formal is said once in each file, above its
+    // blocks: every verdict below is computed with it, and none of them
+    // makes the argument established.
+    let mut found: Vec<CodeLens> = evaluation
+        .policy_not_formal
+        .iter()
+        .map(|not_formal| note(not_formal_title(not_formal)))
+        .collect();
     for block in &project.blocks {
         let id = &block.common().id;
         if id.span.file_id != file {
@@ -95,6 +103,67 @@ fn title(established: bool, blame: Option<&Blame>) -> String {
         }
         None => "✗ a child is not established".to_owned(),
     }
+}
+
+/// A policy that is not formal, in one line: that it is not accepted, the
+/// parts whose acceptances are missing — to replace any of the versions its
+/// acceptances name, each part once — or that no acceptance names one yet,
+/// then that a version named is not formal, with the parts whose holds
+/// keep one out — its own, or those of a version it rests on, each part
+/// once — and the parts on hold. `inka eval` says which rules are not met,
+/// and of which version, and which version each hold keeps out.
+fn not_formal_title(not_formal: &NotFormal) -> String {
+    let mut missing: Vec<&str> = Vec::new();
+    for part in not_formal
+        .replacing
+        .iter()
+        .flat_map(|replacing| &replacing.missing)
+    {
+        if !missing.contains(&part.part.as_str()) {
+            missing.push(&part.part);
+        }
+    }
+    let mut said = vec!["✗ the policy is not accepted".to_owned()];
+    if not_formal.replacing.is_empty() {
+        said.push(": no acceptance of a part names a version to replace yet".to_owned());
+    }
+    if !missing.is_empty() {
+        said.push(format!(
+            ": acceptances are missing of {}",
+            missing.join(", ")
+        ));
+    }
+    if not_formal
+        .replacing
+        .iter()
+        .any(|replacing| !replacing.formal)
+    {
+        said.push("; a version named as replaced is not formal".to_owned());
+        let mut keeping_out: Vec<&str> = Vec::new();
+        for replacing in &not_formal.replacing {
+            let through = replacing
+                .kept_out_through
+                .iter()
+                .flat_map(|through| &through.holds);
+            for hold in replacing.kept_out_by.iter().chain(through) {
+                if !keeping_out.contains(&hold.part.as_str()) {
+                    keeping_out.push(&hold.part);
+                }
+            }
+        }
+        if !keeping_out.is_empty() {
+            said.push(format!(", kept out by holds on {}", keeping_out.join(", ")));
+        }
+    }
+    if !not_formal.holds.is_empty() {
+        let held: Vec<&str> = not_formal
+            .holds
+            .iter()
+            .map(|hold| hold.part.as_str())
+            .collect();
+        said.push(format!("; on hold: {}", held.join(", ")));
+    }
+    said.concat()
 }
 
 /// A file-level notice pinned to the first line.

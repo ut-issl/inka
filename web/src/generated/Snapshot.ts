@@ -5,6 +5,7 @@ import type { Finding } from "./Finding";
 import type { LeftOutRecord } from "./LeftOutRecord";
 import type { Listing } from "./Listing";
 import type { NodeData } from "./NodeData";
+import type { NotFormal } from "./NotFormal";
 import type { QueueData } from "./QueueData";
 import type { UncoveredPlace } from "./UncoveredPlace";
 
@@ -69,6 +70,14 @@ failing_holds: Array<FailingHold>,
  * without a policy.
  */
 left_out: Array<LeftOutRecord>,
+/**
+ * What the version of the policy in the file lacks to be formal, as
+ * `inka eval` reports it (`policy-language.md` → Reviewing the
+ * policy): the page says that the policy is not accepted, and which
+ * parts lack acceptances. `null` when it is formal, and without a
+ * policy.
+ */
+policy_not_formal: NotFormal | null,
 /**
  * Suspicions raised while loading; the argument stands despite them.
  */

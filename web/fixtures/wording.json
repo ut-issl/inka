@@ -74,6 +74,89 @@
       }
     ]
   },
+  "policy_not_formal": {
+    "not_formal": {
+      "version": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "replacing": [
+        {
+          "replaces": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+          "formal": true,
+          "kept_out_by": [],
+          "kept_out_through": [],
+          "missing": [
+            { "part": "role:chief", "rules": ["accept policy", "accept policy role *"] },
+            { "part": "current", "rules": [] }
+          ]
+        },
+        { "replaces": null, "formal": true, "kept_out_by": [], "kept_out_through": [], "missing": [] },
+        {
+          "replaces": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+          "formal": false,
+          "kept_out_by": [
+            {
+              "id": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+              "part": "phases",
+              "by": { "reviewer": "erin", "display_name": null, "frontend": "review" },
+              "comment": "wait for the board"
+            }
+          ],
+          "kept_out_through": [
+            {
+              "version": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "holds": [
+                {
+                  "id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                  "part": "current",
+                  "by": { "reviewer": "erin", "display_name": null, "frontend": "review" },
+                  "comment": "not before the review"
+                }
+              ]
+            }
+          ],
+          "missing": []
+        },
+        {
+          "replaces": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+          "formal": false,
+          "kept_out_by": [],
+          "kept_out_through": [],
+          "missing": []
+        }
+      ],
+      "holds": [
+        {
+          "id": "sha256:6666666666666666666666666666666666666666666666666666666666666666",
+          "part": "list",
+          "by": { "reviewer": "sato", "display_name": null, "frontend": "review-args" },
+          "comment": "a rule is missing"
+        }
+      ]
+    },
+    "lines": [
+      "the policy is not accepted: its version sha256:4444444444444444444444444444444444444444444444444444444444444444 is not formal",
+      "  to replace sha256:5555555555555555555555555555555555555555555555555555555555555555, acceptances are missing of:",
+      "    role:chief: the acceptances do not meet the rule `accept policy` of that version; the acceptances do not meet the rule `accept policy role *` of that version",
+      "    current: no acceptance",
+      "  under no policy: no acceptance is missing",
+      "  to replace sha256:7777777777777777777777777777777777777777777777777777777777777777: that version is not formal, kept out by:",
+      "    phases: on hold by ? erin in inka review: wait for the board",
+      "    through sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, a version it rests on:",
+      "      current: on hold by ? erin in inka review: not before the review",
+      "  to replace sha256:9999999999999999999999999999999999999999999999999999999999999999: that version is not formal",
+      "  list: on hold by ? sato on the command line: a rule is missing"
+    ]
+  },
+  "policy_not_formal_unnamed": {
+    "not_formal": {
+      "version": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "replacing": [],
+      "holds": []
+    },
+    "lines": [
+      "the policy is not accepted: its version sha256:4444444444444444444444444444444444444444444444444444444444444444 is not formal",
+      "  no acceptance of a part names a version to replace yet"
+    ]
+  },
   "recording_as": {
     "signed": "✓ Iwata Taro <iwata>",
     "unsigned": "? sato"

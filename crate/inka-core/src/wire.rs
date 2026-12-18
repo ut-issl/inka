@@ -32,6 +32,7 @@ use crate::identity::{Device, Issuers};
 use crate::judge::Judge;
 use crate::lines::LineDifference;
 use crate::local::LocalContent;
+use crate::policy::formal::NotFormal;
 use crate::queue::QueueChoice;
 use crate::record::Timestamp;
 use crate::record::v2::{Frontend, Label, RecordId};
@@ -102,6 +103,12 @@ pub struct Snapshot {
     /// panel those left out on it or of a hold in force on it. Empty
     /// without a policy.
     pub left_out: Vec<LeftOutRecord>,
+    /// What the version of the policy in the file lacks to be formal, as
+    /// `inka eval` reports it (`policy-language.md` → Reviewing the
+    /// policy): the page says that the policy is not accepted, and which
+    /// parts lack acceptances. `null` when it is formal, and without a
+    /// policy.
+    pub policy_not_formal: Option<NotFormal>,
     /// Suspicions raised while loading; the argument stands despite them.
     pub warnings: Vec<Finding>,
     /// The phases the `until:` of a defeater written from a review may
@@ -1395,24 +1402,30 @@ pub(crate) fn snapshot(
             .collect(),
         queue: queue_data(queue),
         unregistered: reviewed.unregistered.clone(),
-        uncovered: reviewed
-            .uncovered
-            .iter()
-            .zip(&reviewed.not_stored)
-            .map(|(gap, &text_not_stored)| UncoveredPlace {
-                hold: gap.hold.to_string(),
-                node: format!("{}:{}", gap.kind.name(), gap.node),
-                listers: gap.listers.clone(),
-                text_not_stored,
-            })
-            .collect(),
+        uncovered: uncovered_places(reviewed),
         failing_holds: failing_holds(view, evaluation, reviewed, targets),
         left_out: evaluation.left_out.clone(),
+        policy_not_formal: evaluation.policy_not_formal.clone(),
         warnings: warning_findings(source_map, warnings),
         deadlines: Deadlines::of(&argument.manifest.phases),
         project: None,
         listing: None,
     }
+}
+
+/// The places a hold does not reach, as the page lists them.
+fn uncovered_places(reviewed: &Reviewed) -> Vec<UncoveredPlace> {
+    reviewed
+        .uncovered
+        .iter()
+        .zip(&reviewed.not_stored)
+        .map(|(gap, &text_not_stored)| UncoveredPlace {
+            hold: gap.hold.to_string(),
+            node: format!("{}:{}", gap.kind.name(), gap.node),
+            listers: gap.listers.clone(),
+            text_not_stored,
+        })
+        .collect()
 }
 
 /// A count as the page carries it. An argument is nowhere near `u32::MAX`

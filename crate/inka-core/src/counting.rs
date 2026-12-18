@@ -30,6 +30,7 @@
 //! evaluation's one rule for the good state of a node.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::argument::Argument;
 use crate::eval::{
@@ -44,8 +45,10 @@ use crate::judge::{Judge, judges_of};
 use crate::manifest::PhasesSection;
 use crate::policy::ast::Policy;
 pub use crate::policy::count::LeftOut;
-use crate::policy::count::{HoldRules, NodeRules};
+use crate::policy::count::{HoldRules, NodeRules, Roles};
+use crate::policy::formal::Formality;
 use crate::record::v2::{Label, Record, RecordId, same_name};
+use crate::records::Records;
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
 
 /// The current argument as a hold is placed in it: which ids exist, what
@@ -367,7 +370,9 @@ pub struct HoldRuling<'a> {
 
 impl<'a> HoldRuling<'a> {
     /// The ruling on the holds of the argument of `view` under `policy`, in
-    /// the phases `phases`; with no policy, the built-in one.
+    /// the phases `phases`; with no policy, the built-in one. `records` are
+    /// the records of the project: the roles of the reviewers are read from
+    /// the versions of the policy they make formal.
     ///
     /// # Errors
     ///
@@ -379,37 +384,43 @@ impl<'a> HoldRuling<'a> {
         evidence: &'a EvidenceSet,
         phases: &PhasesSection,
         policy: Option<&'a Policy>,
+        records: &Records,
     ) -> Result<Self, EvalError> {
         let order = match policy {
             Some(_) => PhaseOrder::new(phases)?,
             None => PhaseOrder::new(&PhasesSection::default())?,
         };
-        Self::with_order(view, evidence, &order, policy)
+        let roles = Formality::of(policy, records).roles();
+        Self::with_order(view, evidence, &order, policy, roles)
     }
 
-    /// The ruling on the holds of `argument`, under its policy.
+    /// The ruling on the holds of `argument`, under its policy, `records`
+    /// being the records of its project.
     ///
     /// # Errors
     ///
     /// As [`HoldRuling::new`].
-    pub fn of(argument: &'a Argument) -> Result<Self, EvalError> {
+    pub fn of(argument: &'a Argument, records: &Records) -> Result<Self, EvalError> {
         Self::new(
             &argument.view,
             &argument.evidence,
             &argument.manifest.phases,
             argument.policy.as_ref(),
+            records,
         )
     }
 
-    /// [`HoldRuling::new`] for phases already put in order.
+    /// [`HoldRuling::new`] for phases already put in order and the roles
+    /// the reviewers held, `held`, already read.
     pub(crate) fn with_order(
         view: &'a ArgumentView,
         evidence: &'a EvidenceSet,
         phases: &PhaseOrder,
         policy: Option<&'a Policy>,
+        held: Arc<Roles>,
     ) -> Result<Self, EvalError> {
         let rules = policy
-            .map(|policy| HoldRules::new(policy, phases.clone()))
+            .map(|policy| HoldRules::new(policy, phases.clone(), held))
             .transpose()?;
         Ok(Self {
             view,
@@ -767,7 +778,8 @@ pub(crate) struct Counting<'a> {
 impl<'a> Counting<'a> {
     /// Places every hold of `records` that is not ended in the argument of
     /// `view`, and reads the rules of `policy` that ask for acceptances and
-    /// that say which holds end and stop.
+    /// that say which holds end and stop, the reviewers holding the roles
+    /// `held` gives them.
     ///
     /// # Errors
     ///
@@ -780,11 +792,12 @@ impl<'a> Counting<'a> {
         evidence: &EvidenceSet,
         phases: &'a PhaseOrder,
         policy: Option<&'a Policy>,
+        held: &Arc<Roles>,
     ) -> Result<Self, EvalError> {
         let rules = policy
-            .map(|policy| NodeRules::new(policy, phases))
+            .map(|policy| NodeRules::new(policy, phases, Arc::clone(held)))
             .transpose()?;
-        let ruling = HoldRuling::with_order(view, evidence, phases, policy)?;
+        let ruling = HoldRuling::with_order(view, evidence, phases, policy, Arc::clone(held))?;
         let mut releases: HashMap<RecordId, Vec<&Record>> = HashMap::new();
         for record in records
             .iter()

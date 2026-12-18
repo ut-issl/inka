@@ -18,7 +18,7 @@ use inka_core::policy::canonical::version_hash;
 use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Label, Record, RecordError, RecordFields};
 use inka_core::record::v3::{Part, PartFields, PartRecord, Recorded};
-use inka_core::recording::{self, Operation, PartOperation, Refusal};
+use inka_core::recording::{self, Operation, PartOperation, Refusal, Replaced};
 use inka_core::records::{self, POLICIES_DIR, RECORDS_DIR, Records, StoreError};
 use inka_core::review::{DecideError, Reviewer};
 use inka_core::storage::{Entry, FileWrite, Read, ReadText, Storage, WorkingTree, WriteError};
@@ -119,19 +119,32 @@ fn on_node(
 }
 
 /// Applies `operation` on a part of the policy for `approver`, signing with
-/// `device` when given, as a record that replaces `replaces`.
+/// `device` when given, as a record that replaces the version the records
+/// say is replaced.
 fn on_part(
     project: &Project,
     approver: &str,
     device: Option<&Device>,
     operation: PartOperation,
-    replaces: Option<inka_core::hash::ViewHash>,
     second: u32,
 ) -> Result<PartRecord, DecideError> {
     let storage = WorkingTree::new(project.dir.path());
-    on_part_through(
-        project, &storage, approver, device, operation, replaces, second,
-    )
+    on_part_through(project, &storage, approver, device, operation, second)
+}
+
+/// Makes the version of the policy in the file formal as a first version:
+/// `founder` accepts each of its parts, under no policy.
+fn found(project: &Project, founder: &str) -> Vec<PartRecord> {
+    let policy = argument(project).policy_canonical.expect("a policy");
+    policy
+        .parts
+        .iter()
+        .zip(40..)
+        .map(|(part, second)| {
+            on_part(project, founder, None, accept_part(&part.name), second)
+                .expect("the part is accepted")
+        })
+        .collect()
 }
 
 /// As [`on_part`], with the records read and written through `storage`.
@@ -141,7 +154,29 @@ fn on_part_through<S: Storage>(
     approver: &str,
     device: Option<&Device>,
     operation: PartOperation,
-    replaces: Option<inka_core::hash::ViewHash>,
+    second: u32,
+) -> Result<PartRecord, DecideError> {
+    on_part_replacing(
+        project,
+        storage,
+        approver,
+        device,
+        operation,
+        Replaced::None,
+        second,
+    )
+}
+
+/// As [`on_part_through`], the record naming the version `replaced`
+/// states, where [`on_part`] states none: a first version, or a version
+/// that is formal already, whose records name it itself.
+fn on_part_replacing<S: Storage>(
+    project: &Project,
+    storage: &S,
+    approver: &str,
+    device: Option<&Device>,
+    operation: PartOperation,
+    replaced: Replaced,
     second: u32,
 ) -> Result<PartRecord, DecideError> {
     let argument = argument(project);
@@ -156,7 +191,23 @@ fn on_part_through<S: Storage>(
         issuers: Issuers::shipped(),
         device,
     };
-    recording::apply_on_part(&reviewer, operation, replaces, instant(second))
+    recording::apply_on_part(&reviewer, operation, replaced, instant(second))
+}
+
+/// As [`on_part`], unsigned, the record naming `replaced`, a formal version
+/// the reviewer states the policy in the file replaces.
+fn on_part_stating(
+    project: &Project,
+    approver: &str,
+    replaced: inka_core::hash::ViewHash,
+    operation: PartOperation,
+    second: u32,
+) -> Result<PartRecord, DecideError> {
+    let storage = WorkingTree::new(project.dir.path());
+    let replaced = Replaced::Version(replaced);
+    on_part_replacing(
+        project, &storage, approver, None, operation, replaced, second,
+    )
 }
 
 fn accept_part(part: &str) -> PartOperation {
@@ -222,7 +273,7 @@ fn records_on_nodes_and_on_every_kind_of_part_are_written_and_read_back_unchange
     let mut on_parts = Vec::new();
     for (index, part) in (10..).zip(&parts) {
         on_parts.push(
-            on_part(&project, "sato", None, accept_part(part), None, index)
+            on_part(&project, "sato", None, accept_part(part), index)
                 .expect("an unsigned accept on a part is recorded"),
         );
         on_parts.push(
@@ -234,7 +285,6 @@ fn records_on_nodes_and_on_every_kind_of_part_are_written_and_read_back_unchange
                     part: part.clone(),
                     comment: Some("not yet".to_owned()),
                 },
-                Some(policy.version),
                 index + 10,
             )
             .expect("a signed hold on a part is recorded"),
@@ -247,6 +297,7 @@ fn records_on_nodes_and_on_every_kind_of_part_are_written_and_read_back_unchange
     let Records::V3 {
         nodes: read_nodes,
         parts: read_parts,
+        ..
     } = &read
     else {
         panic!("a store of format 3 reads records v3: {read:?}");
@@ -339,23 +390,17 @@ fn a_record_on_a_part_carries_the_hash_of_the_part_and_the_version_it_replaces()
     // Arrange
     let project = format_3(Some(POLICY));
     let policy = argument(&project).policy_canonical.expect("a policy");
-    let replaced: inka_core::hash::ViewHash =
-        "sha256:626a0dacfaf157471fa9c64306e7eb94068ef9f185c46568addd917bd888d2c8"
-            .parse()
-            .expect("a hash");
 
-    // Act
-    let first = on_part(&project, "sato", None, accept_part("phases"), None, 1)
+    // Act: an accept of a first version, which replaces none; then, that
+    // version being formal and the policy moved on, one of the next.
+    let first = on_part(&project, "sato", None, accept_part("phases"), 1)
         .expect("an accept of a first version");
-    let next = on_part(
-        &project,
-        "iwata",
-        None,
-        accept_part("current"),
-        Some(replaced),
-        2,
-    )
-    .expect("an accept that replaces a version");
+    found(&project, "founder");
+    move_on_to_cdr(&project);
+    let replaced = policy.version;
+    let policy = argument(&project).policy_canonical.expect("a policy");
+    let next = on_part_stating(&project, "iwata", replaced, accept_part("current"), 2)
+        .expect("an accept that replaces a version");
 
     // Assert
     let hash_of = |name: &str| {
@@ -386,23 +431,15 @@ fn writing_on_a_part_stores_the_version_whose_hash_recomputed_from_the_text_is_i
     let policy = argument(&project).policy_canonical.expect("a policy");
 
     // Act: two records under one version, then one under the next.
-    on_part(&project, "sato", None, accept_part("list"), None, 1).expect("recorded");
-    on_part(&project, "iwata", None, accept_part("list"), None, 2).expect("recorded");
+    on_part(&project, "sato", None, accept_part("list"), 1).expect("recorded");
+    on_part(&project, "iwata", None, accept_part("list"), 2).expect("recorded");
     fs::write(
         project.dir.path().join("project.inkapolicy"),
         POLICY.replace("current pdr", "current cdr"),
     )
     .expect("the policy writes");
     let next = argument(&project).policy_canonical.expect("a policy");
-    on_part(
-        &project,
-        "sato",
-        None,
-        accept_part("current"),
-        Some(policy.version),
-        3,
-    )
-    .expect("recorded");
+    on_part(&project, "sato", None, accept_part("current"), 3).expect("recorded");
 
     // Assert: one file per version, holding its canonical text, named by the
     // hash of that text.
@@ -448,7 +485,7 @@ fn a_stored_version_that_is_not_its_name_stops_the_write_and_check_reports_it() 
     fs::write(&path, "role chief { mallory }\n").expect("the file writes");
 
     // Act
-    let refused = on_part(&project, "sato", None, accept_part("list"), None, 1);
+    let refused = on_part(&project, "sato", None, accept_part("list"), 1);
     let checked = records::check(project.dir.path(), Format::V3);
 
     // Assert
@@ -472,6 +509,33 @@ fn a_stored_version_that_is_not_its_name_stops_the_write_and_check_reports_it() 
         "{}",
         checked.errors[0].message
     );
+}
+
+#[test]
+fn a_stored_version_that_is_not_text_stops_the_load_and_the_error_names_the_file() {
+    // Arrange: a file among the stored versions holds a byte that is not
+    // UTF-8, under the name of a version.
+    let project = format_3(Some(POLICY));
+    let policy = argument(&project).policy_canonical.expect("a policy");
+    let hex = policy.version.to_string()["sha256:".len()..].to_owned();
+    let dir = project.store().join(POLICIES_DIR);
+    fs::create_dir_all(&dir).expect("the directory");
+    let path = dir.join(format!("{hex}.inkapolicy"));
+    fs::write(&path, b"role chief { carol }\n\xff").expect("the file writes");
+
+    // Act
+    let loaded = records::load(&project.store(), Format::V3, Issuers::shipped());
+
+    // Assert
+    let Err(StoreError::BrokenVersion {
+        path: named,
+        message,
+    }) = loaded
+    else {
+        panic!("a broken version: {loaded:?}");
+    };
+    assert_eq!(named, path);
+    assert!(message.starts_with("it is not text"), "{message}");
 }
 
 #[test]
@@ -636,15 +700,8 @@ fn a_part_the_policy_does_not_have_and_a_project_without_a_policy_are_refused() 
     let without = format_3(None);
 
     // Act
-    let unknown = on_part(
-        &with_policy,
-        "sato",
-        None,
-        accept_part("role:nobody"),
-        None,
-        1,
-    );
-    let no_policy = on_part(&without, "sato", None, accept_part("list"), None, 1);
+    let unknown = on_part(&with_policy, "sato", None, accept_part("role:nobody"), 1);
+    let no_policy = on_part(&without, "sato", None, accept_part("list"), 1);
 
     // Assert
     assert!(
@@ -671,7 +728,6 @@ fn a_hold_on_a_part_says_why_and_ends_by_its_release() {
             part: "phases".to_owned(),
             comment: None,
         },
-        None,
         1,
     );
     let hold = on_part(
@@ -682,7 +738,6 @@ fn a_hold_on_a_part_says_why_and_ends_by_its_release() {
             part: "phases".to_owned(),
             comment: Some("cdr comes too early".to_owned()),
         },
-        None,
         2,
     )
     .expect("a hold with a reason");
@@ -696,7 +751,6 @@ fn a_hold_on_a_part_says_why_and_ends_by_its_release() {
             hold: hold.id(),
             comment: Some("agreed in the review".to_owned()),
         },
-        None,
         3,
     )
     .expect("the release");
@@ -708,7 +762,6 @@ fn a_hold_on_a_part_says_why_and_ends_by_its_release() {
             hold: hold.id(),
             comment: Some("again".to_owned()),
         },
-        None,
         4,
     );
 
@@ -735,7 +788,7 @@ fn the_records_on_parts_count_for_no_node() {
         .map(|part| part.name.clone())
         .collect();
     for (second, part) in (1..).zip(&parts) {
-        on_part(&project, "sato", None, accept_part(part), None, second).expect("recorded");
+        on_part(&project, "sato", None, accept_part(part), second).expect("recorded");
     }
 
     // Act
@@ -784,7 +837,7 @@ fn a_hold_and_an_abstain_on_a_part_store_the_version_in_the_file_as_an_accept_do
         let policy = argument(&project).policy_canonical.expect("a policy");
 
         // Act
-        on_part(&project, "sato", None, operation.clone(), None, 1).expect("recorded");
+        on_part(&project, "sato", None, operation.clone(), 1).expect("recorded");
 
         // Assert
         assert_eq!(
@@ -796,29 +849,32 @@ fn a_hold_and_an_abstain_on_a_part_store_the_version_in_the_file_as_an_accept_do
 }
 
 #[test]
-fn a_release_of_a_hold_on_a_part_names_the_version_replaced_when_it_is_written() {
-    // Arrange: a hold under a first version, which replaces none, and the
-    // policy moved on to a second version after it.
+fn a_release_of_a_hold_on_a_part_names_the_version_of_when_it_is_written() {
+    // Arrange: a hold on `current` under a first version, which is formal
+    // and which the hold therefore names; then the policy moved on to a
+    // second version, which changes that part and becomes formal.
     let project = format_3(Some(POLICY));
     let first = argument(&project).policy_canonical.expect("a policy");
+    let founding = found(&project, "founder");
     let hold = on_part(
         &project,
         "sato",
         None,
         PartOperation::Hold {
-            part: "phases".to_owned(),
+            part: "current".to_owned(),
             comment: Some("cdr comes too early".to_owned()),
         },
-        None,
         1,
     )
     .expect("the hold");
     move_on_to_cdr(&project);
     let second = argument(&project).policy_canonical.expect("a policy");
     assert_eq!(stored_version(&project, second.version), None);
+    let accept = on_part_stating(&project, "sato", first.version, accept_part("current"), 2)
+        .expect("the accept of the changed part");
 
-    // Act: the release is written while the second version replaces the
-    // first.
+    // Act: the release is written while the second version is the formal
+    // one in the file.
     let release = on_part(
         &project,
         "iwata",
@@ -827,18 +883,18 @@ fn a_release_of_a_hold_on_a_part_names_the_version_replaced_when_it_is_written()
             hold: hold.id(),
             comment: Some("agreed in the review".to_owned()),
         },
-        Some(first.version),
-        2,
+        3,
     )
     .expect("the release");
 
-    // Assert: the version it names is the one it was given, not the hold's,
-    // and the version in the file when it was written is stored.
-    assert_eq!(hold.policy_hash(), None);
-    assert_eq!(
-        release.policy_hash(),
-        Some(first.version.to_string().as_str())
-    );
+    // Assert: each names the version of when it was written — the hold
+    // the first, formal then; the accept the first, which the second was
+    // replacing; the release the second, formal by then — and the version
+    // in the file when a record was written is stored.
+    let named = |version: &inka_core::policy::canonical::Canonical| version.version.to_string();
+    assert_eq!(hold.policy_hash(), Some(named(&first).as_str()));
+    assert_eq!(accept.policy_hash(), Some(named(&first).as_str()));
+    assert_eq!(release.policy_hash(), Some(named(&second).as_str()));
     assert_eq!(
         stored_version(&project, second.version).as_deref(),
         Some(second.text.as_str())
@@ -847,7 +903,14 @@ fn a_release_of_a_hold_on_a_part_names_the_version_replaced_when_it_is_written()
         stored_version(&project, first.version).as_deref(),
         Some(first.text.as_str())
     );
-    assert_eq!(load(&project).on_parts(), [release, hold]);
+    let read = load(&project);
+    let (of_the_founder, others): (Vec<_>, Vec<_>) = read
+        .on_parts()
+        .iter()
+        .cloned()
+        .partition(|record| record.reviewer() == "founder");
+    assert_eq!(of_the_founder, founding);
+    assert_eq!(others, [release, hold, accept]);
 }
 
 #[test]
@@ -855,6 +918,7 @@ fn an_abstain_of_a_hold_on_a_part_names_the_hold_and_leaves_it_to_be_released() 
     // Arrange: a hold under a first version, and the policy moved on.
     let project = format_3(Some(POLICY));
     let first = argument(&project).policy_canonical.expect("a policy");
+    found(&project, "founder");
     let hold = on_part(
         &project,
         "sato",
@@ -863,7 +927,6 @@ fn an_abstain_of_a_hold_on_a_part_names_the_hold_and_leaves_it_to_be_released() 
             part: "current".to_owned(),
             comment: Some("pdr is not passed".to_owned()),
         },
-        None,
         1,
     )
     .expect("the hold");
@@ -871,51 +934,48 @@ fn an_abstain_of_a_hold_on_a_part_names_the_hold_and_leaves_it_to_be_released() 
     let second = argument(&project).policy_canonical.expect("a policy");
     let unknown = hold.view_hash().to_string().parse().expect("an identifier");
 
-    // Act
-    let abstain = on_part(
+    // Act: each record states the first version, which the version in
+    // the file, not formal yet, replaces.
+    let abstain = on_part_stating(
         &project,
         "iwata",
-        None,
+        first.version,
         PartOperation::AbstainOnHold {
             hold: hold.id(),
             comment: None,
         },
-        Some(first.version),
         2,
     )
     .expect("the abstain of the hold");
-    let of_no_hold = on_part(
+    let of_no_hold = on_part_stating(
         &project,
         "iwata",
-        None,
+        first.version,
         PartOperation::AbstainOnHold {
             hold: unknown,
             comment: None,
         },
-        None,
         3,
     );
-    let release = on_part(
+    let release = on_part_stating(
         &project,
         "sato",
-        None,
+        first.version,
         PartOperation::Release {
             hold: hold.id(),
             comment: Some("passed since".to_owned()),
         },
-        Some(first.version),
         4,
     )
     .expect("the hold is still there to release");
-    let of_a_released_hold = on_part(
+    let of_a_released_hold = on_part_stating(
         &project,
         "erin",
-        None,
+        first.version,
         PartOperation::AbstainOnHold {
             hold: hold.id(),
             comment: None,
         },
-        None,
         5,
     );
 
@@ -950,7 +1010,13 @@ fn an_abstain_of_a_hold_on_a_part_names_the_hold_and_leaves_it_to_be_released() 
         ),
         "{of_a_released_hold:?}"
     );
-    assert_eq!(load(&project).on_parts(), [abstain, hold, release]);
+    let recorded: Vec<PartRecord> = load(&project)
+        .on_parts()
+        .iter()
+        .filter(|record| record.reviewer() != "founder")
+        .cloned()
+        .collect();
+    assert_eq!(recorded, [abstain, hold, release]);
 }
 
 #[test]
@@ -966,19 +1032,18 @@ fn a_second_record_of_a_reviewer_on_a_part_as_it_reads_now_says_why() {
         comment: comment.map(str::to_owned),
     };
     for (second, (reviewer, device)) in (1..).zip(reviewers) {
-        on_part(&project, reviewer, device, repeat(None), None, second)
+        on_part(&project, reviewer, device, repeat(None), second)
             .expect("a first accept needs no comment");
     }
 
     for (second, (reviewer, device)) in (10..).step_by(10).zip(reviewers) {
         // Act
-        let unexplained = on_part(&project, reviewer, device, repeat(None), None, second);
+        let unexplained = on_part(&project, reviewer, device, repeat(None), second);
         let explained = on_part(
             &project,
             reviewer,
             device,
             repeat(Some("read again")),
-            None,
             second + 1,
         );
 
@@ -1003,21 +1068,17 @@ fn a_part_that_reads_otherwise_now_is_not_one_the_reviewer_has_a_record_on() {
     // Arrange: an accept of `current`, and then the policy moved on.
     let project = format_3(Some(POLICY));
     let first = argument(&project).policy_canonical.expect("a policy");
-    on_part(&project, "sato", None, accept_part("current"), None, 1).expect("recorded");
+    found(&project, "founder");
+    on_part(&project, "sato", None, accept_part("current"), 1).expect("recorded");
     move_on_to_cdr(&project);
 
     // Act
-    let next = on_part(
-        &project,
-        "sato",
-        None,
-        accept_part("current"),
-        Some(first.version),
-        2,
-    );
+    let next = on_part_stating(&project, "sato", first.version, accept_part("current"), 2);
 
-    // Assert
-    assert!(next.is_ok(), "{next:?}");
+    // Assert: it is recorded without a comment, and names the version it
+    // replaces.
+    let next = next.expect("the first record on the part as it reads now");
+    assert_eq!(next.policy_hash(), Some(first.version.to_string().as_str()));
 }
 
 #[test]
@@ -1135,15 +1196,7 @@ fn what_stands_under_the_name_of_a_version_and_is_no_regular_file_is_refused_and
     };
 
     // Act
-    let written = on_part_through(
-        &project,
-        &storage,
-        "sato",
-        None,
-        accept_part("list"),
-        None,
-        1,
-    );
+    let written = on_part_through(&project, &storage, "sato", None, accept_part("list"), 1);
     let read = records::load_version_with(&project.store(), policy.version, &storage);
 
     // Assert: both say what is there, and nothing is recorded.
@@ -1451,14 +1504,7 @@ fn a_part_is_not_recorded_on_under_a_certificate_alone_and_the_store_still_loads
     let certified = iwata_s_certificate_alone();
 
     // Act
-    let refused = on_part(
-        &project,
-        "iwata",
-        Some(&certified),
-        accept_part("list"),
-        None,
-        1,
-    );
+    let refused = on_part(&project, "iwata", Some(&certified), accept_part("list"), 1);
 
     // Assert: refused in words that say who writes such a record, with
     // neither the record nor the version written, and the store loads.
@@ -1482,17 +1528,10 @@ fn a_part_is_not_recorded_on_under_a_certificate_alone_and_the_store_still_loads
 
     // And a device that signs, and a reviewer without one, still record.
     let device = iwata();
-    let signed = on_part(
-        &project,
-        "iwata",
-        Some(&device),
-        accept_part("list"),
-        None,
-        2,
-    )
-    .expect("a device with its key records");
+    let signed = on_part(&project, "iwata", Some(&device), accept_part("list"), 2)
+        .expect("a device with its key records");
     let unsigned =
-        on_part(&project, "sato", None, accept_part("list"), None, 3).expect("unsigned records");
+        on_part(&project, "sato", None, accept_part("list"), 3).expect("unsigned records");
     assert!(signed.signature().is_some());
     assert!(unsigned.signature().is_none());
     assert_eq!(load(&project).on_parts(), [signed, unsigned]);
@@ -1519,7 +1558,6 @@ fn a_part_whose_name_two_parts_of_the_policy_have_takes_no_accept_hold_or_abstai
             part: name.to_owned(),
             comment: Some("one is too few".to_owned()),
         },
-        None,
         1,
     )
     .expect("a hold while the name is of one part");
@@ -1555,7 +1593,7 @@ fn a_part_whose_name_two_parts_of_the_policy_have_takes_no_accept_hold_or_abstai
             comment: comment(),
         },
     ]
-    .map(|operation| on_part(&project, "iwata", None, operation, None, 2));
+    .map(|operation| on_part(&project, "iwata", None, operation, 2));
 
     // Assert: each is refused by the name, and nothing is written.
     for refused in refusals {
@@ -1588,13 +1626,12 @@ fn a_part_whose_name_two_parts_of_the_policy_have_takes_no_accept_hold_or_abstai
             hold: hold.id(),
             comment: Some("two rules now".to_owned()),
         },
-        None,
         3,
     )
     .expect("the hold is named by its id");
     assert_eq!(release.re(), Some(hold.id()));
     assert_eq!(release.view_hash(), hold.view_hash());
-    on_part(&project, "iwata", None, accept_part("phases"), None, 4)
+    on_part(&project, "iwata", None, accept_part("phases"), 4)
         .expect("a name of one part is recorded on");
 }
 
@@ -1673,16 +1710,8 @@ fn a_record_on_a_part_and_its_version_are_written_in_one_conditional_write() {
     };
 
     // Act
-    let record = on_part_through(
-        &project,
-        &storage,
-        "sato",
-        None,
-        accept_part("list"),
-        None,
-        1,
-    )
-    .expect("recorded");
+    let record = on_part_through(&project, &storage, "sato", None, accept_part("list"), 1)
+        .expect("recorded");
 
     // Assert: one write, of the version with its canonical text and of the
     // reviewer's file with the record.
@@ -1727,15 +1756,7 @@ fn a_store_changed_before_the_write_gets_neither_the_record_nor_the_version() {
     };
 
     // Act
-    let refused = on_part_through(
-        &project,
-        &storage,
-        "sato",
-        None,
-        accept_part("list"),
-        None,
-        2,
-    );
+    let refused = on_part_through(&project, &storage, "sato", None, accept_part("list"), 2);
 
     // Assert: the one write is refused as a whole. Neither file is made,
     // and the file that changed is left as it changed.
@@ -1759,7 +1780,7 @@ fn the_same_record_made_again_stores_the_version_a_failed_write_left_it_without(
     // them.
     let project = format_3(Some(POLICY));
     let policy = argument(&project).policy_canonical.expect("a policy");
-    let record = on_part(&project, "sato", None, accept_part("list"), None, 1).expect("recorded");
+    let record = on_part(&project, "sato", None, accept_part("list"), 1).expect("recorded");
     let hex = policy.version.to_string()["sha256:".len()..].to_owned();
     let version = project
         .store()
@@ -1769,7 +1790,7 @@ fn the_same_record_made_again_stores_the_version_a_failed_write_left_it_without(
     let records = fs::read(project.store().join("sato.jsonl")).expect("the records");
 
     // Act: the same operation, at the same instant.
-    let again = on_part(&project, "sato", None, accept_part("list"), None, 1);
+    let again = on_part(&project, "sato", None, accept_part("list"), 1);
 
     // Assert: refused as the record that is there, which is not written a
     // second time, and the version is stored again.
@@ -1817,7 +1838,6 @@ fn the_same_release_made_again_stores_the_version_a_failed_write_left_it_without
             part: "phases".to_owned(),
             comment: Some("cdr comes too early".to_owned()),
         },
-        None,
         1,
     )
     .expect("the hold");
@@ -1825,13 +1845,13 @@ fn the_same_release_made_again_stores_the_version_a_failed_write_left_it_without
         hold: hold.id(),
         comment: Some("agreed in the review".to_owned()),
     };
-    let released = on_part(&project, "iwata", None, release(), None, 2).expect("the release");
+    let released = on_part(&project, "iwata", None, release(), 2).expect("the release");
     lose_version(&project, policy.version);
     let records = fs::read(project.store().join("iwata.jsonl")).expect("the records");
 
     // Act: the same release at the same instant, and another one.
-    let again = on_part(&project, "iwata", None, release(), None, 2);
-    let another = on_part(&project, "iwata", None, release(), None, 3);
+    let again = on_part(&project, "iwata", None, release(), 2);
+    let another = on_part(&project, "iwata", None, release(), 3);
 
     // Assert: the first is refused as the record that is there, and stores
     // the version again; a new release of the hold is refused as before.
@@ -1875,7 +1895,6 @@ fn the_same_abstain_of_a_hold_made_again_stores_the_version_though_the_hold_is_r
             part: "phases".to_owned(),
             comment: Some("cdr comes too early".to_owned()),
         },
-        None,
         1,
     )
     .expect("the hold");
@@ -1883,7 +1902,7 @@ fn the_same_abstain_of_a_hold_made_again_stores_the_version_though_the_hold_is_r
         hold: hold.id(),
         comment: None,
     };
-    let abstained = on_part(&project, "iwata", None, abstain(), None, 2).expect("the abstain");
+    let abstained = on_part(&project, "iwata", None, abstain(), 2).expect("the abstain");
     on_part(
         &project,
         "sato",
@@ -1892,7 +1911,6 @@ fn the_same_abstain_of_a_hold_made_again_stores_the_version_though_the_hold_is_r
             hold: hold.id(),
             comment: Some("agreed in the review".to_owned()),
         },
-        None,
         3,
     )
     .expect("the release");
@@ -1900,7 +1918,7 @@ fn the_same_abstain_of_a_hold_made_again_stores_the_version_though_the_hold_is_r
     let records = fs::read(project.store().join("iwata.jsonl")).expect("the records");
 
     // Act
-    let again = on_part(&project, "iwata", None, abstain(), None, 2);
+    let again = on_part(&project, "iwata", None, abstain(), 2);
 
     // Assert
     assert!(
@@ -1926,10 +1944,10 @@ fn a_stored_version_with_crlf_is_reported_as_line_endings_and_an_edited_one_as_e
     // endings leaves them; one of them was edited as well.
     let project = format_3(Some(POLICY));
     let first = argument(&project).policy_canonical.expect("a policy");
-    on_part(&project, "sato", None, accept_part("list"), None, 1).expect("recorded");
+    on_part(&project, "sato", None, accept_part("list"), 1).expect("recorded");
     move_on_to_cdr(&project);
     let second = argument(&project).policy_canonical.expect("a policy");
-    on_part(&project, "sato", None, accept_part("current"), None, 2).expect("recorded");
+    on_part(&project, "sato", None, accept_part("current"), 2).expect("recorded");
     let file = |version: inka_core::hash::ViewHash| {
         let hex = version.to_string()["sha256:".len()..].to_owned();
         project

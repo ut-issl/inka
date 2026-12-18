@@ -40,7 +40,7 @@ struct Reading {
     storage: WorkingTree,
     argument: Argument,
     store: PathBuf,
-    records: Vec<Record>,
+    records: records::Records,
 }
 
 impl Reading {
@@ -57,8 +57,7 @@ impl Reading {
             &storage,
             Issuers::shipped(),
         )
-        .map_err(|error| error.to_string())?
-        .into_nodes();
+        .map_err(|error| error.to_string())?;
         Ok(Self {
             storage,
             argument,
@@ -76,11 +75,14 @@ impl Reading {
     /// nothing is then known to be offered, which is not the same as
     /// nothing being offered.
     fn offered(&self, signer: &Signer, passed: &HashSet<RecordId>) -> Result<Vec<&Record>, String> {
-        let ruling = HoldRuling::of(&self.argument).map_err(|error| error.to_string())?;
-        Ok(sign_again::offered(&ruling, &self.records, signer)
-            .into_iter()
-            .filter(|hold| !passed.contains(&hold.id()))
-            .collect())
+        let ruling =
+            HoldRuling::of(&self.argument, &self.records).map_err(|error| error.to_string())?;
+        Ok(
+            sign_again::offered(&ruling, self.records.on_nodes(), signer)
+                .into_iter()
+                .filter(|hold| !passed.contains(&hold.id()))
+                .collect(),
+        )
     }
 
     /// How many holds are offered to `signer`, those passed by included.

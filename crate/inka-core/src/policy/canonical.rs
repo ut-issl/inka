@@ -134,6 +134,13 @@ fn digest(domain: &str, text: &str) -> ViewHash {
     text.parse().expect("a SHA-256 digest is a valid hash")
 }
 
+/// `policy` as its canonical form prints it: the declarations in the order
+/// of [`Canonical::parts`], which are those and then the list.
+#[must_use]
+pub(crate) fn sorted(policy: &Policy) -> Policy {
+    sort(policy)
+}
+
 /// The tree the canonical form prints: declarations in canonical order, every
 /// list whose order carries no meaning sorted, defaults written out, and
 /// expressions flattened and sorted.

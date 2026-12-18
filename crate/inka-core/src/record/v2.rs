@@ -632,6 +632,15 @@ impl Record {
         self.policy_hash.as_deref()
     }
 
+    /// The version of the policy `policy_hash` names, as a digest: what a
+    /// version is looked up and compared by. The spelling of a record may
+    /// write its hex digits in either case, and the record keeps it as it
+    /// was signed.
+    #[must_use]
+    pub fn policy_version(&self) -> Option<ViewHash> {
+        self.policy_hash.as_deref()?.parse().ok()
+    }
+
     /// The front end the record was made in.
     #[must_use]
     pub fn frontend(&self) -> Frontend {

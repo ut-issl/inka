@@ -733,6 +733,86 @@ hold は、置かれたノードがどうなっても、解除されるまで残
 | `hold` | release が指している hold の識別子。release 以外では省く |
 | `rules` | そこで除外した各規則。ファイルの順に、見出しと通らなかったフィルタを `{"rule", "filters"}` で示す |
 
+## 受け入れられていないポリシー
+
+フォーマット 3 では、ファイルにあるポリシーの版が正式でないあいだ(`policy-language.md`、ポリシーのレビュー)、
+`inka eval` はそのポリシーで計算したうえで、ポリシーが受け入れられていないことを示し、失敗する。ノードが
+どうであっても、論証は成立していない。
+
+- 報告は、件数のあと、blame の前に置く。最初の行はファイルにある版を示す。続いて、その版の部分への受け入れが
+  置き換える版として示している版ごとに、受け入れが足りない部分を並べる。各部分には、その版の
+  `accept policy` 規則のうち受け入れが満たしていないものを付ける。部分に規則がなく、誰も受け入れていなければ
+  `no acceptance` とする。最初の版とやり直しは何も置き換えないので、`under no policy` として並べる。最後に、
+  部分に適用中の hold を並べる。
+
+  ```text
+  established 4/4
+  the policy is not accepted: its version sha256:… is not formal
+    to replace sha256:…, acceptances are missing of:
+      role:chief: the acceptances do not meet the rule `accept policy` of that version
+      current: no acceptance
+    list: on hold by ? erin in inka review: a rule is missing
+  ```
+
+- 並べるのは、レコードが示しているものだけで、レコードの順に並べる。版を提案することはない。版を並べるのは、
+  部分への受け入れがその版を示し、その版がその部分をそのハッシュで持たないときである。`under no policy` を
+  並べるのは、版を示さない受け入れが、正式な版のどれもそのハッシュで持たない部分にあるときである。
+  版を示す受け入れがまだないあいだは、一覧の代わりにそのことを示す。
+
+  ```text
+  the policy is not accepted: its version sha256:… is not formal
+    no acceptance of a part names a version to replace yet
+  ```
+
+- 示された版がそれ自身正式でなければ、その版は置き換えられない。報告はそのことを、その版を正式に
+  させない hold とともに示し、足りないものは示さない。その版自身の部分への hold を先に示す。hold は、
+  その版が拠っている版(その版が置き換えた版、その版がさらに置き換えた版、と続く)を通して、その版を正式に
+  させないこともある。このときは、hold が正式にさせないそのような版ごとに、その版を示し、その下に
+  その版の部分への hold を示す。hold がなくても正式でない版には、こうして示すものはない。
+
+  ```text
+    to replace sha256:…: that version is not formal, kept out by:
+      phases: on hold by ? erin in inka review: wait for the board
+      through sha256:…, a version it rests on:
+        current: on hold by ? erin in inka review: not before the review
+  ```
+
+- `--tag` はこの報告を絞り込まない。報告はポリシーについてのもので、ノードについてのものではない。
+- `inka review --list` は、一覧のいちばん最後に同じ行を示す。ポリシーが正式なら何も示さない。
+- hold が書かれたときに正式だった版の部分への hold は、その版を正式なままにする。このとき `inka eval` は、
+  件数のあとにそのことを示し、それを理由に失敗はしない。
+
+  ```text
+  the policy stays formal, with parts on hold:
+    role:lead: on hold by ? erin in inka review: not yet
+  ```
+
+  `inka eval --json` は、これらの hold を `policy_holds` として出力する。各要素は下の `holds` と同じ形である。
+  1 つもなければこのキーを出力しない。
+- `inka eval --json` は、これを `policy_not_formal` として出力する。版が正式なときと、ポリシーのない
+  プロジェクトでは、このキーを出力しない。
+
+| キー | 値 |
+| --- | --- |
+| `version` | ファイルにある版のハッシュ。`kept_out_through` の中では、hold が正式にさせない版のハッシュ |
+| `replacing` | 受け入れが置き換える版として示す版ごとに `{"replaces", "formal", "kept_out_by", "kept_out_through", "missing"}` |
+| `replaces` | `replacing` の要素の中で、その版のハッシュ。版なしなら `null` |
+| `formal` | `replacing` の要素の中で、その版が正式かどうか。版なしなら `true` |
+| `kept_out_by` | `replacing` の要素の中で、その版自身の部分に適用中で、その版を正式にさせない hold |
+| `kept_out_through` | `replacing` の要素の中で、その版が拠っている版のうち hold が正式にさせない版ごとに `{"version", "holds"}` |
+| `missing` | `replacing` の要素の中で、受け入れが足りない部分ごとに `{"part", "rules"}`。`formal` でなければ空 |
+| `part` | レコードが示す形の部分。`role:<name>`、`phases`、`current`、`list`、`rule:<heading>` |
+| `rules` | 満たしていない規則の見出し。誰か 1 人の受け入れが足りないだけなら空 |
+| `holds` | 部分に適用中の hold ごとに `{"id", "part", "by", "comment"}`。`kept_out_by` の hold も同じ形 |
+
+- LSP サーバは、論証の各ファイルの 1 行目に、ブロックの判定の上に、1 つのレンズで示す。
+  `✗ the policy is not accepted: acceptances are missing of role:chief, current` であり、部分に hold が
+  あれば、そのあとに `; on hold: list` を付ける。版を示す受け入れがまだないあいだは、代わりに
+  `: no acceptance of a part names a version to replace yet` を示し、示された版が正式でなければ
+  `; a version named as replaced is not formal` を付ける。そのあとに、`, kept out by holds on current` の形で、
+  そのような版を正式にさせない hold のある部分を続ける。その版自身の部分でも、その版が拠っている版の部分でも、
+  各部分を 1 度ずつ示す。
+
 ## レコードと履歴の照合
 
 `inka eval` は、プロジェクトのレコードを、読む前に git の履歴と照合する。HEAD の各親コミットが

@@ -85,6 +85,11 @@ pub enum Records {
     V3 {
         nodes: Vec<v2::Record>,
         parts: Vec<PartRecord>,
+        /// The versions of the policy stored beside the records, each with
+        /// its canonical text, in the order of their file names: what is
+        /// read to say which versions are formal, and so which roles a
+        /// reviewer held (`policy-language.md` → Reviewing the policy).
+        versions: Vec<(ViewHash, String)>,
     },
 }
 
@@ -104,6 +109,7 @@ impl Records {
             Format::V3 => Records::V3 {
                 nodes: written,
                 parts: Vec::new(),
+                versions: Vec::new(),
             },
         }
     }
@@ -121,7 +127,11 @@ impl Records {
         }
         match format {
             Format::V2 => Records::V2(nodes),
-            Format::V3 => Records::V3 { nodes, parts },
+            Format::V3 => Records::V3 {
+                nodes,
+                parts,
+                versions: Vec::new(),
+            },
         }
     }
 
@@ -150,6 +160,16 @@ impl Records {
             Records::V3 { parts, .. } => parts,
         }
     }
+
+    /// The versions of the policy stored beside the records, each with its
+    /// canonical text: none in a project of format 2.
+    #[must_use]
+    pub fn versions(&self) -> &[(ViewHash, String)] {
+        match self {
+            Records::V2(_) => &[],
+            Records::V3 { versions, .. } => versions,
+        }
+    }
 }
 
 /// Loads the records in `store`, the record directory of a project of
@@ -167,10 +187,14 @@ pub fn load(store: &Path, format: Format, issuers: &Issuers) -> Result<Records, 
 /// `format`, read through `reader`, verifying signed records under
 /// `issuers`.
 ///
+/// In a project of format 3 the versions of the policy stored beside the
+/// records are read with them ([`Records::versions`]).
+///
 /// # Errors
 ///
 /// Returns the [`StoreError`] reading the store reports: see
-/// [`load_dir_with`].
+/// [`load_dir_with`], and [`StoreError::BrokenVersion`] for a stored
+/// version that is not the one its name says.
 pub fn load_with(
     store: &Path,
     format: Format,
@@ -181,7 +205,51 @@ pub fn load_with(
         .into_iter()
         .map(|placed| placed.record)
         .collect();
-    Ok(Records::of(format, read))
+    let mut records = Records::of(format, read);
+    // The stored versions are read with the records: whether the policy in
+    // the file is formal, and the roles a reviewer held, are read from the
+    // store alone.
+    if let Records::V3 { versions, .. } = &mut records {
+        *versions = load_versions_with(store, reader)?;
+    }
+    Ok(records)
+}
+
+/// Reads every version of the policy stored under `records_dir`, through
+/// `reader`: each with its hash and its canonical text, in the order of the
+/// file names. None when the directory is not there.
+///
+/// # Errors
+///
+/// Returns [`StoreError::Read`] when the directory or a file cannot be
+/// read, and [`StoreError::BrokenVersion`] when a file is not text, or its
+/// text does not hash to its name: a stored version is never edited.
+fn load_versions_with(
+    records_dir: &Path,
+    reader: &dyn ReadText,
+) -> Result<Vec<(ViewHash, String)>, StoreError> {
+    let directory = records_dir.join(POLICIES_DIR);
+    files_with_extension(&directory, POLICY_EXTENSION, reader)?
+        .into_iter()
+        .map(|path| {
+            let content = reader.read(&path).map_err(|source| StoreError::Read {
+                path: path.clone(),
+                source,
+            })?;
+            let text = String::from_utf8(content).map_err(|error| StoreError::BrokenVersion {
+                path: path.clone(),
+                message: format!("it is not text: {error}"),
+            })?;
+            let hash = canonical::version_hash(&text);
+            if version_file(records_dir, hash) != path {
+                return Err(StoreError::BrokenVersion {
+                    path,
+                    message: format!("its text hashes to {hash}"),
+                });
+            }
+            Ok((hash, text))
+        })
+        .collect()
 }
 
 /// As [`load_with`], for a caller that goes on to record through `reader`:

@@ -40,7 +40,9 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
   hash its file name is, which the server computes from the view's content.
   Its routes for a page that computes:
   - `GET /api/files`: the files the core reads — `inka.toml`, the policy files beside it, the `*.inka` files
-    under `argument/`, the values and evidence files the manifest names, and the records and stored views —
+    under `argument/`, the values and evidence files the manifest names, the records and stored views, and
+    the stored versions of the policy of a project of format 3, `records/policies/*.inkapolicy`, so that a
+    page reads whether the policy in the file is formal, and the roles a reviewer held, as the disk gives them —
     in one snapshot, with the state of that reading: the digest of every file read and the entries of every
     directory listed. What a link takes outside the project or into `.git` is left out, a directory is
     entered once however many links lead to it, a name the manifest gives through `..` is read where it
@@ -88,6 +90,11 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
       one block, and its id added to that block's `defeaters:` — and decides nothing about the argument. The
       reviewer's hold on the new defeater, `raised in review`, is in the same write, as a raise writes the
       two in one step; a defeater sent without it is refused.
+
+    A stored version of the policy is not among them. One is stored when a record on a part of the policy is
+    written (`spec.md`, Records (v3)), and a page writes no such record, so a file under `records/policies/`
+    in a write is refused as any other file is: `` a page writes the records of its reviewer, stored views
+    and argument files; not `records/policies/….inkapolicy` ``.
 
     Every file is written where its path leads inside the project, through no link and into no `.git`. A
     file is read without waiting on it: a pipe in the place of a file is refused, and one the snapshot read
@@ -200,6 +207,11 @@ The local view is the unit both surfaces present a node in. It is what an accept
   page says that the argument does not pass for a hold, it says how many records the filters of the policy
   leave out, as `inka eval` counts them: `established 4/5 · records left out by the policy: 2`. Nothing is
   said when there is none.
+- While the policy in the file is not formal, the count is followed by `· the policy is not accepted`, and a
+  notice at the top of every surface gives the report of `inka eval` in its words (`cli.md`, A policy
+  that is not accepted): the version, the parts whose acceptances are missing to replace each version its
+  acceptances name, the holds that keep out a version so named that is not formal, on its own parts or through a
+  version it rests on, and the holds on its parts.
 - The review queue's states (not accepted, changed since accepted, accepted by others, on hold, blocked) are the
   same validity function read from the reviewer's side, so a node's status and its place in the queue never
   disagree.

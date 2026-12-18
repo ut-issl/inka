@@ -74,6 +74,55 @@ describe('App', () => {
     expect(screen.getByText('established 0/2 · records left out by the policy: 2')).toBeInTheDocument()
   })
 
+  test('says that the policy is not accepted, and which parts lack acceptances', async () => {
+    // Arrange
+    const built = snapshot([node('a', { mode: 'objective', root: true }), node('b'), edge('a', 'b')])
+    built.policy_not_formal = {
+      version: 'sha256:aa',
+      replacing: [
+        {
+          replaces: 'sha256:bb',
+          formal: true,
+          kept_out_by: [],
+          kept_out_through: [],
+          missing: [{ part: 'role:chief', rules: ['accept policy'] }],
+        },
+      ],
+      holds: [],
+    }
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ kind: 'argument', ...built })))
+
+    // Act
+    render(<App />)
+
+    // Assert
+    await waitFor(() => expect(screen.getByRole('navigation', { name: 'Review queue' })).toBeInTheDocument())
+    expect(screen.getByText('established 0/2 · the policy is not accepted')).toBeInTheDocument()
+    const notice = screen.getByRole('status', { name: 'The policy is not accepted' })
+    expect(notice).toHaveTextContent('the policy is not accepted: its version sha256:aa is not formal')
+    expect(notice).toHaveTextContent(
+      'to replace sha256:bb, acceptances are missing of: role:chief: the acceptances do not meet the rule `accept policy` of that version',
+    )
+  })
+
+  test('says nothing of the policy on a page of an earlier core, which has no such field', async () => {
+    // Arrange: a page as a core before the formal versions of a policy gives it.
+    const { policy_not_formal: _, ...earlier } = snapshot([
+      node('a', { mode: 'objective', root: true }),
+      node('b'),
+      edge('a', 'b'),
+    ])
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ kind: 'argument', ...earlier })))
+
+    // Act
+    render(<App />)
+
+    // Assert
+    await waitFor(() => expect(screen.getByRole('navigation', { name: 'Review queue' })).toBeInTheDocument())
+    expect(screen.getByText('established 0/2')).toBeInTheDocument()
+    expect(screen.queryByRole('status', { name: 'The policy is not accepted' })).toBeNull()
+  })
+
   test('says in one line that a page of format 2 could not be read again, until it is', async () => {
     // Arrange: read once, then the server cannot be reached, then it can.
     const built = snapshot([node('a', { mode: 'objective', root: true })])

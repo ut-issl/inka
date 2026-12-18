@@ -667,7 +667,27 @@ fn write_queue(
         writeln!(out)?;
         write_failing_holds(&failing, &page.snapshot.nodes, screen, out)?;
     }
-    write_left_out(&left_out_shown(page, &choice.tags), verbose, screen, out)
+    write_left_out(&left_out_shown(page, &choice.tags), verbose, screen, out)?;
+    write_policy_not_formal(page.snapshot.policy_not_formal.as_ref(), out)
+}
+
+/// What `inka eval` says of a policy that is not formal, in its lines
+/// (`cli.md`, A policy that is not accepted), after everything else: a
+/// reviewer who reads the list alone learns that no acceptance of a node
+/// makes the argument established until the policy is accepted. Nothing
+/// when the policy is formal. A filter does not narrow it.
+fn write_policy_not_formal(
+    not_formal: Option<&inka_core::policy::formal::NotFormal>,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let Some(not_formal) = not_formal else {
+        return Ok(());
+    };
+    writeln!(out)?;
+    for line in inka_core::policy::formal::not_formal_lines(not_formal) {
+        writeln!(out, "{}", sanitize(&line))?;
+    }
+    Ok(())
 }
 
 /// The records the filters of the policy leave out, after the holds: with

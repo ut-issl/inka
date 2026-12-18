@@ -847,6 +847,7 @@ fn reviewed(
     reader: &dyn ReadText,
     reviewer: Option<Reviewing<'_>>,
 ) -> Reviewed {
+    let loaded = records;
     let records = records.on_nodes();
     let stored = |hash: ViewHash| {
         records::load_view_with(records_dir, hash, reader)
@@ -864,7 +865,7 @@ fn reviewed(
     };
     // The page is read after the evaluation, which reads the policy the
     // ruling does: it reads here as it read there.
-    if let Ok(ruling) = HoldRuling::of(argument) {
+    if let Ok(ruling) = HoldRuling::of(argument, loaded) {
         found.unregistered = crate::recording::unregistered(&ruling, records);
         found.uncovered = crate::recording::uncovered(&ruling, records);
     }
@@ -1114,6 +1115,13 @@ pub enum DecideError {
          where its key is kept; nothing was written"
     )]
     PartUnderCertificateAlone,
+    /// The version a record on a part of the policy states as the one the
+    /// policy in the file replaces is not a formal version: not stored, or
+    /// lacking acceptances, or kept out by a hold.
+    #[error(
+        "the policy in the file cannot replace {version}: it is not a formal version of the policy"
+    )]
+    ReplacedVersionNotFormal { version: ViewHash },
     #[error(transparent)]
     Store(#[from] StoreError),
     /// The policy cannot be read for what it says of holds: a rule names a

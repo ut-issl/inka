@@ -742,6 +742,86 @@ with the reason.
 | `hold` | The identifier of the hold it refers to, for a release; left out otherwise |
 | `rules` | Each rule there that leaves it out, in file order: `{"rule", "filters"}`, its heading and failed filters |
 
+## A policy that is not accepted
+
+In format 3, while the version of the policy in the file is not formal (`policy-language.md`, Reviewing the
+policy), `inka eval` computes with it all the same, says that the policy is not accepted, and fails: the
+argument is not established, whatever its nodes say.
+
+- The report follows the count, before the blame. Its first line names the version in the file. Then, for each
+  version that an acceptance of one of its parts names as the one it replaces, the parts whose acceptances are
+  missing, each with the `accept policy` rules of that version its acceptances do not meet, or `no acceptance`
+  when no rule is on the part and no one has accepted it. A first version and a restart replace none, and are
+  listed `under no policy`. The holds in force on its parts come last.
+
+  ```text
+  established 4/4
+  the policy is not accepted: its version sha256:… is not formal
+    to replace sha256:…, acceptances are missing of:
+      role:chief: the acceptances do not meet the rule `accept policy` of that version
+      current: no acceptance
+    list: on hold by ? erin in inka review: a rule is missing
+  ```
+
+- Only what the records name is listed, in record order, and no version is put forward. A version is listed
+  when an acceptance of a part names it and it does not have that part with that hash. `under no policy` is
+  listed when an acceptance that names no version is on a part that no formal version has with that hash. While
+  no acceptance names one, the report says so in place of the list:
+
+  ```text
+  the policy is not accepted: its version sha256:… is not formal
+    no acceptance of a part names a version to replace yet
+  ```
+
+- A version named that is not formal itself cannot be replaced. The report says so, with the holds that keep
+  it out, and nothing of what would be missing. The holds on its own parts come first. A hold can also keep it
+  out through a version it rests on: the version it replaced, the one that one replaced, and so on. Each such
+  version that a hold keeps out is then named, with the holds on its parts under it. A version that would not be
+  formal were there no hold has none listed so:
+
+  ```text
+    to replace sha256:…: that version is not formal, kept out by:
+      phases: on hold by ? erin in inka review: wait for the board
+      through sha256:…, a version it rests on:
+        current: on hold by ? erin in inka review: not before the review
+  ```
+
+- `--tag` does not narrow the report, which is said of the policy and of no node.
+- `inka review --list` says the same lines, after everything else it lists, and nothing when the policy is
+  formal.
+- A hold on a part of a version that was formal when the hold was written leaves that version formal. `inka eval`
+  then says so after the count, and does not fail for it:
+
+  ```text
+  the policy stays formal, with parts on hold:
+    role:lead: on hold by ? erin in inka review: not yet
+  ```
+
+  `inka eval --json` gives those holds as `policy_holds`, each as in `holds` below; the key is left out when
+  there is none.
+- `inka eval --json` gives it as `policy_not_formal`; the key is left out when the version is formal, and in a
+  project without a policy.
+
+| Key | Value |
+| --- | --- |
+| `version` | The hash of the version in the file; in `kept_out_through`, of the version the holds keep out |
+| `replacing` | Each version named as replaced: `{"replaces", "formal", "kept_out_by", "kept_out_through", "missing"}` |
+| `replaces` | In an entry of `replacing`, the hash of that version, or `null` for none |
+| `formal` | In an entry of `replacing`, whether that version is formal; `true` for none |
+| `kept_out_by` | In an entry of `replacing`, each hold in force on that version's own parts that keeps it out |
+| `kept_out_through` | In an entry of `replacing`, versions it rests on that holds keep out: `{"version", "holds"}` |
+| `missing` | In an entry of `replacing`, each part that lacks acceptances: `{"part", "rules"}`; empty if not `formal` |
+| `part` | The part, as a record names it: `role:<name>`, `phases`, `current`, `list` or `rule:<heading>` |
+| `rules` | The headings of the rules not met; empty when one acceptance from anyone is missing |
+| `holds` | Each hold in force on a part: `{"id", "part", "by", "comment"}`; `kept_out_by` gives its holds so too |
+
+- The LSP server says it in one lens on the first line of every file of the argument, above the verdicts
+  of the blocks: `✗ the policy is not accepted: acceptances are missing of role:chief, current`, and
+  `; on hold: list` after it when a part is held. While no acceptance names a version, it says
+  `: no acceptance of a part names a version to replace yet` instead, and `; a version named as replaced is not
+  formal` when one is not, followed by `, kept out by holds on current` with the parts whose holds keep such a
+  version out, on its own parts or on those of a version it rests on, each part once.
+
 ## Records against the history
 
 `inka eval` holds the records of a project against the git history before it reads them: what each parent

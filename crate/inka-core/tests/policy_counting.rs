@@ -76,6 +76,7 @@ fn project(rules: &str) -> Project {
     )
     .expect("the manifest writes");
     policy(&project, "pdr", rules);
+    project.found_policy("founder");
     for hold in project
         .apply("erin", Operation::Register)
         .expect("the counterclaims register")
@@ -256,12 +257,15 @@ fn role_with_a_count_is_met_by_that_many_members() {
     // Arrange: `chief` has two members, and one of them has accepted.
     let rules = "accept fiat * {\n    require: role(chief, 2)\n}\n";
     let mut project = project(rules);
+    let founded = project.policy_version();
     policy_declaring(
         &project,
         "role chief { carol, dave }\nphases { draft, pdr, cdr }\n",
         "pdr",
         rules,
     );
+    // The roles of a record are those of a formal version.
+    project.adopt_policy("founder", founded);
     project.accept("carol", "cell");
     let by_one = project.evaluate();
 
@@ -750,13 +754,17 @@ fn holds_until_and_evidence_are_the_same_with_and_without_a_policy() {
     }
     project.hold("dave", "bus", "the bus is not sized");
     policy(&project, "cdr", "accept * {\n    require: any(1)\n}\n");
-    let with_a_policy = project.evaluate();
+    let mut with_a_policy = project.evaluate();
 
     // Act: the same project, its policy without rules.
     policy(&project, "cdr", "");
-    let without_rules = project.evaluate();
+    let mut without_rules = project.evaluate();
 
-    // Assert
+    // Assert: neither edit of the policy is accepted, and each evaluation
+    // says so of its own version; what they say of the nodes is compared.
+    for evaluation in [&mut with_a_policy, &mut without_rules] {
+        assert!(evaluation.policy_not_formal.take().is_some());
+    }
     assert_eq!(with_a_policy, without_rules);
     assert!(
         reasons(&with_a_policy, "cell").contains(&BlameReason::UntilExpired {

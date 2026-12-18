@@ -313,7 +313,9 @@ fn written_since(
 /// - the values files and the evidence files the manifest names, when they
 ///   are inside the project;
 /// - every `*.jsonl` directly in the store of records and every `*.json` in
-///   its `views/`.
+///   its `views/`;
+/// - in a project of format 3, every `*.inkapolicy` directly in the
+///   `policies/` of the store, the stored versions of its policy.
 ///
 /// What is not there is left out: the page then says what is missing, as
 /// it does for the project on the disk. What is there and cannot be read
@@ -374,6 +376,18 @@ pub fn snapshot(reader: &dyn ReadText, project_dir: &Path) -> Result<Files, Snap
         false,
         &mut files,
     )?;
+    // The stored versions of the policy of a project of format 3: whether
+    // the policy in the file is formal, and the roles a reviewer held, are
+    // read from them with the records. A project of format 2 has none, and
+    // whatever is at that path is not looked at, as on the disk.
+    if stores_versions(manifest.as_deref()) {
+        walk(
+            &store.join(crate::records::POLICIES_DIR),
+            crate::records::POLICY_EXTENSION,
+            false,
+            &mut files,
+        )?;
+    }
     for file in named_files(manifest.as_deref()) {
         if let Some(by_name) = bound(&bounds, project_dir, &file)? {
             take(reader, &bounds, project_dir, &by_name, &mut files)?;
@@ -382,12 +396,24 @@ pub fn snapshot(reader: &dyn ReadText, project_dir: &Path) -> Result<Files, Snap
     Ok(files)
 }
 
-/// The values and evidence files the manifest `bytes` names, as written in
-/// it; none when it does not read.
-fn named_files(bytes: Option<&[u8]>) -> Vec<PathBuf> {
+/// The manifest `bytes` is, when it reads.
+fn parsed(bytes: Option<&[u8]>) -> Option<crate::manifest::Manifest> {
     bytes
         .and_then(|bytes| std::str::from_utf8(bytes).ok())
         .and_then(|text| crate::manifest::parse_manifest(text).ok())
+}
+
+/// Whether the project of the manifest `bytes` stores the versions of its
+/// policy: one of format 3 does. A manifest that does not read names no
+/// format, and nothing is computed for its project.
+fn stores_versions(bytes: Option<&[u8]>) -> bool {
+    parsed(bytes).is_some_and(|manifest| manifest.project.format == crate::manifest::Format::V3)
+}
+
+/// The values and evidence files the manifest `bytes` names, as written in
+/// it; none when it does not read.
+fn named_files(bytes: Option<&[u8]>) -> Vec<PathBuf> {
+    parsed(bytes)
         .map(|manifest| {
             let evidence = manifest.evidence.map(|section| section.files);
             manifest
@@ -474,7 +500,13 @@ pub fn wanted(manifest: Option<&[u8]>, paths: &[String]) -> Result<Vec<String>, 
         crate::records::RECORDS_DIR,
         crate::records::VIEWS_DIR
     );
+    let versions = format!(
+        "{}/{}/",
+        crate::records::RECORDS_DIR,
+        crate::records::POLICIES_DIR
+    );
     let store = format!("{}/", crate::records::RECORDS_DIR);
+    let stores_versions = stores_versions(manifest);
     let mut kept: std::collections::BTreeSet<String> = paths
         .iter()
         .filter(|path| {
@@ -494,6 +526,10 @@ pub fn wanted(manifest: Option<&[u8]>, paths: &[String]) -> Result<Vec<String>, 
                 || path
                     .strip_prefix(&views)
                     .is_some_and(|name| !name.contains('/') && of(name, "json"))
+                || (stores_versions
+                    && path.strip_prefix(&versions).is_some_and(|name| {
+                        !name.contains('/') && of(name, crate::records::POLICY_EXTENSION)
+                    }))
         })
         .cloned()
         .collect();
@@ -785,6 +821,16 @@ fn walk(
                     .is_some_and(|found| found == extension) =>
             {
                 take(reader, bounds, project_dir, &entry.path, files)?;
+            }
+            // Not passed over: what it holds would go unread, and the page
+            // would compute from part of the project.
+            EntryKind::Uninspected(kind)
+                if entry
+                    .path
+                    .extension()
+                    .is_some_and(|found| found == extension) =>
+            {
+                return Err(SnapshotError::of(&entry.path, std::io::Error::from(kind)));
             }
             EntryKind::Directory if deep => walk(
                 reader,

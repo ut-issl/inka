@@ -150,15 +150,27 @@ mod tests {
 
     fn offered<'r>(records: &'r [Record], signer: &Signer) -> Vec<&'r Record> {
         let (view, evidence) = (EMPTY, EvidenceSet::default());
-        let ruling = HoldRuling::new(&view, &evidence, &PhasesSection::default(), None)
-            .expect("an empty argument is read");
+        let ruling = HoldRuling::new(
+            &view,
+            &evidence,
+            &PhasesSection::default(),
+            None,
+            &crate::records::Records::empty(Format::V2),
+        )
+        .expect("an empty argument is read");
         super::offered(&ruling, records, signer)
     }
 
     fn not_offered(records: &[Record], hold: &Record, signer: &Signer) -> Option<NotOffered> {
         let (view, evidence) = (EMPTY, EvidenceSet::default());
-        let ruling = HoldRuling::new(&view, &evidence, &PhasesSection::default(), None)
-            .expect("an empty argument is read");
+        let ruling = HoldRuling::new(
+            &view,
+            &evidence,
+            &PhasesSection::default(),
+            None,
+            &crate::records::Records::empty(Format::V2),
+        )
+        .expect("an empty argument is read");
         super::not_offered(&ruling, records, hold, signer)
     }
 

@@ -874,6 +874,206 @@ fn in_a_project_of_format_2_a_lens_follows_a_hold_from_its_record_to_its_release
 }
 
 #[test]
+fn a_policy_that_is_not_formal_is_one_lens_above_the_verdicts() {
+    // Arrange: a project of format 3 under a policy no one has accepted.
+    let (temp, a, _b) = marked_project();
+    std::fs::write(
+        temp.path().join("inka.toml"),
+        "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("manifest");
+    std::fs::write(
+        temp.path().join("project.inkapolicy"),
+        "role chief { carol }\n",
+    )
+    .expect("policy");
+    let client = Client::start();
+    let uri = uri_of(&a);
+
+    // Act: before any part of the policy is accepted, after the first, and
+    // after each.
+    let before = request_lenses(&client, 2, &uri);
+    let argument = inka_core::argument::load_argument(temp.path()).expect("the project loads");
+    let policy = argument.policy_canonical.as_ref().expect("a policy");
+    let store = inka_core::records::store_dir(temp.path(), argument.view.format);
+    let storage = WorkingTree::new(temp.path());
+    let reviewer = inka_core::review::Reviewer {
+        storage: &storage,
+        records_dir: &store,
+        approver: "founder",
+        phase: "",
+        policy_canonical: Some(policy),
+        frontend: inka_core::record::v2::Frontend::Review,
+        issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
+    };
+    let mut after_the_first = Vec::new();
+    for (part, id) in policy.parts.iter().zip(3..) {
+        inka_core::recording::apply_on_part(
+            &reviewer,
+            inka_core::recording::PartOperation::Accept {
+                part: part.name.clone(),
+                comment: None,
+            },
+            inka_core::recording::Replaced::None,
+            "2026-12-01T00:00:00Z".parse().expect("valid timestamp"),
+        )
+        .expect("the part is accepted");
+        if after_the_first.is_empty() {
+            after_the_first = request_lenses(&client, id, &uri);
+        }
+    }
+    let after = request_lenses(&client, 9, &uri);
+
+    // Assert: the notice is pinned to the first line, and the verdict of
+    // the block is still given below it.
+    let titles = |lenses: &[CodeLens]| -> Vec<String> { lenses.iter().map(lens_title).collect() };
+    assert_eq!(
+        titles(&before),
+        [
+            "✗ the policy is not accepted: no acceptance of a part names a version to replace yet",
+            "✗ no acceptance covers the current content"
+        ]
+    );
+    assert_eq!(
+        titles(&after_the_first),
+        [
+            "✗ the policy is not accepted: acceptances are missing of list",
+            "✗ no acceptance covers the current content"
+        ]
+    );
+    assert_eq!(before[0].range, Range::default());
+    assert_eq!(
+        titles(&after),
+        ["✗ no acceptance covers the current content"]
+    );
+
+    client.shutdown();
+}
+
+/// The hash of the version of the policy in the file of the project at
+/// `root`.
+fn policy_version(root: &Path) -> inka_core::hash::ViewHash {
+    let argument = inka_core::argument::load_argument(root).expect("the project loads");
+    argument.policy_canonical.expect("a policy").version
+}
+
+/// Records `operation` on a part of the policy in the file of the project
+/// at `root` for `reviewer`, the record naming the version `replaced`
+/// states.
+fn record_on_part(
+    root: &Path,
+    reviewer: &str,
+    operation: inka_core::recording::PartOperation,
+    replaced: inka_core::recording::Replaced,
+) {
+    let argument = inka_core::argument::load_argument(root).expect("the project loads");
+    let policy = argument.policy_canonical.as_ref().expect("a policy");
+    let store = inka_core::records::store_dir(root, argument.view.format);
+    let storage = WorkingTree::new(root);
+    let reviewer = inka_core::review::Reviewer {
+        storage: &storage,
+        records_dir: &store,
+        approver: reviewer,
+        phase: "",
+        policy_canonical: Some(policy),
+        frontend: inka_core::record::v2::Frontend::Review,
+        issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
+    };
+    inka_core::recording::apply_on_part(
+        &reviewer,
+        operation,
+        replaced,
+        "2026-12-01T00:00:00Z".parse().expect("valid timestamp"),
+    )
+    .expect("the record on the part is written");
+}
+
+#[test]
+fn a_version_named_as_replaced_that_is_not_formal_is_said_in_the_lens_of_the_policy() {
+    use inka_core::recording::{PartOperation, Replaced};
+
+    // Arrange: a project of format 3 whose first version of the policy is
+    // formal, each part accepted under no policy. A second version adds a
+    // chief, and a third one more, each accepted to replace the one
+    // before.
+    let (temp, a, _b) = marked_project();
+    let root = temp.path();
+    std::fs::write(
+        root.join("inka.toml"),
+        "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("manifest");
+    let policy = root.join("project.inkapolicy");
+    let accept = |part: &str| PartOperation::Accept {
+        part: part.to_owned(),
+        comment: None,
+    };
+    std::fs::write(&policy, "role chief { carol }\n").expect("policy");
+    let first = policy_version(root);
+    for part in ["role:chief", "list"] {
+        record_on_part(root, "founder", accept(part), Replaced::None);
+    }
+    std::fs::write(&policy, "role chief { carol, dave }\n").expect("policy");
+    let second = policy_version(root);
+    record_on_part(
+        root,
+        "carol",
+        accept("role:chief"),
+        Replaced::Version(first),
+    );
+    std::fs::write(&policy, "role chief { carol, dave, erin }\n").expect("policy");
+    record_on_part(
+        root,
+        "carol",
+        accept("role:chief"),
+        Replaced::Version(second),
+    );
+    let client = Client::start();
+    let uri = uri_of(&a);
+
+    // Act: the list, which every version has with the same hash, is held
+    // with the first version in the file. The hold names that version: the
+    // second, which the acceptance of the third names, is kept out, and
+    // the third with it.
+    let adopted = request_lenses(&client, 2, &uri);
+    std::fs::write(&policy, "role chief { carol }\n").expect("policy");
+    record_on_part(
+        root,
+        "erin",
+        PartOperation::Hold {
+            part: "list".to_owned(),
+            comment: Some("not yet".to_owned()),
+        },
+        Replaced::None,
+    );
+    std::fs::write(&policy, "role chief { carol, dave, erin }\n").expect("policy");
+    let held = request_lenses(&client, 3, &uri);
+
+    // Assert: nothing is said of the policy while it is formal; then that
+    // the version named is not formal, with the part whose hold keeps it
+    // out, and the part of the version in the file that is on hold.
+    let titles = |lenses: &[CodeLens]| -> Vec<String> { lenses.iter().map(lens_title).collect() };
+    assert_eq!(
+        titles(&adopted),
+        ["✗ no acceptance covers the current content"]
+    );
+    assert_eq!(
+        titles(&held),
+        [
+            "✗ the policy is not accepted; a version named as replaced is not formal, kept out \
+             by holds on list; on hold: list",
+            "✗ no acceptance covers the current content"
+        ]
+    );
+
+    client.shutdown();
+}
+
+#[test]
 fn an_unreadable_records_file_is_one_loud_lens() {
     // Arrange: a record line no loader accepts.
     let (temp, a, _b) = marked_project();
@@ -1077,6 +1277,7 @@ fn in_a_project_of_format_3_a_lens_follows_the_rules_of_the_policy() {
     .expect("policy");
     let a = temp.path().join("argument/a.inka");
     std::fs::write(&a, format!("{MARKED_ARGUMENT}{FIAT_ARGUMENT}")).expect("a.inka");
+    found_policy(temp.path(), "founder");
     accept_all(temp.path(), "alice");
     let client = Client::start();
     let uri = uri_of(&a);
@@ -1157,5 +1358,42 @@ fn accept_all(root: &Path, approver: &str) {
             "{}: {response:?}",
             node.id
         );
+    }
+}
+
+/// Makes the policy of the project of format 3 at `root` formal as a first
+/// version: `founder` accepts each of its parts, under no policy. Until then
+/// a lens on the first line says that the policy is not accepted.
+fn found_policy(root: &Path, founder: &str) {
+    let argument = inka_core::argument::load_argument(root).expect("the project loads");
+    let policy = argument
+        .policy_canonical
+        .as_ref()
+        .expect("the project has a policy");
+    let store = inka_core::records::store_dir(root, argument.view.format);
+    let storage = inka_core::storage::WorkingTree::new(root);
+    let reviewer = inka_core::review::Reviewer {
+        storage: &storage,
+        records_dir: &store,
+        approver: founder,
+        phase: &argument.manifest.phases.current,
+        policy_canonical: Some(policy),
+        frontend: inka_core::record::v2::Frontend::Review,
+        issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
+    };
+    for (part, second) in policy.parts.iter().zip(0..) {
+        inka_core::recording::apply_on_part(
+            &reviewer,
+            inka_core::recording::PartOperation::Accept {
+                part: part.name.clone(),
+                comment: None,
+            },
+            inka_core::recording::Replaced::None,
+            format!("2026-12-01T00:00:{second:02}Z")
+                .parse()
+                .expect("valid timestamp"),
+        )
+        .expect("the part is accepted");
     }
 }

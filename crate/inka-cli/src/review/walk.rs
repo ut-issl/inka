@@ -396,9 +396,8 @@ pub fn uncovered(project_dir: &Path) -> Result<Vec<Uncovered>, String> {
     let store = records::store_dir(project_dir, format);
     match records::load(&store, format, inka_core::identity::Issuers::shipped()) {
         Ok(recorded) => {
-            let recorded = recorded.into_nodes();
-            let ruling = HoldRuling::of(&argument).map_err(|error| error.to_string())?;
-            Ok(core_review::uncovered(&ruling, &recorded)
+            let ruling = HoldRuling::of(&argument, &recorded).map_err(|error| error.to_string())?;
+            Ok(core_review::uncovered(&ruling, recorded.on_nodes())
                 .into_iter()
                 .map(|gap| {
                     let text_not_stored = gap.held_text.is_some_and(|(_, hash)| {
@@ -462,7 +461,7 @@ pub fn unregistered(project_dir: &Path) -> Result<Vec<String>, String> {
         inka_core::identity::Issuers::shipped(),
     ) {
         Ok(recorded) => {
-            let ruling = HoldRuling::of(&argument).map_err(|error| error.to_string())?;
+            let ruling = HoldRuling::of(&argument, &recorded).map_err(|error| error.to_string())?;
             Ok(core_review::unregistered(&ruling, recorded.on_nodes()))
         }
         Err(error) => Err(error.to_string()),

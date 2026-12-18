@@ -1539,6 +1539,43 @@ fn a_listing_of_the_project_wants_the_files_the_snapshot_hands_a_page() {
 }
 
 #[test]
+fn a_project_of_format_2_is_handed_nothing_from_where_format_3_stores_versions() {
+    // Arrange: a project of format 2 with a regular file where a project of
+    // format 3 keeps the versions of its policy, and then a directory with
+    // a file named as a version is.
+    let dir = copy_of("aocs");
+    let policies = dir.path().join("records/policies");
+    let handed = |dir: &Path| {
+        files::snapshot(&WorkingTree::new(dir), dir).map(|files| {
+            files
+                .keys()
+                .filter(|name| name.starts_with("records/policies"))
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+    };
+    let none: Vec<String> = Vec::new();
+
+    // Act
+    fs::create_dir_all(dir.path().join("records")).expect("the store is made");
+    fs::write(&policies, "not a directory").expect("the file writes");
+    let beside_a_file = handed(dir.path());
+    fs::remove_file(&policies).expect("the file is removed");
+    fs::create_dir(&policies).expect("the directory is made");
+    fs::write(policies.join("0a.inkapolicy"), "current a\n").expect("the file writes");
+    let beside_a_directory = handed(dir.path());
+    let wanted = wanted_of(dir.path());
+
+    // Assert: the path is not looked at, as the project on the disk loads
+    // without it; and a page that reads a listing fetches the same files.
+    assert_eq!(beside_a_file, Ok(none.clone()));
+    assert_eq!(beside_a_directory, Ok(none));
+    let snapshot =
+        files::snapshot(&WorkingTree::new(dir.path()), dir.path()).expect("the project reads");
+    assert_eq!(wanted, snapshot.keys().cloned().collect::<Vec<_>>());
+}
+
+#[test]
 fn a_listing_wants_what_the_manifest_names_through_a_parent_and_not_outside() {
     // Arrange: the manifest names the values through `argument/..`, and an
     // evidence file above the project and one by an absolute path.

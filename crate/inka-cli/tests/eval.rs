@@ -320,8 +320,9 @@ fn accepted_project() -> tempfile::TempDir {
 
 #[test]
 fn a_node_whose_acceptances_do_not_meet_a_rule_of_the_policy_is_blamed_for_the_rule() {
-    // Arrange: a project of format 3 whose policy asks for two reviewers of
-    // every fiat; iwata alone accepts both nodes.
+    // Arrange: a project of format 3 whose policy, formal as a first
+    // version, asks for two reviewers of every fiat; iwata alone accepts
+    // both nodes.
     let temp = tempfile::tempdir().expect("a temporary directory");
     let dir = temp.path();
     std::fs::create_dir_all(dir.join("argument")).expect("the fixture should be creatable");
@@ -342,6 +343,7 @@ fn a_node_whose_acceptances_do_not_meet_a_rule_of_the_policy_is_blamed_for_the_r
          fiat leaf {\n  ```\n  taken as given\n  ```\n}\n",
     )
     .expect("the argument should be writable");
+    common::found_policy(dir, "founder");
     accept(dir, &["leaf", "root"]);
 
     // Act
@@ -372,4 +374,123 @@ fn a_node_whose_acceptances_do_not_meet_a_rule_of_the_policy_is_blamed_for_the_r
         leaf["reasons"],
         serde_json::json!([{"cause": "rule_not_met", "rule": "accept fiat *"}])
     );
+}
+
+#[test]
+fn a_policy_that_is_not_formal_is_reported_and_the_argument_is_not_established() {
+    // Arrange: a project of format 3 whose every node is accepted, under a
+    // policy that asks for nothing more and that no one has accepted.
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let dir = temp.path();
+    std::fs::create_dir_all(dir.join("argument")).expect("the fixture should be creatable");
+    std::fs::write(
+        dir.join("inka.toml"),
+        "[project]\nname = \"ruled\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("the manifest should be writable");
+    std::fs::write(dir.join("project.inkapolicy"), "role chief { carol }\n")
+        .expect("the policy should be writable");
+    std::fs::write(
+        dir.join("argument").join("main.inka"),
+        "objective root {\n  ```\n  the mission succeeds\n  ```\n  supporters: leaf\n}\n\n\
+         fiat leaf {\n  ```\n  taken as given\n  ```\n}\n",
+    )
+    .expect("the argument should be writable");
+    accept(dir, &["leaf", "root"]);
+    let version = inka_core::argument::load_argument(dir)
+        .expect("the project loads")
+        .policy_canonical
+        .expect("a policy")
+        .version;
+
+    // Act: before any part is accepted, with one accepted under no policy,
+    // and with each.
+    let (unnamed, unnamed_json, listed_unnamed) = not_accepted(dir);
+    common::found_parts(dir, "erin", 1);
+    let (human, report, listed) = not_accepted(dir);
+    common::found_policy(dir, "founder");
+    let accepted = inka().arg("eval").arg(dir).assert().success();
+    let listed_once_accepted = review_list(dir);
+
+    // Assert: every node is established, and the argument is not, for the
+    // policy alone. Before any acceptance, no version is named as the one
+    // replaced, and none is put forward.
+    assert_eq!(
+        unnamed,
+        format!(
+            "established 2/2\nthe policy is not accepted: its version {version} is not formal\n  \
+             no acceptance of a part names a version to replace yet\n"
+        )
+    );
+    assert_eq!(
+        unnamed_json["policy_not_formal"],
+        serde_json::json!({"version": version.to_string(), "replacing": [], "holds": []})
+    );
+    // With one part accepted under no policy, the parts that lack
+    // acceptances are named. Once each is accepted, nothing is said of the
+    // policy.
+    assert_eq!(
+        human,
+        format!(
+            "established 2/2\nthe policy is not accepted: its version {version} is not formal\n  \
+             under no policy, acceptances are missing of:\n    list: no acceptance\n"
+        )
+    );
+    assert_eq!(report["established"], 2);
+    assert_eq!(
+        report["policy_not_formal"],
+        serde_json::json!({
+            "version": version.to_string(),
+            "replacing": [{
+                "replaces": null,
+                "formal": true,
+                "kept_out_by": [],
+                "kept_out_through": [],
+                "missing": [{"part": "list", "rules": []}],
+            }],
+            "holds": [],
+        })
+    );
+    let accepted = String::from_utf8(accepted.get_output().stdout.clone()).expect("UTF-8");
+    assert_eq!(accepted, "established 2/2\n");
+    // `inka review --list` says it in the same lines, after everything
+    // else, and nothing once the policy is formal.
+    for (human, listed) in [(&unnamed, &listed_unnamed), (&human, &listed)] {
+        let report = human
+            .strip_prefix("established 2/2\n")
+            .expect("the report follows the count");
+        assert!(listed.ends_with(&format!("\n\n{report}")), "{listed}");
+    }
+    assert!(
+        !listed_once_accepted.contains("the policy is not accepted"),
+        "{listed_once_accepted}"
+    );
+}
+
+/// What `inka eval`, `inka eval --json` and `inka review --list` say of the
+/// project at `dir`, whose policy is not accepted: eval fails for it.
+fn not_accepted(dir: &std::path::Path) -> (String, serde_json::Value, String) {
+    let human = inka().arg("eval").arg(dir).assert().failure().code(1);
+    let json = inka()
+        .args(["eval", "--json"])
+        .arg(dir)
+        .assert()
+        .failure()
+        .code(1);
+    (
+        String::from_utf8(human.get_output().stdout.clone()).expect("UTF-8"),
+        serde_json::from_slice(&json.get_output().stdout).expect("a JSON report"),
+        review_list(dir),
+    )
+}
+
+/// What `inka review --list` says of the project at `dir` to `erin`.
+fn review_list(dir: &std::path::Path) -> String {
+    let listed = inka()
+        .args(["review", "--list", "--as", "erin", "--path"])
+        .arg(dir)
+        .assert()
+        .success();
+    String::from_utf8(listed.get_output().stdout.clone()).expect("UTF-8")
 }

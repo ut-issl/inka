@@ -24,7 +24,7 @@ import { pruneDrafts } from './model/remembered'
 import { QueueChoiceContext, useChoiceState } from './hooks/useQueueChoice'
 import { useSessionState } from './hooks/useSession'
 import { usePage } from './hooks/useView'
-import { leftOutCount, person } from './model/wording'
+import { leftOutCount, notFormalLines, person, policyNotFormal } from './model/wording'
 import { neutralize } from './text/neutralize'
 import { ReviewSurface } from './review/ReviewSurface'
 
@@ -59,6 +59,7 @@ export function App() {
   if (state.status === 'rejected') {
     return <Findings findings={state.findings} />
   }
+  const notFormal = policyNotFormal(state.snapshot)
   // The hash carries the route, so the bundle works wherever it is mounted
   // and the server needs to know nothing about the surfaces.
   return (
@@ -79,6 +80,12 @@ export function App() {
               The review session did not start: {startFailure.replace(/\.$/, '')}. It is started again when the page is
               read again.
             </p>
+          )}
+          {/* Every verdict below is computed with a policy that is not accepted: what it lacks is said above them. */}
+          {notFormal === null ? null : (
+            <div className="notice notice--policy" role="status" aria-label="The policy is not accepted">
+              <pre>{neutralize(notFormalLines(notFormal).join('\n'))}</pre>
+            </div>
           )}
           {/* Another project at the same address starts from its own remembered state. */}
           <Routes key={state.snapshot.project ?? ''}>
@@ -158,6 +165,8 @@ function Masthead({
         established {snapshot.established}/{snapshot.total}
         {/* Every node carries its status, but the argument does not pass while such a hold stands. */}
         {snapshot.failing_holds.length > 0 ? ' · the argument does not pass' : null}
+        {/* Nor does it under a policy that is not formal, whatever its nodes say. */}
+        {policyNotFormal(snapshot) !== null ? ' · the policy is not accepted' : null}
         {/* Leaving records out only reduces what counts: how many is said beside the count, each on its node. */}
         {snapshot.left_out.length > 0 ? ` · ${leftOutCount(snapshot.left_out.length)}` : null}
       </span>
