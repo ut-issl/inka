@@ -71,8 +71,11 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
       signs — sent as the lines appended, not as the file, so that a write stays small however long the
       file grows; a last record with no line ending gets one before them. The server reads the format of
       the project from `inka.toml` as it is at the write, and the store holds the records of that format
-      alone. A line whose record version is not the format's is refused, since the store would no longer
-      load with it: `a record v2 is not written to the records of this project, whose format holds records
+      alone. The write is conditional on that reading of `inka.toml` too, whether the state of the snapshot
+      holds the manifest or not: when `inka.toml` changes before the files are written, the state no
+      longer holds, and nothing is written. A line whose record version is not the format's is refused,
+      since the store would no longer load with it:
+      `a record v2 is not written to the records of this project, whose format holds records
       v3`, or `a record v3 is not written to the records of this project, whose format holds records v2`.
       When `inka.toml` cannot be read or does not parse, the format is not known, and the whole write is
       refused: `inka.toml cannot be read: …`, or `inka.toml does not read: …`. Each refusal is answered
