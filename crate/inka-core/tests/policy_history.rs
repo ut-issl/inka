@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use inka_core::history::{check, check_since};
+use inka_core::history::{RestsOn, What, check, check_since};
 use inka_core::identity::Issuers;
 use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Label};
@@ -2511,4 +2511,298 @@ fn a_first_parent_that_is_not_read_has_the_step_not_checked_and_never_continued_
             not_continued("HEAD", "the first parent commit of HEAD")
         ]
     );
+}
+
+/// What the check of one step says of the versions of the commit `head`
+/// against two parents, by what it is: that the step was not checked, what
+/// it breaks of the policy as a whole, and `what`. A record line that is
+/// said beside those is left out: the parents of a step that is put
+/// together here do not always hold the lines a commit of a history would
+/// have from them.
+fn of_two_parents(
+    project: &Project,
+    head: &Files,
+    parents: [&Snapshot; 2],
+    what: What,
+) -> BTreeSet<What> {
+    let storage = InMemory::new();
+    for (path, content) in head {
+        storage.put(path.clone(), content.clone());
+    }
+    storage.set_history(Ok(Committed {
+        id: String::new(),
+        head: head.clone(),
+        links: BTreeSet::new(),
+        parents: vec![parent("aaaaaaa", parents[0]), parent("bbbbbbb", parents[1])],
+    }));
+    let of_the_policy = [
+        What::Restart,
+        What::PutBack,
+        What::NotContinued,
+        What::PolicyRemoved,
+    ];
+    check(project.dir.path(), &storage, Issuers::shipped())
+        .expect("the history is read")
+        .into_iter()
+        .map(|found| found.what)
+        .filter(|found| found.is_not_checked() || of_the_policy.contains(found) || *found == what)
+        .collect()
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn a_finding_is_reported_only_when_every_parent_it_rests_on_was_read() {
+    // Arrange: one step of two parents for each thing the versions of the
+    // policy hold a commit to, in which both parents show it.
+    struct Row {
+        project: Project,
+        head: Files,
+        parents: [Files; 2],
+        what: What,
+        /// What a first parent that was read establishes by itself where
+        /// `what` is not reported, the other parent not being read.
+        of_the_first_alone: Option<What>,
+    }
+    let mut rows = Vec::new();
+
+    // A restart: no parent has a formal version the policy rests on.
+    let mut project = founded();
+    let first = commit(&project);
+    write(
+        &project,
+        &FIRST
+            .replace("{ carol }", "{ dave }")
+            .replace("{ alice }", "{ bob }"),
+    );
+    accept_again(&mut project, "role:chief");
+    accept_again(&mut project, "role:lead");
+    assert_eq!(project.evaluate().policy_not_formal, None);
+    rows.push(Row {
+        head: commit(&project),
+        parents: [first.clone(), first],
+        project,
+        what: What::Restart,
+        // The policy is not the one in force in the first parent either,
+        // which the first parent says whatever the other holds.
+        of_the_first_alone: Some(What::NotContinued),
+    });
+
+    // A version put back, a record on a node and a record on a part under
+    // a replaced version: one parent has replaced the version.
+    let mut project = founded();
+    replace_the_first(&mut project);
+    let replaced = commit(&project);
+    rows.push(Row {
+        head: with_policy(&project, &replaced, FIRST),
+        parents: [replaced.clone(), replaced.clone()],
+        project,
+        what: What::PutBack,
+        of_the_first_alone: None,
+    });
+    let mut project = founded();
+    replace_the_first(&mut project);
+    let replaced = commit(&project);
+    accept_under(&mut project, FIRST);
+    rows.push(Row {
+        head: commit(&project),
+        parents: [replaced.clone(), replaced],
+        project,
+        what: What::ReplacedOnNode(1),
+        of_the_first_alone: None,
+    });
+    let mut project = founded();
+    replace_the_first(&mut project);
+    let replaced = commit(&project);
+    let first = first_version(&project);
+    judge_naming(&project, "erin", Label::Accept, &first);
+    rows.push(Row {
+        head: commit(&project),
+        parents: [replaced.clone(), replaced],
+        project,
+        what: What::ReplacedOnPart(1),
+        of_the_first_alone: None,
+    });
+
+    // A policy taken away: one parent has a policy and a formal version.
+    let project = founded();
+    let with_a_policy = commit(&project);
+    let mut without = with_a_policy.clone();
+    without.insert(
+        project.dir.path().join("inka.toml"),
+        b"[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n".to_vec(),
+    );
+    rows.push(Row {
+        head: without,
+        parents: [with_a_policy.clone(), with_a_policy],
+        project,
+        what: What::PolicyRemoved,
+        of_the_first_alone: None,
+    });
+
+    // A policy that does not continue: the first parent says which
+    // version is in force.
+    let (ours, theirs, with_erin, [_, one, other]) = two_branches();
+    ours.merge(&theirs);
+    rows.push(Row {
+        head: with_policy(&ours, &commit(&ours), &with_erin),
+        parents: [one, other],
+        project: ours,
+        what: What::NotContinued,
+        of_the_first_alone: None,
+    });
+
+    for row in &rows {
+        let what = row.what;
+        let rests_on = what.rests_on().expect("a finding of the versions");
+        let read = |files: &Files| Snapshot::of(files);
+        // A parent whose manifest names a policy file it does not hold is
+        // not read.
+        let not_read = |files: &Files| Snapshot::of(files).and_naming("missing.inkapolicy");
+        let [first, other] = &row.parents;
+
+        // Act
+        let all_read = of_two_parents(&row.project, &row.head, [&read(first), &read(other)], what);
+        let first_not_read = of_two_parents(
+            &row.project,
+            &row.head,
+            [&not_read(first), &read(other)],
+            what,
+        );
+        let other_not_read = of_two_parents(
+            &row.project,
+            &row.head,
+            [&read(first), &not_read(other)],
+            what,
+        );
+
+        // Assert: with every parent read, the finding and nothing else.
+        // With a parent that is not read, the step is said not to be
+        // checked, and the finding is reported only when the parents it
+        // rests on were read.
+        let (first_alone, other_alone) = match rests_on {
+            RestsOn::OneParent => (true, true),
+            RestsOn::TheFirstParent => (true, false),
+            RestsOn::EveryParent => (false, false),
+        };
+        let expected = |reported: bool, also: Option<What>| -> BTreeSet<What> {
+            [
+                Some(What::ParentPolicyUnread),
+                reported.then_some(what),
+                also,
+            ]
+            .into_iter()
+            .flatten()
+            .collect()
+        };
+        assert_eq!(
+            all_read,
+            BTreeSet::from([what]),
+            "{what:?}, every parent read"
+        );
+        assert_eq!(
+            first_not_read,
+            expected(other_alone, None),
+            "{what:?}, the first parent not read"
+        );
+        assert_eq!(
+            other_not_read,
+            expected(first_alone, row.of_the_first_alone),
+            "{what:?}, the other parent not read"
+        );
+    }
+    // Every class of finding is in the table.
+    let classes: Vec<RestsOn> = (rows.iter())
+        .filter_map(|row| row.what.rests_on())
+        .collect();
+    for class in [
+        RestsOn::OneParent,
+        RestsOn::TheFirstParent,
+        RestsOn::EveryParent,
+    ] {
+        assert!(classes.contains(&class), "{class:?}");
+    }
+}
+
+#[test]
+fn a_merge_that_keeps_the_policy_of_a_first_parent_that_is_not_read_is_not_said_to_restart() {
+    // Arrange: a merge keeps the formal policy of its first parent. Its
+    // second parent is a history of its own, with a formal policy that has
+    // nothing in common with that one.
+    let ours = founded();
+    let kept = commit(&ours);
+    let mut theirs = Project::new(&[ARGUMENT.to_owned()]);
+    fs::write(
+        theirs.dir.path().join("inka.toml"),
+        manifest_naming("project.inkapolicy"),
+    )
+    .expect("the manifest writes");
+    write(
+        &theirs,
+        &FIRST
+            .replace("{ carol }", "{ dave }")
+            .replace("{ alice }", "{ bob }"),
+    );
+    theirs.found_policy("grace");
+    let unrelated = commit_as_in(&theirs, &ours);
+    ours.merge(&theirs);
+    let merged = commit(&ours);
+    let read = |files: &Files| Snapshot::of(files);
+    let not_read = Snapshot::of(&kept).and_naming("missing.inkapolicy");
+
+    // Act
+    let all_read = of_two_parents(
+        &ours,
+        &merged,
+        [&read(&kept), &read(&unrelated)],
+        What::Restart,
+    );
+    let first_not_read = of_two_parents(
+        &ours,
+        &merged,
+        [&not_read, &read(&unrelated)],
+        What::Restart,
+    );
+
+    // Assert: the merge is no restart when its first parent reads. When
+    // it does not, the parent that is left is not the ground of one: the
+    // step is said not to be checked, and nothing else.
+    assert_eq!(all_read, BTreeSet::new());
+    assert_eq!(first_not_read, BTreeSet::from([What::ParentPolicyUnread]));
+}
+
+#[test]
+fn a_line_is_not_said_to_be_added_while_a_parent_holds_a_link_where_its_file_goes() {
+    // Arrange: the second version is formal, and a merge has a record of
+    // alice that names the first. One parent holds a symbolic link where
+    // the file of alice goes: which lines it has there is not known.
+    let mut project = founded();
+    replace_the_first(&mut project);
+    let replaced = Snapshot::of(&commit(&project));
+    accept_under(&mut project, FIRST);
+    let with_a_line = Snapshot::of(&commit(&project));
+    let mut linked = replaced.clone();
+    linked.links.insert(project.store().join("alice.jsonl"));
+    let not_checked = "records: the records of a parent commit of HEAD cannot be read, so the \
+                       versions of the policy of HEAD were not checked against the history";
+
+    // Act
+    let both_read = of_the_versions(one_step_of(
+        &project,
+        &with_a_line,
+        &[("aaaaaaa", &replaced), ("bbbbbbb", &replaced)],
+    ));
+    let one_linked = of_the_versions(one_step_of(
+        &project,
+        &with_a_line,
+        &[("aaaaaaa", &replaced), ("bbbbbbb", &linked)],
+    ));
+
+    // Assert: the line is added, and fails, when no parent has it. A
+    // parent that may have it is not one that lacks it.
+    assert_eq!(both_read.len(), 1, "{both_read:?}");
+    assert!(
+        both_read[0].contains("line 1, which HEAD adds"),
+        "{both_read:?}"
+    );
+    assert_eq!(one_linked, [not_checked]);
 }

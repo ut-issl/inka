@@ -96,6 +96,13 @@
 //! the working tree is not read in its place. One function says which
 //! ([`held_of`]).
 //!
+//! Where a parent of a step is not read, the step is still held to what
+//! the parents that were read establish by themselves, and to nothing a
+//! parent that is not read could rule out. Each thing a step can break
+//! names the parents it rests on ([`What::rests_on`]) — one parent, the
+//! first, or every one — and is reported only when those were read: one
+//! function says so for all of them ([`established`]).
+//!
 //! The history is read through the storage interface
 //! ([`ReadText::committed`], [`ReadText::committed_since`]); this module only
 //! compares. Each reading names `HEAD` anew: readings that name other
@@ -268,7 +275,59 @@ pub enum What {
     PoliciesUnread(Unread),
 }
 
+/// Which parents of a step a finding of the check of the versions rests
+/// on ([`What::rests_on`]): which of them must have been read for the
+/// finding to be reported. A parent that is not read ([`Held::NotRead`])
+/// is one of which nothing is known, never one without a policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestsOn {
+    /// One parent: the finding says that some parent has something — a
+    /// version that has been replaced in it, a policy with a formal
+    /// version. The parent that has it was read, and whatever another
+    /// parent holds does not undo it.
+    OneParent,
+    /// The first parent, which alone says which version is in force.
+    TheFirstParent,
+    /// Every parent: the finding says that no parent has something — a
+    /// formal version the policy is, or rests on. A parent that is not
+    /// read may have it.
+    EveryParent,
+}
+
 impl What {
+    /// Which parents of the step a finding rests on, for each thing the
+    /// check of the versions holds a commit to against its parents; `None`
+    /// for everything else: what is missing or changed, a symbolic link,
+    /// and what says that a step was not checked.
+    ///
+    /// Every [`What`] is named here, so that one that is added is placed.
+    #[must_use]
+    pub const fn rests_on(self) -> Option<RestsOn> {
+        match self {
+            What::ReplacedOnNode(_)
+            | What::ReplacedOnPart(_)
+            | What::PutBack
+            | What::PolicyRemoved => Some(RestsOn::OneParent),
+            What::NotContinued => Some(RestsOn::TheFirstParent),
+            What::Restart => Some(RestsOn::EveryParent),
+            What::Line(_)
+            | What::View
+            | What::Version
+            | What::LineEndings
+            | What::Link
+            | What::LinkedDirectory
+            | What::Unreadable
+            | What::PolicyUnread
+            | What::ParentPolicyUnread
+            | What::ManifestUnread
+            | What::ParentManifestUnread
+            | What::ParentUnreadable
+            | What::VersionsUnreadable
+            | What::ParentVersionsUnreadable
+            | What::PoliciesUnread(_) => None,
+        }
+    }
+
     /// Whether this says that a step was not held to the versions of the
     /// policy, since something the check reads of the commit or of a
     /// parent of it cannot be read: nothing is known to be wrong, and the
@@ -1587,7 +1646,8 @@ fn parts_of(path: &Path, content: &[u8], issuers: &Issuers) -> Option<Vec<PartRe
 /// A step one of whose states is not read ([`Held::NotRead`]) is said not
 /// to be checked, once for each thing that is not read: of the commit
 /// itself, and then nothing else is said of its versions; or of its parents,
-/// and the step is still held to the parents that read.
+/// and the step is still held to the parents that read, for what those
+/// parents establish by themselves ([`established`]).
 fn versions_held(
     project_dir: &Path,
     head: State,
@@ -1615,32 +1675,68 @@ fn versions_held(
         })
         .map(|not_read| not_read.said(project_dir, true))
         .collect();
+    let read: Vec<bool> = (before.iter())
+        .map(|held| matches!(held, Held::Read { .. }))
+        .collect();
     let before: Vec<Option<Standing>> =
         before.iter().map(|held| held.standing().cloned()).collect();
+    let mut broken = Vec::new();
     if commit.takes_the_policy_from(&before) {
-        found.push((project_dir.join(MANIFEST), What::PolicyRemoved));
+        broken.push((project_dir.join(MANIFEST), What::PolicyRemoved));
     }
-    let Some(standing) = commit.standing() else {
-        return found;
-    };
-    let parents: Vec<&Files> = parents.iter().map(|state| state.files).collect();
-    found.extend(versions_of_step(
-        project_dir,
-        head,
-        &parents,
-        standing,
-        &before,
-    ));
+    if let Some(standing) = commit.standing() {
+        broken.extend(versions_of_step(
+            project_dir,
+            head,
+            parents,
+            standing,
+            &before,
+        ));
+    }
+    found.extend(established(broken, &read));
     found
+}
+
+/// What of `broken` is reported: everything a step breaks of the rules of
+/// the versions, as it was found against the parents that were read, `read`
+/// saying of each parent of the step whether it was.
+///
+/// This is the one place that says what a parent that is not read takes
+/// from the check of a step. Each finding is reported only when every
+/// parent it rests on ([`What::rests_on`]) was read: one that says "no
+/// parent has it" is not said while a parent that may have it is not read,
+/// and one that a parent that was read establishes by itself is said
+/// whatever the others are. What is left out is covered by the line that
+/// says the step was not checked.
+///
+/// A policy that does not continue from the one in force is said of a step
+/// that is neither reported as a restart nor as a version put back, which
+/// are said as those alone.
+fn established(broken: Vec<(PathBuf, What)>, read: &[bool]) -> Vec<(PathBuf, What)> {
+    let mut reported: Vec<(PathBuf, What)> = (broken.into_iter())
+        .filter(|(_, what)| match what.rests_on() {
+            Some(RestsOn::OneParent) | None => true,
+            Some(RestsOn::TheFirstParent) => read.first().is_none_or(|read| *read),
+            Some(RestsOn::EveryParent) => read.iter().all(|read| *read),
+        })
+        .collect();
+    let said_alone =
+        (reported.iter()).any(|(_, what)| matches!(what, What::Restart | What::PutBack));
+    reported.retain(|(_, what)| !(said_alone && *what == What::NotContinued));
+    reported
 }
 
 /// [`versions_held`] for a commit of format 3 that reads: `standing` is how
 /// the versions stand in it, and `before` how they stand in each of its
 /// parents, `None` for one in which that is not read.
+///
+/// Everything the step breaks as the parents that were read show it, each
+/// thing by itself: which of it is reported, where a parent is not read,
+/// is said in one place ([`established`]), and not here.
 fn versions_of_step(
     project_dir: &Path,
     head: State,
-    parents: &[&Files],
+    parents: &[State],
     standing: &Standing,
     before: &[Option<Standing>],
 ) -> Vec<(PathBuf, What)> {
@@ -1725,6 +1821,8 @@ fn versions_of_step(
                 .iter()
                 .any(|formal| formal == version || standing.rests_on(version, formal))
         };
+        // Of the parents that were read: it is reported when those are
+        // all the parents.
         let restart =
             !with_a_formal_version.is_empty() && !with_a_formal_version.iter().any(reaches);
         if restart {
@@ -1732,8 +1830,7 @@ fn versions_of_step(
         }
         // A merge with an old commit, as any other step, puts no version
         // back that a parent has replaced.
-        let put_back = replaced_in_a_parent(version);
-        if put_back {
+        if replaced_in_a_parent(version) {
             found.push((policy(), What::PutBack));
         }
         // The first parent alone says which version is in force, in a
@@ -1749,7 +1846,7 @@ fn versions_of_step(
                     .iter()
                     .any(|in_force| *in_force == version || standing.rests_on(version, in_force))
         });
-        if !restart && !put_back && !continued {
+        if !continued {
             found.push((policy(), What::NotContinued));
         }
     }
@@ -1760,10 +1857,21 @@ fn versions_of_step(
 /// commit, whether the commit adds it: no parent has it, `parents` being
 /// what each parent of the commit holds. A line that a merge takes from one
 /// of its parents was added, and checked, in the step that wrote it.
-fn added_by(lines: &[&[u8]], path: &Path, parents: &[&Files]) -> Vec<bool> {
+///
+/// That no parent has a line is said of every parent, by the bytes of its
+/// file, whether its record lines read as records or not. A parent that
+/// holds a symbolic link at the file or at a directory above it holds
+/// where the link leads, and not the lines: it may have any of them, and
+/// no line is said to be added.
+fn added_by(lines: &[&[u8]], path: &Path, parents: &[State]) -> Vec<bool> {
     let mut added = vec![true; lines.len()];
     for parent in parents {
-        let theirs = parent.get(path).map(Vec::as_slice).unwrap_or_default();
+        if parent.links.iter().any(|link| path.starts_with(link)) {
+            return vec![false; lines.len()];
+        }
+        let theirs = (parent.files.get(path))
+            .map(Vec::as_slice)
+            .unwrap_or_default();
         let new = lost(lines, &self::lines(theirs));
         for (added, new) in added.iter_mut().zip(new) {
             *added &= new;

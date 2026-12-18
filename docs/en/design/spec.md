@@ -1424,12 +1424,38 @@ record can be written.
       with `inka.toml`, the record lines with `records/`, the stored
       versions with `records/policies/`. When it is the commit of the
       step, nothing else is said of its versions. When it is a parent, the
-      step is still held to the parents that are read. `inka eval` reports
+      step is still held to the parents that are read, as far as they
+      establish something by themselves (A parent that is not read,
+      below). `inka eval` reports
       it as a warning and the evaluation goes on; of the record lines of
       HEAD it says nothing here, since the evaluation that follows names
       the line. The stored versions of HEAD it does report: the evaluation
       of a working tree of format 2 does not read them. Under `--since` it
       is an error.
+
+      A parent that is not read. The step is held to what the parents that
+      are read establish by themselves, and to nothing a parent that is
+      not read could rule out. Each thing a step can break rests on some
+      of its parents, and is reported only when every parent it rests on
+      is read. Otherwise the line that says the step was not checked is
+      all that is said of it:
+      - One parent: a record on a node or on a part that names a version
+        that has been replaced in a parent, a version put back, and a
+        policy taken away. Each says that some parent has something. The
+        parent that has it is read, and it is reported whatever the other
+        parents are.
+      - The first parent: a policy that does not continue from the one in
+        force. It is reported when the first parent is read.
+      - Every parent: a restart, which says that no parent has a formal
+        version the policy is or rests on. It is reported only when every
+        parent is read, since a parent that is not read may have one.
+        Such a step is still reported as one that does not continue, when
+        its first parent is read and says so.
+
+      That a commit adds a line says that no parent has it, of every
+      parent too, by the bytes of its file. A parent that holds a symbolic
+      link at the record file, or at a directory above it, may have any
+      line: no line of that file is then taken as added.
 
       The history is read in separate readings. The first is of what is
       under `records/` and of nothing else, and the record lines and the
