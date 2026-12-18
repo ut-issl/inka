@@ -114,6 +114,9 @@ charge of. A role is declared once.
 - A member is a reviewer name — an identifier, or a double-quoted string when it does not fit the identifier
   grammar, as an email address does not — or an account, `id(<provider>:<number>)`, as in `id(github:583231)`.
   The provider and the number are those a certificate carries (`spec.md`, Identity).
+- A name, written either way, must be one a record can carry as its reviewer name: ASCII letters, digits and `.`,
+  `_`, `-`, `+`, `@`, with no `.` at either end, and not the name of a device on Windows such as `con`. A string
+  such as `"Alice Smith"` matches no record, so it is an error, in a role and in `including(...)` alike.
 - A member named by name is matched by the reviewer name of a record. A login name that was freed can be taken by
   another person, who then holds the role. A member named by `id(...)` is matched only by signed records whose
   certificate names that provider and that number, so it survives a change of name and cannot be taken over.
@@ -353,6 +356,9 @@ Errors, each with its position in the file:
 - `holder`, `owner(hold)` or `held` outside a `release` rule; `require` in a `hold` rule; `owner(...)`, `held` or
   `when` in a rule on the policy.
 - Two rules with the same heading.
+- A member named by a name that no record can carry as its reviewer name, in a role or in `including(...)`. The
+  error is at the name and gives the record's reason: `` no record can carry the name `"Alice Smith"` as its
+  reviewer: it contains ` `; a name is ASCII letters and digits and `.`, `_`, `-`, `+`, `@` ``.
 - A part of the policy that no one could ever replace (see below).
 
 Warnings:
@@ -390,8 +396,28 @@ before the version becomes formal.
 - A part of the policy whose `accept policy` rules cannot be met is an error: once such a version were formal, no
   later version could be. Every formal version having passed, there is always, by the text, a next version that
   could become formal.
-- With an option, the same evaluation with each named member left out in turn warns of parts that hang on one
-  person, and of node and hold requirements that no set of reviewers can meet other than by `forbidden`.
+  The error is at the heading of the rule, and names the parts it selects:
+  `` the rule `accept policy role chief` can never be met, so no later version of the policy could change role
+  `chief`: `role(chief)` asks for role `chief`, which has no member ``.
+- With `inka check --single-points`, the same evaluation is made with each named member left out in turn: each
+  member of a role, and each reviewer `including(...)` names, names told apart regardless of ASCII case as the
+  counting tells them apart. Without a member named by name, a role falls back to its other members, so it may be
+  left with its members named by `id(...)` alone. A rule on the policy that could then not be met is a warning at
+  its heading: `` the rule `accept policy role chief` could not be met without `dave`, so a later version could
+  change role `chief` only with them ``. A rule that cannot be met at all is the error above, and is not warned
+  of again. A name that no record can carry is an error where it is written, so it is not left out in turn, and
+  neither evaluation says more of the rules that read it.
+- With the same option, a rule on nodes or holds that no set of reviewers can meet other than by `forbidden` is a
+  warning: `forbidden` is read as met, since it says on purpose that a target cannot be accepted, and the warning
+  gives what stands in the way besides it, in the words of the error: `` no set of reviewers can meet the rule
+  `accept fiat *`: `role(board)` asks for role `board`, which has no member ``. The nodes a rule selects are
+  those the counting applies it to: an `accept` rule the nodes on the pro side, a `resolved` rule those on the
+  con side, and a `release` rule the nodes of either side, since it selects holds. A node on no single side is an
+  error or a warning of the argument, and is selected by neither an `accept` nor a `resolved` rule. A `hold` rule
+  asks for no reviewer, and a rule that selects no node applies to nothing, so neither is read. Here
+  `owner(node)` can be met when some role in charge of a tag that a node the rule selects carries has a member,
+  and `owner(hold)` when some role in charge of any tag has a member, since the tags of a hold are known only
+  when it is recorded.
 - What the check cannot know is whether the people named are still there. That case is the restart.
 
 ## Canonical form

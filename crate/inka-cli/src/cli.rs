@@ -86,6 +86,11 @@ pub enum Command {
         /// directory.
         #[arg(default_value = ".")]
         path: PathBuf,
+        /// Also warn of the parts of the policy that hang on one person, each
+        /// named member left out in turn, and of the rules on nodes and holds
+        /// that no set of reviewers can meet other than by `forbidden`.
+        #[arg(long)]
+        single_points: bool,
     },
     /// Evaluate the argument: is it currently valid, and if not, why not.
     Eval {

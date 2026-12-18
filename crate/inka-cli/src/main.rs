@@ -50,12 +50,15 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             run_init(&path, &init::Options { name, phases }, color)
         }
         Command::Auth(args) => run_auth(args),
-        Command::Check { path } => {
+        Command::Check {
+            path,
+            single_points,
+        } => {
             let color = color_choice.resolve(no_color, io::stderr().is_terminal());
             // ariadne emits a report as many small writes and stderr is
             // unbuffered, so batch them and flush once at the end.
             let mut err = io::BufWriter::new(io::stderr().lock());
-            let outcome = check::run(&path, &mut err, color)?;
+            let outcome = check::run(&path, single_points, &mut err, color)?;
             err.flush()?;
             Ok(outcome)
         }
@@ -134,14 +137,19 @@ fn run(cli: Cli) -> io::Result<Outcome> {
         Command::Policy { command } => run_policy(command, color_choice, no_color),
         Command::Export { path } => {
             let color = color_choice.resolve(no_color, io::stderr().is_terminal());
-            let mut out = io::BufWriter::new(io::stdout().lock());
-            let mut err = io::BufWriter::new(io::stderr().lock());
-            let outcome = export::run(&path, &mut out, &mut err, color)?;
-            err.flush()?;
-            out.flush()?;
-            Ok(outcome)
+            run_export(&path, color)
         }
     }
+}
+
+/// Runs `inka export`, with both streams buffered and flushed once at the end.
+fn run_export(path: &std::path::Path, color: bool) -> io::Result<Outcome> {
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    let mut err = io::BufWriter::new(io::stderr().lock());
+    let outcome = export::run(path, &mut out, &mut err, color)?;
+    err.flush()?;
+    out.flush()?;
+    Ok(outcome)
 }
 
 /// Runs `inka fmt`, with both streams buffered and flushed once at the end.

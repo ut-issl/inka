@@ -2921,7 +2921,8 @@ fiat leaf {
     /// What `inka check` says of `dir`, and whether it passes.
     fn checked(dir: &Path) -> (bool, String) {
         let mut out = Vec::new();
-        let outcome = crate::check::run(dir, &mut out, false).expect("writing to a vec succeeds");
+        let outcome =
+            crate::check::run(dir, false, &mut out, false).expect("writing to a vec succeeds");
         (
             matches!(outcome, Outcome::Ok),
             String::from_utf8(out).expect("UTF-8"),

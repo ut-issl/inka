@@ -769,6 +769,14 @@ fn reach(graph: &DiGraph<&Block<RenderedDescription>, EdgeKind>) -> Vec<Reached>
 /// argument is rejected here too.
 #[must_use]
 pub fn check(project: &Project) -> Diagnostics {
+    check_with(project, false)
+}
+
+/// [`check`], and with `single_points` (`inka check --single-points`) the
+/// warnings of policy parts that hang on one person and of rules no set of
+/// reviewers can meet.
+#[must_use]
+pub fn check_with(project: &Project, single_points: bool) -> Diagnostics {
     let Diagnostics {
         mut errors,
         warnings,
@@ -778,13 +786,20 @@ pub fn check(project: &Project) -> Diagnostics {
         &project.manifest.phases,
         project.manifest.project.format,
     ));
-    // Sides are those of an argument that has them: one whose graph builds
-    // and has no node on both.
     let mut warnings = [project.source_warnings.clone(), warnings].concat();
     // The policy of a project of format 3 is checked against the argument
-    // it applies to.
+    // it applies to. The sides are those the errors of the graph leave
+    // certain: a block on both sides, on none, or with a duplicated id has
+    // none.
     if let Some(policy) = &project.policy {
-        let found = crate::policy::check::check(policy, &project.blocks, &project.manifest.phases);
+        let usable = Graph::build_usable(&project.blocks);
+        let found = crate::policy::check::check(
+            policy,
+            &project.blocks,
+            &|id| usable.side(id),
+            &project.manifest.phases,
+            single_points,
+        );
         errors.extend(found.errors);
         warnings.extend(found.warnings);
     }

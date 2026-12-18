@@ -253,6 +253,137 @@ fn place_of(stderr: &str, heading: &str) -> Option<String> {
     Some(inside.to_owned())
 }
 
+#[test]
+fn a_policy_part_no_one_could_replace_fails_the_check_at_its_rule() {
+    // Arrange: the rule on `current` asks for two chiefs, and the one chief
+    // is named by `id(...)`, so is one reviewer.
+    let dir = tempfile::TempDir::new().expect("create a temp dir");
+    std::fs::write(
+        dir.path().join("inka.toml"),
+        "[project]\nname = \"demo\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("write inka.toml");
+    std::fs::write(
+        dir.path().join("project.inkapolicy"),
+        "role chief { id(github:1) }\n\nphases { P0, P1 }\n\ncurrent P0\n\n\
+         accept policy current {\n    require: role(chief, 2)\n}\n",
+    )
+    .expect("write the policy");
+    std::fs::create_dir(dir.path().join("argument")).expect("create argument/");
+    std::fs::write(
+        dir.path().join("argument/main.inka"),
+        two_blocks("supporters"),
+    )
+    .expect("write the argument");
+
+    // Act & Assert: the error fails the check, at the heading of the rule.
+    inka()
+        .current_dir(dir.path())
+        .args(["--color", "never", "check", "."])
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "the rule `accept policy current` can never be met, so no later version of the \
+             policy could change `current`: `role(chief, 2)` asks for 2 reviewers of role \
+             `chief`, which can be held by 1 only: its one member is named by `id(...)`",
+        ))
+        .stderr(predicate::str::contains(common::with_native_separators(
+            "./project.inkapolicy:7:1",
+        )));
+}
+
+#[test]
+fn single_points_warns_of_a_policy_part_that_hangs_on_one_person() {
+    // Arrange: `dave` is the one chief, and the chief accepts the policy.
+    let dir = tempfile::TempDir::new().expect("create a temp dir");
+    std::fs::write(
+        dir.path().join("inka.toml"),
+        "[project]\nname = \"demo\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("write inka.toml");
+    std::fs::write(
+        dir.path().join("project.inkapolicy"),
+        "role chief { dave }\n\naccept * {\n    require: role(chief)\n}\n\n\
+         accept policy {\n    require: role(chief)\n}\n",
+    )
+    .expect("write the policy");
+    std::fs::create_dir(dir.path().join("argument")).expect("create argument/");
+    std::fs::write(
+        dir.path().join("argument/main.inka"),
+        two_blocks("supporters"),
+    )
+    .expect("write the argument");
+    let warning = "the rule `accept policy` could not be met without `dave`, so a later version \
+                   could change any part of the policy only with them";
+
+    // Act & Assert: without the option, nothing is said of it.
+    inka()
+        .current_dir(dir.path())
+        .args(["--color", "never", "check", "."])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("could not be met without").not());
+    // With it, a warning at the heading of the rule, and the check passes.
+    inka()
+        .current_dir(dir.path())
+        .args(["--color", "never", "check", "--single-points", "."])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(warning))
+        .stderr(predicate::str::contains(common::with_native_separators(
+            "./project.inkapolicy:7:1",
+        )));
+}
+
+#[test]
+fn single_points_reads_a_rule_on_nodes_for_the_nodes_of_its_side() {
+    // Arrange: of the two fiat nodes, `leaf` on the pro side carries
+    // `#power`, which `power-lead` is in charge of, and `doubt` on the con
+    // side carries no tag.
+    let dir = tempfile::TempDir::new().expect("create a temp dir");
+    std::fs::write(
+        dir.path().join("inka.toml"),
+        "[project]\nname = \"demo\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("write inka.toml");
+    std::fs::write(
+        dir.path().join("project.inkapolicy"),
+        "role power-lead for #power { alice, bob }\n\n\
+         accept fiat * {\n    require: owner(node)\n}\n\n\
+         resolved fiat * {\n    require: owner(node)\n}\n",
+    )
+    .expect("write the policy");
+    std::fs::create_dir(dir.path().join("argument")).expect("create argument/");
+    std::fs::write(
+        dir.path().join("argument/main.inka"),
+        "objective root {\n  ```\n  r\n  ```\n  supporters: leaf\n  defeaters: doubt\n}\n\n\
+         fiat leaf #power {\n  ```\n  l\n  ```\n}\n\n\
+         fiat doubt {\n  ```\n  d\n  ```\n}\n",
+    )
+    .expect("write the argument");
+
+    // Act & Assert: the `resolved` rule is read for `doubt` alone, whose
+    // owner no one is; the `accept` rule for `leaf`, which has one. The
+    // check fails for another reason: no hold registers the defeater.
+    inka()
+        .current_dir(dir.path())
+        .args(["--color", "never", "check", "--single-points", "."])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "defeater `doubt` is not registered",
+        ))
+        .stderr(predicate::str::contains(
+            "no set of reviewers can meet the rule `resolved fiat *`: `owner(node)` asks for a \
+             member of a role in charge of a tag of a node the rule selects, and there is none",
+        ))
+        .stderr(predicate::str::contains("the rule `accept fiat *`").not());
+}
+
 /// A project written to a temporary directory, not checked in: its argument
 /// is one `inka fmt --check` would list or `inka check` would warn about, and
 /// CI formats every tracked project. `format` of `None` leaves the key out.

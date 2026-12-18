@@ -5,12 +5,67 @@
 //! every tag listed, and it matches no pattern after `except`. This module
 //! answers that for one node and nothing more, so that `inka check` (a
 //! selector that selects nothing) and the counting by rules (which rules
-//! apply to a node) read a selector in the same way.
+//! apply to a node) read a selector in the same way. It also says which
+//! parts of the policy an `accept policy [<part>]` rule selects
+//! (→ Reviewing the policy, Who accepts which part).
 
 use crate::ast::Block;
 use crate::view::{self, ViewNode};
 
-use super::ast::{Mode, Pattern, Selector};
+use super::ast::{Declaration, DeclarationKind, Mode, Part, Pattern, Selector, Target};
+
+/// A part of a policy: one declaration, or the list of the headings of all
+/// declarations.
+#[derive(Debug, Clone, Copy)]
+pub enum PolicyPart<'a> {
+    Declaration(&'a Declaration),
+    List,
+}
+
+/// Whether the part `part` of `accept policy [<part>]` selects `of`; `None`,
+/// a rule with no part, selects every part.
+///
+/// `rule` alone selects every rule. With a pattern or tags it selects the
+/// rules on nodes whose pattern lies within the pattern and whose selector
+/// names every tag given; a rule on the policy has neither, so it is selected
+/// by `rule` alone.
+#[must_use]
+pub fn selects_part(part: Option<&Part>, of: PolicyPart<'_>) -> bool {
+    let Some(part) = part else {
+        return true;
+    };
+    let declaration = match of {
+        PolicyPart::List => return matches!(part, Part::List),
+        PolicyPart::Declaration(declaration) => &declaration.kind,
+    };
+    match (part, declaration) {
+        (Part::Role(name), DeclarationKind::Role(role)) => {
+            name.as_ref().is_none_or(|name| *name == role.name.value)
+        }
+        (Part::Phases, DeclarationKind::Phases(_))
+        | (Part::Current, DeclarationKind::Current(_)) => true,
+        (Part::Rule { pattern, tags }, DeclarationKind::Rule(rule)) => match &rule.target.value {
+            Target::Nodes(selector) => {
+                pattern
+                    .as_ref()
+                    .is_none_or(|pattern| lies_within(&selector.pattern.value, pattern))
+                    && tags
+                        .iter()
+                        .all(|tag| selector.tags.iter().any(|named| named.value == *tag))
+            }
+            Target::Policy(_) => pattern.is_none() && tags.is_empty(),
+        },
+        _ => false,
+    }
+}
+
+/// Whether every node `inner` can match, `outer` matches too.
+fn lies_within(inner: &Pattern, outer: &Pattern) -> bool {
+    match outer {
+        Pattern::All => true,
+        Pattern::Id(_) => inner == outer,
+    }
+}
 
 /// Whether `selector` selects `block`. The block's id is its full,
 /// namespace-qualified id, as the loader leaves it.
@@ -104,6 +159,7 @@ mod tests {
     use crate::lexer::Lexer;
     use crate::parser::parse as parse_argument;
     use crate::policy::ast::{DeclarationKind, Target};
+    use crate::policy::canonical;
     use crate::policy::parse as parse_policy;
     use crate::source::SourceMap;
 
@@ -165,6 +221,63 @@ fiat cell #power {
             .filter(|block| selects(&selector, block))
             .map(|block| block.common().id.value.clone())
             .collect()
+    }
+
+    /// The headings of the declarations of `policy` that the part of its
+    /// last rule, an `accept policy <part>` rule, selects, in file order.
+    fn parts_selected(policy: &str) -> Vec<String> {
+        let mut map = SourceMap::new();
+        let file_id = map.add_file("p.inkapolicy".into(), policy.to_owned());
+        let parse = parse_policy(file_id, policy);
+        assert!(parse.errors.is_empty(), "{:?}", parse.errors);
+        let declarations = &parse.policy.declarations;
+        let part = match declarations.last().map(|declaration| &declaration.kind) {
+            Some(DeclarationKind::Rule(rule)) => match &rule.target.value {
+                Target::Policy(Some(part)) => part,
+                other => panic!("expected a rule on a part of the policy, got {other:?}"),
+            },
+            other => panic!("expected a rule, got {other:?}"),
+        };
+        assert!(!selects_part(Some(part), PolicyPart::List));
+        declarations
+            .iter()
+            .filter(|declaration| selects_part(Some(part), PolicyPart::Declaration(declaration)))
+            .map(canonical::heading)
+            .collect()
+    }
+
+    /// Rules on a node, on every node and on the policy, before the rule
+    /// under test.
+    const RULES: &str = "\
+accept cell { require: any(1) }
+accept * { require: any(1) }
+accept other { require: any(1) }
+accept policy { require: any(1) }
+accept policy role * { require: any(1) }
+";
+
+    #[test]
+    fn a_part_with_an_id_selects_the_rules_on_that_node_only() {
+        // Arrange, Act: `*` does not lie within `cell`, and `other` is
+        // another node.
+        let selected = parts_selected(&format!(
+            "{RULES}accept policy rule cell {{ require: any(1) }}\n"
+        ));
+
+        // Assert
+        assert_eq!(selected, ["accept cell"]);
+    }
+
+    #[test]
+    fn a_part_with_a_star_selects_the_rules_on_nodes_and_none_on_the_policy() {
+        // Arrange, Act
+        let selected = parts_selected(&format!(
+            "{RULES}accept policy rule * {{ require: any(1) }}\n"
+        ));
+
+        // Assert: a rule on the policy has no pattern, the rule under test
+        // included.
+        assert_eq!(selected, ["accept cell", "accept *", "accept other"]);
     }
 
     #[test]
