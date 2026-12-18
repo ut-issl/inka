@@ -177,7 +177,14 @@ impl Formality {
         // to say which versions the version it names rests on.
         let free = vec![false; versions.len()];
         let (without_holds, roles) = fixed_point(&versions, parts, &free);
-        let needed = needed_by(&versions, parts, &free, &without_holds);
+        let in_force = holds_in_force(parts);
+        // Read for the holds in force alone, and costs a fixed point for
+        // each formal version: with no hold in force it is not computed.
+        let needed = if in_force.is_empty() {
+            vec![vec![false; versions.len()]; versions.len()]
+        } else {
+            needed_by(&versions, parts, &free, &without_holds)
+        };
         let unheld = Unheld {
             versions: &versions,
             formal: &without_holds,
@@ -185,7 +192,6 @@ impl Formality {
             roles: &roles,
             needed: &needed,
         };
-        let in_force = holds_in_force(parts);
         // The holds in force that keep the version `index` from being
         // formal.
         let keeping_out = |index: usize| {
