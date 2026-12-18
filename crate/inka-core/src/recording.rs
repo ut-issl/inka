@@ -1847,7 +1847,11 @@ pub enum PartOperation {
 /// ([`Reviewer::policy_canonical`]), for `reviewer`: writes the record it stands for
 /// and the canonical text of that version of the policy, under
 /// `records/policies/`, in one conditional write ([`records::record_on_parts`]),
-/// and returns the record — or refuses, and writes nothing.
+/// and returns the record — or refuses, and writes nothing, but for the
+/// version of a record that is there without it: an operation that is the
+/// same record again is refused as [`Refusal::AlreadyRecorded`], and stores
+/// the version in the file first when it is not stored, which is how a
+/// record that a failed write left without its version gets it back.
 ///
 /// `replaces` is the version the record replaces, which it names as its
 /// `policy_hash`: `None` on the acceptances of a first version or a
@@ -1921,6 +1925,12 @@ pub fn apply_on_part<S: Storage>(
     )?;
     let id = record.id();
     if existing.iter().any(|earlier| earlier.id() == id) {
+        // The record is there, and its version may not be: a write that
+        // failed and could not be undone leaves the one without the other
+        // ([`StoreError::WriteLeft`]). The same operation made again stores
+        // the version, which is then all it writes, and is refused as the
+        // record it is.
+        records::record_on_parts(storage, store, (policy.version, &policy.text), &[])?;
         return Err(Refusal::AlreadyRecorded { id, label }.into());
     }
     let session = reviewer.reviewing();

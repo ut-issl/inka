@@ -1753,6 +1753,46 @@ fn a_store_changed_before_the_write_gets_neither_the_record_nor_the_version() {
 }
 
 #[test]
+fn the_same_record_made_again_stores_the_version_a_failed_write_left_it_without() {
+    // Arrange: a record on a part whose version is gone, as a write that
+    // failed after both files and could not put the record file back leaves
+    // them.
+    let project = format_3(Some(POLICY));
+    let policy = argument(&project).policy_canonical.expect("a policy");
+    let record = on_part(&project, "sato", None, accept_part("list"), None, 1).expect("recorded");
+    let hex = policy.version.to_string()["sha256:".len()..].to_owned();
+    let version = project
+        .store()
+        .join(POLICIES_DIR)
+        .join(format!("{hex}.inkapolicy"));
+    fs::remove_file(&version).expect("the version is removed");
+    let records = fs::read(project.store().join("sato.jsonl")).expect("the records");
+
+    // Act: the same operation, at the same instant.
+    let again = on_part(&project, "sato", None, accept_part("list"), None, 1);
+
+    // Assert: refused as the record that is there, which is not written a
+    // second time, and the version is stored again.
+    assert!(
+        matches!(
+            &again,
+            Err(DecideError::Refused(Refusal::AlreadyRecorded { id, .. })) if *id == record.id()
+        ),
+        "{again:?}"
+    );
+    assert_eq!(
+        fs::read(project.store().join("sato.jsonl")).expect("the records"),
+        records
+    );
+    assert_eq!(
+        stored_version(&project, policy.version).as_deref(),
+        Some(policy.text.as_str())
+    );
+    let checked = records::check(project.dir.path(), Format::V3);
+    assert_eq!(checked.errors.len(), 0, "{:?}", checked.errors);
+}
+
+#[test]
 fn a_stored_version_with_crlf_is_reported_as_line_endings_and_an_edited_one_as_edited() {
     // Arrange: two stored versions, as a checkout that converts line
     // endings leaves them; one of them was edited as well.

@@ -657,6 +657,10 @@ Format 3 uses the record v3. It is the record v2, with these differences.
   the canonical text of the version of the policy in the file to
   `records/policies/<hash in hex>.inkapolicy`, unless it is stored already, so
   the hash recomputed from a file equals its name. The directory is add-only.
+  The record and the version are written in one conditional write. A write
+  that fails and cannot be undone may still leave the record without the
+  version: the same operation made again is refused as the record that is
+  there already, and stores the version first when it is not stored.
   `inka check` recomputes the hash of each stored version and fails on one
   that is not its name. A version that is its name once its CRLF line endings
   are taken for LF was not edited — git's line-ending conversion wrote it so —
