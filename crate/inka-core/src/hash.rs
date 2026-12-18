@@ -12,10 +12,12 @@
 //! invalidates that leaf's acceptance and its parents' structure acceptances, and
 //! stops there: re-acceptance cost stays proportional to the edit.
 //!
-//! What is excluded is equally deliberate. IDs, tags, file comments, and the
+//! What is excluded is equally deliberate. IDs, file comments, and the
 //! `test:` / `veriq:` reference strings are not contract content — an approver
 //! judged the claim, not its name, its filing, or where the evidence lives — so
-//! renaming a node or retagging it never asks anyone to accept again. A
+//! renaming a node never asks anyone to accept again. Tags are left out of the
+//! v2 layout, which format 2 uses, and are part of the v3 layout of format 3
+//! (see below). A
 //! deadline *is* content: `until:` is a jointly-accepted decline placed toward
 //! the future, and moving it changes what was agreed. A comment is content
 //! too: it is presented with its element at review, so what it says is part of
@@ -95,6 +97,42 @@
 //! acceptances never silently change meaning.
 //!
 //! This layout is frozen by the golden vectors under `tests/golden/hash/v2/`.
+//!
+//! # Layout v3
+//!
+//! Format 3 hashes under v3, which is v2 with domain tags of its own and the
+//! node's tags and items after the annotations:
+//!
+//! ```text
+//! objective = field("inka:objective:v3") ‖ field(desc) ‖ list(annotations)
+//!             ‖ list(tags) ‖ items ‖ list(comments) ‖ entries(supporters)
+//!             ‖ entries(defeaters)
+//! structure = field("inka:structure:v3") ‖ field(desc) ‖ list(annotations)
+//!             ‖ list(tags) ‖ items ‖ list(comments) ‖ entries(supporters)
+//!             ‖ entries(defeaters)
+//! fiat      = field("inka:fiat:v3")      ‖ field(desc) ‖ list(annotations)
+//!             ‖ list(tags) ‖ items ‖ list(comments) ‖ entries(defeaters)
+//! bind      = field("inka:bind:v3")      ‖ field(desc) ‖ list(annotations)
+//!             ‖ list(tags) ‖ items ‖ list(comments) ‖ interface
+//!             ‖ list(assumptions) ‖ entries(defeaters)
+//!
+//! items     = u64-LE(table.len()) ‖ table entries ‖ list(positions)
+//! ```
+//!
+//! The tags are the tag names without `#`, sorted bytewise. A policy selects
+//! nodes by tag, so a tag decides what a node needs: outside the hash, one
+//! could be removed while every acceptance of the node stays. They enter the
+//! node's own hash only — an entry is still the listed node's description and
+//! the comment on it — so retagging a node asks for that node to be accepted
+//! again and no other.
+//!
+//! `items` is the table of the terms, figures and tables the node refers to,
+//! followed by the positions in it that its description refers to. Items are
+//! not read yet, so both are empty and the slot is the two counts `0`. It is
+//! framed now so that a node that refers to no item keeps its hash when items
+//! are read, and the v3 vectors stay valid.
+//!
+//! This layout is frozen by the golden vectors under `tests/golden/hash/v3/`.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -103,6 +141,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
+use crate::manifest::Format;
 use crate::normalize;
 use crate::view::{ArgumentView, Deadline, EvidenceKind, Mode, NodeComments, Property, ViewNode};
 
@@ -240,6 +279,22 @@ pub struct LocalView<'a> {
     discharge: Discharge<'a>,
     /// The direct defeaters' entries, in any order: hashing sorts them.
     defeaters: Vec<ChildContract<'a>>,
+    /// The layout the view is hashed under, with what only that layout
+    /// reads.
+    layout: Layout<'a>,
+}
+
+/// The layout a local view is hashed under, which the format of its project
+/// selects, with the content only that layout reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Layout<'a> {
+    /// The hash v2, of format 2: no tags.
+    V2,
+    /// The hash v3, of format 3.
+    V3 {
+        /// The node's tags without `#`, in any order: hashing sorts them.
+        tags: Vec<&'a str>,
+    },
 }
 
 /// One entry of a list — a supporter or a defeater — as the local view of
@@ -301,6 +356,7 @@ impl<'a> LocalView<'a> {
             comments: None,
             discharge: Discharge::Decomposition(children.into_iter().map(Into::into).collect()),
             defeaters: Vec::new(),
+            layout: Layout::V2,
         }
     }
 
@@ -318,6 +374,7 @@ impl<'a> LocalView<'a> {
             comments: None,
             discharge: Discharge::Decomposition(children.into_iter().map(Into::into).collect()),
             defeaters: Vec::new(),
+            layout: Layout::V2,
         }
     }
 
@@ -335,6 +392,7 @@ impl<'a> LocalView<'a> {
             comments: None,
             discharge: Discharge::Evidence(Interface::Delivered(interface)),
             defeaters: Vec::new(),
+            layout: Layout::V2,
         }
     }
 
@@ -355,6 +413,7 @@ impl<'a> LocalView<'a> {
             comments: None,
             discharge: Discharge::Evidence(Interface::Absent { kind, reference }),
             defeaters: Vec::new(),
+            layout: Layout::V2,
         }
     }
 
@@ -378,6 +437,7 @@ impl<'a> LocalView<'a> {
             comments: None,
             discharge: Discharge::Assertion,
             defeaters: Vec::new(),
+            layout: Layout::V2,
         }
     }
 
@@ -406,7 +466,26 @@ impl<'a> LocalView<'a> {
         }
     }
 
+    /// Makes this the local view of the hash v3, which format 3 uses, with
+    /// the node's `tags`, written without `#`.
+    ///
+    /// The constructors give the view of the hash v2; a node of format 3
+    /// takes this even when it has no tags, since its domain tags are those
+    /// of v3 whatever it carries.
+    #[must_use]
+    pub fn in_v3(self, tags: impl IntoIterator<Item = &'a str>) -> Self {
+        Self {
+            layout: Layout::V3 {
+                tags: tags.into_iter().collect(),
+            },
+            ..self
+        }
+    }
+
     /// Assembles the local view of one projected node.
+    ///
+    /// The format of `view` selects the layout: the hash v2 in format 2, and
+    /// the hash v3, with the node's tags, in format 3.
     ///
     /// `interface` is the evidence interface hash and is consulted for bind
     /// nodes only; every other mode ignores it. A bind given none is the bind
@@ -449,9 +528,13 @@ impl<'a> LocalView<'a> {
                 }
             },
         };
-        Ok(local
+        let local = local
             .with_comments(&node.comments)
-            .with_defeaters(defeater_contracts(view, node)?))
+            .with_defeaters(defeater_contracts(view, node)?);
+        Ok(match view.format {
+            Format::V2 => local,
+            Format::V3 => local.in_v3(node.tags.iter().map(String::as_str)),
+        })
     }
 
     /// The components of this local view in the form they are stored in
@@ -491,6 +574,15 @@ impl<'a> LocalView<'a> {
             ),
             Discharge::Assertion => (Vec::new(), None, None),
         };
+        let tags = match &self.layout {
+            Layout::V2 => None,
+            Layout::V3 { tags } => Some(
+                sorted_tags(tags)
+                    .into_iter()
+                    .map(|tag| (*tag).to_owned())
+                    .collect(),
+            ),
+        };
         StoredView {
             kind: self.mode,
             description: normalize::description(self.description),
@@ -500,6 +592,7 @@ impl<'a> LocalView<'a> {
             defeaters: entries(&self.defeaters),
             interface_hash,
             evidence,
+            tags,
         }
     }
 
@@ -512,9 +605,19 @@ impl<'a> LocalView<'a> {
     #[must_use]
     pub fn view_hash(&self) -> ViewHash {
         let mut preimage = Preimage::default();
-        preimage.field(domain_tag(self.mode).as_bytes());
+        preimage.field(domain_tag(self.mode, &self.layout).as_bytes());
         preimage.field(normalize::description(self.description).as_bytes());
         preimage.list(&annotations(self.deadline));
+        if let Layout::V3 { tags } = &self.layout {
+            preimage.list(&sorted_tags(tags));
+            // The items: the table of the terms, figures and tables the node
+            // refers to, and the positions in it its description refers to.
+            // Items are not read yet, so the node refers to none, and both
+            // lists are empty. Framed now so that reading them is not a
+            // layout change for a node that refers to no item.
+            preimage.list::<&[u8]>(&[]);
+            preimage.list::<&[u8]>(&[]);
+        }
         preimage.list(&canonical_comments(self.comments));
 
         match &self.discharge {
@@ -537,7 +640,7 @@ impl<'a> LocalView<'a> {
     }
 }
 
-/// The components a v2 view hash is computed from, as they are stored beside
+/// The components a view hash is computed from, as they are stored beside
 /// the records: `records/views/<hash in hex>.json`.
 ///
 /// A record names a hash, which says which text was judged only to someone
@@ -574,6 +677,13 @@ pub struct StoredView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub evidence: Option<StoredEvidence>,
+    /// The tags of the node without `#`, sorted bytewise, on a view of the
+    /// hash v3, which format 3 uses: present there even when the node has no
+    /// tags, since it is what says the view is of v3. Absent on a view of the
+    /// hash v2, so a stored view of format 2 reads as it always did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub tags: Option<Vec<String>>,
 }
 
 /// The reference of a bind whose evidence is not imported, as a
@@ -616,8 +726,9 @@ pub enum StoredViewError {
 }
 
 impl StoredView {
-    /// The v2 view hash of the stored components: what the file that holds
-    /// them is named after.
+    /// The view hash of the stored components: what the file that holds them
+    /// is named after. It is the hash v3 when the components hold `tags`, and
+    /// the hash v2 when they do not.
     ///
     /// # Errors
     ///
@@ -671,10 +782,14 @@ impl StoredView {
         if matches!(self.kind, Mode::Bind | Mode::Fiat) && !self.supporters.is_empty() {
             return Err(StoredViewError::UnexpectedSupporters(self.kind));
         }
-        Ok(local
+        let local = local
             .with_comments(&comments)
-            .with_defeaters(stored_contracts(&self.defeaters))
-            .view_hash())
+            .with_defeaters(stored_contracts(&self.defeaters));
+        let local = match &self.tags {
+            None => local,
+            Some(tags) => local.in_v3(tags.iter().map(String::as_str)),
+        };
+        Ok(local.view_hash())
     }
 }
 
@@ -698,14 +813,27 @@ pub enum LocalViewError {
     UndefinedChild { parent: String, child: String },
 }
 
-/// The domain tag separating the four kinds of hash.
-fn domain_tag(mode: Mode) -> &'static str {
-    match mode {
-        Mode::Objective => "inka:objective:v2",
-        Mode::Structure => "inka:structure:v2",
-        Mode::Bind => "inka:bind:v2",
-        Mode::Fiat => "inka:fiat:v2",
+/// The domain tag separating the four kinds of hash, and each layout from
+/// the other.
+fn domain_tag(mode: Mode, layout: &Layout<'_>) -> &'static str {
+    match (layout, mode) {
+        (Layout::V2, Mode::Objective) => "inka:objective:v2",
+        (Layout::V2, Mode::Structure) => "inka:structure:v2",
+        (Layout::V2, Mode::Bind) => "inka:bind:v2",
+        (Layout::V2, Mode::Fiat) => "inka:fiat:v2",
+        (Layout::V3 { .. }, Mode::Objective) => "inka:objective:v3",
+        (Layout::V3 { .. }, Mode::Structure) => "inka:structure:v3",
+        (Layout::V3 { .. }, Mode::Bind) => "inka:bind:v3",
+        (Layout::V3 { .. }, Mode::Fiat) => "inka:fiat:v3",
     }
+}
+
+/// The canonical form of a node's tags: the names without `#`, sorted
+/// bytewise, so that reordering them is not an edit.
+fn sorted_tags<'a>(tags: &[&'a str]) -> Vec<&'a str> {
+    let mut sorted = tags.to_vec();
+    sorted.sort_unstable();
+    sorted
 }
 
 /// The entries of one list in their canonical order: each as its normalized
@@ -1322,6 +1450,68 @@ mod tests {
 
         // Assert: only a bind is discharged against evidence.
         assert_eq!(offered.view_hash(), plain.view_hash());
+    }
+
+    #[test]
+    fn a_view_of_format_3_is_hashed_under_v3_with_the_tags_of_its_node() {
+        // Arrange
+        let mut view = view();
+        view.format = crate::manifest::Format::V3;
+        view.nodes[0].tags = vec!["thermal".to_owned(), "eps".to_owned()];
+        let leaf = view.node("leaf").expect("the fixture defines leaf");
+
+        // Act
+        let local = LocalView::of_node(&view, leaf, None).expect("a fiat builds");
+
+        // Assert
+        assert_eq!(
+            local,
+            LocalView::fiat("taken as given", None)
+                .with_comments(&leaf.comments)
+                .in_v3(["thermal", "eps"])
+        );
+    }
+
+    #[test]
+    fn a_stored_view_of_v3_holds_its_tags_sorted_and_says_v3_without_tags_too() {
+        // Arrange
+        let tagged = LocalView::fiat("claim", None).in_v3(["zeta", "alpha"]);
+        let untagged = LocalView::fiat("claim", None).in_v3([]);
+        let v2 = LocalView::fiat("claim", None);
+
+        // Act
+        let stored = [tagged.stored(), untagged.stored(), v2.stored()];
+        let json: Vec<serde_json::Value> = stored
+            .iter()
+            .map(|view| serde_json::to_value(view).expect("serializes"))
+            .collect();
+
+        // Assert: the key is there on a view of v3, even empty, and absent
+        // on a view of v2, which reads as it always did.
+        assert_eq!(json[0]["tags"], serde_json::json!(["alpha", "zeta"]));
+        assert_eq!(json[1]["tags"], serde_json::json!([]));
+        assert_eq!(json[2].get("tags"), None);
+        for (view, local) in stored.iter().zip([&tagged, &untagged, &v2]) {
+            assert_eq!(view.view_hash(), Ok(local.view_hash()));
+        }
+    }
+
+    #[test]
+    fn v3_keeps_apart_what_v2_does_and_v2_from_itself() {
+        // Arrange & Act
+        let v2 = LocalView::fiat("claim", None).view_hash();
+        let untagged = LocalView::fiat("claim", None).in_v3([]).view_hash();
+        let tagged = LocalView::fiat("claim", None).in_v3(["eps"]).view_hash();
+        let reordered = LocalView::fiat("claim", None).in_v3(["b", "a"]).view_hash();
+        let sorted = LocalView::fiat("claim", None).in_v3(["a", "b"]).view_hash();
+        // A tag is one field: two tags never read as one that joins them.
+        let joined = LocalView::fiat("claim", None).in_v3(["ab"]).view_hash();
+
+        // Assert
+        assert_ne!(v2, untagged);
+        assert_ne!(untagged, tagged);
+        assert_eq!(reordered, sorted);
+        assert_ne!(sorted, joined);
     }
 
     #[test]

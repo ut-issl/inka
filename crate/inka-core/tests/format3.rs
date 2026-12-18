@@ -1,7 +1,7 @@
 //! Format 3 as far as it is built: a project names it, reads the policy that
 //! `[policy]` names, and takes its phases from the policy
-//! (`docs/en/design/policy-language.md`). Its hashes and records are still
-//! those of format 2.
+//! (`docs/en/design/policy-language.md`). It hashes under the hash v3; its
+//! records are still those of format 2.
 
 use std::fs;
 
@@ -277,4 +277,21 @@ fn check_says_that_format_3_is_experimental() {
             .any(|warning| warning.message.starts_with("format 3 is experimental")),
         "{warnings:?}"
     );
+}
+
+#[test]
+fn check_reports_a_tag_written_twice_on_one_block() {
+    // Arrange
+    let leaf = "fiat leaf #eps #eps {\n    ```\n    the leaf\n    ```\n}\n\n".to_owned();
+    let project = format_3(&[root_with("leaf"), leaf], None);
+
+    // Act
+    let loaded = load_project(project.dir.path())
+        .result
+        .expect("the project loads");
+    let errors = graph::check(&loaded).errors;
+
+    // Assert
+    let messages: Vec<&str> = errors.iter().map(|error| error.message.as_str()).collect();
+    assert_eq!(messages, ["duplicate tag `#eps`"]);
 }

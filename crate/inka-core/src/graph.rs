@@ -36,6 +36,7 @@ use crate::deadline;
 use crate::interpolate::RenderedDescription;
 use crate::project::Project;
 use crate::source::{Diagnostics, Error, Warning};
+use crate::tags;
 
 /// Identity of a node in the argument graph.
 ///
@@ -763,9 +764,10 @@ fn reach(graph: &DiGraph<&Block<RenderedDescription>, EdgeKind>) -> Vec<Reached>
 /// ids, duplicate or undefined references) and shape problems (a missing
 /// objective, cycles, a node on both sides, unreachable nodes) come back as
 /// one [`Diagnostics`] either way, together with every `until:` naming a
-/// phase the manifest does not declare and every warning the sources raised
-/// when they were read, and, for a project with a policy, what the policy
-/// check finds. A project with no blocks has no objective, so an empty
+/// phase the manifest does not declare, every tag a block of format 3 writes
+/// twice, every warning the sources raised when they were read, and, for a
+/// project with a policy, what the policy check finds. A project with no
+/// blocks has no objective, so an empty
 /// argument is rejected here too.
 #[must_use]
 pub fn check(project: &Project) -> Diagnostics {
@@ -784,6 +786,10 @@ pub fn check_with(project: &Project, single_points: bool) -> Diagnostics {
     errors.extend(deadline::check(
         &project.blocks,
         &project.manifest.phases,
+        project.manifest.project.format,
+    ));
+    errors.extend(tags::check(
+        &project.blocks,
         project.manifest.project.format,
     ));
     let mut warnings = [project.source_warnings.clone(), warnings].concat();
@@ -805,8 +811,8 @@ pub fn check_with(project: &Project, single_points: bool) -> Diagnostics {
     }
     if project.manifest.project.format.is_experimental() {
         warnings.push(Warning::unanchored(
-            "format 3 is experimental: it is built a piece at a time, its hashes and records are \
-             still those of format 2, and its policy is checked and read for its phases only",
+            "format 3 is experimental: it is built a piece at a time, and its records are still \
+             those of format 2",
         ));
     }
     Diagnostics { errors, warnings }

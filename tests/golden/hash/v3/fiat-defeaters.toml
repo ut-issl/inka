@@ -1,0 +1,21 @@
+# A fiat without tags, with a deadline and two counterclaims, one entry
+# commented.
+kind = "fiat"
+description = "the loaded propellant covers every planned manoeuvre"
+normalized = "the loaded propellant covers every planned manoeuvre"
+tags = []
+view_hash = "sha256:8bfbe4865ef40b2a25a6c4070c414c6aef3d68b4b98e59693f0343fb7842677a"
+
+[annotations]
+until = "FM"
+promote = "bind"
+
+[comments]
+until = "awaiting the tank test"
+
+[[defeaters]]
+description = "the leak rate of the tank has not been measured"
+
+[[defeaters]]
+description = "the manoeuvre plan has grown since the budget was made"
+comment = "see the minutes of the review"

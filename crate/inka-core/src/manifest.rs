@@ -58,9 +58,10 @@ pub struct ProjectSection {
 /// The layout of a project's hashes and records, named by `project.format`.
 ///
 /// Format 2 has the hash v2 and the record v2. Format 3 adds the policy
-/// (`docs/en/design/policy-language.md`); it is built a piece at a time and
-/// is experimental until it is complete, and until then it lays out its
-/// hashes and records as format 2 does. The manifest refuses format 1 with
+/// (`docs/en/design/policy-language.md`) and the hash v3, which holds the
+/// tags of a node; it is built a piece at a time and is experimental until
+/// it is complete, and until then it lays out its records as format 2 does.
+/// The manifest refuses format 1 with
 /// how to move ([`FORMAT_1_MOVED`]). The format is not the version of inka —
 /// it says how records and hashes are laid out, not which release computes
 /// them.
@@ -70,8 +71,8 @@ pub enum Format {
     /// The hash v2 and the record v2.
     #[default]
     V2,
-    /// The policy, with the hash and the record of format 2 until the hash
-    /// v3 and the record v3 are built. Experimental.
+    /// The policy and the hash v3, with the record of format 2 until the
+    /// record v3 is built. Experimental.
     V3,
 }
 

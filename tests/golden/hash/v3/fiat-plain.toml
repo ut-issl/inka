@@ -1,0 +1,8 @@
+# A fiat with its description and one tag. The text is that of the v2
+# vector of the same name, whose hash this is not: the domain tag is v3,
+# and the tag is in the hash.
+kind = "fiat"
+description = "the mass properties match the flight model"
+normalized = "the mass properties match the flight model"
+tags = ["structure_team"]
+view_hash = "sha256:932c3d3736489a120a438a1b1a236007ef53aba8c3c7e2dd37664e6fd5b2a0f8"

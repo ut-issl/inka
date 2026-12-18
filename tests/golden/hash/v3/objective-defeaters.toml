@@ -1,0 +1,30 @@
+# An objective with two tags, every anchor it can carry commented, the full
+# deadline group, and a counterclaim hung from it. The tags come after the
+# annotations and before the comments.
+kind = "objective"
+description = "the satellite keeps its orbit for the mission lifetime"
+normalized = "the satellite keeps its orbit for the mission lifetime"
+tags = ["mission", "aocs"]
+view_hash = "sha256:9f01c4e893668a26f4041aa025eff8ed7112aa2a13729af9ffc259c3a09cfee7"
+
+[annotations]
+until = "CDR"
+promote = "structure"
+
+[comments]
+block = "the mission statement"
+supporters = "one per resource"
+defeaters = "raised at the design review"
+until = "until the orbit analysis is rerun"
+promote = "split by phase then"
+
+[[supporters]]
+description = "the thruster delivers the impulse each manoeuvre needs"
+
+[[supporters]]
+description = "the loaded propellant covers every planned manoeuvre"
+comment = "the budget of issue 4"
+
+[[defeaters]]
+description = "drag at solar maximum is higher than the budget assumes"
+comment = "raised against the whole claim"
