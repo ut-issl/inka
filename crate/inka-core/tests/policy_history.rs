@@ -135,11 +135,12 @@ fn commit_as_in(branch: &Project, project: &Project) -> Files {
 }
 
 /// One commit as the history gives it: its files, and the paths it holds
-/// as symbolic links.
+/// as symbolic links and as submodules.
 #[derive(Clone, Default)]
 struct Snapshot {
     files: Files,
     links: BTreeSet<PathBuf>,
+    submodules: BTreeSet<PathBuf>,
 }
 
 impl Snapshot {
@@ -148,6 +149,7 @@ impl Snapshot {
         Self {
             files: files.clone(),
             links: BTreeSet::new(),
+            submodules: BTreeSet::new(),
         }
     }
 
@@ -175,6 +177,7 @@ fn parent(id: &str, commit: &Snapshot) -> Parent {
         id: id.to_owned(),
         files: commit.files.clone(),
         links: commit.links.clone(),
+        submodules: commit.submodules.clone(),
     }
 }
 
@@ -199,6 +202,7 @@ fn one_step_of(project: &Project, head: &Snapshot, parents: &[(&str, &Snapshot)]
         id: String::new(),
         head: head.files.clone(),
         links: head.links.clone(),
+        submodules: head.submodules.clone(),
         parents: parents
             .iter()
             .map(|(id, commit)| parent(id, commit))
@@ -241,6 +245,7 @@ fn over_of(
         id: (*last).to_owned(),
         head: held(last).files.clone(),
         links: held(last).links.clone(),
+        submodules: held(last).submodules.clone(),
         ..Committed::default()
     }));
     storage.set_range(Ok(Range {
@@ -254,6 +259,7 @@ fn over_of(
                     id: (*id).to_owned(),
                     head: held(id).files.clone(),
                     links: held(id).links.clone(),
+                    submodules: held(id).submodules.clone(),
                     parents: parents.iter().map(|id| parent(id, held(id))).collect(),
                 },
             })
@@ -966,8 +972,9 @@ fn a_commit_whose_records_do_not_read_says_that_its_versions_were_not_checked() 
     );
     let by_eval = one_step(&project, &broken, &[("aaaaaaa", &founded)]);
 
-    // Assert: a range says so. The check of one step leaves it to the
-    // evaluation that follows, which names the line.
+    // Assert: a range says so, and so does the check of one step, of
+    // `HEAD`: it does not leave it to the evaluation that follows, which
+    // reads the working tree and not the commit.
     assert_eq!(
         since,
         [
@@ -975,7 +982,13 @@ fn a_commit_whose_records_do_not_read_says_that_its_versions_were_not_checked() 
              policy they name were not checked against the history"
         ]
     );
-    assert_eq!(by_eval, [] as [&str; 0]);
+    assert_eq!(
+        by_eval,
+        [
+            "records: the records of HEAD cannot be read, so the versions of the policy they \
+             name were not checked against the history"
+        ]
+    );
 }
 
 #[test]
@@ -1001,10 +1014,7 @@ fn record_lines_and_stored_versions_that_do_not_read_are_each_said_and_the_versi
     ));
     let by_eval = of_the_versions(one_step(&project, &broken, &[("aaaaaaa", &founded)]));
 
-    // Assert: a range says both. The check of one step leaves the record
-    // lines to the evaluation that follows, which names the line, and
-    // says the stored versions itself: a working tree of format 2 is
-    // evaluated without them.
+    // Assert: a range says both, and so does the check of one step.
     assert_eq!(
         since,
         [
@@ -1017,8 +1027,10 @@ fn record_lines_and_stored_versions_that_do_not_read_are_each_said_and_the_versi
     assert_eq!(
         by_eval,
         [
+            "records: the records of HEAD cannot be read, so the versions of the policy they \
+             name were not checked against the history",
             "records/policies: the stored versions of the policy of HEAD cannot be read, so \
-             the versions of the policy were not checked against the history"
+             the versions of the policy were not checked against the history",
         ]
     );
 }
@@ -1306,8 +1318,8 @@ fn expected(is: Is, of_a_parent: bool, by_eval: bool) -> Vec<String> {
             "inka.toml: the policy file the manifest of {parents} names cannot be read from \
              that commit, so the versions of the policy of {commit} were {not_checked}"
         ),
-        // Of `HEAD`, the evaluation that follows names the line.
-        (Is::RecordsNotRead, false) if by_eval => return Vec::new(),
+        // Of `HEAD` as of any other commit: the evaluation that follows
+        // reads the working tree, and is not relied on to say it.
         (Is::RecordsNotRead, false) => format!(
             "records: the records of {commit} cannot be read, so the versions of the policy \
              they name were {not_checked}"
@@ -1379,6 +1391,10 @@ fn a_state_the_check_cannot_read_is_never_taken_for_one_without_a_policy() {
         state.links.insert(path);
         state
     };
+    let as_a_submodule = |mut state: Snapshot, path: PathBuf| {
+        state.submodules.insert(path);
+        state
+    };
     let naming = |file: &str| with(&manifest, manifest_naming(file).as_bytes());
     let founded_manifest = manifest_naming("project.inkapolicy");
     // A text that is no policy, stored under the name it hashes to.
@@ -1411,6 +1427,11 @@ fn a_state_the_check_cannot_read_is_never_taken_for_one_without_a_policy() {
             "a directory where the manifest goes, with a symbolic link alone below it",
             Is::ManifestNotRead,
             linked(without(&manifest), manifest.join("inka.toml")),
+        ),
+        (
+            "a submodule where the manifest goes",
+            Is::ManifestNotRead,
+            as_a_submodule(without(&manifest), manifest.clone()),
         ),
         (
             "a manifest that is not UTF-8",
@@ -1514,6 +1535,21 @@ fn a_state_the_check_cannot_read_is_never_taken_for_one_without_a_policy() {
             with(&root.join("sub/kept"), b"").and_naming("sub/../project.inkapolicy"),
         ),
         (
+            "a `..` over a file of the commit",
+            Is::PolicyNotRead,
+            with(&root.join("blocked"), b"").and_naming("blocked/../project.inkapolicy"),
+        ),
+        (
+            "a `..` over a file below a directory of the commit",
+            Is::PolicyNotRead,
+            with(&root.join("sub/blocked"), b"").and_naming("sub/blocked/../../project.inkapolicy"),
+        ),
+        (
+            "a `..` over a name the commit does not hold",
+            Is::Read,
+            naming("absent/../project.inkapolicy"),
+        ),
+        (
             "a `..` over a symbolic link of the commit",
             Is::PolicyNotRead,
             linked(naming("sub/../project.inkapolicy"), root.join("sub")),
@@ -1615,6 +1651,11 @@ fn a_state_the_check_cannot_read_is_never_taken_for_one_without_a_policy() {
             "a record file that is a symbolic link",
             Is::RecordsNotRead,
             linked(founded.clone(), store.join("mallory.jsonl")),
+        ),
+        (
+            "a directory of the stored versions that is a submodule",
+            Is::RecordsNotRead,
+            as_a_submodule(without(&stored), store.join("policies")),
         ),
         (
             "a directory of the stored versions that is a symbolic link",
@@ -1794,10 +1835,12 @@ fn what_a_commit_of_format_2_has_under_the_directory_of_the_versions_is_not_held
         id: String::new(),
         head: with.clone(),
         links: links.clone(),
+        submodules: BTreeSet::new(),
         parents: vec![Parent {
             id: "aaaaaaa".to_owned(),
             files: with.clone(),
             links,
+            submodules: BTreeSet::new(),
         }],
     }));
     let in_the_tree = check(root, &storage, Issuers::shipped()).expect("the history is read");
@@ -2533,6 +2576,7 @@ fn of_two_parents(
         id: String::new(),
         head: head.clone(),
         links: BTreeSet::new(),
+        submodules: BTreeSet::new(),
         parents: vec![parent("aaaaaaa", parents[0]), parent("bbbbbbb", parents[1])],
     }));
     let of_the_policy = [

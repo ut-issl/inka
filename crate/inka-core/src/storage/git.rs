@@ -92,10 +92,14 @@ pub(super) fn files_at(
         return Err(Unread::Earlier);
     }
     let commit = text(&resolved.stdout);
-    let listed = place.listed(&commit).map_err(|error| match error {
+    let mut listed = place.listed(&commit).map_err(|error| match error {
         Unread::Parent => Unread::Earlier,
         other => other,
     })?;
+    // The files under the directory: what the commit holds as a file at
+    // the path of the directory itself is not one of them, and is not
+    // read.
+    (listed.files).retain(|path, _| place.spots.iter().all(|spot| *path != spot.dir));
     let blobs: BTreeSet<&str> = listed.files.values().map(String::as_str).collect();
     let contents = place.contents(&blobs)?;
     let mut files = BTreeMap::new();
@@ -494,6 +498,7 @@ impl Place {
             id,
             head: files(&head_files),
             links: head_files.links.clone(),
+            submodules: head_files.submodules.clone(),
             parents: ids
                 .into_iter()
                 .zip(&parent_files)
@@ -501,6 +506,7 @@ impl Place {
                     id,
                     files: files(listed),
                     links: listed.links.clone(),
+                    submodules: listed.submodules.clone(),
                 })
                 .collect(),
         })
@@ -508,11 +514,12 @@ impl Place {
 
     /// What `commit` holds at the paths and under them: each file by the
     /// path the core forms for it, with the id of its content, and the paths
-    /// that are symbolic links.
+    /// that are symbolic links or submodules.
     ///
     /// A link is not among the files: what a commit holds of it is where it
     /// leads, not the content read through it. A path that is asked for may
-    /// itself be one.
+    /// itself be one. Neither is a submodule, of which a commit holds the
+    /// id of a commit of another repository: it is not read.
     fn listed(&self, commit: &str) -> Result<Listed, Unread> {
         let mut listed = Listed::default();
         // Git lists a whole commit when it is given no path: nothing is
@@ -562,7 +569,10 @@ impl Place {
             else {
                 return Err(Unread::Parent);
             };
-            if kind != "blob" {
+            // A submodule is a commit of another repository: it is named,
+            // and nothing of it is read.
+            let submodule = kind == "commit";
+            if kind != "blob" && !submodule {
                 continue;
             }
             let named = &entry[tab + 1..];
@@ -581,7 +591,9 @@ impl Place {
                     }
                 }
                 found = true;
-                if mode == "120000" {
+                if submodule {
+                    listed.submodules.insert(path);
+                } else if mode == "120000" {
                     listed.links.insert(path);
                 } else {
                     listed.files.insert(path, blob.to_owned());
@@ -719,6 +731,8 @@ struct Listed {
     files: BTreeMap<PathBuf, String>,
     /// The paths that are symbolic links.
     links: BTreeSet<PathBuf>,
+    /// The paths that are submodules.
+    submodules: BTreeSet<PathBuf>,
 }
 
 /// Runs git in `directory` and waits for it.
@@ -807,7 +821,7 @@ mod tests {
     use std::path::Path;
     use std::process::Command;
 
-    use super::{Unread, committed, porcelain};
+    use super::{Unread, committed, files_at, porcelain};
 
     /// Runs git in `directory`, with nothing of the user's configuration.
     fn git(directory: &Path, arguments: &[&str]) {
@@ -879,6 +893,43 @@ mod tests {
         assert!(full.parents[0].files.is_empty() && full.parents[0].links.is_empty());
         assert_eq!(shallow, Err(Unread::Parent));
         assert_eq!(with_a_path, Err(Unread::Parent));
+    }
+
+    #[test]
+    fn a_file_at_the_path_of_a_directory_is_not_one_of_the_files_under_it() {
+        // Arrange: a commit that holds a file where the directory of the
+        // records goes, and a commit that holds a file under it.
+        let root = tempfile::tempdir().expect("a directory");
+        let repo = root.path().join("repo");
+        git(root.path(), &["init", "--quiet", "repo"]);
+        std::fs::write(repo.join("records"), "no directory\n").expect("the file writes");
+        git(&repo, &["add", "records"]);
+        git(&repo, &["commit", "--quiet", "-m", "a file"]);
+        git(&repo, &["rm", "--quiet", "records"]);
+        std::fs::create_dir(repo.join("records")).expect("the directory creates");
+        std::fs::write(repo.join("records/alice.jsonl"), "one\n").expect("the file writes");
+        git(&repo, &["add", "records"]);
+        git(&repo, &["commit", "--quiet", "-m", "a directory"]);
+        let records = Path::new("records");
+
+        // Act
+        let of_the_file = files_at(&repo, records, "HEAD~1");
+        let of_the_directory = files_at(&repo, records, "HEAD");
+        let committed = committed(&repo, &[records]).expect("the history is read");
+
+        // Assert: no file is under a path that is a file. A path that is
+        // asked of `HEAD` and its parents names one file as well as a
+        // directory, and the file is given there.
+        assert_eq!(of_the_file, Ok(std::collections::BTreeMap::new()));
+        let under: Vec<_> = of_the_directory
+            .expect("the commit is read")
+            .into_keys()
+            .collect();
+        assert_eq!(under, [repo.join("records/alice.jsonl")]);
+        assert_eq!(
+            committed.parents[0].files.get(&repo.join("records")),
+            Some(&b"no directory\n".to_vec())
+        );
     }
 
     #[test]

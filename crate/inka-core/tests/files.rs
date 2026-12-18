@@ -1641,11 +1641,11 @@ fn the_check_of_one_step_finds_a_line_a_parent_holds_and_the_tip_lacks() {
 }
 
 #[test]
-fn the_check_of_one_step_says_the_versions_of_a_policy_of_format_3_are_not_checked() {
+fn the_check_of_one_step_is_of_the_records_alone_and_says_nothing_of_the_versions_of_a_policy() {
     // Arrange: a project of format 3 as a page reads it, with the store of
     // its tip and of the parent of the tip, which holds a line the tip
     // lacks. A page hands over what the commits hold under the store of
-    // records alone: no manifest, no policy file, no stored version.
+    // records alone: no manifest, no policy file.
     let store = |lines: &str| -> Files {
         Files::from([("records/alice.jsonl".to_owned(), lines.as_bytes().to_vec())])
     };
@@ -1662,14 +1662,8 @@ fn the_check_of_one_step_says_the_versions_of_a_policy_of_format_3_are_not_check
         files.insert("inka.toml".to_owned(), manifest.as_bytes().to_vec());
         files
     };
-    let of_format_3 = read_as(
-        "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
-         [policy]\nfile = \"project.inkapolicy\"\n",
-    );
-    let of_format_2 = read_as(
-        "[project]\nname = \"t\"\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n\
-         [values]\nfiles = []\n",
-    );
+    let of_format_3 = read_as(OF_FORMAT_3);
+    let of_format_2 = read_as(OF_FORMAT_2);
     let parents = [("1a2b3c4".to_owned(), parent)];
 
     // Act
@@ -1678,19 +1672,64 @@ fn the_check_of_one_step_says_the_versions_of_a_policy_of_format_3_are_not_check
     let in_format_2 =
         files::history_check(&of_format_2, &tip, &parents).expect("paths inside the project");
 
-    // Assert: the record lines are compared in both; in format 3 the
-    // versions of the policy are said not to be checked, and are not passed
-    // as those of a project without a policy.
-    assert_eq!(in_format_2.len(), 1, "{in_format_2:?}");
-    assert!(in_format_2[0].contains("line 1"), "{in_format_2:?}");
+    // Assert: the record lines are compared in both, and that is all that
+    // is returned: what a page lists as missing records holds no line
+    // about the versions of the policy, which this check does not make.
     assert_eq!(
-        in_format_3,
+        in_format_2,
         [
-            in_format_2[0].clone(),
-            "inka.toml: the manifests of HEAD and of its parents, or the policy files they name, \
-             could not be read from the history (this storage keeps no history), so the \
-             versions of the policy of HEAD were not checked against the history"
-                .to_owned(),
+            "records/alice.jsonl: line 1 of parent commit 1a2b3c4 is missing from HEAD and from \
+             the working tree"
+        ]
+    );
+    assert_eq!(in_format_3, in_format_2);
+}
+
+/// A manifest of format 3 that names a policy file, and one of format 2.
+const OF_FORMAT_3: &str = "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+                           [policy]\nfile = \"project.inkapolicy\"\n";
+const OF_FORMAT_2: &str = "[project]\nname = \"t\"\n\n[phases]\norder = [\"M1\"]\n\
+                           current = \"M1\"\n\n[values]\nfiles = []\n";
+
+#[test]
+fn the_check_of_one_step_does_not_take_a_link_at_the_stored_versions_for_one_of_the_records() {
+    // Arrange: a branch whose commits hold a symbolic link at
+    // `records/policies`, and every record line. A page hands over no
+    // manifest of a commit, so which of them is of format 3 is not known
+    // here.
+    let held = files::Committed {
+        files: Files::from([("records/alice.jsonl".to_owned(), b"{\"a\":1}\n".to_vec())]),
+        links: vec!["records/policies".to_owned()],
+    };
+    let with_a_linked_view = files::Committed {
+        links: vec!["records/policies".to_owned(), "records/views".to_owned()],
+        ..held.clone()
+    };
+    let read_as = |manifest: &str| -> Files {
+        let mut files = held.files.clone();
+        files.insert("inka.toml".to_owned(), manifest.as_bytes().to_vec());
+        files
+    };
+    let parents = [("1a2b3c4".to_owned(), held.clone())];
+
+    // Act
+    let in_format_2 = files::history_check(&read_as(OF_FORMAT_2), &held, &parents)
+        .expect("paths inside the project");
+    let in_format_3 = files::history_check(&read_as(OF_FORMAT_3), &held, &parents)
+        .expect("paths inside the project");
+    let with_a_view = files::history_check(&read_as(OF_FORMAT_2), &with_a_linked_view, &parents)
+        .expect("paths inside the project");
+
+    // Assert: the directory of the stored versions is no part of the
+    // records, in a project of either format, and the check holds. A link
+    // at a directory of the records is still named.
+    assert_eq!(in_format_2, [] as [&str; 0]);
+    assert_eq!(in_format_3, [] as [&str; 0]);
+    assert_eq!(
+        with_a_view,
+        [
+            "records/views: a symbolic link in HEAD: a directory of records committed as a \
+             symbolic link cannot be checked against the history; commit the directory itself"
         ]
     );
 }

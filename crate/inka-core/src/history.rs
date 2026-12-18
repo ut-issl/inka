@@ -232,10 +232,10 @@ pub enum What {
     PolicyRemoved,
     /// The directory of the records of the commit, whose record lines do
     /// not read, or which holds a symbolic link where the check looks: the
-    /// versions they name were not checked. Said of a commit of a range;
-    /// of `HEAD` in the check of one step the evaluation that follows says
-    /// it, with the line, and a symbolic link is named by itself
-    /// ([`What::Link`]).
+    /// versions they name were not checked. Said of `HEAD` as of any other
+    /// commit: the evaluation that follows reads the working tree, which
+    /// may hold other lines or be of another format, and may name the line
+    /// as well. A symbolic link is also named by itself ([`What::Link`]).
     Unreadable,
     /// The manifest of the commit, which names a policy file the commit
     /// cannot supply: one outside the project, or one the commit does not
@@ -568,14 +568,11 @@ pub fn check(
         // and that alone is said.
         Err(reason) => vec![(project_dir.join(MANIFEST), What::PoliciesUnread(reason))],
     };
-    // Record lines of `HEAD` that do not read are in the working tree as
-    // well, or are reported as missing from it: the evaluation that
-    // follows says which line does not read, and why. A symbolic link is
-    // named above. Stored versions that do not read are said here
-    // ([`What::VersionsUnreadable`]): the evaluation of a working tree of
-    // format 2 does not read them.
-    let of_versions = (of_versions.into_iter()).filter(|(_, what)| *what != What::Unreadable);
-    missing.extend(of_versions.map(|(path, what)| {
+    // Everything that was not checked is said, of `HEAD` as of a parent:
+    // the evaluation that follows reads the working tree, in the format
+    // the working tree names, and is not relied on to say of a commit
+    // what does not read in it.
+    missing.extend(of_versions.into_iter().map(|(path, what)| {
         let found = Missing {
             path,
             what,
@@ -855,9 +852,11 @@ fn put_together(committed: &mut Committed, read: Committed) -> Result<(), Unread
     }
     committed.head.extend(read.head);
     committed.links.extend(read.links);
+    committed.submodules.extend(read.submodules);
     for (parent, same) in committed.parents.iter_mut().zip(read.parents) {
         parent.files.extend(same.files);
         parent.links.extend(same.links);
+        parent.submodules.extend(same.submodules);
     }
     Ok(())
 }
@@ -1231,12 +1230,24 @@ fn policies_of_range(
 type Files = BTreeMap<PathBuf, Vec<u8>>;
 
 /// One state of a step, the commit or a parent of it, as the readings gave
-/// it: its files and what it holds as symbolic links, at the paths that
-/// were asked for and under them.
+/// it: its files and what it holds as symbolic links and as submodules, at
+/// the paths that were asked for and under them.
 #[derive(Clone, Copy)]
 struct State<'a> {
     files: &'a Files,
     links: &'a BTreeSet<PathBuf>,
+    submodules: &'a BTreeSet<PathBuf>,
+}
+
+impl State<'_> {
+    /// Whether the state holds a symbolic link or a submodule at `path` or
+    /// at a directory above it: what it has at `path` is then no file of
+    /// its own, and is not known.
+    fn holds_no_file_of_its_own_at(self, path: &Path) -> bool {
+        (self.links.iter())
+            .chain(self.submodules)
+            .any(|held| path.starts_with(held))
+    }
 }
 
 impl<'a> State<'a> {
@@ -1245,6 +1256,7 @@ impl<'a> State<'a> {
         Self {
             files: &committed.head,
             links: &committed.links,
+            submodules: &committed.submodules,
         }
     }
 
@@ -1252,6 +1264,7 @@ impl<'a> State<'a> {
         Self {
             files: &parent.files,
             links: &parent.links,
+            submodules: &parent.submodules,
         }
     }
 }
@@ -1269,7 +1282,8 @@ enum Named {
         /// name before it: the one path the commit is asked for.
         file: PathBuf,
         /// The paths a `..` stepped back over, from the project directory:
-        /// `sub` of `sub/../project.inkapolicy`.
+        /// `sub` of `sub/../project.inkapolicy`. Each must be a directory
+        /// for the path to lead to the file.
         stepped_over: Vec<PathBuf>,
     },
     /// A path that does not stay inside the project directory, or names
@@ -1283,7 +1297,7 @@ enum Named {
 /// A state without a manifest holds no project, and names no policy: that
 /// is a fact the commit gives whole. A manifest the state holds and that
 /// does not read is another thing ([`NotRead::Manifest`]): a symbolic link,
-/// a directory, whether files or symbolic links are below it, bytes that
+/// a submodule, a directory, whatever is below it, bytes that
 /// are not UTF-8, or a text this inka does not parse as a manifest and that does not say it is of another format than
 /// 3 ([`says_another_format`]). The version of inka a manifest names is
 /// not held against the one that runs: a commit is read by the inka that
@@ -1294,21 +1308,23 @@ enum Named {
 /// `project.inkapolicy`. That is the file the loader reads
 /// ([`crate::project`]) where the name stepped over is a directory. Where
 /// the commit holds a symbolic link there, the loader follows the link
-/// before it steps back, and reads another file: the names stepped over
-/// are given, and [`held_of`] holds them against the links of the state.
-/// Only the names are read here, since a commit is asked for one path and
-/// follows no link.
+/// before it steps back, and reads another file; where it holds a file
+/// there, the loader cannot step through it, and reads none. The names
+/// stepped over are given, and [`held_of`] holds them against the links
+/// and the files of the state. Only the names are read here, since a
+/// commit is asked for one path and follows no link.
 fn policy_named(project_dir: &Path, state: State) -> Result<Named, NotRead> {
     let at = project_dir.join(MANIFEST);
     let Some(manifest) = state.files.get(&at) else {
         // Something else than a file where the manifest goes: a symbolic
-        // link, or a directory, which a commit holds by what is below it,
-        // files or symbolic links.
+        // link, a submodule, or a directory, which a commit holds by what
+        // is below it, files, symbolic links or submodules.
         let file_below =
             (state.files.range(at.clone()..).next()).is_some_and(|(path, _)| path.starts_with(&at));
-        let link_there_or_below =
-            (state.links.range(at.clone()..).next()).is_some_and(|path| path.starts_with(&at));
-        return if file_below || link_there_or_below {
+        let there_or_below = |held: &BTreeSet<PathBuf>| {
+            (held.range(at.clone()..).next()).is_some_and(|path| path.starts_with(&at))
+        };
+        return if file_below || there_or_below(state.links) || there_or_below(state.submodules) {
             Err(NotRead::Manifest)
         } else {
             Ok(Named::Before)
@@ -1370,7 +1386,8 @@ fn says_another_format(text: &str) -> bool {
 /// Adds to `policies` what is asked of the history for the policy files
 /// the manifests of `committed` name, that of the commit and those of its
 /// parents: each file, and each name a `..` of its path steps over, which
-/// is asked so that a symbolic link the commit holds there is seen.
+/// is asked so that a symbolic link or a file the commit holds there is
+/// seen.
 fn policies_named(project_dir: &Path, committed: &Committed, policies: &mut BTreeSet<PathBuf>) {
     let states = committed
         .parents
@@ -1415,8 +1432,8 @@ enum NotRead {
     /// manifest that names none is another thing, a state without a
     /// policy.
     Policy,
-    /// Its record lines, or a symbolic link it holds where a record file,
-    /// a stored version or one of their directories goes.
+    /// Its record lines, or a symbolic link or a submodule it holds where
+    /// a record file, a stored version or one of their directories goes.
     Records,
     /// Its stored versions.
     Versions,
@@ -1506,14 +1523,17 @@ fn held_of(project_dir: &Path, state: State, issuers: &Issuers) -> Held {
         Ok(Named::Elsewhere) => return Held::NotRead(vec![NotRead::Policy]),
         Ok(Named::Inside { file, stepped_over }) => {
             // A link the state holds at a name a `..` steps over leads the
-            // loader to another file than the one asked for here.
-            let through_a_link = stepped_over
-                .iter()
-                .any(|name| state.links.contains(&project_dir.join(name)));
+            // loader to another file than the one asked for here, and a
+            // file it holds there is no directory to step back from: the
+            // loader opens nothing through it.
+            let through_no_directory = stepped_over.iter().any(|name| {
+                let name = project_dir.join(name);
+                state.links.contains(&name) || state.files.contains_key(&name)
+            });
             // A file the state holds as a symbolic link is not among its
             // files, and neither is one it does not hold.
             let text = (state.files.get(&project_dir.join(file)))
-                .filter(|_| !through_a_link)
+                .filter(|_| !through_no_directory)
                 .and_then(|text| std::str::from_utf8(text).ok());
             match text {
                 Some(text) => Some(text),
@@ -1555,8 +1575,8 @@ fn held_of(project_dir: &Path, state: State, issuers: &Issuers) -> Held {
 ///   verify is not passed over for one that does.
 /// - A stored version does not read when it is not UTF-8 or does not hash
 ///   to its name.
-/// - A symbolic link where one of them goes, or one of their directories,
-///   is said with the record lines, and nothing is read.
+/// - A symbolic link or a submodule where one of them goes, or one of
+///   their directories, is said with the record lines, and nothing is read.
 fn read_store(
     project_dir: &Path,
     state: State,
@@ -1564,7 +1584,7 @@ fn read_store(
 ) -> Result<Records, Vec<NotRead>> {
     let records_dir = project_dir.join(RECORDS_DIR);
     let covered = |path: &PathBuf| link_of(&records_dir, path, true).is_some();
-    if state.links.iter().any(covered) {
+    if (state.links.iter()).chain(state.submodules).any(covered) {
         return Err(vec![NotRead::Records]);
     }
     let mut seen = HashSet::new();
@@ -1860,13 +1880,13 @@ fn versions_of_step(
 ///
 /// That no parent has a line is said of every parent, by the bytes of its
 /// file, whether its record lines read as records or not. A parent that
-/// holds a symbolic link at the file or at a directory above it holds
-/// where the link leads, and not the lines: it may have any of them, and
-/// no line is said to be added.
+/// holds a symbolic link or a submodule at the file or at a directory
+/// above it does not hold the lines: it may have any of them, and no line
+/// is said to be added.
 fn added_by(lines: &[&[u8]], path: &Path, parents: &[State]) -> Vec<bool> {
     let mut added = vec![true; lines.len()];
     for parent in parents {
-        if parent.links.iter().any(|link| path.starts_with(link)) {
+        if parent.holds_no_file_of_its_own_at(path) {
             return vec![false; lines.len()];
         }
         let theirs = (parent.files.get(path))
@@ -2112,6 +2132,7 @@ mod tests {
             id: id.to_owned(),
             files: files(held),
             links: BTreeSet::new(),
+            submodules: BTreeSet::new(),
         }
     }
 
@@ -2126,6 +2147,7 @@ mod tests {
             id: "9999999".to_owned(),
             head: files(head),
             links: BTreeSet::new(),
+            submodules: BTreeSet::new(),
             parents,
         }));
         storage
@@ -2522,10 +2544,12 @@ mod tests {
             id: String::new(),
             head: BTreeMap::new(),
             links: links(&[ALICE, VIEW, "project/records/notes.txt"]),
+            submodules: BTreeSet::new(),
             parents: vec![Parent {
                 id: "1111111".to_owned(),
                 files: BTreeMap::new(),
                 links: links(&["project/records/views", "project/records/notes.txt"]),
+                submodules: BTreeSet::new(),
             }],
         }));
 
@@ -2814,6 +2838,7 @@ mod tests {
                 id: id.to_owned(),
                 head: files(held),
                 links: BTreeSet::new(),
+                submodules: BTreeSet::new(),
                 parents,
             },
         }
@@ -3021,6 +3046,7 @@ mod tests {
                 id: Self::at(self.heads, reading).to_owned(),
                 head: files(&held),
                 links: BTreeSet::new(),
+                submodules: BTreeSet::new(),
                 parents: vec![parent(Self::at(self.parents, reading), &held)],
             })
         }
@@ -3065,6 +3091,7 @@ mod tests {
         let state = State {
             files: &held,
             links: &BTreeSet::new(),
+            submodules: &BTreeSet::new(),
         };
 
         // Act
@@ -3111,11 +3138,13 @@ mod tests {
                 id: self.history.id.clone(),
                 head: files(&self.history.head),
                 links: BTreeSet::new(),
+                submodules: BTreeSet::new(),
                 parents: (self.history.parents.iter())
                     .map(|parent| Parent {
                         id: parent.id.clone(),
                         files: files(&parent.files),
                         links: BTreeSet::new(),
+                        submodules: BTreeSet::new(),
                     })
                     .collect(),
             })
@@ -3178,6 +3207,7 @@ mod tests {
                 id: "aaaaaaa".to_owned(),
                 head: files(&after),
                 links: BTreeSet::new(),
+                submodules: BTreeSet::new(),
                 parents: vec![parent("1111111", &before)],
             },
             tree: files(&after),

@@ -605,17 +605,24 @@ pub struct Committed {
 /// The record lines and stored views the parent commits of a commit hold
 /// that the commit lacks, and those the commit holds that `files` — the
 /// project as read, with what is held on top — lacks: the check of one step
-/// `inka eval` makes, for a project read from a commit, file by file.
+/// `inka eval` makes of the records, for a project read from a commit, file
+/// by file.
 ///
 /// `head` and each parent are what that commit holds under the store of
 /// records, each parent with its short id. Returns each thing missing as
 /// `inka eval` says it, in its order; none when the check holds.
 ///
-/// The versions of the policy of a project of format 3 are not held to the
-/// history here: that reads the manifest, the policy file and the stored
-/// versions of each commit, which a page does not hand over. For such a
-/// project, read with a `head` that holds no manifest, the last thing
-/// returned says that they were not checked.
+/// It is a check of the records and of nothing else
+/// ([`crate::history::check_records`]): the record files and the stored
+/// views, with a symbolic link a commit holds where one of them or one of
+/// their directories goes. The versions of the policy of a project of
+/// format 3 are not held to the history here, and nothing is said of them:
+/// that reads the manifest and the policy file of each commit, which a
+/// page does not hand over. What a commit holds under the directory of the
+/// stored versions is not looked at either, a symbolic link there
+/// included: whether a commit keeps stored versions is what its own
+/// manifest says, and the manifest of the project as read is not taken in
+/// its place.
 ///
 /// # Errors
 ///
@@ -634,6 +641,7 @@ pub fn history_check(
                 id: id.clone(),
                 files: placed_files(&parent.files)?,
                 links: placed_links(&parent.links)?,
+                submodules: std::collections::BTreeSet::new(),
             })
         })
         .collect::<Result<Vec<_>, OutsidePath>>()?;
@@ -642,55 +650,24 @@ pub fn history_check(
         id: "HEAD".to_owned(),
         head: placed_files(&head.files)?,
         links: placed_links(&head.links)?,
+        submodules: std::collections::BTreeSet::new(),
         parents,
     }));
-    // The versions of the policy of a project of format 3 are held to the
-    // manifest, the policy file and the stored versions of each commit. A
-    // page hands over what the commits hold under the store of records
-    // alone: the record lines and the stored views are compared all the
-    // same, and the versions are said not to be checked, never passed as
-    // those of a project without a policy.
-    let versions_not_read = !head.files.contains_key(MANIFEST) && of_format_3(files);
-    // No record on a part is read where no commit has a manifest: the
-    // issuer keys verify nothing here.
-    match crate::history::check(Path::new(ROOT), &storage, Issuers::shipped()) {
+    match crate::history::check_records(Path::new(ROOT), &storage) {
         // A page names a file as the repository does: relative to the
         // project and with `/`, whatever the separator of the platform.
-        Ok(mut missing) => {
-            if versions_not_read {
-                missing.push(crate::history::Missing {
-                    path: Path::new(ROOT).join(MANIFEST),
-                    what: crate::history::What::PoliciesUnread(crate::storage::Unread::NotKept),
-                    held_by: crate::history::Holder::Head,
-                    from_working_tree: crate::history::FromWorkingTree::No,
-                });
-            }
-            Ok(missing
-                .into_iter()
-                .map(|mut line| {
-                    if let Some(path) = relative(&line.path) {
-                        line.path = PathBuf::from(path);
-                    }
-                    line.to_string()
-                })
-                .collect())
-        }
+        Ok(missing) => Ok(missing
+            .into_iter()
+            .map(|mut line| {
+                if let Some(path) = relative(&line.path) {
+                    line.path = PathBuf::from(path);
+                }
+                line.to_string()
+            })
+            .collect()),
         // The history was given whole: nothing of it is left unread.
         Err(unread) => Ok(vec![unread.to_string()]),
     }
-}
-
-/// The manifest of a project, by its path inside the project.
-const MANIFEST: &str = "inka.toml";
-
-/// Whether the project made of `files` is of format 3, as its manifest
-/// says: one whose manifest is not there or does not read says nothing.
-fn of_format_3(files: &Files) -> bool {
-    files
-        .get(MANIFEST)
-        .and_then(|manifest| std::str::from_utf8(manifest).ok())
-        .and_then(|manifest| crate::manifest::parse_manifest(manifest).ok())
-        .is_some_and(|manifest| manifest.project.format == crate::manifest::Format::V3)
 }
 
 /// `files` under [`ROOT`], as a storage's history holds them.

@@ -1056,10 +1056,11 @@ record can be written.
   whatever the environment points git at. It reads objects that are in the
   repository and fetches nothing. A page that reads a branch on GitHub hands
   the core what the tip and each of its parents hold under the directory of
-  the records, and nothing else of those commits. Its check compares the
-  record lines and the stored views, in format 2 and in format 3, and does
-  not check the versions of a policy in format 3, which it says (`web-ui.md`,
-  Opened directly in a browser).
+  the records, and nothing else of those commits. Its check is of the
+  records alone: it compares the record lines and the stored views, in
+  format 2 and in format 3. It does not check the versions of a policy in
+  format 3, and says nothing of them; `inka eval` makes that check
+  (`web-ui.md`, Opened directly in a browser).
 - A write is conditional on what was read. The write operation of the storage
   interface takes, as an argument, the state the core computed from. The
   implementation checks that this state is unchanged and writes, atomically:
@@ -1375,9 +1376,12 @@ record can be written.
       What is read, in this order:
       - The manifest, `inka.toml`. A state that does not hold it holds no
         project, and names no policy. It is not read when the state holds
-        a symbolic link or a directory there, or a file that is not UTF-8.
-        A directory is one whatever the state holds below it, files or
-        symbolic links.
+        a symbolic link, a submodule or a directory there, or a file that
+        is not UTF-8. A submodule is an entry of a commit that names a
+        commit of another repository: nothing of it is read, and it is not
+        taken for a manifest that is not there.
+        A directory is one whatever the state holds below it, files,
+        symbolic links or submodules.
         Of a text this inka does not parse as a manifest, `project.format`
         alone is looked at, as plain TOML. When the text is TOML and the
         format is not 3 — it is not named, or it is 1, 2 or any other
@@ -1398,7 +1402,9 @@ record can be written.
         `project.inkapolicy`. The policy is not read when the path leaves
         the project directory or names the directory itself; when a `..`
         steps back over a name the state holds as a symbolic link, since
-        the evaluation follows the link first and reads another file; and
+        the evaluation follows the link first and reads another file; when
+        a `..` steps back over a name the state holds as a file, since
+        the evaluation cannot step through a file and opens nothing; and
         when the state holds no file at the path: nothing, a directory, or
         a symbolic link.
       - The policy file itself. It is not read when it is not UTF-8, does
@@ -1413,8 +1419,8 @@ record can be written.
         either set aside, as the evaluation of a checkout holds it; when a
         record on a part does not verify, every copy of it verified, since
         the id of a record does not cover its signature; or when the state
-        holds a symbolic link where a record file, a stored version or one
-        of their directories goes. A record on a part that is there twice
+        holds a symbolic link or a submodule where a record file, a stored
+        version or one of their directories goes. A record on a part that is there twice
         and verifies both times counts once. A stored version that hashes
         to its name and does not parse is passed over, as the evaluation
         passes over it.
@@ -1427,11 +1433,12 @@ record can be written.
       step is still held to the parents that are read, as far as they
       establish something by themselves (A parent that is not read,
       below). `inka eval` reports
-      it as a warning and the evaluation goes on; of the record lines of
-      HEAD it says nothing here, since the evaluation that follows names
-      the line. The stored versions of HEAD it does report: the evaluation
-      of a working tree of format 2 does not read them. Under `--since` it
-      is an error.
+      it as a warning and the evaluation goes on, of HEAD as of a parent,
+      and of the record lines as of the stored versions. The evaluation
+      that follows reads the working tree, in the format the working tree
+      names, and is not relied on to say what does not read in a commit;
+      where it reads the same line, it names it again as an error of its
+      own. Under `--since` it is an error.
 
       A parent that is not read. The step is held to what the parents that
       are read establish by themselves, and to nothing a parent that is
@@ -1454,8 +1461,8 @@ record can be written.
 
       That a commit adds a line says that no parent has it, of every
       parent too, by the bytes of its file. A parent that holds a symbolic
-      link at the record file, or at a directory above it, may have any
-      line: no line of that file is then taken as added.
+      link or a submodule at the record file, or at a directory above it,
+      may have any line: no line of that file is then taken as added.
 
       The history is read in separate readings. The first is of what is
       under `records/` and of nothing else, and the record lines and the
@@ -1473,11 +1480,12 @@ record can be written.
       history that moves between the readings is not checked at all (Not
       made, below). Under `--since` the manifests of the range are read,
       and then its files in one reading; a reading that fails is an error,
-      and nothing is reported as a check. Two things
-      are not told from a commit. A `..` that steps back over a name the
-      commit holds as a file, or does not hold, is taken as one over a
-      directory: the evaluation of a checkout may fail to open the file,
-      and reads no other. And so that a link at a name a `..` steps over
+      and nothing is reported as a check. One thing
+      is not told from a commit. A `..` that steps back over a name the
+      commit does not hold is taken as one over a directory, which a
+      commit holds only by what is below it: the evaluation of a checkout
+      may fail to open the file, and reads no other. So that a link or a
+      file at a name a `..` steps over
       is seen, that name is asked of the history with the policy file:
       everything under it is read, and a commit that changes something
       there is a commit of the range that is read.
@@ -1501,7 +1509,11 @@ record can be written.
     `inka fmt` of the project gives the files their LF line endings again,
     and the attribute lines that keep git from converting them again:
     `records/*.jsonl -text` and `records/views/** -text`, and in format 3
-    `records/policies/** -text` as well.
+    `records/policies/** -text` as well. `inka fmt` gives a stored version
+    of the policy its LF line endings in a working tree of format 3 alone:
+    for one in a working tree that is not, held to a HEAD of format 3, the
+    help says that `inka fmt` leaves it, and what brings it back: the
+    manifest as HEAD has it and `inka fmt` then, or another means.
     When something else is missing too: that it is put back before anything
     is staged, and no command. No command that stages, commits or deletes is
     given. The `.gitattributes` of a new project keeps git from converting

@@ -2694,35 +2694,26 @@ fn since_fails_on_the_step_that_restarts_the_policy_and_not_on_the_steps_after_i
     // in a range that has it, and no step after it; a step that only puts
     // a version the restart left behind back in the file is read, and fails
     // in its turn.
+    // Each of them stops the evaluation: no report is printed.
     let restart = |commit: &str, parents: &str| {
-        with_native_separators(&format!(
-            "error: ./project.inkapolicy: the policy of {commit} is formal and rests on no \
-             version that is formal in {parents}: it is a restart of the policy, which fails \
-             the check of the step that makes it\n"
-        ))
-    };
-    assert_eq!(
-        at_the_restart.stderr,
-        restart("HEAD", "a parent commit of HEAD")
-    );
-    assert_eq!(
-        over_the_restart.stderr,
-        restart(
-            &format!("commit {restarted}"),
-            &format!("its parent commit {base}")
+        format!(
+            "./project.inkapolicy: the policy of {commit} is formal and rests on no version \
+             that is formal in {parents}: it is a restart of the policy, which fails the check \
+             of the step that makes it"
         )
-    );
-    assert_eq!(over_the_restart.code, Some(1));
+    };
+    at_the_restart.stopped_on(&[restart("HEAD", "a parent commit of HEAD")]);
+    over_the_restart.stopped_on(&[restart(
+        &format!("commit {restarted}"),
+        &format!("its parent commit {base}"),
+    )]);
     assert!(after_it.completed(), "{after_it:?}");
     assert!(by_eval.completed(), "{by_eval:?}");
-    assert_eq!(
-        put_back.stderr,
-        with_native_separators(&format!(
-            "error: ./project.inkapolicy: the policy of commit {back} is a version that has \
-             been replaced in its parent commit {after}: it is put back, which fails the check \
-             of the step that does it\n"
-        ))
-    );
+    put_back.stopped_on(&[format!(
+        "./project.inkapolicy: the policy of commit {back} is a version that has been replaced \
+         in its parent commit {after}: it is put back, which fails the check of the step that \
+         does it"
+    )]);
 }
 
 #[test]
@@ -2799,6 +2790,54 @@ fn a_policy_file_outside_the_project_is_said_not_to_be_checked_and_the_evaluatio
 }
 
 #[test]
+fn a_manifest_committed_as_a_submodule_is_a_manifest_that_is_not_read_and_not_one_that_is_gone() {
+    // Arrange: a formal policy; then a commit that holds a submodule where
+    // the manifest goes, and one that holds the manifest again. The
+    // working tree has the manifest throughout.
+    let sandbox = committed_with_a_policy();
+    let (repo, project) = (sandbox.repo(), sandbox.project());
+    let base = sandbox.head();
+    let commit = sandbox.git(&repo, &["rev-parse", "HEAD"]);
+    let entry = format!("160000,{commit},argued/inka.toml");
+    sandbox.git(&repo, &["update-index", "--add", "--cacheinfo", &entry]);
+    sandbox.git(&repo, &["commit", "--quiet", "-m", "a submodule"]);
+    let listed = sandbox.git(&repo, &["ls-tree", "HEAD", "argued/inka.toml"]);
+    assert!(listed.starts_with("160000 commit "), "{listed}");
+    let submodule = sandbox.head();
+
+    // Act
+    let by_eval = sandbox.evaluated();
+    sandbox.git(&repo, &["add", "argued/inka.toml"]);
+    sandbox.git(&repo, &["commit", "--quiet", "-m", "the manifest again"]);
+    let back = sandbox.head();
+    let since = sandbox.evaluated_with(&project, &["--since", &base]);
+
+    // Assert: nothing of the submodule is read, and the commit is not
+    // taken for one whose policy is removed: its versions are said not to
+    // be checked, as a warning by `eval`, which goes on, and as an error
+    // over a range, of the commit and of the one after it.
+    assert_eq!(
+        by_eval.stderr,
+        with_native_separators(
+            "warning: ./inka.toml: the manifest of HEAD cannot be read from that commit, so \
+             the versions of the policy were not checked against the history\n"
+        )
+    );
+    assert!(by_eval.completed(), "{by_eval:?}");
+    since.stopped_on(&[
+        format!(
+            "./inka.toml: the manifest of commit {submodule} cannot be read from that commit, \
+             so the versions of the policy were not checked against the history"
+        ),
+        format!(
+            "./inka.toml: the manifest of its parent commit {submodule} cannot be read from \
+             that commit, so the versions of the policy of commit {back} were not checked \
+             against the history"
+        ),
+    ]);
+}
+
+#[test]
 fn a_stored_version_head_cannot_read_is_said_when_the_working_tree_goes_back_to_format_2() {
     // Arrange: one commit of format 3 that holds, as a stored version of
     // the policy, a file whose text does not hash to its name, and no
@@ -2838,6 +2877,70 @@ fn a_stored_version_head_cannot_read_is_said_when_the_working_tree_goes_back_to_
         )
     );
     assert!(evaluated.completed(), "{evaluated:?}");
+}
+
+#[test]
+fn the_help_for_a_stored_version_with_crlf_is_true_in_a_working_tree_back_at_format_2() {
+    // Arrange: HEAD is of format 3 and holds a stored version of the
+    // policy. The working tree goes back to format 2, and has the stored
+    // version with CRLF line endings, as git's conversion writes it.
+    let sandbox = committed_with_a_policy();
+    let project = sandbox.project();
+    let of_format_3 = fs::read_to_string(project.join("inka.toml")).expect("the manifest reads");
+    let stored = fs::read_dir(project.join("records/policies"))
+        .expect("the stored versions are there")
+        .map(|entry| entry.expect("an entry").path())
+        .next()
+        .expect("a stored version");
+    let with_lf = fs::read_to_string(&stored).expect("the stored version reads");
+    let with_crlf = with_lf.replace('\n', "\r\n");
+    write_project(&project);
+    fs::write(&stored, &with_crlf).expect("the stored version writes");
+
+    // Act
+    let evaluated = sandbox.evaluated();
+    sandbox.inka(&project).args(["fmt", "."]).assert().success();
+    let after_fmt = fs::read_to_string(&stored).expect("the stored version reads");
+    fs::write(project.join("inka.toml"), of_format_3).expect("the manifest writes");
+    sandbox.inka(&project).args(["fmt", "."]).assert().success();
+    let with_the_manifest_of_head = fs::read_to_string(&stored).expect("the stored version reads");
+
+    // Assert: the file is named with its line endings, and the help does
+    // not promise that `inka fmt` repairs it here: it says that `inka fmt`
+    // leaves it, which it does, and what brings it back, which does.
+    assert_eq!(evaluated.code, Some(1), "{evaluated:?}");
+    assert_eq!(evaluated.stdout, "");
+    let name = stored
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("a name");
+    assert!(
+        evaluated
+            .stderr
+            .starts_with(&with_native_separators(&format!(
+                "error: ./records/policies/{name}: the working tree has CRLF line endings where \
+             HEAD has LF"
+            ))),
+        "{evaluated:?}"
+    );
+    assert!(
+        evaluated.stderr.contains(
+            "\n  `inka fmt` gives the stored versions of the policy under `records/policies/` \
+             LF line endings only in a project of format 3. HEAD is of format 3 and this \
+             working tree is not, so `inka fmt` leaves those files as they are: put the \
+             manifest back as HEAD has it and run `inka fmt` then, or give those files LF line \
+             endings by another means.\n"
+        ),
+        "{evaluated:?}"
+    );
+    assert!(
+        evaluated
+            .stderr
+            .ends_with("      records/policies/** -text\n"),
+        "{evaluated:?}"
+    );
+    assert_eq!(after_fmt, with_crlf);
+    assert_eq!(with_the_manifest_of_head, with_lf);
 }
 
 #[test]

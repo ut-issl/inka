@@ -855,7 +855,11 @@ commit of HEAD has under `records/` must still be in HEAD, and what HEAD has mus
     be deleted; and to add the two lines `records/*.jsonl -text` and `records/views/** -text` to
     `.gitattributes` in the project directory, so that git does not convert the files again. In a project of
     format 3, and whenever a stored version of the policy is among the files reported, the lines are three,
-    with `records/policies/** -text` for the stored versions of the policy. For
+    with `records/policies/** -text` for the stored versions of the policy. When one of the files is a
+    stored version of the policy and the working tree is not of format 3, as one that went back to format 2
+    from a HEAD of format 3, one more line says that `inka fmt` gives the stored versions LF line endings
+    only in a project of format 3 and leaves them as they are here, and what brings them back: the manifest
+    put back as HEAD has it and `inka fmt` run then, or another means. For
     `inka eval my-argument` the command reads ``Run `inka fmt my-argument` to give the record files LF line
     endings again, in place.`` The path is quoted when the shell would change it — on Unix a backslash too
     — and follows `--` when it starts with `-`, so that it is not taken for an option. A path that is not
@@ -913,9 +917,15 @@ commit of HEAD has under `records/` must still be in HEAD, and what HEAD has mus
     the commit and its first parent are named by their ids: `the version of the policy in commit 3c4d5e6 is not
     the one in force in its first parent commit 1a2b3c4, nor based on it`, with `its parent commit 1a2b3c4` for
     a commit that has one parent.
-  - To resolve it, make the change of the branch again on top of the version in force, the one of the first
-    parent, and record its acceptance naming that version as the one replaced (`inka review --policy`). A merge
-    keeps the policy of the branch it is made on, or has a version based on it.
+  - To resolve it before the step lands, while the merge or the commit is not made yet, make the change of
+    the branch again on top of the version in force, the one of the first parent, and record its acceptance
+    naming that version as the one replaced (`inka review --policy`). A merge keeps the policy of the branch
+    it is made on, or has a version based on it.
+  - A step that is already committed is not cleared by a commit after it. `inka eval --since` holds every
+    commit of the range to its own first parent, and still fails on that commit, whatever a later commit
+    accepts. The commit must be replaced in the history that is checked: the branch is rebuilt so that the
+    step is made on the version in force, and the range is checked again. `inka eval` without `--since`
+    checks HEAD alone against its parents, and no longer reports the step once a later commit is at HEAD.
 - `inka eval --json` says which it was in `history_check`, after `total`: `"made"` or `"not made"`.
 
 ### A range of commits, with `--since`

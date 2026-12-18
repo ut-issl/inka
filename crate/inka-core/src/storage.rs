@@ -247,8 +247,9 @@ pub struct Range {
     pub since: String,
     /// The short id of the commit the range ends with: `HEAD`.
     pub head: String,
-    /// The commits of the range that change something at the paths asked
-    /// for, oldest first.
+    /// The commits of the range, oldest first, each with everything it
+    /// holds. Those that change something at the paths asked for are
+    /// handed on, as the history of a working tree hands them.
     pub steps: Vec<Step>,
 }
 
@@ -295,6 +296,12 @@ pub struct Committed {
     /// link is not among the files: a commit holds where it leads, and not
     /// the content read through it.
     pub links: BTreeSet<PathBuf>,
+    /// The paths at the paths asked for and under them that `HEAD` holds
+    /// as submodules: a commit holds the id of a commit of another
+    /// repository there, and no file. Nothing of a submodule is read; it
+    /// is given so that a path a commit holds as one is not taken for a
+    /// path the commit does not hold.
+    pub submodules: BTreeSet<PathBuf>,
     /// One entry for each parent of `HEAD`, in the order `HEAD` names them:
     /// two or more for a merge, none for a commit without parents.
     pub parents: Vec<Parent>,
@@ -311,6 +318,9 @@ pub struct Parent {
     /// The paths the commit holds as symbolic links, as
     /// [`Committed::links`].
     pub links: BTreeSet<PathBuf>,
+    /// The paths the commit holds as submodules, as
+    /// [`Committed::submodules`].
+    pub submodules: BTreeSet<PathBuf>,
 }
 
 /// A reason the history cannot be read.
@@ -2441,8 +2451,11 @@ impl ReadText for InMemory {
         Ok(under(&paths, history))
     }
 
-    /// The commits of the given range, with their files that are at or
-    /// under one of `paths` in `project`.
+    /// The commits of the given range that change something at or under
+    /// one of `paths` in `project`, with what they hold there: as in the
+    /// history of a working tree, a commit that holds there what each of
+    /// its parents holds is not handed on, and a merge that differs from
+    /// one parent is. A commit without a parent changes what it holds.
     fn committed_since(
         &self,
         project: &Path,
@@ -2459,17 +2472,22 @@ impl ReadText for InMemory {
             .clone()
             .unwrap_or(Err(Unread::NotKept.into()))?;
         // With no path nothing is held, and no commit changes anything
-        // there: as the history of a working tree, no commit is handed on.
-        let steps = if paths.is_empty() {
-            Vec::new()
-        } else {
-            range.steps
-        };
-        for step in steps {
-            each(Step {
-                id: step.id,
-                committed: under(&paths, step.committed),
-            });
+        // there: no commit is handed on.
+        for step in range.steps {
+            let committed = under(&paths, step.committed);
+            let held = (&committed.head, &committed.links, &committed.submodules);
+            let changes = if committed.parents.is_empty() {
+                held != (&BTreeMap::new(), &BTreeSet::new(), &BTreeSet::new())
+            } else {
+                (committed.parents.iter())
+                    .any(|parent| held != (&parent.files, &parent.links, &parent.submodules))
+            };
+            if changes {
+                each(Step {
+                    id: step.id,
+                    committed,
+                });
+            }
         }
         Ok(Ends {
             since_commit: range.since.clone(),
@@ -2506,7 +2524,7 @@ impl ReadText for InMemory {
         let files = at.get(commit).ok_or(Unread::Earlier)?;
         Ok(files
             .iter()
-            .filter(|(path, _)| path.starts_with(dir))
+            .filter(|(path, _)| path.starts_with(dir) && *path != dir)
             .map(|(path, content)| (path.clone(), content.clone()))
             .collect())
     }
@@ -2533,8 +2551,8 @@ fn lexical(path: &Path) -> PathBuf {
     resolved.iter().collect()
 }
 
-/// `committed`, with the files and the links that are at one of `paths` or
-/// under it and no others.
+/// `committed`, with the files, the links and the submodules that are at
+/// one of `paths` or under it and no others.
 fn under(paths: &[PathBuf], committed: Committed) -> Committed {
     let asked = |path: &Path| paths.iter().any(|asked| path.starts_with(asked));
     let files = |files: BTreeMap<PathBuf, Vec<u8>>| {
@@ -2545,6 +2563,7 @@ fn under(paths: &[PathBuf], committed: Committed) -> Committed {
         id: committed.id,
         head: files(committed.head),
         links: links(committed.links),
+        submodules: links(committed.submodules),
         parents: committed
             .parents
             .into_iter()
@@ -2552,6 +2571,7 @@ fn under(paths: &[PathBuf], committed: Committed) -> Committed {
                 id: parent.id,
                 files: files(parent.files),
                 links: links(parent.links),
+                submodules: links(parent.submodules),
             })
             .collect(),
     }
@@ -4849,10 +4869,12 @@ mod tests {
             id: "2222222".to_owned(),
             head,
             links,
+            submodules: BTreeSet::new(),
             parents: vec![Parent {
                 id: "1111111".to_owned(),
                 files,
                 links: parent_links,
+                submodules: BTreeSet::new(),
             }],
         }
     }
@@ -4997,6 +5019,74 @@ mod tests {
                 mark.as_bytes()
             );
         }
+    }
+
+    #[test]
+    fn the_range_in_memory_hands_on_the_commits_that_change_something_at_the_paths_asked_for() {
+        // Arrange: a commit that changes only a file outside the paths; one
+        // that changes a record file; a merge that holds what its first
+        // parent holds and not what the second does; a merge that holds
+        // what both its parents hold; and a commit without a parent.
+        let held = |records: &str, notes: &str| -> BTreeMap<PathBuf, Vec<u8>> {
+            [
+                ("one/records/alice.jsonl", records),
+                ("one/inka.toml", "manifest"),
+                ("one/notes.txt", notes),
+            ]
+            .into_iter()
+            .map(|(path, content)| (PathBuf::from(path), content.as_bytes().to_vec()))
+            .collect()
+        };
+        let step = |id: &str, head: BTreeMap<PathBuf, Vec<u8>>, parents: Vec<_>| Step {
+            id: id.to_owned(),
+            committed: Committed {
+                id: id.to_owned(),
+                head,
+                parents: (parents.into_iter().enumerate())
+                    .map(|(order, files)| Parent {
+                        id: format!("parent {order}"),
+                        files,
+                        ..Parent::default()
+                    })
+                    .collect(),
+                ..Committed::default()
+            },
+        };
+        let storage = InMemory::new();
+        storage.set_range(Ok(Range {
+            since: "0000000".to_owned(),
+            head: "eeeeeee".to_owned(),
+            steps: vec![
+                step("aaaaaaa", held("one", "new"), vec![held("one", "old")]),
+                step("bbbbbbb", held("one two", "new"), vec![held("one", "new")]),
+                step(
+                    "ccccccc",
+                    held("one", "new"),
+                    vec![held("one", "new"), held("one two", "new")],
+                ),
+                step(
+                    "ddddddd",
+                    held("one", "new"),
+                    vec![held("one", "new"), held("one", "old")],
+                ),
+                step("eeeeeee", held("one", "new"), Vec::new()),
+            ],
+        }));
+
+        // Act
+        let mut given = Vec::new();
+        storage
+            .committed_since(
+                Path::new("one"),
+                &[Path::new("records"), Path::new("inka.toml")],
+                "base",
+                &mut |step| given.push(step.id),
+            )
+            .expect("the range is read");
+
+        // Assert: the commit that changes nothing at the paths is passed
+        // over, and so is the merge that is as both its parents there.
+        assert_eq!(given, ["bbbbbbb", "ccccccc", "eeeeeee"]);
     }
 
     #[test]
