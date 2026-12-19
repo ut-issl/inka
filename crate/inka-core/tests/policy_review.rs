@@ -271,6 +271,36 @@ fn a_rule_that_is_the_same_and_asks_something_else_is_shown_under_current() {
 }
 
 #[test]
+fn a_rule_that_asks_something_else_while_current_is_the_same_is_shown_under_phases() {
+    // Arrange: a rule that holds from `pdr` on, in a formal version whose
+    // `current` is `draft`, before `pdr`.
+    let timed = FIRST.replace("accept fiat * {", "accept fiat * when phase >= pdr {");
+    let mut project = project(&timed);
+    project.found_policy("founder");
+    let base = version(&project);
+
+    // Act: the order of the phases is turned, and `current` stays: `draft`
+    // now comes after `pdr`.
+    write(
+        &project,
+        &timed.replace("phases { draft, pdr }", "phases { pdr, draft }"),
+    );
+    let review = reviewed(&project, stated(&base), "carol");
+
+    // Assert: `phases` is the one part that changed, and the rule whose
+    // `when` holds now is shown with it, with the node it now asks of.
+    assert_eq!(names(&review), ["phases"]);
+    let effects = &review.parts[0].effects;
+    assert_eq!(effects.len(), 1);
+    assert_eq!(effects[0].change, RuleChange::Same);
+    assert_eq!(effects[0].heading, "accept fiat * when phase >= pdr");
+    assert_eq!(effects[0].changed.len(), 1);
+    assert_eq!(effects[0].changed[0].id, "cell");
+    assert_eq!(effects[0].changed[0].before, Vec::new());
+    assert_eq!(effects[0].changed[0].after.len(), 1);
+}
+
+#[test]
 fn what_a_part_lacks_and_the_reviewers_own_judgement_follow_the_records() {
     // Arrange: two parts changed.
     let mut project = founded();

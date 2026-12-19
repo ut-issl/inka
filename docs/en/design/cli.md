@@ -910,9 +910,9 @@ on parts. It writes nothing.
 
 ```text
 the policy in the file, version sha256:…, replaces version sha256:…
-parts that changed: 2
+parts that changed: 3
 
-── [1/2] rule:accept * #power ── changed ── acceptances missing ────────────────
+── [1/3] rule:accept * #power ── changed ── acceptances missing ────────────────
    rule:accept * #power: the acceptances do not meet the rule `accept policy` of that version
    your last judgement on it: abstain
 
@@ -923,7 +923,16 @@ parts that changed: 2
 
 selects 1 node; the requirement of 1 changes
 
-── [2/2] list ── changed ── no acceptance missing ──────────────────────────────
+── [2/3] rule:accept objective * ── added ── acceptances missing ───────────────
+   rule:accept objective *: the acceptances do not meet the rule `accept policy` of that version
+
++ accept objective * {
++     require: any(2)
++ }
+
+selects 1 node; the requirement of 1 changes
+
+── [3/3] list ── changed ── no acceptance missing ──────────────────────────────
 
   role chief
   role lead
