@@ -17,7 +17,7 @@
 - `issuer/` は独立した Cargo ワークスペースで、`Cargo.lock` も別に持つ。Worker は wasm32 向けにしかビルドできず、
   workers-rs とその wasm-bindgen を連れてくる。ルートのワークスペースのメンバーにすると、それらが inka の
   ロックファイルに入り、inka が配布するものへの `cargo deny` に入り、inka には要るが発行者には要らない 3 つの OS
-  でのビルドとテストにも入る。発行者は inka-core と同じ版の `ssh-key` を使い、テストでは inka-core そのものを
+  でのビルドとテストにも入る。発行者は inka-core と同じバージョンの `ssh-key` を使い、テストでは inka-core そのものを
   dev-dependency にする。発行者が出した証明書を inka-core がそこで検証し、その下で署名した記録も検証するので、
   両者が気づかれずにずれることはない。ワークフロー `issuer.yaml` がビルド、lint、テストをする。
 
