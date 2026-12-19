@@ -1,8 +1,10 @@
 # inka web UI
 
-The Web UI of an inka argument: a review surface that walks the review queue one local view at a time, and a
-graph of the whole argument. Read-only unless `inka serve` was started with a reviewer; then the review
-surface, and the local view beside the graph, record decisions and write the defeaters raised in them, and
+The Web UI of an inka argument: a review surface that walks the review queue one local view at a time, a
+graph of the whole argument, and, for a project with a policy, a page where the parts of the policy are
+reviewed. Read-only unless `inka serve` was started with a reviewer; then the review
+surface, and the local view beside the graph, record decisions and write the defeaters raised in them, the
+policy page records on the parts of the policy for a session that records unsigned, and
 those are the only things the Web UI can change.
 This bundle is the single implementation of the Web UI invariants in
 [`docs/design/web-ui.md`](../docs/en/design/web-ui.md) — behaviour described
@@ -155,11 +157,13 @@ src/
     project   the project's files, the page and a decision computed from them, signed and written
     source    the page, as the surfaces ask for it
     session   who the server records as, and recording a decision
+    policy    the review of the parts of the policy, and recording on a part
     remembered what the viewer had open, kept in the browser per project
     queueChoice what the viewer chose for the queue, sent with the request for the page
     wording   how a status and a review state are spelled out
   text/       neutralizing text from the argument before it is shown
   review/     the review surface: the queue, the walk over it, the decision controls
+  policy/     the policy page: the version replaced, the parts that changed, the holds on parts
   graph/      the graph surface
     visibility which nodes are shown, given what is expanded
     layout     where the cards go: the question put to ELK, and its answer
@@ -199,6 +203,8 @@ overlap, a child is below its parent), never pixels.
 | Decisions only on a recording server, on a whole local view | `review/ReviewSurface.tsx` | `ReviewSurface.test.tsx` |
 | A decision names the hash on screen; identity is the server's | `model/session.ts` | `session.test.ts`, `serve.rs` |
 | A hold needs a reason; one decision is one append | `review/Steps.tsx` | `recording.spec.ts` |
+| Policy page: what `inka review --policy` shows and writes | `policy/PolicySurface.tsx` | `PolicySurface.test.tsx` |
+| A record on a part is written with its stored version | `model/project.ts` | `projectPolicy.test.ts`, `serve.rs` |
 | Deterministic identity and ordering | `inka-core` `wire.rs` | its Rust tests; `fixtures.test.ts` |
 | One card per node; a multi-parent node appears once | `graph/visibility.ts` | `visibility.test.ts`, `graph.spec.ts` |
 | Visible iff a root or a child of an expanded, visible node | `graph/visibility.ts` | `visibility.test.ts` |

@@ -7,16 +7,23 @@
  * and never carries it alone.
  */
 
+import type { Asked } from '../generated/Asked'
 import type { BlameReason } from '../generated/BlameReason'
 import type { BlockedReason } from '../generated/BlockedReason'
+import type { Choice } from '../generated/Choice'
 import type { FailingHold } from '../generated/FailingHold'
 import type { Frontend } from '../generated/Frontend'
 import type { Judge } from '../generated/Judge'
 import type { LeftOutRecord } from '../generated/LeftOutRecord'
 import type { MissingPart } from '../generated/MissingPart'
 import type { NodeData } from '../generated/NodeData'
+import type { NodeEffect } from '../generated/NodeEffect'
 import type { NotFormal } from '../generated/NotFormal'
 import type { PartHold } from '../generated/PartHold'
+import type { PartReview } from '../generated/PartReview'
+import type { PolicyReview } from '../generated/PolicyReview'
+import type { Proposal } from '../generated/Proposal'
+import type { RuleEffect } from '../generated/RuleEffect'
 import type { ReviewGroup } from '../generated/ReviewGroup'
 import type { ReviewState } from '../generated/ReviewState'
 import type { Status } from '../generated/Status'
@@ -220,6 +227,74 @@ export function missingPart(part: MissingPart): string {
 /** One hold in force on a part of the policy, as `inka eval` words it. */
 export function partHold(hold: PartHold): string {
   return `${hold.part}: on hold by ${judge(hold.by)}: ${hold.comment}`
+}
+
+/** What replacing no version is, by whether a version is formal, as `inka review --policy` words it. */
+export function noVersion(proposal: Proposal): string {
+  return proposal.any_formal ? 'a restart' : 'a first version'
+}
+
+/** A version a change can be said to replace, as it follows `replaces`. */
+export function replacedWords(choice: Choice, proposal: Proposal): string {
+  return choice.kind === 'version' ? `version ${choice.version}` : `no version: ${noVersion(proposal)}`
+}
+
+/** That the version in the file is formal, as `inka review --policy` says it. */
+export function policyAccepted(version: string): string {
+  return `the policy is accepted: version ${version} is formal`
+}
+
+/** The first line of the review of the parts: what the policy in the file replaces, or that it is formal. */
+export function replacesLine(review: PolicyReview, proposal: Proposal): string {
+  return review.replaced === null
+    ? policyAccepted(review.version)
+    : `the policy in the file, version ${review.version}, replaces ${replacedWords(review.replaced, proposal)}`
+}
+
+/** What became of a part and whether acceptances are missing, as the header of a part says it. */
+export function partHeader(part: PartReview): string {
+  return `${part.change} · ${part.missing === null ? 'no acceptance missing' : 'acceptances missing'}`
+}
+
+function nodeCount(count: number): string {
+  return count === 1 ? '1 node' : `${count} nodes`
+}
+
+/**
+ * What a rule shown with a part changes, in one line, as `inka review
+ * --policy` words it: how many nodes it selects and of how many the
+ * requirement changes, or, for a rule on the parts of the policy, the parts
+ * of its own version it selects. A rule shown with another part is named.
+ */
+export function effectLine(effect: RuleEffect): string {
+  const rule =
+    effect.change === 'removed'
+      ? `removed rule \`${effect.heading}\`: `
+      : effect.change === 'same'
+        ? `rule \`${effect.heading}\`, whose text is the same: `
+        : ''
+  return effect.selects_parts.length === 0
+    ? `${rule}selects ${nodeCount(effect.selects.length)}; the requirement of ${effect.changed.length} changes`
+    : `${rule}selects these parts of its own version: ${effect.selects_parts.join(', ')}`
+}
+
+/** A node whose requirement changes: its id, its mode and the opening of its description. */
+export function effectNode(node: NodeEffect): string {
+  return `${node.id} (${node.mode}): ${node.opening}`
+}
+
+/**
+ * What the rules of one version ask of a node, one rule to a line under
+ * `label`: its heading, its requirement and its filters. No rule is the
+ * built-in requirement.
+ */
+export function askedLines(label: 'before' | 'after', asked: readonly Asked[]): string[] {
+  if (asked.length === 0) return [`${label}: the built-in requirement`]
+  return asked.map((rule) => {
+    const require = rule.require === undefined ? '' : `: ${rule.require}`
+    const only = rule.only === undefined || rule.only.length === 0 ? '' : `; only: ${rule.only.join(', ')}`
+    return `${label}: \`${rule.rule}\`${require}${only}`
+  })
 }
 
 /**

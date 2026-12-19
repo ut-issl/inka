@@ -165,3 +165,25 @@ test("the check of one step refuses inputs that are not a commit's files", () =>
     /a link is not a string/,
   );
 });
+
+test("a version replaced that is not a choice, and a request that is not a decision on a part, are refused", () => {
+  expect(() => core.policyPage(aocs(), undefined, undefined, '{"kind":"latest"}')).toThrow(TypeError);
+  expect(() => core.decideOnPart(aocs(), "e2e", request, "2026-12-15T09:00:00Z")).toThrow(TypeError);
+});
+
+test("a project of format 2 has no policy to review, and takes no record on a part", () => {
+  const sentence = "the project has no policy: a part of the policy is recorded on in format 3 only";
+  const files = filesOf(join(repository, "web/e2e/fixtures/format-2"));
+  const onPart = JSON.stringify({
+    version: `sha256:${"0".repeat(64)}`,
+    replaced: { kind: "no_version" },
+    decision: { label: "accept", part: "list", comment: null },
+  });
+
+  const page = JSON.parse(core.policyPage(files, "e2e"));
+  const decided = core.decideOnPart(files, "e2e", onPart, "2026-12-15T09:00:00Z");
+
+  expect(page).toEqual({ kind: "unavailable", message: sentence });
+  expect(JSON.parse(decided.response)).toEqual({ outcome: "refused", message: sentence });
+  expect(decided.writes.size).toBe(0);
+});

@@ -21,12 +21,16 @@ use serde::Serialize;
 
 use crate::counting::Reviewing;
 use crate::identity::{Device, Issuers};
+use crate::policy::review::Choice;
 use crate::queue::QueueChoice;
 use crate::record::Timestamp;
 use crate::record::v2::Frontend;
 use crate::review::{self, StartStep};
 use crate::storage::{EntryKind, InMemory, ReadText};
-use crate::wire::{self, DecisionRequest, DecisionResponse, Page, Preview, PreviewRequest};
+use crate::wire::{
+    self, DecisionRequest, DecisionResponse, Page, PartDecisionRequest, PolicyPage, Preview,
+    PreviewRequest,
+};
 
 /// The directory the files are placed under in the storage. It is never
 /// shown: no page or record names the project's directory.
@@ -156,6 +160,81 @@ pub fn decide_in(
         frontend,
     );
     let writes = written_since(&storage, &before);
+    Ok(Decided { response, writes })
+}
+
+/// The review of the parts of the policy of the project made of `files`,
+/// for `reviewer` when one is given, against the version `replaced` states
+/// or the one the store puts forward: what [`wire::policy_page_with`] gives
+/// for the same files on the disk. `certificate_alone` is set for a session
+/// that signs under a certificate whose key is not in the core, as every
+/// session of a page that signs is: it records nothing on a part.
+///
+/// # Errors
+///
+/// Returns [`OutsidePath`] when a path of `files` does not name a file
+/// inside the project.
+pub fn policy_page(
+    files: &Files,
+    reviewer: Option<Reviewing<'_>>,
+    issuers: &Issuers,
+    replaced: Option<&Choice>,
+    certificate_alone: bool,
+) -> Result<PolicyPage, OutsidePath> {
+    let storage = storage(files)?;
+    Ok(wire::policy_page_with(
+        &storage,
+        Path::new(ROOT),
+        reviewer,
+        issuers,
+        replaced,
+        certificate_alone,
+    ))
+}
+
+/// The decision on a part of the policy `request` asks of `approver` on the
+/// project made of `files`, recorded at `timestamp` in `frontend`: what
+/// [`wire::decide_on_part_in`] writes for the same files on the disk — the
+/// record appended to the reviewer's file and the version of the policy
+/// stored under `records/policies/` — with the files it wrote handed back
+/// instead.
+///
+/// With a `device` that holds its certificate alone nothing is written: a
+/// record on a part is not signed where its key is kept, and the answer
+/// refuses in those words.
+///
+/// # Errors
+///
+/// Returns [`OutsidePath`] when a path of `files` does not name a file
+/// inside the project.
+pub fn decide_on_part_in(
+    files: &Files,
+    approver: &str,
+    request: PartDecisionRequest,
+    timestamp: Timestamp,
+    issuers: &Issuers,
+    device: Option<&Device>,
+    frontend: Frontend,
+) -> Result<Decided, OutsidePath> {
+    let storage = storage(files)?;
+    let before = storage.all();
+    let response = wire::decide_on_part_in(
+        &storage,
+        Path::new(ROOT),
+        approver,
+        request,
+        timestamp,
+        issuers,
+        device,
+        frontend,
+    );
+    // A refused decision writes nothing a page is to write: the version a
+    // record that is there already lacks is stored by `inka review
+    // --policy`, and not by an answer that says the record was refused.
+    let writes = match response {
+        DecisionResponse::Recorded { .. } => written_since(&storage, &before),
+        _ => Files::new(),
+    };
     Ok(Decided { response, writes })
 }
 

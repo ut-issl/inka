@@ -1445,6 +1445,96 @@ a.reference:hover {
   list-style: none;
 }
 
+/* ---- The policy page ------------------------------------------------- */
+
+.policy {
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 16px 24px;
+  font-size: 13px;
+}
+
+.policy > * {
+  max-width: 920px;
+}
+
+.policy__title {
+  margin: 0 0 8px;
+  font-size: 18px;
+}
+
+.policy__heading {
+  margin: 0 0 6px;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+
+.policy__place,
+.policy__state,
+.policy__note {
+  color: var(--muted);
+}
+
+.policy__state {
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.policy__line,
+.policy__note,
+.policy__asked {
+  margin: 4px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.policy__replaced,
+.policy__part,
+.policy__holds {
+  margin: 12px 0;
+  padding: 10px 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.policy__chooser {
+  margin: 8px 0 0;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.policy__choice {
+  display: block;
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+.policy__effect {
+  margin: 6px 0;
+}
+
+.policy__effect > summary {
+  cursor: pointer;
+}
+
+.policy__nodes {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  list-style: none;
+}
+
+.policy__node {
+  margin: 6px 0;
+}
+
+.policy__asked {
+  padding-left: 16px;
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+}
+
 .destinations {
   margin: 4px 0;
   padding: 0;

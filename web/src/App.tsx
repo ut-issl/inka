@@ -1,14 +1,18 @@
 /**
- * The application shell: one page from the server, two surfaces over it.
+ * The application shell: one page from the server, two surfaces over it,
+ * and the page of the policy.
  *
  * The review surface walks the review queue one local view at a time; the
  * graph surface shows the whole argument as cards, explored from its roots. Both read the same page, so they
- * cannot disagree about what the project says.
+ * cannot disagree about what the project says. A project with a policy has a
+ * third place, the policy page, where the parts of the policy are reviewed
+ * apart from the argument.
  *
  * On a server started without an approver the whole application is read-only.
- * On one that records, the review surface can append one record per
- * decision — the only thing the Web UI can change. Nothing here edits the
- * argument, the values, the evidence, or an existing record.
+ * On one that records, a decision appends its records, a defeater is written
+ * into the argument, and a record on a part of the policy stores the version
+ * of the policy beside the records. Nothing here edits text that is already
+ * in the argument, the values, the evidence, or an existing record.
  */
 
 import { useEffect, useState } from 'react'
@@ -25,7 +29,9 @@ import { QueueChoiceContext, useChoiceState } from './hooks/useQueueChoice'
 import { useSessionState } from './hooks/useSession'
 import { usePage } from './hooks/useView'
 import { leftOutCount, notFormalLines, person, policyNotFormal } from './model/wording'
+import { POLICY_PATH } from './paths'
 import { neutralize } from './text/neutralize'
+import { PolicySurface } from './policy/PolicySurface'
 import { ReviewSurface } from './review/ReviewSurface'
 
 export function App() {
@@ -117,6 +123,11 @@ export function App() {
                 />
               }
             />
+            {/* The parts of the policy are reviewed on a page of their own, apart from the argument. */}
+            <Route
+              path={POLICY_PATH}
+              element={<PolicySurface snapshot={state.snapshot} reviewer={reviewer} onReload={reload} />}
+            />
             <Route path="*" element={<Navigate to="/review" replace />} />
           </Routes>
         </div>
@@ -151,6 +162,12 @@ function Masthead({
         <NavLink to="/graph" className="masthead__surface">
           Graph
         </NavLink>
+        {/* Only a project with a policy has parts to review. */}
+        {snapshot.policy_version === undefined ? null : (
+          <NavLink to={POLICY_PATH} className="masthead__surface">
+            Policy
+          </NavLink>
+        )}
       </nav>
       <span className="masthead__reviewer">
         {reviewer ? (

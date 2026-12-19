@@ -2,6 +2,9 @@
 
 export type Surface = 'review' | 'graph'
 
+/** The page the parts of the policy are reviewed on. */
+export const POLICY_PATH = '/policy'
+
 /** A target on the review surface. */
 export function reviewPath(id: string): string {
   return `/review/${encodeURIComponent(id)}`

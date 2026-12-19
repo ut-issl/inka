@@ -8,6 +8,7 @@ import { Locks } from './locks'
 // core in the browser computes (see `server.ts`).
 vi.mock('../model/source', () => import('./server'))
 vi.mock('../model/session', () => import('./server'))
+vi.mock('../model/policy', () => import('./server'))
 
 // What the viewer remembers in the browser is not carried from one test to the next.
 afterEach(() => {

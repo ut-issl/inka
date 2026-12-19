@@ -7,8 +7,10 @@ published.
 ## API
 
 ```ts
-import init, { page, preview, decide, start, recordToSign, recordWithSignature, publicKeyLine, signedData, sshsig }
-  from "./pkg/inka_core_wasm.js";
+import init, {
+  page, preview, decide, start, policyPage, decideOnPart,
+  recordToSign, recordWithSignature, publicKeyLine, signedData, sshsig,
+} from "./pkg/inka_core_wasm.js";
 
 await init(); // or initSync({ module: bytes }) where the bytes are at hand, as in Node
 
@@ -24,6 +26,9 @@ decide(files, "iwata", requestJson, "2026-12-15T09:00:00Z", certificateLine); //
 const started = start(files, "alice", "2026-12-15T09:00:00Z"); // what a session does when it starts
 started.started; // the JSON of the holds placed on unregistered defeaters and uncovered places, and why it stopped
 started.writes; // Map of the files the start created or changed
+policyPage(files, "alice"); // the JSON of the review of the parts of the policy, as `inka review --policy` shows it
+policyPage(files, "alice", undefined, '{"kind":"version","version":"sha256:…"}'); // against the version stated
+decideOnPart(files, "alice", partRequestJson, "2026-12-15T09:00:00Z"); // a record on a part, and the stored version
 
 // A key held outside the core, as a browser holds one in WebCrypto, signs raw bytes:
 const toSign: Uint8Array = recordToSign(draftLine); // what the key signs for a record whose `sig` is `-`
@@ -44,6 +49,9 @@ sshsig(rawPublicKey, namespace, message, rawSignature); // that sshsig, base64, 
   `recordWithSignature`, and proves itself to the issuer through `signedData` and `sshsig`: the format of an sshsig
   and of a signed record lives in the core (`inka_core::identity::outside`), and what comes out is byte for byte what
   a key the core holds makes.
+- A record on a part of the policy is written unsigned, or not at all: under a certificate `decideOnPart` refuses
+  in the words of the core and writes nothing, and `policyPage` says so in `records_nothing`. The version replaced
+  is JSON text, `{"kind": "no_version"}` or `{"kind": "version", "version": "sha256:…"}`.
 - The queue choice is JSON text with the lists `state`, `tag` and `namespace` and the name `order`, spelled as
   `inka review --state`, `--tag`, `--namespace` and `--order` take them.
 
