@@ -1563,6 +1563,27 @@ fn a_state_the_check_cannot_read_is_never_taken_for_one_without_a_policy() {
             ),
         ),
         (
+            "a `..` over a submodule of the commit",
+            Is::PolicyNotRead,
+            as_a_submodule(naming("sub/../project.inkapolicy"), root.join("sub")),
+        ),
+        (
+            "a `..` over a name inside a submodule of the commit",
+            Is::PolicyNotRead,
+            as_a_submodule(
+                naming("vendor/child/../../project.inkapolicy"),
+                root.join("vendor"),
+            ),
+        ),
+        (
+            "a `..` over a name beside a submodule of the commit",
+            Is::Read,
+            as_a_submodule(
+                with(&root.join("sub/kept"), b"").and_naming("sub/../project.inkapolicy"),
+                root.join("vendor"),
+            ),
+        ),
+        (
             "a policy file that is a symbolic link",
             Is::PolicyNotRead,
             linked(without(&policy), policy.clone()),
@@ -1651,6 +1672,28 @@ fn a_state_the_check_cannot_read_is_never_taken_for_one_without_a_policy() {
             "a record file that is a symbolic link",
             Is::RecordsNotRead,
             linked(founded.clone(), store.join("mallory.jsonl")),
+        ),
+        (
+            "a record file that is a submodule",
+            Is::RecordsNotRead,
+            as_a_submodule(founded.clone(), store.join("mallory.jsonl")),
+        ),
+        // What a state holds where the stored views go is of the other
+        // comparison, and keeps nothing of the versions from being read.
+        (
+            "a submodule below the directory of the stored views",
+            Is::Read,
+            as_a_submodule(founded.clone(), store.join("views/vendor")),
+        ),
+        (
+            "a directory of the stored views that is a submodule",
+            Is::Read,
+            as_a_submodule(founded.clone(), store.join("views")),
+        ),
+        (
+            "a stored view that is a symbolic link",
+            Is::Read,
+            linked(founded.clone(), store.join("views/linked.json")),
         ),
         (
             "a directory of the stored versions that is a submodule",
@@ -2849,4 +2892,58 @@ fn a_line_is_not_said_to_be_added_while_a_parent_holds_a_link_where_its_file_goe
         "{both_read:?}"
     );
     assert_eq!(one_linked, [not_checked]);
+}
+
+#[test]
+fn what_a_commit_holds_where_the_stored_views_go_keeps_no_version_from_being_checked() {
+    // Arrange: a step that puts a replaced version back in the policy
+    // file, so that the check of the versions has something to say; its
+    // commit holds a submodule below the directory of the stored views,
+    // or a stored view as a symbolic link, or a submodule where the
+    // stored versions go.
+    let mut project = founded();
+    replace_the_first(&mut project);
+    let replaced = Snapshot::of(&commit(&project));
+    write(&project, FIRST);
+    project.accept("alice", "cell");
+    let back = Snapshot::of(&commit(&project));
+    let store = project.store();
+    let holding = |links: &[&str], submodules: &[&str]| {
+        let mut state = back.clone();
+        state.links.extend(links.iter().map(|at| store.join(at)));
+        (state.submodules).extend(submodules.iter().map(|at| store.join(at)));
+        state
+    };
+    let step = |state: &Snapshot| one_step_of(&project, state, &[("bbbbbbb", &replaced)]);
+
+    // Act
+    let plain = step(&back);
+    let with_a_submodule = step(&holding(&[], &["views/vendor"]));
+    let with_a_link = step(&holding(&["views/linked.json"], &[]));
+    let versions_as_a_submodule = step(&holding(&[], &["policies"]));
+
+    // Assert: the versions are checked as in the commit without either,
+    // and the link is said by the comparison of the stored views as it is
+    // in every format. A submodule where the stored versions go is of the
+    // store the versions are read from, and they are not checked.
+    let of_the_plain = of_the_versions(plain);
+    assert_eq!(of_the_plain.len(), 1, "{of_the_plain:?}");
+    assert!(
+        of_the_plain[0].contains("it is put back"),
+        "{of_the_plain:?}"
+    );
+    assert_eq!(of_the_versions(with_a_submodule), of_the_plain);
+    assert_eq!(of_the_versions(with_a_link.clone()), of_the_plain);
+    assert!(
+        with_a_link.contains(
+            &"records/views/linked.json: a symbolic link in HEAD: a record file committed as \
+              a symbolic link cannot be checked against the history; commit the file itself"
+                .to_owned()
+        ),
+        "{with_a_link:?}"
+    );
+    assert_eq!(
+        of_the_versions(versions_as_a_submodule),
+        expected(Is::RecordsNotRead, false, true)
+    );
 }

@@ -1404,7 +1404,10 @@ record can be written.
         steps back over a name the state holds as a symbolic link, since
         the evaluation follows the link first and reads another file; when
         a `..` steps back over a name the state holds as a file, since
-        the evaluation cannot step through a file and opens nothing; and
+        the evaluation cannot step through a file and opens nothing; when
+        a `..` steps back over a name that is a submodule of the state or
+        lies inside one, since nothing of a submodule is read and what is
+        at the name is not known; and
         when the state holds no file at the path: nothing, a directory, or
         a symbolic link.
       - The policy file itself. It is not read when it is not UTF-8, does
@@ -1420,7 +1423,11 @@ record can be written.
         record on a part does not verify, every copy of it verified, since
         the id of a record does not cover its signature; or when the state
         holds a symbolic link or a submodule where a record file, a stored
-        version or one of their directories goes. A record on a part that is there twice
+        version or one of their directories goes. What the state holds
+        under `records/views/` is not among these: a symbolic link or a
+        submodule there keeps no version from being read, and a symbolic
+        link there is reported by the comparison of the stored views, as
+        in every format. A record on a part that is there twice
         and verifies both times counts once. A stored version that hashes
         to its name and does not parse is passed over, as the evaluation
         passes over it.

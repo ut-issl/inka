@@ -1310,8 +1310,8 @@ enum Named {
 /// the commit holds a symbolic link there, the loader follows the link
 /// before it steps back, and reads another file; where it holds a file
 /// there, the loader cannot step through it, and reads none. The names
-/// stepped over are given, and [`held_of`] holds them against the links
-/// and the files of the state. Only the names are read here, since a
+/// stepped over are given, and [`held_of`] holds them against the links,
+/// the submodules and the files of the state. Only the names are read here, since a
 /// commit is asked for one path and follows no link.
 fn policy_named(project_dir: &Path, state: State) -> Result<Named, NotRead> {
     let at = project_dir.join(MANIFEST);
@@ -1525,10 +1525,12 @@ fn held_of(project_dir: &Path, state: State, issuers: &Issuers) -> Held {
             // A link the state holds at a name a `..` steps over leads the
             // loader to another file than the one asked for here, and a
             // file it holds there is no directory to step back from: the
-            // loader opens nothing through it.
+            // loader opens nothing through it. A name that is a submodule
+            // of the state, or lies inside one, is not read at all: what
+            // is there is not known.
             let through_no_directory = stepped_over.iter().any(|name| {
                 let name = project_dir.join(name);
-                state.links.contains(&name) || state.files.contains_key(&name)
+                state.holds_no_file_of_its_own_at(&name) || state.files.contains_key(&name)
             });
             // A file the state holds as a symbolic link is not among its
             // files, and neither is one it does not hold.
@@ -1576,15 +1578,19 @@ fn held_of(project_dir: &Path, state: State, issuers: &Issuers) -> Held {
 /// - A stored version does not read when it is not UTF-8 or does not hash
 ///   to its name.
 /// - A symbolic link or a submodule where one of them goes, or one of
-///   their directories, is said with the record lines, and nothing is read.
+///   their directories, is said with the record lines, and nothing is read
+///   ([`is_of_the_store`]).
 fn read_store(
     project_dir: &Path,
     state: State,
     issuers: &Issuers,
 ) -> Result<Records, Vec<NotRead>> {
     let records_dir = project_dir.join(RECORDS_DIR);
-    let covered = |path: &PathBuf| link_of(&records_dir, path, true).is_some();
-    if (state.links.iter()).chain(state.submodules).any(covered) {
+    let of_the_store = |path: &PathBuf| is_of_the_store(&records_dir, path);
+    if (state.links.iter())
+        .chain(state.submodules)
+        .any(of_the_store)
+    {
         return Err(vec![NotRead::Records]);
     }
     let mut seen = HashSet::new();
@@ -1632,6 +1638,22 @@ fn read_store(
         parts,
         versions,
     })
+}
+
+/// Whether `path` is where the check of the versions reads the store of a
+/// state: a record file, a stored version, or one of their directories.
+///
+/// A stored view and the directory of the stored views are not: what a
+/// state holds there is of the comparison of the record lines and the
+/// stored views ([`link_of`]), which says of a symbolic link there what it
+/// says, and no version is read from it.
+fn is_of_the_store(records_dir: &Path, path: &Path) -> bool {
+    path == records_dir
+        || path == records_dir.join(POLICIES_DIR)
+        || matches!(
+            kind_of(records_dir, path),
+            Some(Kind::Records | Kind::Version)
+        )
 }
 
 /// The records on parts of the record file at `path`, whose bytes are
