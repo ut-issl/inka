@@ -15,4 +15,11 @@ require?: string,
 /**
  * Its filters.
  */
-only?: Array<string>, };
+only?: Array<string>,
+/**
+ * The phase its filter `fresh` keeps the records of: the `current` of
+ * its version. `None` when it has no such filter, or its version has
+ * no phases. `fresh(p)` names its phase itself, and is not read
+ * against `current`.
+ */
+fresh_in?: string, };

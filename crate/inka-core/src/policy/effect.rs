@@ -110,6 +110,7 @@ pub struct Asked {
     /// no phases. `fresh(p)` names its phase itself, and is not read
     /// against `current`.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub fresh_in: Option<String>,
 }
 

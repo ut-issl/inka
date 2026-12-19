@@ -293,7 +293,10 @@ export function askedLines(label: 'before' | 'after', asked: readonly Asked[]): 
   return asked.map((rule) => {
     const require = rule.require === undefined ? '' : `: ${rule.require}`
     const only = rule.only === undefined || rule.only.length === 0 ? '' : `; only: ${rule.only.join(', ')}`
-    return `${label}: \`${rule.rule}\`${require}${only}`
+    // `fresh` keeps the records of the current phase of its version: the
+    // phase is said, since it is what differs when the text is the same.
+    const fresh = rule.fresh_in === undefined ? '' : ` (fresh: of phase ${rule.fresh_in})`
+    return `${label}: \`${rule.rule}\`${require}${only}${fresh}`
   })
 }
 

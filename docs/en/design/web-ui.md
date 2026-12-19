@@ -540,7 +540,8 @@ the policy), in the same words, and writes the records it writes.
   `selects 3 nodes; the requirement of 1 changes` is the summary of a disclosure. Opened, it lists each node
   whose requirement changes: its id, its mode and the opening of its description, then what was asked of it
   before and what is asked after, one rule to a line with its heading, its `require` and its filters, and
-  `the built-in requirement` where no rule applies. A rule that changes the requirement of no node has nothing
+  `the built-in requirement` where no rule applies. A rule with the filter `fresh` ends with the phase whose
+  records it keeps, as in the terminal: `(fresh: of phase cdr)`. A rule that changes the requirement of no node has nothing
   to open and is one line. A removed rule is named and shown with the `list`, and a rule whose text is the
   same with `current` or `phases`, as in the terminal. A rule on the parts of the policy says the parts of its
   own version it selects instead.

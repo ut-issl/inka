@@ -530,7 +530,8 @@ Raise defeater・Answer defeater・Turn into defeater は、論証に書き込�
   `selects 3 nodes; the requirement of 1 changes` の行が、開閉できる項目の見出しになる。開くと、要件が変わる
   ノードを 1 つずつ並べる。ノードの id、モード、description の冒頭を示し、続いて、前に求められていたものと、
   あとで求められるものを、規則を 1 行に 1 つ、見出し、`require`、フィルタとともに示す。当てはまる規則が
-  なければ `the built-in requirement` とする。どのノードの要件も変えない規則には開くものがなく、1 行だけを
+  なければ `the built-in requirement` とする。フィルタ `fresh` を持つ規則の行は、端末と同じく、どのフェーズの
+  レコードを残すかで終える。`(fresh: of phase cdr)` である。どのノードの要件も変えない規則には開くものがなく、1 行だけを
   示す。端末と同じく、削除された規則は名前を付けて `list` とともに示し、文面が同じ規則は `current` か
   `phases` とともに示す。ポリシーの部分についての規則は、代わりに、自分のバージョンの中で選ぶ部分を示す。
 - **部分に適用中の hold** は最後に、`inka eval` と同じ言葉で、識別子とともに示す。レビューする人が abstain
