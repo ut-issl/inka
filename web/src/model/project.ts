@@ -16,6 +16,11 @@
  * The last snapshot read is the one a decision is made on: the page on
  * screen was computed from it.
  *
+ * The review of the parts of the policy is computed from the same snapshot
+ * ({@link policyPage}), and a record on a part is written with the version
+ * of the policy it stores, in one write, for a session that records unsigned
+ * ({@link decideOnPart}).
+ *
  * A session that records starts once, before its first page: the core places
  * the hold a session places on each defeater of the source that is not
  * registered and on each place a hold does not reach ({@link startSession}),
@@ -29,7 +34,10 @@
 import { FILES_URL, SESSION_URL, SIGN_URL, WRITE_URL } from '../config'
 import type { DecisionRequest } from '../generated/DecisionRequest'
 import type { DecisionResponse } from '../generated/DecisionResponse'
+import type { Choice } from '../generated/Choice'
 import type { Page } from '../generated/Page'
+import type { PartDecisionRequest } from '../generated/PartDecisionRequest'
+import type { PolicyPage } from '../generated/PolicyPage'
 import type { Preview } from '../generated/Preview'
 import type { ReviewerSession } from '../generated/ReviewerSession'
 import type { Session } from '../generated/Session'
@@ -367,6 +375,90 @@ export async function decide(
     writes = signed
   }
   const written = await write(reviewer, read, writes)
+  return written ?? response
+}
+
+/** What is said where the core a project is computed with has no review of the policy. */
+const NO_POLICY_REVIEW =
+  'the core this project is computed with is from before the review of the parts of a policy: `inka review --policy` reviews them'
+
+/**
+ * The review of the parts of the policy of the project the page `shown` was
+ * computed from, for whoever the server records as: against the version
+ * `replaced` states, or the one the store puts forward when it is `null`.
+ * Never throws: what could not be computed is an `unavailable` page that
+ * says why.
+ */
+export async function policyPage(shown: object, replaced: Choice | null): Promise<PolicyPage> {
+  const unavailable = (why: string): PolicyPage => ({ kind: 'unavailable', message: why })
+  const read = readOf.get(shown)
+  if (read === undefined) return unavailable('the page on screen was not read from the project')
+  try {
+    const who = await sessionOf()
+    const reviewer = who.reviewer
+    const computing = await coreFor(read)
+    if (computing.policyPage === undefined) return unavailable(NO_POLICY_REVIEW)
+    const text = computing.policyPage(
+      read.files,
+      reviewer === null || reviewer.certificate !== null ? undefined : reviewer.approver,
+      reviewer?.certificate ?? undefined,
+      replaced === null ? undefined : JSON.stringify(replaced),
+    )
+    const page = JSON.parse(text) as PolicyPage
+    // A source that keeps what is decided itself holds judgements on nodes
+    // until they are sent, and no record on a part: said, where the core
+    // has not said already that the session records none.
+    if (page.kind === 'policy' && reviewer !== null && page.records_nothing === null && source?.record !== undefined) {
+      page.records_nothing = HELD_ON_NODES_ONLY
+    }
+    return page
+  } catch (error) {
+    return unavailable(message(error))
+  }
+}
+
+/** Why a source that holds work until it is sent records nothing on a part. */
+const HELD_ON_NODES_ONLY =
+  'a record on a part of the policy is not held in the browser to be sent: `inka review --policy` writes one; nothing was written'
+
+/**
+ * Makes the decision on a part of the policy `request` as `reviewer` on the
+ * snapshot the page `shown` was computed from, and has what it wrote — the
+ * record appended to the reviewer's file, and the version of the policy
+ * stored beside the records — written on that snapshot's state, in one
+ * write. Never throws, as {@link decide}. A session that signs is refused by
+ * the core, in its words: a record on a part is not signed where the key of
+ * such a session is kept.
+ */
+export async function decideOnPart(
+  reviewer: ReviewerSession,
+  request: PartDecisionRequest,
+  shown: object,
+): Promise<DecisionResponse> {
+  const read = readOf.get(shown)
+  if (read === undefined) return failed('the page on screen was not read from the project')
+  if (source?.record !== undefined) return { outcome: 'refused', message: HELD_ON_NODES_ONLY }
+  let decided: { response: string; writes: Map<string, Uint8Array> }
+  try {
+    const computing = await coreFor(read)
+    if (computing.decideOnPart === undefined) return { outcome: 'refused', message: NO_POLICY_REVIEW }
+    decided = computing.decideOnPart(
+      read.files,
+      reviewer.approver,
+      JSON.stringify(request),
+      now(),
+      reviewer.certificate ?? undefined,
+      source?.frontend,
+    )
+  } catch (error) {
+    return failed(message(error))
+  }
+  const response = JSON.parse(decided.response) as DecisionResponse
+  if (response.outcome !== 'recorded' || decided.writes.size === 0) return response
+  // No record on a part is signed through the server: the core drafts none
+  // for a session that signs, and one that came all the same is not sent.
+  if (reviewer.certificate !== null) return failed('a record on a part of the policy is not signed by the server')
+  const written = await write(reviewer, read, decided.writes)
   return written ?? response
 }
 

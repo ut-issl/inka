@@ -16,15 +16,20 @@
 //!   the session, signed with the key on the device. What is signed is held
 //!   to its form, not decided on: a record of the session's reviewer, made
 //!   in `inka serve`, at an instant within [`TIMESTAMP_WINDOW`] of this
-//!   server's clock, unsigned or addressed to this key.
+//!   server's clock, unsigned or addressed to this key. A record on a part
+//!   of the policy is not signed here: the core writes none under a
+//!   certificate alone.
 //! - `POST /api/write`: on a recording server, what a decision wrote,
 //!   written in one step if the files the page computed from are as it read
 //!   them, and nothing otherwise. Only what a decision writes is written:
 //!   records appended to the reviewer's file, sent as the lines appended
-//!   and not as the file; stored views; and an argument file with one
+//!   and not as the file; stored views; an argument file with one
 //!   defeater written into it, held to that by the two texts
-//!   (`inka_core::format::adds_one_defeater`). Every file is written where
-//!   its path leads inside the project, through no link.
+//!   (`inka_core::format::adds_one_defeater`); and, with a record on a part
+//!   of the policy, which a session that records unsigned writes in a
+//!   project of format 3, the version of the policy stored under
+//!   `records/policies/`, held to the hash its name is. Every file is
+//!   written where its path leads inside the project, through no link.
 //!
 //! The write routes sit behind the guard of a recording server, as the
 //! decisions do.
@@ -336,15 +341,30 @@ fn signed(recording: &Recording, lines: &[String]) -> Result<Vec<String>, String
         .collect()
 }
 
-/// The record on a node `line` holds, read in the layout it names: a record
-/// v2, or the record v3 on a node a project of format 3 keeps. A record on a
-/// part of the policy is none a page writes.
-fn on_a_node(line: &str) -> Result<Record, String> {
-    v3::node_from_line(line)
-        .map_err(|failure| format!("not a record: {failure}"))?
-        .ok_or_else(|| {
-            "a page writes records on nodes; a record on a part of the policy is not one".to_owned()
-        })
+/// What is said of a record on a part of the policy where one is not
+/// signed: on `POST /api/sign`, and in a write of a session that signs.
+const PART_NOT_SIGNED: &str = "a record on a part of the policy is not signed here: a page writes \
+                               one only for a session that records unsigned, and `inka review \
+                               --policy` writes one signed with the key on this device";
+
+/// The record `line` holds, read in the layout it names: a record v2, or
+/// the record v3 a project of format 3 keeps, on a node or on a part of the
+/// policy.
+fn read_line(line: &str) -> Result<v3::Recorded, String> {
+    let not_a_record =
+        |failure: inka_core::record::v2::ReadError| format!("not a record: {failure}");
+    match v3::node_from_line(line).map_err(not_a_record)? {
+        Some(record) => Ok(v3::Recorded::Node(record)),
+        None => v3::Recorded::from_line(line).map_err(not_a_record),
+    }
+}
+
+/// The record on a node `line` holds, when it holds one.
+fn on_a_node(line: &str) -> Option<Record> {
+    match read_line(line) {
+        Ok(v3::Recorded::Node(record)) => Some(record),
+        _ => None,
+    }
 }
 
 /// The version of the records the store of a project of `format` holds.
@@ -355,19 +375,32 @@ fn record_version(format: Format) -> u64 {
     }
 }
 
-/// The record `line` holds, when it is one this session may sign or write:
-/// of its reviewer, made in `inka serve`, at an instant within
-/// [`TIMESTAMP_WINDOW`] of `now`.
+/// The record on a node `line` holds, when it is one this session may sign:
+/// held as [`held_line`] holds it, and not on a part of the policy.
 fn held(recording: &Recording, line: &str, now: i64) -> Result<Record, String> {
-    let record = on_a_node(line)?;
-    if record.approver() != recording.approver {
+    match held_line(recording, line, now)? {
+        v3::Recorded::Node(record) => Ok(record),
+        v3::Recorded::Part(_) => Err(PART_NOT_SIGNED.to_owned()),
+    }
+}
+
+/// The record `line` holds, when it is one this session may write: of its
+/// reviewer, made in `inka serve`, at an instant within
+/// [`TIMESTAMP_WINDOW`] of `now`.
+fn held_line(recording: &Recording, line: &str, now: i64) -> Result<v3::Recorded, String> {
+    let record = read_line(line)?;
+    let frontend = match &record {
+        v3::Recorded::Node(record) => record.frontend(),
+        v3::Recorded::Part(record) => record.frontend(),
+    };
+    if record.reviewer() != recording.approver {
         return Err(format!(
             "a record of `{}` is not this session's, which records as `{}`",
-            record.approver(),
+            record.reviewer(),
             recording.approver
         ));
     }
-    if record.frontend() != Frontend::Serve {
+    if frontend != Frontend::Serve {
         return Err("a record a page writes is made in inka serve".to_owned());
     }
     let instant = record
@@ -513,6 +546,9 @@ fn written_through(
     let mut writes: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     // The defeaters the argument files gain: each comes with its hold.
     let mut raised: Vec<(String, String)> = Vec::new();
+    // The versions of the policy the write stores: each comes with a record
+    // on a part.
+    let mut stored: Vec<String> = Vec::new();
     if !request.append.is_empty() {
         let path = path_under(project_dir, &own).map_err(|failure| failure.to_string())?;
         match appended(recording, format, &state, &path, &own, &request.append, now) {
@@ -535,10 +571,14 @@ fn written_through(
         }
         let content =
             Base64::decode_vec(encoded).map_err(|_| format!("`{name}` is not in base64"))?;
-        match allowed(project_dir, &state, &path, name, &content) {
+        match allowed(project_dir, format, &state, &path, name, &content) {
             Ok(Allowed::Write) => writes.push((path, content)),
-            // A view that is stored already is kept as it is.
+            // A view, or a version, that is stored already is kept as it is.
             Ok(Allowed::Kept) => {}
+            Ok(Allowed::Stores) => {
+                stored.push(name.clone());
+                writes.push((path, content));
+            }
             Ok(Allowed::Raises(id)) => {
                 raised.push((name.clone(), id));
                 writes.push((path, content));
@@ -546,6 +586,16 @@ fn written_through(
             Err(Disallowed::Changed) => return Ok(changed(name)),
             Err(Disallowed::Refused(message)) => return Err(message),
         }
+    }
+    // A version is stored when a record on a part is written, and by
+    // nothing else: one sent with no such record is not stored.
+    if let Some(name) = stored.first()
+        && !(request.append.iter()).any(|line| matches!(read_line(line), Ok(v3::Recorded::Part(_))))
+    {
+        return Err(format!(
+            "`{name}` is a version of the policy, which is stored with a record on a part of \
+             the policy, in the same write; the write carries none"
+        ));
     }
     for (name, id) in &raised {
         if !holds_raised(&request.append, id) {
@@ -596,7 +646,7 @@ fn outcome_of(written: Result<(), WriteError>) -> WriteOutcome {
 fn holds_raised(lines: &[String], id: &str) -> bool {
     lines
         .iter()
-        .filter_map(|line| on_a_node(line).ok())
+        .filter_map(|line| on_a_node(line))
         .any(|record| {
             let target = record.target();
             record.label() == Label::Hold
@@ -723,7 +773,31 @@ fn appended(
         if line.contains('\n') || line.contains('\r') {
             return Err(format!("a record appended to `{name}` is one line").into());
         }
-        let record = held(recording, line, now)?;
+        let record = match held_line(recording, line, now)? {
+            v3::Recorded::Node(record) => record,
+            // A record on a part is a record v3, which a session that
+            // records unsigned writes as the core built it. One that signs
+            // has its records signed where the key is kept, and no record
+            // on a part is signed there.
+            v3::Recorded::Part(record) => {
+                if format != Format::V3 {
+                    return Err(format!(
+                        "a record v{} is not written to the records of this project, whose \
+                         format holds records v{}",
+                        v3::RECORD_VERSION,
+                        record_version(format)
+                    )
+                    .into());
+                }
+                if recording.device.is_some() {
+                    return Err(PART_NOT_SIGNED.to_owned().into());
+                }
+                if record.signature().is_some() {
+                    return Err("this session records unsigned".to_owned().into());
+                }
+                continue;
+            }
+        };
         // The store of a project holds the records of its format alone: one
         // line of another version and it would no longer load.
         if record.version() != record_version(format) {
@@ -778,13 +852,17 @@ enum Allowed {
     Kept,
     /// Write it: an argument file that gains the defeater of this id.
     Raises(String),
+    /// Write it: a version of the policy, stored with a record on a part.
+    Stores,
 }
 
 /// Whether a page may write `content` at `path` (`name` relative to the
-/// project): a stored view, held to the hash its name is; or an argument
-/// file with one defeater written into it.
+/// project): a stored view, held to the hash its name is; an argument file
+/// with one defeater written into it; or, in a project of `format` 3, a
+/// version of the policy, held to the hash its name is.
 fn allowed(
     project_dir: &Path,
+    format: Format,
     state: &ReadState,
     path: &Path,
     name: &str,
@@ -792,6 +870,7 @@ fn allowed(
 ) -> Result<Allowed, Disallowed> {
     let store = records::store_name(Format::V2);
     let views = format!("{store}/{}/", records::VIEWS_DIR);
+    let policies = format!("{}/{}/", records::store_name(format), records::POLICIES_DIR);
     let one_below = |prefix: &str, extension: &str| {
         name.strip_prefix(prefix).is_some_and(|rest| {
             !rest.is_empty()
@@ -820,6 +899,35 @@ fn allowed(
             _ => Ok(Allowed::Write),
         };
     }
+    if format == Format::V3
+        && one_below(&policies, records::POLICY_EXTENSION)
+        && !name[policies.len()..].contains('/')
+    {
+        records::check_version_file(path, content)
+            .map_err(|failure| format!("`{name}`: {failure}"))?;
+        // A version is stored under the hash of its text, as a view is
+        // under the hash of its content: one that is there and is that
+        // version is kept, when the page read it so, and one the page did
+        // not see came after it read the project.
+        return match now_holding(state, path, name)? {
+            Some(existing) if records::check_version_file(path, &existing).is_ok() => {
+                if state.observed(path) && state.still_holds(path, Some(&existing)) {
+                    Ok(Allowed::Kept)
+                } else {
+                    Err(Disallowed::Changed)
+                }
+            }
+            // What is there under the name and is not that version is not
+            // replaced: a stored version is never edited, and the store
+            // does not load with it, which `inka check` reports.
+            Some(_) => Err(format!(
+                "`{name}` is there and does not hold the version its name says; a stored \
+                 version is never replaced"
+            )
+            .into()),
+            None => Ok(Allowed::Stores),
+        };
+    }
     if one_below("argument/", "inka") {
         let after = std::str::from_utf8(content).map_err(|_| format!("`{name}` is not UTF-8"))?;
         let Some(before) = now_holding(state, path, name)? else {
@@ -844,7 +952,8 @@ fn allowed(
         return Ok(Allowed::Raises(id));
     }
     Err(format!(
-        "a page writes the records of its reviewer, stored views and argument files; not `{name}`"
+        "a page writes the records of its reviewer, stored views, argument files and, in a \
+         project of format 3, the version of the policy a record on a part stores; not `{name}`"
     )
     .into())
 }

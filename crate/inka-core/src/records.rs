@@ -1266,6 +1266,39 @@ fn entry_at(path: &Path, reader: &dyn ReadText) -> Result<Option<EntryKind>, Sto
     }
 }
 
+/// Checks that `content` is the stored version of the policy the file at
+/// `path` is named after: a file of `policies/` whose name is the hash its
+/// text has, spelled as the core spells it. What a page asks to store as a
+/// version is held to this, as what the core stores is.
+///
+/// # Errors
+///
+/// Returns [`StoreError::BrokenVersion`] when the name is not a hash as the
+/// core writes it, or the content is not text hashing to it.
+pub fn check_version_file(path: &Path, content: &[u8]) -> Result<(), StoreError> {
+    let broken = |message: String| StoreError::BrokenVersion {
+        path: path.to_owned(),
+        message,
+    };
+    let stem = path
+        .file_stem()
+        .and_then(std::ffi::OsStr::to_str)
+        .ok_or_else(|| broken("its name is not the hash of a version".to_owned()))?;
+    let hash: ViewHash = format!("sha256:{stem}")
+        .parse()
+        .map_err(|error| broken(format!("its name is not the hash of a version: {error}")))?;
+    let spelled = path
+        .parent()
+        .and_then(Path::parent)
+        .map(|records_dir| version_file(records_dir, hash));
+    if spelled.as_deref() != Some(path) {
+        return Err(broken(
+            "its name is not the hash of a version as the core spells it".to_owned(),
+        ));
+    }
+    existing_version(path, content, hash)
+}
+
 /// Holds the file at `path`, read as `content`, to the version `hash`: it
 /// must be text whose version hash is `hash`.
 fn existing_version(path: &Path, content: &[u8], hash: ViewHash) -> Result<(), StoreError> {

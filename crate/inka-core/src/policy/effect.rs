@@ -37,6 +37,7 @@ const OPENING: usize = 80;
 /// What became of a rule between the version replaced and the one in the
 /// file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum RuleChange {
     /// The version replaced has no rule with this heading.
@@ -54,6 +55,7 @@ pub enum RuleChange {
 
 /// What one rule changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RuleEffect {
     /// The part the rule is, as a record names it: `rule:<heading>`.
     pub part: String,
@@ -75,6 +77,7 @@ pub struct RuleEffect {
 
 /// A node whose requirement differs, with the requirement before and after.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct NodeEffect {
     pub id: String,
     pub mode: Mode,
@@ -90,20 +93,24 @@ pub struct NodeEffect {
 
 /// What one rule asks where it applies, in canonical form.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Asked {
     /// The heading of the rule.
     pub rule: String,
     /// Its requirement; a `hold` rule has none.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub require: Option<String>,
     /// Its filters.
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
     pub only: Vec<String>,
     /// The phase its filter `fresh` keeps the records of: the `current` of
     /// its version. `None` when it has no such filter, or its version has
     /// no phases. `fresh(p)` names its phase itself, and is not read
     /// against `current`.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub fresh_in: Option<String>,
 }
 

@@ -20,10 +20,11 @@ use std::collections::BTreeMap;
 use inka_core::counting::Reviewing;
 use inka_core::files::{self, Files};
 use inka_core::identity::{self, Device, Issuers, Signer, outside};
+use inka_core::policy::review::Choice as Replaced;
 use inka_core::queue::{QueueChoice, QueueOrder, StateFilter};
 use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Record};
-use inka_core::wire::{DecisionRequest, PreviewRequest};
+use inka_core::wire::{DecisionRequest, PartDecisionRequest, PreviewRequest};
 use serde::Deserialize;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -252,6 +253,116 @@ pub fn decide(
         Some(certificate) => Some(device_of(certificate, timestamp)?),
     };
     let decided = files::decide_in(
+        &files,
+        approver,
+        request,
+        stamp,
+        Issuers::shipped(),
+        device.as_ref(),
+        frontend,
+    )
+    .map_err(|outside| error(&outside.to_string()))?;
+    let response =
+        serde_json::to_string(&decided.response).map_err(|failure| error(&failure.to_string()))?;
+    let answer = js_sys::Object::new();
+    js_sys::Reflect::set(&answer, &"response".into(), &response.into())?;
+    js_sys::Reflect::set(&answer, &"writes".into(), &writes_of(decided.writes))?;
+    Ok(answer.unchecked_into())
+}
+
+/// The review of the parts of the policy of the project made of `files`, as
+/// JSON text: what `inka review --policy` shows, for the page of its own the
+/// Web UI reviews them on. The session is named as [`page`] names it: no
+/// reviewer, `reviewer` recording unsigned, or the session that signs under
+/// `certificate`. `replaced` is the version the reviewer stated as the one
+/// the policy in the file replaces, JSON text — `{"kind": "no_version"}` or
+/// `{"kind": "version", "version": "sha256:…"}` —; without it the review is
+/// against the version the store puts forward, when it puts one forward.
+///
+/// A session under a certificate holds it alone, the key being kept outside
+/// the page: it records nothing on a part, and the answer says so.
+///
+/// # Errors
+///
+/// Throws a `TypeError` when `files` is not a `Map` of paths to
+/// `Uint8Array`s or `replaced` is not such a choice, and an `Error` when a
+/// path does not name a file inside the project or the certificate does not
+/// hold under an issuer key inka ships.
+#[wasm_bindgen(js_name = policyPage)]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "wasm-bindgen takes an optional string argument as an owned `Option<String>`"
+)]
+pub fn policy_page(
+    files: &FilesJs,
+    reviewer: Option<String>,
+    certificate: Option<String>,
+    replaced: Option<String>,
+) -> Result<String, JsValue> {
+    let files = files_of(files)?;
+    let replaced: Option<Replaced> = replaced
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|failure| {
+            js_sys::TypeError::new(&format!("not a choice of the version replaced: {failure}"))
+        })?;
+    let signer = certificate.as_deref().map(signer_of).transpose()?;
+    let reviewing = match (&signer, reviewer.as_deref()) {
+        (Some(signer), _) => Some(Reviewing::signed(signer)),
+        (None, Some(reviewer)) => Some(Reviewing::unsigned(reviewer)),
+        (None, None) => None,
+    };
+    let page = files::policy_page(
+        &files,
+        reviewing,
+        Issuers::shipped(),
+        replaced.as_ref(),
+        signer.is_some(),
+    )
+    .map_err(|outside| error(&outside.to_string()))?;
+    serde_json::to_string(&page).map_err(|failure| error(&failure.to_string()))
+}
+
+/// The decision on a part of the policy `request` — the JSON text a page
+/// sends, with the version on screen, the version stated as replaced and
+/// the judgement — of `approver` on the project made of `files`, recorded
+/// at `timestamp`: the record `inka review --policy` writes, and the version
+/// of the policy stored beside the records, handed back as the files
+/// written. `certificate` and `frontend` are as for [`decide`]; under a
+/// certificate nothing is written, and the response refuses in the words of
+/// the core.
+///
+/// # Errors
+///
+/// As [`decide`], with a `TypeError` when `request` is not a decision on a
+/// part.
+#[wasm_bindgen(js_name = decideOnPart)]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "wasm-bindgen takes an optional string argument as an owned `Option<String>`"
+)]
+pub fn decide_on_part(
+    files: &FilesJs,
+    approver: &str,
+    request: &str,
+    timestamp: &str,
+    certificate: Option<String>,
+    frontend: Option<String>,
+) -> Result<DecidedJs, JsValue> {
+    let frontend = frontend_of(frontend.as_deref())?;
+    let files = files_of(files)?;
+    let request: PartDecisionRequest = serde_json::from_str(request).map_err(|failure| {
+        js_sys::TypeError::new(&format!("not a decision on a part: {failure}"))
+    })?;
+    let stamp: Timestamp = timestamp
+        .parse()
+        .map_err(|invalid: inka_core::record::InvalidTimestamp| error(&invalid.to_string()))?;
+    let device = match certificate.as_deref() {
+        None => None,
+        Some(certificate) => Some(device_of(certificate, timestamp)?),
+    };
+    let decided = files::decide_on_part_in(
         &files,
         approver,
         request,

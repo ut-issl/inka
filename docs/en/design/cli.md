@@ -848,7 +848,10 @@ argument is not established, whatever its nodes say.
 `inka review --policy` reviews the parts of the policy in the file instead of the nodes (`policy-language.md`,
 Reviewing the policy). It has the three forms of the review of the nodes: a list, one decision on the command
 line, and a session on a terminal. What it shows is computed by the core, from the argument, the records and the
-version stated as replaced, and every record is made through the core.
+version stated as replaced, and every record is made through the core. The Web UI shows the same on its policy
+page and records through the same function (`web-ui.md`, The policy page): a recording `inka serve` writes
+such a record, with the stored version, for a session that records unsigned, and neither signs nor writes one
+for a session that signs.
 
 | Form | Arguments |
 | --- | --- |

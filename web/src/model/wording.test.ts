@@ -12,6 +12,7 @@ import type { LeftOutRecord } from '../generated/LeftOutRecord'
 import type { NotFormal } from '../generated/NotFormal'
 import { signed, unsigned } from '../test/factory'
 import {
+  askedLines,
   blameReason,
   judge,
   judges,
@@ -88,5 +89,18 @@ describe('who made a judgement, and where', () => {
 
   test('an unsigned judgement is marked as not verified', () => {
     expect(judge(unsigned('sato', 'review-args'))).toBe('? sato on the command line')
+  })
+})
+
+describe('what the rules of a version ask of a node', () => {
+  test('no rule is the built-in requirement', () => {
+    expect(askedLines('before', [])).toEqual(['before: the built-in requirement'])
+  })
+
+  test('a rule with the filter fresh ends with the phase whose records it keeps', () => {
+    const asked = [{ rule: 'accept cell', require: 'any(1)', only: ['fresh'], fresh_in: 'cdr' }]
+    expect(askedLines('after', asked)).toEqual([
+      'after: `accept cell`: any(1); only: fresh (fresh: of phase cdr)',
+    ])
   })
 })

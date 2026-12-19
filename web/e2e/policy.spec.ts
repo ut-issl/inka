@@ -1,0 +1,92 @@
+import { expect, test } from '@playwright/test'
+
+/**
+ * The policy page, against an `inka serve --as e2e` on a throwaway copy of
+ * `e2e/fixtures/policy`: a project of format 3 whose policy no one has
+ * accepted. The tests share that one project and run in order.
+ */
+
+test.describe.configure({ mode: 'serial' })
+
+test('the policy page is reached from the top of the page and lists every part of a first version', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('link', { name: 'Policy' }).click()
+
+  const policy = page.getByRole('region', { name: 'Policy review' })
+  await expect(policy).toContainText('replaces no version: a first version')
+  await expect(policy).toContainText('parts that changed: 3')
+  await expect(policy.getByRole('heading', { level: 3 })).toHaveText([
+    /^\[1\/3\] role:lead added · acceptances missing$/,
+    /^\[2\/3\] rule:accept fiat \* added · acceptances missing$/,
+    /^\[3\/3\] list added · acceptances missing$/,
+  ])
+  // Nothing is offered on a part before the version replaced is confirmed.
+  await expect(policy.getByRole('button', { name: 'Accept' })).toHaveCount(0)
+})
+
+test('the effect of a rule opens to the node, the opening of its description and the requirement before and after', async ({
+  page,
+}) => {
+  await page.goto('/#/policy')
+
+  const rule = page.getByRole('region', { name: /rule:accept fiat/ })
+  const summary = rule.getByText('selects 1 node; the requirement of 1 changes')
+  await expect(rule.getByText('before: the built-in requirement')).toBeHidden()
+  await summary.click()
+
+  await expect(rule.getByText('ground (fiat): The operating limits are set by the operator.')).toBeVisible()
+  await expect(rule.getByText('before: the built-in requirement')).toBeVisible()
+  await expect(rule.getByText('after: `accept fiat *`: role(lead, 1)')).toBeVisible()
+})
+
+test('an accept of a part, once the version replaced is confirmed, is one write that stores the version', async ({
+  page,
+}) => {
+  const writes: Array<{ append: string[]; files: Record<string, string> }> = []
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/api/write')) {
+      writes.push(request.postDataJSON() as (typeof writes)[number])
+    }
+  })
+  await page.goto('/#/policy')
+  await page.getByRole('button', { name: 'Confirm' }).click()
+
+  const list = page.getByRole('region', { name: /\] list / })
+  await list.getByRole('button', { name: 'Accept' }).click()
+
+  await expect(page.getByText('Recorded accept of list, replacing no version.')).toBeVisible()
+  await expect(list).toContainText('your last judgement on it: accept')
+  await expect(list).toContainText('no acceptance missing')
+  // One write: the record on the part as the line appended, and the version of the policy beside the records.
+  expect(writes).toHaveLength(1)
+  expect(writes[0]!.append).toHaveLength(1)
+  expect(JSON.parse(writes[0]!.append[0]!)).toMatchObject({ v: 3, target: 'policy:list', label: 'accept' })
+  expect(Object.keys(writes[0]!.files)).toEqual([expect.stringMatching(/^records\/policies\/[0-9a-f]{64}\.inkapolicy$/)])
+
+  // The record is in the project, not in the page: a fresh load agrees.
+  await page.reload()
+  await expect(page.getByRole('region', { name: /\] list / })).toContainText('your last judgement on it: accept')
+})
+
+test('a further record on the same part must say why, and a hold is listed until it is released', async ({ page }) => {
+  await page.goto('/#/policy')
+  await page.getByRole('button', { name: 'Confirm' }).click()
+  const list = page.getByRole('region', { name: /\] list / })
+
+  // The core refuses a second record without a reason, and the page asks for it.
+  await list.getByRole('button', { name: 'Abstain' }).click()
+  await expect(list.getByRole('alert')).toContainText('a further record must say why')
+  await expect(list.getByRole('button', { name: 'Place hold' })).toBeDisabled()
+  await list.getByLabel('Comment').fill('a rule for binds is missing')
+  await list.getByRole('button', { name: 'Place hold' }).click()
+  await expect(page.getByText('Recorded hold of list, replacing no version.')).toBeVisible()
+
+  // The hold is in force on the part, and takes its release.
+  const holds = page.getByRole('region', { name: 'Holds in force on parts' })
+  await expect(holds).toContainText('list: on hold by ? e2e in inka serve: a rule for binds is missing')
+  const hold = holds.getByRole('group', { name: 'Hold on list' })
+  await hold.getByLabel('Comment').fill('it is not needed yet')
+  await hold.getByRole('button', { name: 'Release hold' }).click()
+  await expect(page.getByText(/^Recorded release of sha256:[0-9a-f]+ \(on list\), replacing no version\.$/)).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Holds in force on parts' })).toHaveCount(0)
+})

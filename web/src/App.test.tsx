@@ -56,6 +56,56 @@ describe('App', () => {
     expect(screen.getByText('established 0/2')).toBeInTheDocument()
   })
 
+  test('names the policy page only for a project with a policy, and opens it on a route of its own', async () => {
+    // Arrange: first a project without a policy, then one with.
+    const without = snapshot([node('a', { mode: 'objective', root: true }), node('b'), edge('a', 'b')])
+    const withPolicy = { ...without, policy_version: 'sha256:ff' }
+    const policy = {
+      kind: 'policy',
+      proposal: { version: 'sha256:ff', formal: true, named: [], candidates: [], any_formal: true, proposed: null },
+      review: {
+        version: 'sha256:ff',
+        formal: true,
+        replaced: null,
+        parts: [],
+        holds: [],
+        abstained: [],
+        not_formal: null,
+      },
+      refused: null,
+      records_nothing: null,
+    }
+    const serving = (page: object) =>
+      vi.fn((url: string) =>
+        Promise.resolve(
+          String(url).includes('api/policy')
+            ? Response.json(policy)
+            : String(url).includes('page')
+              ? Response.json({ kind: 'argument', ...page })
+              : new Response('', { status: 404 }),
+        ),
+      )
+    vi.stubGlobal('fetch', serving(without))
+    const user = userEvent.setup()
+    const first = render(<App />)
+    await waitFor(() => expect(screen.getByRole('navigation', { name: 'Review queue' })).toBeInTheDocument())
+    expect(screen.queryByRole('link', { name: 'Policy' })).toBeNull()
+    first.unmount()
+
+    // Act
+    vi.stubGlobal('fetch', serving(withPolicy))
+    render(<App />)
+    await user.click(await screen.findByRole('link', { name: 'Policy' }))
+
+    // Assert: the page of the policy, apart from the review of the argument.
+    const page = await screen.findByRole('region', { name: 'Policy review' })
+    expect(page).toHaveTextContent('the policy is accepted: version sha256:ff is formal')
+    expect(page).toHaveTextContent('no part of the policy has changed')
+    expect(window.location.hash).toBe('#/policy')
+    expect(screen.queryByRole('navigation', { name: 'Review queue' })).toBeNull()
+    window.location.hash = ''
+  })
+
   test('says beside the count how many records the policy leaves out', async () => {
     // Arrange
     const built = snapshot([node('a', { mode: 'objective', root: true }), node('b'), edge('a', 'b')])

@@ -19,9 +19,11 @@ import { defineConfig, devices } from '@playwright/test'
  *   tests that record decisions, so nothing they decide is written into the
  *   repository and the read-only tests never see a decision control;
  * - a recording pair on a throwaway copy of `e2e/fixtures/format-2`, for the
- *   review of a project of format 2.
+ *   review of a project of format 2;
+ * - a recording pair on a throwaway copy of `e2e/fixtures/policy`, a project
+ *   of format 3 with a policy, for the policy page.
  *
- * A seventh server stands alone: an `inka serve` that serves the built bundle
+ * A ninth server stands alone: an `inka serve` that serves the built bundle
  * itself, under the content security policy it sets, on a throwaway copy of
  * `e2e/fixtures/hostile` — a project whose text tries to act in the page. No
  * dev server is in front of it, because what is tested there is what an
@@ -37,6 +39,7 @@ const READ_ONLY = { serve: 'http://127.0.0.1:8787', frontend: 'http://localhost:
 const RECORDING = { serve: 'http://127.0.0.1:8788', frontend: 'http://localhost:5188' }
 const HOSTILE = { serve: 'http://127.0.0.1:8789' }
 const FORMAT_2 = { serve: 'http://127.0.0.1:8790', frontend: 'http://localhost:5190' }
+const POLICY = { serve: 'http://127.0.0.1:8791', frontend: 'http://localhost:5191' }
 
 /**
  * The environment of every `inka serve`: a configuration directory that does
@@ -51,7 +54,7 @@ const NO_DEVICE = { INKA_CONFIG_DIR: fileURLToPath(new URL('./e2e/no-device', im
  * The dev server in front of one `inka serve`.
  *
  * Vite refuses a second dev server for the same project unless it is told to
- * skip that check, and the three pairs are three dev servers on this project by
+ * skip that check, and the four pairs are four dev servers on this project by
  * design.
  */
 function frontend(pair: { serve: string; frontend: string }) {
@@ -75,7 +78,7 @@ export default defineConfig({
   projects: [
     {
       name: 'read-only',
-      testIgnore: /(recording|hostile|format-2)\.spec\.ts$/,
+      testIgnore: /(recording|hostile|format-2|policy)\.spec\.ts$/,
       use: { ...devices['Desktop Chrome'], baseURL: READ_ONLY.frontend },
     },
     {
@@ -91,6 +94,13 @@ export default defineConfig({
       // One project, mutated by each decision: its tests run in order.
       fullyParallel: false,
       use: { ...devices['Desktop Chrome'], baseURL: FORMAT_2.frontend },
+    },
+    {
+      name: 'policy',
+      testMatch: /policy\.spec\.ts$/,
+      // One project, mutated by each decision: its tests run in order.
+      fullyParallel: false,
+      use: { ...devices['Desktop Chrome'], baseURL: POLICY.frontend },
     },
     {
       name: 'hostile',
@@ -135,8 +145,17 @@ export default defineConfig({
       timeout: 600_000,
       stdout: 'ignore',
     },
+    {
+      command: 'node e2e/policy-server.mjs 8791 e2e',
+      env: NO_DEVICE,
+      url: `${POLICY.serve}/api/files`,
+      reuseExistingServer: false,
+      timeout: 600_000,
+      stdout: 'ignore',
+    },
     frontend(READ_ONLY),
     frontend(RECORDING),
     frontend(FORMAT_2),
+    frontend(POLICY),
   ],
 })
