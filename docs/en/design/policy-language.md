@@ -465,6 +465,31 @@ acceptance of the whole file would invite accepting without reading.
   replaced version. For a rule, the review also shows the number of nodes it selects and the nodes whose
   requirement changes; opened, each shows its id, the opening of its description, and the requirement before and
   after.
+- **What a rule changes.** The core computes it from the argument as it reads now and the two versions, and reads
+  no record: it says what is asked, not whether it is met.
+  - A rule is told apart by its heading, which carries its selector. A rule whose selector was edited is therefore
+    one rule removed and one added. A rule is *added* when the replaced version has none with its heading,
+    *removed* when the version in the file has none, and *changed* when both have it and its canonical text
+    differs, a comment included. The rules of the file come in canonical order, then the removed ones.
+  - A rule *selects* the nodes its selector matches on the side its label is about: the pro side for `accept`,
+    the con side for `resolved`, and either for `release` and `hold`, which are about the holds on a node. A
+    removed rule selects what it selected, in the argument as it reads now. An `accept policy` rule selects no
+    node; the parts of its own version it selects are given instead.
+  - A rule *applies* to a node it selects while its `when` holds under the `current` of its version. The
+    requirement of a node *changes* under a rule when the rule applies to it in one version and not in the
+    other, or applies in both and asks something else: another `require`, or other filters. A rule whose comment
+    alone changed is a changed part that changes no requirement. A rule whose text is the same can change one
+    when `current` moved: its `when` holds in one version only, or it has the filter `fresh`, which keeps the
+    records of the current phase and so of another phase in each version. The phase `fresh` is read against is
+    given with what the rule asks; `fresh(p)` names its phase and does not move.
+  - For each such node, the requirement before and after is every rule of the same label that applies to it in
+    that version, each with its heading, its `require` and its filters in canonical form — `role(lead)` reads
+    `role(lead, 1)`. With none applying, the built-in requirement is asked (`any(1)` for an acceptance and for
+    a release; every hold stops), and the list is empty.
+  - The opening of a description is its first line that is not empty, cut to 80 characters with `…` at the end
+    when it is longer.
+  - With no version replaced, as for a first version or a restart, every rule is added, and what was asked before
+    is the built-in requirement.
 
 ## Names and accounts
 

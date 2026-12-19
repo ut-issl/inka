@@ -679,7 +679,7 @@ fn applying<'a>(
 
 /// Whether the `when` of `rule` holds in the current phase of `phases`; a
 /// rule without one always applies.
-fn applies_now(rule: &Rule, phases: &PhaseOrder) -> Result<bool, EvalError> {
+pub(super) fn applies_now(rule: &Rule, phases: &PhaseOrder) -> Result<bool, EvalError> {
     // Every phase the rule names is checked, whether or not it applies now:
     // a rule cannot be quietly read as not applying for a phase it misspells.
     if let Some(only) = &rule.only {
