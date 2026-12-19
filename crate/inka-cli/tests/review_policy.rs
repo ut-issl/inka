@@ -443,3 +443,46 @@ fn a_project_without_a_policy_and_flags_of_the_nodes_are_refused() {
         .assert()
         .code(2);
 }
+
+#[test]
+fn the_list_of_another_name_than_the_certificate_is_shown_and_writes_nothing() {
+    // Arrange: a changed part that erin has abstained on, with no
+    // certificate on her device.
+    let dir = project();
+    let path = dir.path();
+    write(
+        path,
+        &FIRST.replace("role(lead)", "role(lead) or role(chief)"),
+    );
+    said(path, "erin", &["rule:accept * #power", "--abstain"]);
+    let unsigned = said(path, "erin", &["--list"]);
+    assert!(
+        unsigned.contains("your last judgement on it: abstain"),
+        "{unsigned}"
+    );
+    let files = || {
+        fs::read_dir(path.join("records"))
+            .expect("the store lists")
+            .count()
+    };
+    let before = files();
+
+    // Act: the list is asked as erin on a device whose certificate is
+    // carol's.
+    let config = common::valid_device("carol");
+    let listed = inka()
+        .env("INKA_CONFIG_DIR", config.path())
+        .args(["review", "--policy", "--list", "--path"])
+        .arg(path)
+        .args(["--as", "erin"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+
+    // Assert: a list records nothing, so the certificate does not refuse
+    // the name: it is erin's list, and nothing is written.
+    assert_eq!(String::from_utf8(listed).expect("UTF-8"), unsigned);
+    assert_eq!(files(), before);
+}
