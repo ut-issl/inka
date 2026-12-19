@@ -6,11 +6,13 @@
 //!
 //! A rule is told apart by its heading, and the heading carries the
 //! selector: a rule whose selector was edited is one rule removed and one
-//! added. What a rule asks of a node therefore changes in three ways only.
-//! The rule is in one version and not in the other; its body differs; or
-//! its `when` holds under the `current` of one version and not of the
-//! other. Each is read by asking both versions the same question of every
-//! node: which rules of the label apply to it, and what does each ask.
+//! added. What a rule asks of a node therefore changes in four ways only.
+//! The rule is in one version and not in the other; its body differs; its
+//! `when` holds under the `current` of one version and not of the other;
+//! or it has the filter `fresh`, which keeps the records of the current
+//! phase, and `current` differs. Each is read by asking both versions the
+//! same question of every node: which rules of the label apply to it, and
+//! what does each ask.
 //!
 //! This reads the argument and two policies and nothing else: no record,
 //! and no result of the evaluation. It says what is asked, not whether it
@@ -25,7 +27,7 @@ use crate::records::Records;
 use crate::source::SourceMap;
 use crate::view::{ArgumentView, Mode, ViewNode};
 
-use super::ast::{Declaration, DeclarationKind, Label, Policy, Rule, Target};
+use super::ast::{Declaration, DeclarationKind, Filter, Label, Policy, Rule, Target};
 use super::select::{self, PolicyPart};
 use super::{canonical, count, print};
 
@@ -46,7 +48,8 @@ pub enum RuleChange {
     /// The version in the file has no rule with this heading.
     Removed,
     /// Both have it with the same canonical text. What it asks of a node
-    /// can still differ, when its `when` holds under one `current` only.
+    /// can still differ, when `current` differs: its `when` holds under
+    /// one only, or its filter `fresh` is read against another phase.
     Same,
 }
 
@@ -102,6 +105,12 @@ pub struct Asked {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
     pub only: Vec<String>,
+    /// The phase its filter `fresh` keeps the records of: the `current` of
+    /// its version. `None` when it has no such filter, or its version has
+    /// no phases. `fresh(p)` names its phase itself, and is not read
+    /// against `current`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fresh_in: Option<String>,
 }
 
 /// Why the effect of the rules of a change could not be computed.
@@ -252,7 +261,7 @@ impl Version {
                 label: rule.label.value,
                 target: rule.target.value.clone(),
                 applies: count::applies_now(rule, &phases)?,
-                asked: asked(&heading, rule),
+                asked: asked(&heading, rule, &phases),
                 text: print::declaration(declaration),
                 heading,
             });
@@ -319,9 +328,14 @@ impl Ruled {
     }
 }
 
-/// What `rule`, headed `heading`, asks where it applies.
-fn asked(heading: &str, rule: &Rule) -> Asked {
+/// What `rule`, headed `heading`, asks where it applies, in a version
+/// whose phases are `phases`.
+fn asked(heading: &str, rule: &Rule, phases: &PhaseOrder) -> Asked {
+    let fresh = rule.only.as_ref().is_some_and(|only| {
+        (only.value.iter()).any(|entry| matches!(entry.value, Filter::Fresh(None)))
+    });
     Asked {
+        fresh_in: fresh.then(|| phases.current().map(str::to_owned)).flatten(),
         rule: heading.to_owned(),
         require: rule
             .require

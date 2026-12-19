@@ -953,7 +953,9 @@ holds in force on parts: 1
   changes `` である。
 - `--verbose` を付けると、要件が変わるノードを規則のあとに 1 つずつ示す。ノードの id、モード、description の
   冒頭を示し、続いて、前に求められていたものと、あとで求められるものを示す。同じラベルの規則を 1 行に 1 つ、
-  見出し、`require`、フィルタとともに並べる。規則がなければ `the built-in requirement` とする。
+  見出し、`require`、フィルタとともに並べる。規則がなければ `the built-in requirement` とする。フィルタ
+  `fresh` を持つ規則の行は、どのフェーズのレコードを残すかで終える。そのバージョンの `current` である。
+  `` after: `accept cell`: any(1); only: fresh (fresh: of phase cdr) `` となる。
 
   ```text
   selects 1 node; the requirement of 1 changes

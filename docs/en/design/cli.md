@@ -961,7 +961,9 @@ holds in force on parts: 1
   changes ``.
 - With `--verbose`, each node whose requirement changes follows its rule: its id, its mode and the opening of
   its description, then what was asked of it before and what is asked after, one rule of the same label to a
-  line, with its heading, its `require` and its filters. No rule is `the built-in requirement`.
+  line, with its heading, its `require` and its filters. No rule is `the built-in requirement`. A rule with the
+  filter `fresh` ends with the phase whose records it keeps, the `current` of its version:
+  `` after: `accept cell`: any(1); only: fresh (fresh: of phase cdr) ``.
 
   ```text
   selects 1 node; the requirement of 1 changes
