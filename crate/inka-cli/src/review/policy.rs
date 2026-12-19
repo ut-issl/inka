@@ -479,7 +479,15 @@ fn asked_lines(label: &str, asked: &[AskedOf]) -> Vec<String> {
             } else {
                 format!("; only: {}", asked.only.join(", "))
             };
-            sanitize(&format!("    {label}: `{}`{require}{only}", asked.rule))
+            // `fresh` keeps the records of the current phase of its
+            // version: the phase is said, since it is what differs when
+            // the text of the rule is the same.
+            let fresh = (asked.fresh_in.as_ref())
+                .map_or_else(String::new, |phase| format!(" (fresh: of phase {phase})"));
+            sanitize(&format!(
+                "    {label}: `{}`{require}{only}{fresh}",
+                asked.rule
+            ))
         })
         .collect()
 }
@@ -1626,6 +1634,26 @@ mod tests {
             why,
             "error: the project has no policy: a part of the policy is recorded on in format 3 \
              only\n"
+        );
+    }
+
+    #[test]
+    fn a_rule_with_the_filter_fresh_says_the_phase_whose_records_it_keeps() {
+        // Arrange: what a rule with `fresh` asks under `current cdr`.
+        let asked = [AskedOf {
+            rule: "accept cell".to_owned(),
+            require: Some("any(1)".to_owned()),
+            only: vec!["fresh".to_owned()],
+            fresh_in: Some("cdr".to_owned()),
+        }];
+
+        // Act
+        let lines = asked_lines("after", &asked);
+
+        // Assert
+        assert_eq!(
+            lines,
+            ["    after: `accept cell`: any(1); only: fresh (fresh: of phase cdr)"]
         );
     }
 }
