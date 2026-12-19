@@ -811,8 +811,7 @@ pub fn check_with(project: &Project, single_points: bool) -> Diagnostics {
     }
     if project.manifest.project.format.is_experimental() {
         warnings.push(Warning::unanchored(
-            "format 3 is experimental: it is built a piece at a time, and the parts of its \
-             policy are not yet reviewed in a front end",
+            "format 3 is experimental: it is built a piece at a time",
         ));
     }
     Diagnostics { errors, warnings }
