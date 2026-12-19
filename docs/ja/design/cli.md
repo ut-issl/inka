@@ -843,8 +843,13 @@ hold は、置かれたノードがどうなっても、解除されるまで残
     レコードのファイルがその場で LF の改行に戻ること(パスは `inka eval` に指定したもので、シェルが
     分割するものは引用符で囲む)、それまではレコードをステージもコミットもせず、`records/` を削除しない
     こと、そして git が再び変換しないように、プロジェクトのディレクトリの `.gitattributes` に 2 行
-    `records/*.jsonl -text` と `records/views/** -text` を加えることを示す。形式 3 のプロジェクトでは、
-    保存されたポリシーのバージョンのための `records/policies/** -text` を加えた 3 行を示す。`inka eval my-argument` なら、
+    `records/*.jsonl -text` と `records/views/** -text` を加えることを示す。形式 3 のプロジェクトと、
+    報告されたファイルに保存されたポリシーのバージョンがあるときは、そのための `records/policies/** -text` を
+    加えた 3 行を示す。報告されたファイルに保存されたポリシーのバージョンがあり、作業ツリーが形式 3 で
+    ないとき、たとえば HEAD が形式 3 で作業ツリーを形式 2 に戻したときは、もう 1 行を加える。`inka fmt` が
+    保存されたバージョンを LF の改行に戻すのは形式 3 のプロジェクトだけで、ここではそのままにすること、
+    そして元に戻す方法である。方法は、マニフェストを HEAD のものに戻してから `inka fmt` を実行するか、
+    ほかの手段で LF の改行にすることである。`inka eval my-argument` なら、
     コマンドを示す文は ``Run `inka fmt my-argument` to give the record files LF line endings again, in
     place.`` となる。シェルが変えてしまうパスは引用符で囲み(Unix ではバックスラッシュも)、`-` で始まる
     パスはオプションと取られないように `--` のあとに置く。UTF-8 でないパスはそのままでは出力できない
@@ -885,6 +890,32 @@ hold は、置かれたノードがどうなっても、解除されるまで残
     this system`
   - ``warning: the records were not checked against the history: `git` cannot be run``。`git` がパスに
     ないときである
+- レコードの行と保存されたビューは、`records/` だけを読んで比べる。HEAD とその親のマニフェストと、
+  マニフェストが指すポリシーのファイルは、そのあとで履歴から別々に読む。このどちらかを読めなければ、
+  ポリシーのバージョンのほかは検査する。欠けたり変更されたりしたレコードの行と保存されたビューは
+  上のとおり報告し、`history_check` は `"made"` である。検査しなかったものは、理由とともに `warning:` の
+  1 行で示す。このとき、保存されたポリシーのバージョンは比べない。
+  - `warning: ./inka.toml: the manifests of HEAD and of its parents, or the policy files they name, could
+    not be read from the history (a parent commit of HEAD cannot be read), so the versions of the policy of
+    HEAD were not checked against the history`
+- 形式 3 のプロジェクトでは、HEAD をその親に対して、ポリシーのバージョンについても検査する
+  (`policy-language.md` の「ポリシーのレビュー」にある履歴との照合)。失敗するものは、上と同じように
+  それぞれ `error:` の 1 行で示し、コマンドは 1 で終了する。その 1 つが、第 1 親で有効なバージョンから
+  続いていないポリシーである。
+  - `error: project.inkapolicy: the version of the policy in HEAD is not the one in force in the first parent
+    commit of HEAD, nor based on it: the change must be accepted under the version in force`。`--since` では、
+    コミットとその第 1 親を ID で示す。`the version of the policy in commit 3c4d5e6 is not the one in force in
+    its first parent commit 1a2b3c4, nor based on it` である。親が 1 つのコミットでは
+    `its parent commit 1a2b3c4` と示す。
+  - その段を取り込む前、つまりマージやコミットをまだ作っていないうちに解消するには、ブランチの変更を、
+    有効なバージョン、つまり第 1 親のバージョンの上でやり直し、そのバージョンを置き換えられるバージョン
+    として示して受け入れを記録する(`inka review --policy`)。マージは、マージ先のブランチのポリシーを
+    保つか、そのバージョンに基づくバージョンを持つ。
+  - すでにコミットした段は、あとのコミットでは解消できない。`inka eval --since` は範囲のコミットを
+    それぞれ自身の第 1 親に対して検査するので、あとのコミットで何を受け入れても、そのコミットで失敗し
+    続ける。検査する履歴の中で、そのコミットを置き換える必要がある。段が有効なバージョンの上で作られる
+    ようにブランチを作り直し、範囲をもう一度検査する。`--since` のない `inka eval` が親に対して検査する
+    のは HEAD だけなので、あとのコミットが HEAD になれば、その段は報告しなくなる。
 - `inka eval --json` は、どちらだったかを `total` のあとの `history_check` に出力する。値は `"made"` か
   `"not made"` である。
 
@@ -894,7 +925,9 @@ hold は、置かれたノードがどうなっても、解除されるまで残
 `inka eval --since <commit>` は、まず `<commit>` より後から HEAD までのコミットのそれぞれを、その親と
 比べる。`<commit>` そのものは検査しない。そのあと、このフラグがないときと同じように評価する。CI では、
 履歴をすべて取得した clone の上で、プルリクエストのコミットに対してこれを実行する。
-`inka eval --since <プルリクエストのベースのコミット>` である。
+`inka eval --since <プルリクエストのベースのコミット>` である。プルリクエストのマージ結果の上で実行すると、
+範囲にはマージコミットが入り、その第 1 親はベースブランチである。このとき形式 3 では、プルリクエストの
+ポリシーを、ベースブランチで有効なバージョンに照らして検査する。
 
 - `<commit>` は git がコミットを指定する書き方で指定する。id、ブランチ、`HEAD~3` などである。HEAD の
   祖先でなければならない。

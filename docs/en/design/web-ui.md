@@ -557,7 +557,16 @@ with GitHub.
   must be in the tip, and what the tip holds must be in what the page computes with. The core makes the check, on
   the store of records of the tip and of each parent read from GitHub; a blob read once is not read again. What is
   missing is said above the page in the words of `inka eval`, and the page is shown all the same, as `inka serve`
-  shows a working tree whatever its history holds. A parent that cannot be read is said too.
+  shows a working tree whatever its history holds. A parent that cannot be read is said too. The record lines
+  and stored views are compared so in a project of format 2 and in one of format 3. The check is of the
+  records alone: the record files and the stored views, with a symbolic link a commit holds where one of
+  them or one of their directories goes. The versions of the policy of a project of format 3 are not
+  checked here, and the page says nothing of them: what it lists as missing is missing records and nothing
+  else. That check takes the manifest and the policy file of each commit, and the page hands the core only
+  what the commits hold under the store of records. What a commit holds under `records/policies/` is not
+  looked at either, a symbolic link there included: whether a commit keeps stored versions is what its own
+  manifest says, and the manifest the page reads from the tip is not taken in its place. `inka eval` on a
+  checkout makes the check of the versions (`cli.md`, Records against the history).
 - **Held until sent.** Judgements made and defeaters written are held in the browser until they are sent, as
   signed records, the local views stored with them, and changes to the argument — what the lines not yet
   committed are locally. The page shows the state with them included, and what is not yet sent can be undone.

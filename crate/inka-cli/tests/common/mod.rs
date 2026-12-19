@@ -143,8 +143,30 @@ pub fn found_policy(dir: &Path, founder: &str) {
 /// being formal.
 #[allow(dead_code)]
 pub fn found_parts(dir: &Path, founder: &str, count: usize) {
-    use inka_core::recording::{PartOperation, Replaced, apply_on_part};
+    accept_parts(
+        dir,
+        founder,
+        &[],
+        count,
+        inka_core::recording::Replaced::None,
+    );
+}
 
+/// `reviewer` accepts parts of the policy in the file of the project of
+/// format 3 at `dir`: of the parts `parts`, every part when none is named,
+/// the first `count`. The records state `replaced` as the version the
+/// policy in the file replaces.
+#[allow(dead_code)]
+pub fn accept_parts(
+    dir: &Path,
+    reviewer: &str,
+    parts: &[&str],
+    count: usize,
+    replaced: inka_core::recording::Replaced,
+) {
+    use inka_core::recording::{PartOperation, apply_on_part};
+
+    let founder = reviewer;
     let argument = inka_core::argument::load_argument(dir)
         .unwrap_or_else(|rejected| panic!("the project loads: {:?}", rejected.diagnostics));
     let policy = argument
@@ -163,7 +185,12 @@ pub fn found_parts(dir: &Path, founder: &str, count: usize) {
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,
     };
-    for (part, second) in policy.parts.iter().zip(0..).take(count) {
+    let accepted = policy
+        .parts
+        .iter()
+        .filter(|part| parts.is_empty() || parts.contains(&part.name.as_str()))
+        .take(count);
+    for (part, second) in accepted.zip(0..) {
         let timestamp = format!("2026-12-01T00:00:{second:02}Z")
             .parse()
             .expect("a valid timestamp");
@@ -171,7 +198,7 @@ pub fn found_parts(dir: &Path, founder: &str, count: usize) {
             part: part.name.clone(),
             comment: None,
         };
-        apply_on_part(&reviewer, operation, Replaced::None, timestamp)
+        apply_on_part(&reviewer, operation, replaced, timestamp)
             .unwrap_or_else(|error| panic!("{founder} accepts {}: {error}", part.name));
     }
 }

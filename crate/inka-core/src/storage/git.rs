@@ -58,11 +58,11 @@ const SELECTING: [&str; 17] = [
     "GIT_NO_REPLACE_OBJECTS",
 ];
 
-/// The files under `dir`, a directory inside the project at `project`, in
-/// `HEAD` and in each of its parents: what [`super::ReadText::committed`]
-/// returns for a working tree.
-pub(super) fn committed(project: &Path, dir: &Path) -> Result<Committed, Unread> {
-    let place = Place::of(project, dir)?;
+/// The files at or under each of `paths`, paths inside the project at
+/// `project`, in `HEAD` and in each of its parents: what
+/// [`super::ReadText::committed`] returns for a working tree.
+pub(super) fn committed(project: &Path, paths: &[&Path]) -> Result<Committed, Unread> {
+    let place = Place::of(project, paths)?;
     // A repository without a commit has nothing to compare.
     match place.head()? {
         Some(head) => place.step(&head, Unread::Head),
@@ -77,7 +77,7 @@ pub(super) fn files_at(
     dir: &Path,
     commit: &str,
 ) -> Result<BTreeMap<PathBuf, Vec<u8>>, Unread> {
-    let place = Place::of(project, dir)?;
+    let place = Place::of(project, &[dir])?;
     // What follows `--end-of-options` is a revision, whatever it starts
     // with.
     let named = format!("{commit}^{{commit}}");
@@ -92,10 +92,14 @@ pub(super) fn files_at(
         return Err(Unread::Earlier);
     }
     let commit = text(&resolved.stdout);
-    let listed = place.listed(&commit).map_err(|error| match error {
+    let mut listed = place.listed(&commit).map_err(|error| match error {
         Unread::Parent => Unread::Earlier,
         other => other,
     })?;
+    // The files under the directory: what the commit holds as a file at
+    // the path of the directory itself is not one of them, and is not
+    // read.
+    (listed.files).retain(|path, _| place.spots.iter().all(|spot| *path != spot.dir));
     let blobs: BTreeSet<&str> = listed.files.values().map(String::as_str).collect();
     let contents = place.contents(&blobs)?;
     let mut files = BTreeMap::new();
@@ -110,17 +114,17 @@ pub(super) fn files_at(
     Ok(files)
 }
 
-/// The commits after `since` up to `HEAD` that change something under
-/// `dir`, a directory inside the project at `project`, oldest first, each
+/// The commits after `since` up to `HEAD` that change something at or under
+/// one of `paths`, paths inside the project at `project`, oldest first, each
 /// with its parents: what [`super::ReadText::committed_since`] returns for a
 /// working tree.
 pub(super) fn committed_since(
     project: &Path,
-    dir: &Path,
+    paths: &[&Path],
     since: &str,
     each: &mut dyn FnMut(Step),
 ) -> Result<Ends, RangeError> {
-    let place = Place::of(project, dir)?;
+    let place = Place::of(project, paths)?;
     let head = place.head()?.ok_or(RangeError::NoCommit)?;
     // What follows `--end-of-options` is a revision, whatever it starts
     // with.
@@ -164,23 +168,29 @@ pub(super) fn committed_since(
         return Err(RangeError::Commit(place.short(cut)?));
     }
 
-    // Every commit of the range that differs from one of its parents under
-    // the directory: a merge that drops what one side added is the same as
-    // its other parent, and must be seen.
-    let listed = place.git(&[
+    // Every commit of the range that differs from one of its parents at
+    // one of the paths: a merge that drops what one side added is the same
+    // as its other parent, and must be seen. With no path, no commit does.
+    let mut listing = vec![
         OsStr::new("rev-list"),
         OsStr::new("--topo-order"),
         OsStr::new("--reverse"),
         OsStr::new("--full-history"),
         OsStr::new(&range),
         OsStr::new("--"),
-        // From the project directory, where git runs.
-        place.inside.as_os_str(),
-    ])?;
-    if !listed.status.success() {
-        return Err(Unread::Head.into());
-    }
-    for commit in String::from_utf8_lossy(&listed.stdout).lines() {
+    ];
+    // From the project directory, where git runs.
+    listing.extend(place.spots.iter().map(|spot| spot.inside.as_os_str()));
+    let listed = if place.spots.is_empty() {
+        Vec::new()
+    } else {
+        let listed = place.git(&listing)?;
+        if !listed.status.success() {
+            return Err(Unread::Head.into());
+        }
+        listed.stdout
+    };
+    for commit in String::from_utf8_lossy(&listed).lines() {
         let id = place.short(commit)?;
         let committed = place
             .step(commit, Unread::Parent)
@@ -194,6 +204,7 @@ pub(super) fn committed_since(
         since: place.short(&since)?,
         since_commit: since,
         head: place.short(&head)?,
+        head_commit: head,
     })
 }
 
@@ -203,11 +214,12 @@ pub(super) fn committed_since(
 pub(super) fn added_lines(project: &Path, file: &Path) -> Result<Vec<AddedLine>, Unread> {
     // The file is named as a directory would be: its path from the top of
     // the repository, and a final `/` that is taken off again.
-    let place = Place::of(project, file)?;
+    let place = Place::of(project, &[file])?;
+    let spot = &place.spots[0];
     let Some(head) = place.head()? else {
         return Ok(Vec::new());
     };
-    let at = os_of(&place.tree[..place.tree.len() - 1])?;
+    let at = os_of(&spot.tree[..spot.tree.len() - 1])?;
     // What `HEAD` holds at the path: a file of its own, or nothing to give.
     let listed = place.git(&[
         OsStr::new("ls-tree"),
@@ -245,7 +257,7 @@ pub(super) fn added_lines(project: &Path, file: &Path) -> Result<Vec<AddedLine>,
         OsStr::new("--"),
         // From the project directory, where git runs: the path of `blame`
         // is not read from the top of the repository.
-        place.inside.as_os_str(),
+        spot.inside.as_os_str(),
     ])?;
     if !blamed.status.success() {
         return Err(Unread::Earlier);
@@ -299,22 +311,30 @@ fn porcelain(output: &[u8]) -> Option<Vec<(&str, &[u8])>> {
     commit.is_none().then_some(lines)
 }
 
-/// Where a directory of a project is in the project's repository.
+/// Where the history is read: a project directory, and the paths inside it
+/// that are asked for.
 struct Place {
     /// The project directory, where git runs.
     project: PathBuf,
-    /// The directory as the core names it: the project directory joined with
+    /// The paths that are asked for, each once.
+    spots: Vec<Spot>,
+}
+
+/// One path inside the project: a directory, with everything under it, or
+/// one file.
+struct Spot {
+    /// The path as the core names it: the project directory joined with
     /// the path inside it.
     dir: PathBuf,
-    /// The directory from the top of the repository, as git writes a path:
-    /// with `/`, and a final `/`.
+    /// The path from the top of the repository, as git writes one: with
+    /// `/`, and a final `/`.
     tree: Vec<u8>,
-    /// The directory from the project directory.
+    /// The path from the project directory.
     inside: PathBuf,
 }
 
 impl Place {
-    fn of(project: &Path, dir: &Path) -> Result<Self, Unread> {
+    fn of(project: &Path, paths: &[&Path]) -> Result<Self, Unread> {
         // An empty path is the current directory, as everywhere in the core.
         let project = if project.as_os_str().is_empty() {
             PathBuf::from(".")
@@ -334,20 +354,30 @@ impl Place {
         if !shown.status.success() {
             return Err(Unread::NoRepository);
         }
-        let mut tree = line(&shown.stdout).to_vec();
-        for name in dir.components() {
-            let Component::Normal(name) = name else {
+        let prefix = line(&shown.stdout);
+        let mut spots: Vec<Spot> = Vec::new();
+        for path in paths {
+            let mut tree = prefix.to_vec();
+            for name in path.components() {
+                let Component::Normal(name) = name else {
+                    return Err(Unread::Path);
+                };
+                tree.extend_from_slice(&bytes_of(name)?);
+                tree.push(b'/');
+            }
+            // The project directory itself is not a path inside it.
+            if tree.is_empty() {
                 return Err(Unread::Path);
-            };
-            tree.extend_from_slice(&bytes_of(name)?);
-            tree.push(b'/');
+            }
+            if spots.iter().all(|spot| spot.tree != tree) {
+                spots.push(Spot {
+                    dir: project.join(path),
+                    inside: (*path).to_owned(),
+                    tree,
+                });
+            }
         }
-        Ok(Self {
-            dir: project.join(dir),
-            inside: dir.to_owned(),
-            project,
-            tree,
-        })
+        Ok(Self { project, spots })
     }
 
     fn git(&self, arguments: &[&OsStr]) -> Result<Output, Unread> {
@@ -406,7 +436,7 @@ impl Place {
         }
     }
 
-    /// What `commit` and each of its parents hold under the directory.
+    /// What `commit` and each of its parents hold at the paths.
     /// `unread` is the reason to give when `commit` itself cannot be read.
     fn step(&self, commit: &str, unread: Unread) -> Result<Committed, Unread> {
         // The commit as it is stored names its parents whether they are in
@@ -454,6 +484,7 @@ impl Place {
         for parent in &parents {
             ids.push(self.short(parent)?);
         }
+        let id = self.short(commit).map_err(|_| unread)?;
 
         let files = |listed: &Listed| -> BTreeMap<PathBuf, Vec<u8>> {
             listed
@@ -465,44 +496,67 @@ impl Place {
                 .collect()
         };
         Ok(Committed {
+            id,
+            full_id: commit.to_owned(),
             head: files(&head_files),
             links: head_files.links.clone(),
+            submodules: head_files.submodules.clone(),
             parents: ids
                 .into_iter()
+                .zip(&parents)
                 .zip(&parent_files)
-                .map(|(id, listed)| Parent {
+                .map(|((id, full_id), listed)| Parent {
                     id,
+                    full_id: full_id.clone(),
                     files: files(listed),
                     links: listed.links.clone(),
+                    submodules: listed.submodules.clone(),
                 })
                 .collect(),
         })
     }
 
-    /// What `commit` holds at the directory and under it: each file by the
+    /// What `commit` holds at the paths and under them: each file by the
     /// path the core forms for it, with the id of its content, and the paths
-    /// that are symbolic links.
+    /// that are symbolic links or submodules.
     ///
     /// A link is not among the files: what a commit holds of it is where it
-    /// leads, not the content read through it. The directory itself may be
-    /// one.
+    /// leads, not the content read through it. A path that is asked for may
+    /// itself be one. Neither is a submodule, of which a commit holds the
+    /// id of a commit of another repository: it is not read.
     fn listed(&self, commit: &str) -> Result<Listed, Unread> {
-        // Without the final `/`, the path names the directory and what is
+        let mut listed = Listed::default();
+        // Git lists a whole commit when it is given no path: nothing is
+        // listed. The commit must be there all the same, as it must be to
+        // be listed: a name resolves whether the object is there or not,
+        // and a parent a shallow clone lacks is not one that holds nothing.
+        if self.spots.is_empty() {
+            let tree = format!("{commit}^{{tree}}");
+            let there = self.git(&[OsStr::new("cat-file"), OsStr::new("-e"), OsStr::new(&tree)])?;
+            return if there.status.success() {
+                Ok(listed)
+            } else {
+                Err(Unread::Parent)
+            };
+        }
+        // Without the final `/`, a path names the directory and what is
         // under it, or whatever else the commit has there.
-        let at = &self.tree[..self.tree.len() - 1];
-        let output = self.git(&[
-            OsStr::new("ls-tree"),
-            OsStr::new("-r"),
-            OsStr::new("-z"),
-            OsStr::new("--full-tree"),
-            OsStr::new(commit),
-            OsStr::new("--"),
-            &os_of(at)?,
-        ])?;
+        let mut arguments = vec![
+            OsString::from("ls-tree"),
+            OsString::from("-r"),
+            OsString::from("-z"),
+            OsString::from("--full-tree"),
+            OsString::from(commit),
+            OsString::from("--"),
+        ];
+        for spot in &self.spots {
+            arguments.push(os_of(&spot.tree[..spot.tree.len() - 1])?);
+        }
+        let arguments: Vec<&OsStr> = arguments.iter().map(OsString::as_os_str).collect();
+        let output = self.git(&arguments)?;
         if !output.status.success() {
             return Err(Unread::Parent);
         }
-        let mut listed = Listed::default();
         for entry in output.stdout.split(|&byte| byte == 0) {
             if entry.is_empty() {
                 continue;
@@ -519,23 +573,38 @@ impl Place {
             else {
                 return Err(Unread::Parent);
             };
-            if kind != "blob" {
+            // A submodule is a commit of another repository: it is named,
+            // and nothing of it is read.
+            let submodule = kind == "commit";
+            if kind != "blob" && !submodule {
                 continue;
             }
             let named = &entry[tab + 1..];
-            let mut path = self.dir.clone();
-            if named != at {
-                let below = named
-                    .strip_prefix(self.tree.as_slice())
-                    .ok_or(Unread::Parent)?;
-                for name in below.split(|&byte| byte == b'/') {
-                    path.push(os_of(name)?);
+            // Every path that was asked for and has the entry at it or
+            // under it: the same file is given once, by one path.
+            let mut found = false;
+            for spot in &self.spots {
+                let at = &spot.tree[..spot.tree.len() - 1];
+                let mut path = spot.dir.clone();
+                if named != at {
+                    let Some(below) = named.strip_prefix(spot.tree.as_slice()) else {
+                        continue;
+                    };
+                    for name in below.split(|&byte| byte == b'/') {
+                        path.push(os_of(name)?);
+                    }
+                }
+                found = true;
+                if submodule {
+                    listed.submodules.insert(path);
+                } else if mode == "120000" {
+                    listed.links.insert(path);
+                } else {
+                    listed.files.insert(path, blob.to_owned());
                 }
             }
-            if mode == "120000" {
-                listed.links.insert(path);
-            } else if named != at {
-                listed.files.insert(path, blob.to_owned());
+            if !found {
+                return Err(Unread::Parent);
             }
         }
         Ok(listed)
@@ -659,13 +728,15 @@ impl Place {
     }
 }
 
-/// What a commit holds at a directory and under it.
+/// What a commit holds at the paths asked for and under them.
 #[derive(Default)]
 struct Listed {
     /// Each file, with the id of its content.
     files: BTreeMap<PathBuf, String>,
     /// The paths that are symbolic links.
     links: BTreeSet<PathBuf>,
+    /// The paths that are submodules.
+    submodules: BTreeSet<PathBuf>,
 }
 
 /// Runs git in `directory` and waits for it.
@@ -751,7 +822,203 @@ fn parents_of(commit: &[u8]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::porcelain;
+    use std::path::Path;
+    use std::process::Command;
+
+    use super::{Unread, committed, files_at, porcelain};
+
+    /// Runs git in `directory`, with nothing of the user's configuration.
+    fn git(directory: &Path, arguments: &[&str]) {
+        let mut command = Command::new("git");
+        command.current_dir(directory).args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "init.defaultBranch=main",
+        ]);
+        for name in super::SELECTING {
+            command.env_remove(name);
+        }
+        let output = command
+            .args(arguments)
+            .env("GIT_CONFIG_GLOBAL", directory.join("no-config"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("git runs");
+        assert!(
+            output.status.success(),
+            "git {arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn with_no_path_a_parent_that_is_not_in_the_repository_is_still_not_read() {
+        // Arrange: two commits, in a full clone and in one of depth 1,
+        // whose HEAD names a parent the clone does not have.
+        let root = tempfile::tempdir().expect("a directory");
+        let root = root.path();
+        git(root, &["init", "--quiet", "repo"]);
+        let repo = root.join("repo");
+        std::fs::write(repo.join("inka.toml"), "one\n").expect("the file writes");
+        git(&repo, &["add", "inka.toml"]);
+        git(&repo, &["commit", "--quiet", "-m", "one"]);
+        std::fs::write(repo.join("inka.toml"), "two\n").expect("the file writes");
+        git(&repo, &["commit", "--quiet", "-am", "two"]);
+        git(root, &["clone", "--quiet", "--no-local", "repo", "full"]);
+        git(
+            root,
+            &[
+                "clone",
+                "--quiet",
+                "--no-local",
+                "--depth",
+                "1",
+                "repo",
+                "shallow",
+            ],
+        );
+
+        // Act: no path is asked for, and then one.
+        let full = committed(&root.join("full"), &[]);
+        let shallow = committed(&root.join("shallow"), &[]);
+        let with_a_path = committed(&root.join("shallow"), &[Path::new("inka.toml")]);
+
+        // Assert: nothing is held where every commit is there, with the
+        // parent named; a parent that is not there is not read, with a
+        // path or without.
+        let full = full.expect("the history is read");
+        assert!(full.head.is_empty() && full.links.is_empty());
+        assert_eq!(full.parents.len(), 1);
+        assert!(full.parents[0].files.is_empty() && full.parents[0].links.is_empty());
+        assert_eq!(shallow, Err(Unread::Parent));
+        assert_eq!(with_a_path, Err(Unread::Parent));
+    }
+
+    #[test]
+    fn a_file_at_the_path_of_a_directory_is_not_one_of_the_files_under_it() {
+        // Arrange: a commit that holds a file where the directory of the
+        // records goes, and a commit that holds a file under it.
+        let root = tempfile::tempdir().expect("a directory");
+        let repo = root.path().join("repo");
+        git(root.path(), &["init", "--quiet", "repo"]);
+        std::fs::write(repo.join("records"), "no directory\n").expect("the file writes");
+        git(&repo, &["add", "records"]);
+        git(&repo, &["commit", "--quiet", "-m", "a file"]);
+        git(&repo, &["rm", "--quiet", "records"]);
+        std::fs::create_dir(repo.join("records")).expect("the directory creates");
+        std::fs::write(repo.join("records/alice.jsonl"), "one\n").expect("the file writes");
+        git(&repo, &["add", "records"]);
+        git(&repo, &["commit", "--quiet", "-m", "a directory"]);
+        let records = Path::new("records");
+
+        // Act
+        let of_the_file = files_at(&repo, records, "HEAD~1");
+        let of_the_directory = files_at(&repo, records, "HEAD");
+        let committed = committed(&repo, &[records]).expect("the history is read");
+
+        // Assert: no file is under a path that is a file. A path that is
+        // asked of `HEAD` and its parents names one file as well as a
+        // directory, and the file is given there.
+        assert_eq!(of_the_file, Ok(std::collections::BTreeMap::new()));
+        let under: Vec<_> = of_the_directory
+            .expect("the commit is read")
+            .into_keys()
+            .collect();
+        assert_eq!(under, [repo.join("records/alice.jsonl")]);
+        assert_eq!(
+            committed.parents[0].files.get(&repo.join("records")),
+            Some(&b"no directory\n".to_vec())
+        );
+    }
+
+    /// The history of a repository, read with short ids of 7 characters
+    /// at the first reading and of 12 at every later one: `core.abbrev`
+    /// is set before each.
+    struct Abbreviating {
+        readings: std::cell::Cell<usize>,
+    }
+
+    impl crate::storage::ReadText for Abbreviating {
+        fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+            std::fs::read(path)
+        }
+
+        fn list(&self, _: &Path) -> std::io::Result<Vec<crate::storage::Entry>> {
+            Ok(Vec::new())
+        }
+
+        fn committed(
+            &self,
+            project: &Path,
+            paths: &[&Path],
+        ) -> Result<crate::storage::Committed, Unread> {
+            let reading = self.readings.replace(self.readings.get() + 1);
+            let length = if reading == 0 { "7" } else { "12" };
+            git(project, &["config", "core.abbrev", length]);
+            committed(project, paths)
+        }
+    }
+
+    #[test]
+    fn a_short_id_of_another_length_at_a_later_reading_is_of_the_same_commit() {
+        // Arrange: two commits of a project of format 3 whose manifest
+        // names a policy file, so that the check reads the history again
+        // for the manifests and for the policy files.
+        let root = tempfile::tempdir().expect("a directory");
+        let repo = root.path().join("repo");
+        git(root.path(), &["init", "--quiet", "repo"]);
+        let manifest = "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+                        [policy]\nfile = \"project.inkapolicy\"\n";
+        std::fs::write(repo.join("inka.toml"), manifest).expect("the file writes");
+        std::fs::write(repo.join("project.inkapolicy"), "").expect("the file writes");
+        std::fs::create_dir(repo.join("records")).expect("the directory creates");
+        std::fs::write(repo.join("records/alice.jsonl"), "one\n").expect("the file writes");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "--quiet", "-m", "one"]);
+        std::fs::write(repo.join("records/alice.jsonl"), "one\ntwo\n").expect("the file writes");
+        git(&repo, &["commit", "--quiet", "-am", "two"]);
+        let records = Path::new("records");
+
+        // Act: two readings by themselves, and the check, which makes
+        // three.
+        let reader = Abbreviating {
+            readings: std::cell::Cell::new(0),
+        };
+        let first = crate::storage::ReadText::committed(&reader, &repo, &[records])
+            .expect("the history is read");
+        let second = crate::storage::ReadText::committed(&reader, &repo, &[records])
+            .expect("the history is read");
+        let ends = super::committed_since(&repo, &[records], "HEAD~1", &mut |_| {})
+            .expect("the range is read");
+        reader.readings.set(0);
+        let issuers = crate::identity::Issuers::default();
+        let checked = crate::history::check(&repo, &reader, &issuers);
+
+        // Assert: the short ids are others, of the commit and of its
+        // parent, and the full ids are the same; the check puts its
+        // readings together, and does not take the history for one that
+        // moved.
+        assert_eq!((first.id.len(), second.id.len()), (7, 12));
+        assert_eq!(first.full_id.len(), 40);
+        assert_eq!(first.full_id, second.full_id);
+        assert!(second.full_id.starts_with(&second.id));
+        let (before, after) = (&first.parents[0], &second.parents[0]);
+        assert_eq!((before.id.len(), after.id.len()), (7, 12));
+        assert_eq!(before.full_id, after.full_id);
+        assert!(after.full_id.starts_with(&after.id));
+        assert_eq!(
+            (&ends.since_commit, &ends.head_commit),
+            (&after.full_id, &second.full_id)
+        );
+        assert_eq!((&ends.since, &ends.head), (&after.id, &second.id));
+        assert!(checked.is_ok(), "{checked:?}");
+        assert_eq!(reader.readings.get(), 3);
+    }
 
     #[test]
     fn the_porcelain_of_blame_gives_each_line_with_its_commit() {

@@ -1047,12 +1047,20 @@ record can be written.
   implementations, one that reads and writes the working tree and one that
   calls the GitHub API. The check of record lines against the history goes
   through the interface too: the interface gives what HEAD and each parent
-  commit of HEAD hold under the directory of the records, and the core
-  compares. The working-tree implementation reads them by running `git` in
+  commit of HEAD hold under the directory of the records — and, for the
+  versions of the policy in format 3, the manifest and the policy file it
+  names — and the core compares. The working-tree implementation reads them
+  by running `git` in
   the project directory: the history is that of the repository the project
   is in, whatever the directory of the records is in the working tree and
   whatever the environment points git at. It reads objects that are in the
-  repository and fetches nothing.
+  repository and fetches nothing. A page that reads a branch on GitHub hands
+  the core what the tip and each of its parents hold under the directory of
+  the records, and nothing else of those commits. Its check is of the
+  records alone: it compares the record lines and the stored views, in
+  format 2 and in format 3. It does not check the versions of a policy in
+  format 3, and says nothing of them; `inka eval` makes that check
+  (`web-ui.md`, Opened directly in a browser).
 - A write is conditional on what was read. The write operation of the storage
   interface takes, as an argument, the state the core computed from. The
   implementation checks that this state is unchanged and writes, atomically:
@@ -1254,7 +1262,240 @@ record can be written.
     holds must be there with the same bytes. One that is removed or changed
     stops the evaluation as a missing line does. In format 3 the same holds
     for the stored versions of the policy under `records/policies/`, since
-    the roles of a record are read from them.
+    the roles of a record are read from them. The format is that of the
+    commit that holds the file or the link: what a commit of format 2 has
+    under `records/policies/` is no part of its records and is not held,
+    and a stored version of a commit of format 3 is held in the commit
+    after it, whatever the format of that one. A commit whose manifest is
+    not there or does not read does not say that it is of another format,
+    and is held as one of format 3.
+  - Versions of the policy. In format 3 a commit is also held to the
+    versions of the policy against its parents (see
+    [Policy language](policy-language.md), Reviewing the policy): HEAD
+    against its parents, and under `--since` every commit of the range. The
+    working tree is not held to them: a line that is in no commit is not
+    checked. A line is added by a commit when no parent of the commit has
+    it, so a line a merge takes from one of its parents is checked in the
+    step that wrote it. Six things stop the evaluation: an added record on
+    a node that names a version that has been replaced both in the commit
+    and in the parent; an added record on a part of the policy that names a
+    version that has been replaced in the parent; a policy that is formal in
+    the commit, where the parent has a formal version, and that is not
+    formal in the parent and rests on no version that is, which is a
+    restart; a policy that is formal in the commit and has been replaced in
+    the parent, which is a version put back; a policy that is formal in the
+    commit and is neither the version in force in the first parent of the
+    commit nor based on it, which is a policy that does not continue from
+    the one in force; and a commit without a
+    policy, because it has no manifest, its manifest names none or it is of
+    format 2, where the parent has a policy and a formal version. A record is named by the path,
+    the number of the line and the commit; a restart, a version put back
+    and a policy that does not continue by the policy file and the commit;
+    and a removed policy by `inka.toml`
+    and the commit. Each fails the step that makes it and no step after it.
+    - What a commit gives. Two facts, read from its policy file, its stored
+      versions and its records on parts, as the evaluation reads them from
+      the working tree: which versions are formal in it, and which versions
+      a version rests on — the version it replaced, the one that one
+      replaced, and so on. Nothing compares versions by time, no commit says
+      which version is the latest, and no rule here asks for one.
+    - Replaced. A version has been replaced in a commit when a formal
+      version of that commit, other than itself, rests on it. The version in
+      the file of the commit, when it is formal there, has not: a version
+      that was put back is the policy of the commits after the one that put
+      it back. The version a record names is compared as the digest it is:
+      the case its hex digits are written in changes nothing. A record that
+      names no version is held to none, and a commit without a parent is
+      held to itself alone.
+    - In force. The version in force in a commit is the version in its
+      policy file, when that version is formal there. The policy of a
+      commit, once it is formal, must be the version in force in the first
+      parent of the commit, or be based on it: rest on it, as the
+      acceptances the commit itself holds say. A change of the policy is
+      therefore accepted under the version in force, in records that name
+      it as the version replaced, and a formal version that replaced
+      another version, as the one of another branch did, is not put in its
+      place. The first parent is read from the structure of the commits,
+      and no time is compared. A proposed policy, which is not formal yet,
+      is held to nothing, and the step that makes it formal is held to this
+      rule. Where the policy in the file of the first parent is not formal,
+      or the first parent has no policy file, the first parent does not say
+      by itself which formal version the proposal was made on: its formal
+      versions that have not been replaced count as in force, and the
+      policy must be one of them or be based on one. A first parent that
+      has no formal version, or no policy, says nothing; one that is not
+      read has the step reported as not checked, and no other parent is
+      read in its place. A step that is a restart, or that puts a version
+      back, is reported as that alone.
+    - After a restart. In a commit whose policy in the file is formal, a
+      version that is formal by its acceptances counts as replaced when it
+      has nothing in common with the one in the file — neither rests on the
+      other, and they rest on no same version: it was formal before the
+      restart. No file, lock or field of a record marks a restart.
+    - Holds. Which versions are formal is read with the holds in force
+      counted, in the commit and in its parents alike. A restart that a hold
+      on a part keeps from being formal is not made by the step that
+      completes its acceptances: it is made by the step in which the policy
+      becomes formal, the one that releases the hold, and fails that step
+      and no other. Which version rests on which is read without the holds:
+      a hold does not undo what a version replaced.
+    - A merge. A line a merge adds fails when the version it names has been
+      replaced in the merge and in any one parent, or, on a part, in any one
+      parent. The first parent alone says which version is in force: the
+      policy of a merge is the policy of the branch the merge is made on,
+      or is based on it, whatever the policy of the branch that is merged.
+      So `inka eval --since <base>` on the merge result of a pull request
+      fails when the pull request puts another policy in the place of the
+      one of the base branch without an acceptance under that one. The
+      policy of a merge must have been replaced in no parent, and it is a
+      restart only when it is formal in, and rests on a formal version of,
+      none of the parents that have a formal version. A merge without a
+      policy fails when any one parent has a policy and a formal version.
+    - Not claimed. A step is held to its parents and to nothing earlier, and
+      no earlier step is checked again. A record that names a version that
+      has not been replaced passes, whichever version it is: a formal
+      version beside the one in the file, or a hash the commit does not
+      know. Where the first parent of a step has a proposed policy in its
+      file and several formal versions that have not been replaced, as
+      after a merge of two branches that each replaced the same version,
+      the step that makes the proposal formal passes when it is based on
+      any one of them: which of them was in force is not read from that
+      commit. In a commit whose policy in the file is not formal, the version
+      that policy replaced has not been replaced while a hold keeps the
+      policy from being formal, and the versions a restart left behind are
+      not known: a record that names such a version is not failed (see
+      [Policy language](policy-language.md)).
+    - What is read of a commit. For each state of a step — the commit, and
+      each parent of it — the check either has everything it reads of that
+      state, or the step is reported as not checked. It never takes "the
+      policy could not be read" for "there is no policy", and the working
+      tree is never read in the place of a commit. A state *names no
+      policy* when what the commit holds says so, whole: the step is then
+      checked, and taking the policy away fails as above. A state is *not
+      read* when the commit holds something the check reads and cannot.
+      What is read, in this order:
+      - The manifest, `inka.toml`. A state that does not hold it holds no
+        project, and names no policy. It is not read when the state holds
+        a symbolic link, a submodule or a directory there, or a file that
+        is not UTF-8. A submodule is an entry of a commit that names a
+        commit of another repository: nothing of it is read, and it is not
+        taken for a manifest that is not there.
+        A directory is one whatever the state holds below it, files,
+        symbolic links or submodules.
+        Of a text this inka does not parse as a manifest, `project.format`
+        alone is looked at, as plain TOML. When the text is TOML and the
+        format is not 3 — it is not named, or it is 1, 2 or any other
+        value — the state names no policy, as one of format 2, and
+        nothing is reported: only format 3 has a policy, and a history of
+        format 2 holds manifests of format 1 and keys of another inka.
+        When the text is not TOML, or is TOML and names format 3, the
+        manifest is not read. The `inka-version` a manifest names is not
+        held against the inka that runs: a commit is read by the inka that
+        runs, whichever version wrote it.
+      - The format the manifest names. A state of format 2 names no
+        policy, and nothing more is read of it.
+      - The policy file the manifest names. A manifest of format 3
+        without `[policy]` names no policy; the stored versions and the
+        records of the state are still read. The path is taken from the
+        project directory, as the evaluation takes it; a `..` in it steps
+        back over the name before it, so `sub/../project.inkapolicy` is
+        `project.inkapolicy`. The policy is not read when the path leaves
+        the project directory or names the directory itself; when a `..`
+        steps back over a name the state holds as a symbolic link, since
+        the evaluation follows the link first and reads another file; when
+        a `..` steps back over a name the state holds as a file, since
+        the evaluation cannot step through a file and opens nothing; when
+        a `..` steps back over a name that is a submodule of the state or
+        lies inside one, since nothing of a submodule is read and what is
+        at the name is not known; and
+        when the state holds no file at the path: nothing, a directory, or
+        a symbolic link.
+      - The policy file itself. It is not read when it is not UTF-8, does
+        not parse, or declares phases that do not read: the evaluation
+        loads no such file. Whatever else `inka check` reports of a policy
+        does not keep it from being read.
+      - The stored versions under `records/policies/` and the record
+        files. The stored versions are not read when one of them is not
+        UTF-8 or does not hash to its name. The record lines are not read
+        when a line of a record file is no record; when a record on a part
+        is in a file that is not named after its reviewer, the case of
+        either set aside, as the evaluation of a checkout holds it; when a
+        record on a part does not verify, every copy of it verified, since
+        the id of a record does not cover its signature; or when the state
+        holds a symbolic link or a submodule where a record file, a stored
+        version or one of their directories goes. What the state holds
+        under `records/views/` is not among these: a symbolic link or a
+        submodule there keeps no version from being read, and a symbolic
+        link there is reported by the comparison of the stored views, as
+        in every format. A record on a part that is there twice
+        and verifies both times counts once. A stored version that hashes
+        to its name and does not parse is passed over, as the evaluation
+        passes over it.
+
+      A step with a state that is not read is reported once for each thing
+      that is not read, with the commit: the manifest or the policy file
+      with `inka.toml`, the record lines with `records/`, the stored
+      versions with `records/policies/`. When it is the commit of the
+      step, nothing else is said of its versions. When it is a parent, the
+      step is still held to the parents that are read, as far as they
+      establish something by themselves (A parent that is not read,
+      below). `inka eval` reports
+      it as a warning and the evaluation goes on, of HEAD as of a parent,
+      and of the record lines as of the stored versions. The evaluation
+      that follows reads the working tree, in the format the working tree
+      names, and is not relied on to say what does not read in a commit;
+      where it reads the same line, it names it again as an error of its
+      own. Under `--since` it is an error.
+
+      A parent that is not read. The step is held to what the parents that
+      are read establish by themselves, and to nothing a parent that is
+      not read could rule out. Each thing a step can break rests on some
+      of its parents, and is reported only when every parent it rests on
+      is read. Otherwise the line that says the step was not checked is
+      all that is said of it:
+      - One parent: a record on a node or on a part that names a version
+        that has been replaced in a parent, a version put back, and a
+        policy taken away. Each says that some parent has something. The
+        parent that has it is read, and it is reported whatever the other
+        parents are.
+      - The first parent: a policy that does not continue from the one in
+        force. It is reported when the first parent is read.
+      - Every parent: a restart, which says that no parent has a formal
+        version the policy is or rests on. It is reported only when every
+        parent is read, since a parent that is not read may have one.
+        Such a step is still reported as one that does not continue, when
+        its first parent is read and says so.
+
+      That a commit adds a line says that no parent has it, of every
+      parent too, by the bytes of its file. A parent that holds a symbolic
+      link or a submodule at the record file, or at a directory above it,
+      may have any line: no line of that file is then taken as added.
+
+      The history is read in separate readings. The first is of what is
+      under `records/` and of nothing else, and the record lines and the
+      stored views are compared on it before anything more is asked of the
+      history. Which paths are compared is told from the paths alone, so
+      nothing the check of the versions reads, and no failure to read it,
+      changes that comparison. The manifests are read next, and then the
+      policy files they name, each in a reading of its own. When one of
+      these fails — an object it asks for is not in the repository — the
+      versions of the policy are reported as not checked, once, with
+      `inka.toml` and the reason, as a warning. The stored versions under
+      `records/policies/` are not compared then either, since whether a
+      commit keeps any is what its manifest says. The record lines and the
+      stored views are reported as they are when every reading is made. A
+      history that moves between the readings is not checked at all (Not
+      made, below). Under `--since` the manifests of the range are read,
+      and then its files in one reading; a reading that fails is an error,
+      and nothing is reported as a check. One thing
+      is not told from a commit. A `..` that steps back over a name the
+      commit does not hold is taken as one over a directory, which a
+      commit holds only by what is below it: the evaluation of a checkout
+      may fail to open the file, and reads no other. So that a link or a
+      file at a name a `..` steps over
+      is seen, that name is asked of the history with the policy file:
+      everything under it is read, and a commit that changes something
+      there is a commit of the range that is read.
   - What is reported. Everything that is missing, in the order of the files
     and of the lines: the path, the number of the line in the file of the
     commit that has it, and that commit — HEAD for what is missing from the
@@ -1275,7 +1516,11 @@ record can be written.
     `inka fmt` of the project gives the files their LF line endings again,
     and the attribute lines that keep git from converting them again:
     `records/*.jsonl -text` and `records/views/** -text`, and in format 3
-    `records/policies/** -text` as well.
+    `records/policies/** -text` as well. `inka fmt` gives a stored version
+    of the policy its LF line endings in a working tree of format 3 alone:
+    for one in a working tree that is not, held to a HEAD of format 3, the
+    help says that `inka fmt` leaves it, and what brings it back: the
+    manifest as HEAD has it and `inka fmt` then, or another means.
     When something else is missing too: that it is put back before anything
     is staged, and no command. No command that stages, commits or deletes is
     given. The `.gitattributes` of a new project keeps git from converting
@@ -1298,7 +1543,9 @@ record can be written.
     device — is not opened, and counts as gone.
   - Symbolic links. A commit that holds a symbolic link where the check
     looks — at a record file, at a stored view, at `records/` or at
-    `records/views/` — holds where the link leads and not the records, so
+    `records/views/`, and in a commit of format 3 at a stored version of
+    the policy or at `records/policies/` — holds where the link leads and
+    not the records, so
     there is nothing to compare. It stops the evaluation, naming the path
     and the commit: the file itself is to be committed. A link that is in
     the working tree alone is compared by what it leads to.
@@ -1306,7 +1553,18 @@ record can be written.
     repository, when the commit at HEAD or a parent of it cannot be read,
     and when `git` cannot be run. A shallow clone that holds the parents of
     HEAD is checked like any other. A HEAD that names a commit that cannot
-    be read is not a repository without commits.
+    be read is not a repository without commits. When what they hold
+    under `records/` is read and their manifests, or the policy files the
+    manifests name, cannot be read afterwards, the check is made but for
+    the versions of the policy (What is read of a commit, above). A
+    history that moves
+    while it is read — HEAD names another commit at one reading of the
+    check than at another — is not checked either, and eval says so: the
+    readings are not put together, and the check is not tried again. Which
+    commit a reading names is told by the full id of the commit. A short
+    id that is longer at one reading than at another, as when
+    `core.abbrev` is changed between the two, is of the same commit, and
+    the history has not moved.
 - The check in eval covers one step, from the parents of HEAD to HEAD and the
   working tree. A line removed in an earlier commit is not seen by it.
   `inka eval --since <commit>` makes the same check for every commit from the
@@ -1317,10 +1575,14 @@ record can be written.
     its parents, every parent of a merge; the given commit itself is not
     checked. It must be an ancestor of HEAD. Only the commits that change
     something under `records/` are read, since no other can have removed
-    anything — and, in format 3, the commits that change the policy file or
-    `inka.toml`, so that a restart of the policy is checked at the step that
-    makes it; but every commit of the range must have its parents in the
-    repository, since one that is not there may have.
+    anything — and the commits that change `inka.toml` or, in format 3, the
+    policy file it names, so that a restart of the policy is checked at the
+    step that makes it; but every commit of the range must have its parents
+    in the
+    repository, since one that is not there may have. A range without a
+    commit, the given commit being HEAD, has no step to check: nothing of
+    HEAD is read for it, so a clone that ends at HEAD passes it, and the
+    ordinary check that follows reports the parent it cannot read.
   - What is reported. Every commit of the range that lacks what a parent of
     it holds, oldest first, with what is missing as the check of one step
     names it, and every commit that holds a symbolic link where the check
@@ -1331,7 +1593,12 @@ record can be written.
     warning, since a check asked for and not made would pass unseen in CI: a
     commit that is not in the repository, one that is no ancestor of HEAD, a
     shallow clone that lacks a commit of the range or a parent of one, no
-    repository, no `git`.
+    repository, no `git`; and a history that moves while the range is
+    read, so that the range has other ends, or HEAD names another commit
+    than its end, at one reading than at another, each commit told by its
+    full id as above. A step whose versions of
+    the policy are not checked, since a commit or a parent of it is not
+    read (What is read of a commit, above), is an error in the same way.
   - What it does not see. The check compares the commits that are there. A
     branch rewritten by a rebase or a force push no longer has the commits
     that were there before, and nothing is compared with them: keeping a

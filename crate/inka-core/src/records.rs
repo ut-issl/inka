@@ -1143,7 +1143,7 @@ fn files_below(
 /// at `project_dir` that `HEAD` holds with a carriage return before a line
 /// feed; none when the history cannot be read.
 fn committed_with_crlf(project_dir: &Path, reader: &dyn ReadText) -> HashSet<PathBuf> {
-    let Ok(committed) = reader.committed(project_dir, Path::new(RECORDS_DIR)) else {
+    let Ok(committed) = reader.committed(project_dir, &[Path::new(RECORDS_DIR)]) else {
         return HashSet::new();
     };
     committed
@@ -1190,7 +1190,7 @@ fn view_file(records_dir: &Path, hash: ViewHash) -> PathBuf {
 
 /// Where the version of the policy `hash` names is stored under
 /// `records_dir`: `policies/<hex>.inkapolicy`.
-fn version_file(records_dir: &Path, hash: ViewHash) -> PathBuf {
+pub(crate) fn version_file(records_dir: &Path, hash: ViewHash) -> PathBuf {
     let spelled = hash.to_string();
     let hex = spelled.rsplit(':').next().unwrap_or(&spelled);
     records_dir
