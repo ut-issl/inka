@@ -236,6 +236,7 @@ pub(super) fn run(
         request.device.as_ref(),
         Frontend::Review,
         &(session.now)(),
+        started,
     ) {
         Ok(lines) => {
             for line in lines {
@@ -260,7 +261,7 @@ pub(super) fn run(
     let format = started.unwrap_or(reading.argument.view.format);
     if reading.argument.view.format != format {
         return fail(
-            &format_changed(format, reading.argument.view.format),
+            &core_review::format_changed(format, reading.argument.view.format),
             err,
             color,
         );
@@ -355,6 +356,7 @@ pub fn register(
     device: Option<&inka_core::identity::Device>,
     frontend: Frontend,
     timestamp: &inka_core::record::Timestamp,
+    expected: Option<Format>,
 ) -> Result<Vec<String>, StartFailed> {
     let storage = WorkingTree::new(project_dir);
     let line = |note: &core_review::StartNote| {
@@ -389,6 +391,7 @@ pub fn register(
         frontend,
         timestamp,
         inka_core::identity::Issuers::shipped(),
+        expected,
     )
     .map(|written| written.iter().map(line).collect())
     .map_err(|failed| StartFailed {
@@ -504,17 +507,6 @@ fn hold_notes_here(hold: &HoldData) -> Vec<String> {
                 .map(|rule| inka_core::eval::left_out_by(rule)),
         )
         .collect()
-}
-
-/// What is said when a session finds the project to be of another format
-/// than the one it started on: both are named.
-fn format_changed(started: Format, now: Format) -> String {
-    format!(
-        "the project was of format {} when the session started and is of format {} now: the \
-         session ends here; start `inka review` again to review it as it is now",
-        started.number(),
-        now.number()
-    )
 }
 
 /// Whether the reviewer has dealt with `hold`, which fails the overall
@@ -838,7 +830,17 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             sanitize(&hold.comment),
             sanitize(&crate::eval::place_of_a_hold(hold.without_target, on))
         )?;
-        for note in hold_notes_here(hold) {
+        // The `hold` rules that leave it out are those of every node it is
+        // in force on, not of the first alone.
+        let page = &self.reading.page;
+        let notes: Vec<String> =
+            holds_of_the_page(&page.snapshot.nodes, &page.snapshot.failing_holds)
+                .into_iter()
+                .find(|found| found.hold.id == hold.id)
+                .map_or_else(Vec::new, |found| {
+                    crate::eval::hold_notes(&hold.unmet, found.left_out.iter().copied())
+                });
+        for note in notes {
             writeln!(self.out, "    {}", sanitize(&note))?;
         }
         self.text_as_it_was(hold.text.as_ref())?;
@@ -877,7 +879,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             // the session. Nothing of this walk is recorded on it: the
             // records of one walk are of one format.
             Some(reading) if reading.argument.view.format != self.format => {
-                let said = format_changed(self.format, reading.argument.view.format);
+                let said = core_review::format_changed(self.format, reading.argument.view.format);
                 fail(&said, self.err, self.color)?;
                 self.err.flush()?;
                 self.failed += 1;
