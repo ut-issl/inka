@@ -1,4 +1,4 @@
-//! The interactive review of a project of format 2: the holds that fail the
+//! The interactive review of a project, of format 2 or 3: the holds that fail the
 //! overall result first, then one target at a time, each in a fixed order —
 //! the judgement on the node, then each hold in force on it.
 //!
@@ -16,12 +16,17 @@
 //! project taken for it: the reading in hand, which is replaced after every
 //! write the session attempts. What is offered follows the words of the
 //! documents; which of them a node takes is the core's to say.
+//!
+//! The records of one walk are of one format, the one the project had when
+//! the session started: a project that reads as one of another format later
+//! ends the session.
 
 use std::collections::{HashSet, VecDeque};
 use std::io::{self, Write};
 use std::path::Path;
 
 use inka_core::counting::HoldRuling;
+use inka_core::eval::BlameReason;
 use inka_core::graph::Side;
 use inka_core::hash::{StoredView, ViewHash};
 use inka_core::lines::{LineChange, LineDifference};
@@ -41,7 +46,7 @@ use super::{
     filter_line, frame, has_changed, holds_in_force as holds_of_the_page, left_out_shown, listed,
     prompt_comment, read_again, read_answer, remaining_line, sanitize, settled_line, state_detail,
     status_name, statuses_of, untagged_line, wrap, write_failing_hold, write_failing_holds,
-    write_sections, write_shown,
+    write_policy_not_formal, write_sections, write_shown,
 };
 use crate::check::Outcome;
 
@@ -161,7 +166,7 @@ enum Flow {
     Quit,
 }
 
-/// One interactive session over a project of format 2.
+/// One interactive session over a project.
 struct Walk<'a, 's, 'i, O, E> {
     project_dir: &'a Path,
     request: &'a Request,
@@ -170,6 +175,9 @@ struct Walk<'a, 's, 'i, O, E> {
     /// state of the queue to be filtered by (`cli.md`).
     choice: QueueChoice,
     session: &'s mut Session<'i>,
+    /// The format the project had when the session started: every record
+    /// of the walk is of it.
+    format: Format,
     out: &'a mut O,
     err: &'a mut E,
     color: bool,
@@ -193,7 +201,7 @@ struct Walk<'a, 's, 'i, O, E> {
     placed: HashSet<String>,
 }
 
-/// Runs the interactive review of the project of format 2 at `project_dir`.
+/// Runs the interactive review of the project at `project_dir`.
 /// With `all`, every target is walked, those the reviewer has judged among
 /// them; without it, the targets that still take a decision of theirs.
 pub(super) fn run(
@@ -240,11 +248,6 @@ pub(super) fn run(
     let Some(reading) = read_again(project_dir, request, err, color)? else {
         return Ok(Outcome::Failed);
     };
-    // The first reading after the registration, as every later one: the
-    // words and the records of this walk are those of format 2 only.
-    if reading.argument.view.format != Format::V2 {
-        return fail(NO_LONGER_FORMAT_2, err, color);
-    }
     let choice = if all {
         QueueChoice {
             states: Vec::new(),
@@ -258,6 +261,9 @@ pub(super) fn run(
         request,
         choice,
         session,
+        // The format of the first reading after the registration: every
+        // later reading is held to it.
+        format: reading.argument.view.format,
         out,
         err,
         color,
@@ -301,6 +307,7 @@ pub(super) fn run(
         writeln!(walk.out, "decisions recorded: {}; {left}", walk.recorded)?;
     }
     walk.left_out()?;
+    walk.policy_not_formal()?;
     Ok(if walk.failed == 0 {
         Outcome::Ok
     } else {
@@ -483,10 +490,38 @@ fn hold_notes_here(hold: &HoldData) -> Vec<String> {
         .collect()
 }
 
-/// What is said when a session of a project of format 2 finds the project
-/// to be of another format.
-const NO_LONGER_FORMAT_2: &str = "the project is no longer of format 2: the session ends here; \
-                                  start `inka review` again to review it as it is now";
+/// What is said when a session finds the project to be of another format
+/// than the one it started on: both are named.
+fn format_changed(started: Format, now: Format) -> String {
+    format!(
+        "the project was of format {} when the session started and is of format {} now: the \
+         session ends here; start `inka review` again to review it as it is now",
+        started.number(),
+        now.number()
+    )
+}
+
+/// Whether the reviewer has dealt with `hold`, which fails the overall
+/// result, as far as they can: they have abstained on it, or have released
+/// it and it stays in force all the same, since the releases do not meet a
+/// `release` rule of the policy on it. Such a hold is not asked about.
+const fn dealt_with(hold: &FailingHold) -> bool {
+    hold.abstained || hold.released
+}
+
+/// The rules of the policy that apply to a node and that the acceptances of
+/// it do not meet, each as `inka eval` says it: what the node still waits
+/// for when others have accepted it.
+fn rules_not_met(status: &Status) -> Vec<String> {
+    let (Status::Blamed { reasons } | Status::DefeaterStanding { reasons }) = status else {
+        return Vec::new();
+    };
+    reasons
+        .iter()
+        .filter(|reason| matches!(reason, BlameReason::RuleNotMet { .. }))
+        .map(ToString::to_string)
+        .collect()
+}
 
 /// Prompts on `out` with `offers` until one of them is answered on the
 /// input of `session`, and returns its key; end of input is a quit.
@@ -564,6 +599,16 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         Ok(())
     }
 
+    /// Says, as `inka review --list` does after everything it lists, that
+    /// the version of the policy in the file is not formal and what it
+    /// lacks; nothing when it is formal, and in a project without a policy.
+    fn policy_not_formal(&mut self) -> io::Result<()> {
+        write_policy_not_formal(
+            self.reading.page.snapshot.policy_not_formal.as_ref(),
+            self.out,
+        )
+    }
+
     /// Opens the session: says what it will not ask about.
     fn open(&mut self, all: bool) -> io::Result<Opened> {
         let screen = self.screen();
@@ -597,13 +642,14 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             )?;
         }
         // The holds that fail the overall result and that the reviewer has
-        // abstained on stay listed, and are not asked about again.
+        // abstained on, or has released without ending them, stay listed,
+        // and are not asked about again.
         let abstained: Vec<FailingHold> = page
             .snapshot
             .failing_holds
             .iter()
             .filter(carried)
-            .filter(|hold| hold.abstained)
+            .filter(|hold| dealt_with(hold))
             .cloned()
             .collect();
         if !abstained.is_empty() {
@@ -624,7 +670,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             .failing_holds
             .iter()
             .filter(carried)
-            .any(|hold| !hold.abstained);
+            .any(|hold| !dealt_with(hold));
         Ok(Opened {
             listed: !abstained.is_empty(),
             asked,
@@ -682,7 +728,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         let failing = &page.snapshot.failing_holds;
         holds_of_the_page(&page.snapshot.nodes, failing)
             .into_iter()
-            .filter(|found| !found.hold.abstained)
+            .filter(|found| !found.hold.abstained && !found.hold.released)
             .filter(|found| choice.admits_hold(&found.hold.tags, found.hold.without_target))
             .filter(|found| !found.on.iter().any(|on| walked.contains(on)))
             .map(|found| found.hold.id.clone())
@@ -691,13 +737,13 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
 
     /// The hold `id` as the reading in hand has it, with the nodes it is in
     /// force on, while it is in force, does not fail the overall result,
-    /// and the reviewer has not abstained on it.
+    /// and the reviewer has neither abstained on it nor released it.
     fn beside(&self, id: &str) -> Option<(HoldData, Vec<String>)> {
         let page = &self.reading.page;
         let failing = &page.snapshot.failing_holds;
         holds_of_the_page(&page.snapshot.nodes, failing)
             .into_iter()
-            .find(|found| found.hold.id == id && !found.hold.abstained)
+            .find(|found| found.hold.id == id && !found.hold.abstained && !found.hold.released)
             .map(|found| (found.hold.clone(), found.on))
     }
 
@@ -809,9 +855,11 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         self.readings += 1;
         match read_again(self.project_dir, self.request, self.err, self.color)? {
             // The project can become a valid one of another format under
-            // the session. Nothing of this walk is recorded on it.
-            Some(reading) if reading.argument.view.format != Format::V2 => {
-                fail(NO_LONGER_FORMAT_2, self.err, self.color)?;
+            // the session. Nothing of this walk is recorded on it: the
+            // records of one walk are of one format.
+            Some(reading) if reading.argument.view.format != self.format => {
+                let said = format_changed(self.format, reading.argument.view.format);
+                fail(&said, self.err, self.color)?;
                 self.err.flush()?;
                 self.failed += 1;
                 self.lost = true;
@@ -1193,7 +1241,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                     .choice
                     .admits_hold(&hold.tags, hold.without_target)
             })
-            .filter(|hold| !hold.abstained)
+            .filter(|hold| !dealt_with(hold))
             .map(|hold| hold.id.clone())
             .collect();
         // None of them is asked about again on a node it is in force on.
@@ -1271,7 +1319,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             .snapshot
             .failing_holds
             .iter()
-            .find(|hold| hold.id == id && !hold.abstained)
+            .find(|hold| hold.id == id && !dealt_with(hold))
             .filter(|hold| self.choice.admits_hold(&hold.tags, hold.without_target))
             .cloned()
     }
@@ -1782,6 +1830,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                     state: group.name(),
                     group,
                     detail: state_detail(&item.state),
+                    rules_not_met: rules_not_met(&data.status),
                     without_evidence: data.without_evidence.clone(),
                 }
             }
@@ -1793,6 +1842,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                     _ => Group::OnHold,
                 },
                 detail: None,
+                rules_not_met: rules_not_met(&data.status),
                 without_evidence: data.without_evidence.clone(),
             },
         };

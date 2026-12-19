@@ -1035,6 +1035,10 @@ struct Heading {
     group: Group,
     /// What the state says beyond its name.
     detail: Option<String>,
+    /// Each rule of the policy that applies to the node and that its
+    /// acceptances do not meet, as `inka eval` says it: said under the
+    /// state, one to a line.
+    rules_not_met: Vec<String>,
     /// Why the evidence of a bind of a project of format 2 is not there:
     /// said as a state of its own after the queue's, with why under it.
     without_evidence: Option<BlockedReason>,
@@ -1082,6 +1086,9 @@ fn write_shown(
     writeln!(out, "\n{header}{}", rule.apply_to("─".repeat(fill)))?;
     if let Some(detail) = &heading.detail {
         writeln!(out, "   {}", screen.group(group).apply_to(detail))?;
+    }
+    for rule in &heading.rules_not_met {
+        writeln!(out, "   {}", screen.group(group).apply_to(sanitize(rule)))?;
     }
     if let Some(reason) = &heading.without_evidence {
         writeln!(
@@ -2108,6 +2115,7 @@ fiat leaf {
             state: group.name(),
             group,
             detail: state_detail(&item.state),
+            rules_not_met: Vec::new(),
             without_evidence: None,
         };
         write_shown(
@@ -7133,5 +7141,309 @@ fiat leaf {
         let source =
             fs::read_to_string(dir.path().join("argument/arg.inka")).expect("the source reads");
         assert!(source.contains("    until: M1\n"), "{source}");
+    }
+
+    // --- The walk in a project of format 3 (#752) ----------------------------------
+
+    /// The manifest of a project of format 3 that names no policy.
+    const FORMAT_3: &str =
+        "[project]\nname = \"review-scenario\"\nformat = 3\n\n[values]\nfiles = []\n";
+
+    /// A one-file project of format 3 holding `argument`, with no policy.
+    fn project_of_format_3(argument: &str) -> tempfile::TempDir {
+        let dir = project_with(argument);
+        fs::write(dir.path().join("inka.toml"), FORMAT_3).expect("the manifest writes");
+        dir
+    }
+
+    /// A one-file project of format 3 holding `argument` under a policy of
+    /// `rules`, which `founder` has accepted every part of under no policy:
+    /// it is formal as a first version.
+    fn project_under(argument: &str, rules: &str) -> tempfile::TempDir {
+        use inka_core::recording::{PartOperation, Replaced, apply_on_part};
+
+        let dir = project_with(argument);
+        fs::write(
+            dir.path().join("inka.toml"),
+            "[project]\nname = \"review-scenario\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+             [policy]\nfile = \"project.inkapolicy\"\n",
+        )
+        .expect("the manifest writes");
+        fs::write(
+            dir.path().join("project.inkapolicy"),
+            format!("phases {{ M0 }}\ncurrent M0\n\n{rules}"),
+        )
+        .expect("the policy writes");
+        let argument = inka_core::argument::load_argument(dir.path())
+            .unwrap_or_else(|rejected| panic!("the project loads: {:?}", rejected.diagnostics));
+        let policy = argument
+            .policy_canonical
+            .as_ref()
+            .expect("the project has a policy");
+        let store = records::store_dir(dir.path(), argument.view.format);
+        let storage = WorkingTree::new(dir.path());
+        let founder = Reviewer {
+            storage: &storage,
+            records_dir: &store,
+            approver: "founder",
+            phase: &argument.manifest.phases.current,
+            policy_canonical: Some(policy),
+            frontend: Frontend::Review,
+            issuers: Issuers::shipped(),
+            device: None,
+        };
+        for part in &policy.parts {
+            let operation = PartOperation::Accept {
+                part: part.name.clone(),
+                comment: None,
+            };
+            apply_on_part(&founder, operation, Replaced::None, tick())
+                .unwrap_or_else(|error| panic!("founder accepts {}: {error}", part.name));
+        }
+        dir
+    }
+
+    /// As [`session`], with `--verbose` when `verbose`.
+    fn session_saying(
+        approver: &str,
+        dir: &Path,
+        verbose: bool,
+        answers: &str,
+    ) -> (Outcome, String, String) {
+        let request = Request {
+            approver: approver.to_owned(),
+            device: None,
+            choice: QueueChoice::default(),
+            verbose,
+            action: Action::Interactive { all: false },
+        };
+        let mut input = Cursor::new(answers.as_bytes().to_owned());
+        let mut now = tick;
+        let session = Session {
+            input: &mut input,
+            input_is_tty: true,
+            now: &mut now,
+            screen: PLAIN,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let outcome = run(dir, &request, session, &mut out, &mut err, false)
+            .expect("writing to vecs succeeds");
+        (
+            outcome,
+            String::from_utf8(out).expect("UTF-8"),
+            String::from_utf8(err).expect("UTF-8"),
+        )
+    }
+
+    #[test]
+    fn the_walk_runs_on_a_project_of_format_3_without_a_policy_and_writes_records_v3() {
+        // Arrange: a project of format 3 that names no policy.
+        let dir = project_of_format_3(CLAIM);
+
+        // Act: alice accepts both targets.
+        let transcript = walked("alice", dir.path(), "a\na\n");
+
+        // Assert: both are recorded, as records v3, made in the walk; no
+        // policy leaves anything out, and nothing is said of one.
+        assert!(
+            transcript.contains("recorded accept of fiat:leaf\n"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.ends_with(
+                "recorded accept of objective:root\ndecisions recorded: 2; targets remaining: 0\n"
+            ),
+            "{transcript}"
+        );
+        assert!(!transcript.contains("policy"), "{transcript}");
+        let records = records_of(dir.path(), "alice");
+        assert_eq!(records.len(), 2, "{records:?}");
+        for record in &records {
+            assert_eq!(record["v"], 3, "{record}");
+            assert_eq!(record["label"], "accept", "{record}");
+            assert_eq!(record["frontend"], "review", "{record}");
+            assert!(record["policy_hash"].is_null(), "{record}");
+        }
+        assert!(checked(dir.path()).0);
+    }
+
+    #[test]
+    fn the_walk_under_a_policy_says_the_rules_a_target_does_not_meet_and_the_records_left_out() {
+        // Arrange: only signed acceptances count on `leaf`, and bob's is not
+        // signed.
+        let dir = project_under(CLAIM, "accept leaf {\n    only: signed\n}\n");
+        let (outcome, said, err) = run_single(
+            "bob",
+            dir.path(),
+            Decision::Accept {
+                target: "leaf".to_owned(),
+                comment: None,
+            },
+        );
+        assert!(matches!(outcome, Outcome::Ok), "{said}{err}");
+        let not_met = "the acceptances do not meet the rule `accept leaf` of the policy";
+
+        // Act: alice, not signed either, accepts `leaf` and leaves.
+        let transcript = walked("alice", dir.path(), "a\nq\n");
+
+        // Assert: the count of the records left out opens the session; the
+        // target says under its state the rule it does not meet; the count
+        // closes the session, with alice's own acceptance in it.
+        assert!(
+            transcript.starts_with(&format!(
+                "records left out by the policy: 1 (--verbose lists them)\n\n\
+                 ── [1/2] fiat:leaf ── pro ── accepted by others ────────────\n   \
+                 by ? bob on the command line\n   {not_met}\n"
+            )),
+            "{transcript}"
+        );
+        assert!(
+            transcript.ends_with(
+                "decisions recorded: 1; targets remaining: 2\n\
+                 records left out by the policy: 2 (--verbose lists them)\n"
+            ),
+            "{transcript}"
+        );
+        // The record is a record v3 that names the version of the policy.
+        let records = records_of(dir.path(), "alice");
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert_eq!(records[0]["v"], 3, "{records:?}");
+        assert!(
+            records[0]["policy_hash"]
+                .as_str()
+                .is_some_and(|hash| hash.starts_with("sha256:")),
+            "{records:?}"
+        );
+
+        // Act: carol starts a session with `--verbose` and leaves.
+        let (outcome, verbose, err) = session_saying("carol", dir.path(), true, "q\n");
+
+        // Assert: each record left out is listed with the reason, at the
+        // start and at the end.
+        assert!(matches!(outcome, Outcome::Ok), "{verbose}{err}");
+        let list = "records left out by the policy: 2\n  \
+                    accept by ? alice in inka review on leaf: left out by the rule `accept leaf` \
+                    of the policy: not signed\n  \
+                    accept by ? bob on the command line on leaf: left out by the rule `accept \
+                    leaf` of the policy: not signed\n";
+        assert!(verbose.starts_with(list), "{verbose}");
+        assert!(
+            verbose.ends_with(&format!(
+                "decisions recorded: 0; targets remaining: 2\n{list}"
+            )),
+            "{verbose}"
+        );
+    }
+
+    #[test]
+    fn the_walk_says_at_its_end_that_the_policy_is_not_accepted() {
+        // Arrange: a policy no one has accepted a part of.
+        let dir = project_of_format_3(CLAIM);
+        fs::write(
+            dir.path().join("inka.toml"),
+            format!("{FORMAT_3}\n[policy]\nfile = \"project.inkapolicy\"\n"),
+        )
+        .expect("the manifest writes");
+        fs::write(
+            dir.path().join("project.inkapolicy"),
+            "phases { M0 }\ncurrent M0\n",
+        )
+        .expect("the policy writes");
+
+        // Act: alice accepts `leaf` and leaves.
+        let transcript = walked("alice", dir.path(), "a\nq\n");
+
+        // Assert: the walk records under the policy in the file, and says
+        // after everything else what `inka review --list` says of it.
+        let (_, after) = transcript
+            .split_once("decisions recorded: 1; targets remaining: 1\n")
+            .expect("the session closes");
+        assert!(
+            after.starts_with("\nthe policy is not accepted: its version sha256:"),
+            "{transcript}"
+        );
+        assert!(review_list(dir.path()).ends_with(after), "{transcript}");
+    }
+
+    #[test]
+    fn a_project_whose_format_changes_under_a_session_ends_it_with_both_formats_named() {
+        // Arrange: a project of format 2 that becomes one of format 3 while
+        // the first judgement of the session is recorded. The clock is read
+        // once when the session starts, and then for each record.
+        let dir = project_of_format_2(CLAIM);
+        let manifest = dir.path().join("inka.toml");
+        let mut read = 0;
+        let mut now = || {
+            read += 1;
+            if read == 2 {
+                fs::write(&manifest, FORMAT_3).expect("the manifest writes");
+            }
+            tick()
+        };
+
+        // Act: alice accepts `leaf`, and would accept `root`.
+        let (outcome, transcript, err) = session_at("alice", dir.path(), false, "a\na\n", &mut now);
+
+        // Assert: the session ends there and fails, naming both formats;
+        // `root` is not shown, and nothing is recorded on the project of
+        // format 3.
+        assert!(matches!(outcome, Outcome::Failed), "{transcript}{err}");
+        assert!(
+            err.contains(
+                "the project was of format 2 when the session started and is of format 3 now: \
+                 the session ends here; start `inka review` again to review it as it is now"
+            ),
+            "{transcript}{err}"
+        );
+        assert!(!transcript.contains("objective:root"), "{transcript}");
+        assert!(
+            records_of(dir.path(), "alice").is_empty(),
+            "{:?}",
+            records_of(dir.path(), "alice")
+        );
+    }
+
+    #[test]
+    fn a_hold_that_fails_the_overall_result_is_not_asked_about_again_once_the_reviewer_released_it()
+    {
+        // Arrange: only signed releases end a hold. bob's hold is on a node
+        // that is gone since, with everything that listed it.
+        let dir = project_under(CLAIM, "release * {\n    only: signed\n}\n");
+        let (outcome, said, err) = run_single(
+            "bob",
+            dir.path(),
+            Decision::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not given at all".to_owned()),
+            },
+        );
+        assert!(matches!(outcome, Outcome::Ok), "{said}{err}");
+        fs::write(
+            dir.path().join("argument/arg.inka"),
+            "objective other {\n    ```\n    another claim\n    ```\n    supporters: kept\n}\n\n\
+             fiat kept {\n    ```\n    something else\n    ```\n}\n",
+        )
+        .expect("the argument writes");
+        let prompt = "re[l]ease hold  r[e]attach hold  a[b]stain  [s]kip  [q]uit > ";
+
+        // Act: alice, not signed, releases it and leaves; then starts again.
+        let first = walked("alice", dir.path(), "l\nthe node is gone\nq\n");
+        let second = walked("alice", dir.path(), "q\n");
+
+        // Assert: the release is recorded and does not end the hold, which
+        // is said. The second session lists the hold with the rule the
+        // releases do not meet, and does not ask about it.
+        assert_eq!(first.matches(prompt).count(), 1, "{first}");
+        assert!(first.contains("recorded release of sha256:"), "{first}");
+        assert!(first.contains("stays in force"), "{first}");
+        assert!(!second.contains(prompt), "{second}");
+        assert!(
+            second.contains("\nHolds that fail the overall result (1)\n"),
+            "{second}"
+        );
+        assert!(
+            second.contains("the releases do not meet the rule `release *` of the policy"),
+            "{second}"
+        );
     }
 }

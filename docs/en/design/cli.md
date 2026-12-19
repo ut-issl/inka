@@ -292,6 +292,15 @@ read the device's certificate, once fewer than 7 days of the certificate are lef
 `inka review --as <reviewer>` with no flag of a decision walks the review on a terminal. A record made in it
 has the `frontend` value `review`.
 
+- The walk takes a project of format 2 and one of format 3, with a policy or without. In format 3 its records are
+  records v3, written under the version of the policy in the file, and what counts is what the rules of the
+  policy say (`policy-language.md`): the walk shows what they add where it shows the thing they are about, as
+  said below and in [Records left out by the policy](#records-left-out-by-the-policy).
+- The records of one walk are of one format, the one the project had when the session started. A project that
+  reads as one of another format later in the session ends it, and the command exits with 1:
+  `` error: the project was of format 2 when the session started and is of format 3 now: the session ends here;
+  start `inka review` again to review it as it is now ``. Nothing is recorded on the project of the other format.
+
 ### When a session starts
 
 - A session writes, before anything is shown, a hold on every defeater of the source that is not registered
@@ -356,7 +365,9 @@ has the `frontend` value `review`.
 - It takes `re[l]ease hold`, `r[e]attach hold` or `a[b]stain`. Reattaching lists the nodes of the hold's
   side that take a record, and takes the id of one of them only.
 - A hold the reviewer has abstained on is not asked about again. It stays listed at the start of every
-  session, since the argument does not pass while it stands.
+  session, since the argument does not pass while it stands. So is one the reviewer has released and that
+  stays in force, since the releases do not meet a `release` rule of the policy on it: it is listed with that
+  rule, and waits for the releases of others.
 - A hold that fails the overall result and is still in force on a node is asked about here and not again on
   that node. Left in force, it keeps an accept or a resolved from being recorded there, as any hold does.
   A hold that comes to fail the overall result during the session — the argument was edited under it — was
@@ -390,7 +401,9 @@ has the `frontend` value `review`.
   hold. `inka review --list` heads its sections with the same names. A target whose acceptances do not meet a
   rule of the policy that applies to it is accepted by others for every reviewer who has no acceptance of its
   current content that every applying rule keeps, and is not in the queue of one who has: a reviewer whose
-  acceptance a filter such as `fresh` leaves out is asked again (see `web-ui.md`, Review surface).
+  acceptance a filter such as `fresh` leaves out is asked again (see `web-ui.md`, Review surface). Under the
+  header, after what the state says, each such rule is a line in the words of `inka eval`:
+  `` the acceptances do not meet the rule `accept leaf` of the policy ``.
 - Evidence that is not there does not block a bind by itself. A bind that is otherwise
   reviewable — on a side, its `until:` not passed — is a target like any other, and its header says so after
   its state — `── [2/3] bind:contrary ── con ── on hold ── evidence not there ──` — and a line under the
@@ -725,8 +738,8 @@ with the reason.
 - `inka review --list` says the same after the holds: without `--verbose` the line above, and with it a section
   of its own, `Records left out by the policy (N)`, with each record as `inka eval --verbose` lists it.
 - The interactive walk says the line, or with `--verbose` the list, when it starts, before the first target,
-  and again when it ends, after `decisions recorded: …`. The walk does not run on a project of format 3 yet
-  (#752), and only such a project has a policy, so these lines of the walk cannot be reached yet.
+  and again when it ends, after `decisions recorded: …`: the second time as the project reads then, with the
+  records of the session among them.
 - `--verbose` goes with `inka eval` and with a list or a walk of `inka review`. With the flag of a decision,
   with `--sign-holds`, or with `--signed-by`, it is a usage error.
 - `inka eval --json` gives every record left out as `left_out`, with `--verbose` or without it; the key is left
@@ -788,7 +801,8 @@ argument is not established, whatever its nodes say.
 
 - `--tag` does not narrow the report, which is said of the policy and of no node.
 - `inka review --list` says the same lines, after everything else it lists, and nothing when the policy is
-  formal.
+  formal. The interactive walk says them when it ends, after everything else it says: the walk records under
+  the version in the file all the same.
 - A hold on a part of a version that was formal when the hold was written leaves that version formal. `inka eval`
   then says so after the count, and does not fail for it:
 
