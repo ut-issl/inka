@@ -4,7 +4,7 @@
  *
  * The content and its order are the server's (`LocalContent`), the same that
  * `inka review` prints: the comment on the block, the description, the
- * evidence reference, the direct children and then the direct defeaters —
+ * evidence reference with the contract body of its test, the direct children and then the direct defeaters —
  * each with the comment on its entry — and the deadline, every property under
  * the comment attached to it.
  *
@@ -17,6 +17,10 @@
  * description only, and reading below it means opening that child's own local
  * view. Everything here is on screen without a hover or a click; the one
  * exception is the exact spacing of a description, read in its source.
+ *
+ * The contract body of a test bind is contract content too: an acceptance
+ * binds to it through the interface hash. It is shown in full, as source,
+ * and never folded away behind a click, however long it is.
  *
  * A child's card also says where the child stands — its status, and when it
  * is blamed, why — as `inka review` does in the child's frame. A
@@ -111,6 +115,8 @@ export function LocalView({ node, nodes, reference = plainReference, actions, le
             value={<code>&quot;{neutralize(local.evidence.target)}&quot;</code>}
           />
         ) : null}
+        {/* Only a test whose evidence is imported has a body; a bind without its evidence says why above. */}
+        {local.evidence?.body != null ? <Body text={local.evidence.body} /> : null}
 
         {local.children ? (
           <Listed
@@ -253,6 +259,22 @@ function ChildStatusDetail({ child }: { child: NodeData | undefined }) {
         <p key={detail}>{neutralize(detail)}</p>
       ))}
     </div>
+  )
+}
+
+/**
+ * The contract body of a test, verbatim as source: its line breaks and
+ * indentation are kept, and a line wider than the card wraps rather than
+ * scrolls out of sight.
+ */
+function Body({ text }: { text: string }) {
+  return (
+    <figure className="local__body" aria-label="Contract body">
+      <figcaption className="local__body-label">body</figcaption>
+      <pre className="local__body-text">
+        <code>{neutralize(text)}</code>
+      </pre>
+    </figure>
   )
 }
 

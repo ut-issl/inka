@@ -133,6 +133,10 @@ Web UI が保つ不変条件。Web UI は 2 つの面を持つ 1 つのアプリ
 - ノードの局所ビューは次の順に表示する: ブロックへのコメント、description、証拠への参照、直接の
   supporter の description、続いて直接の defeater の description(それぞれその要素へのコメントを添える)、
   期限注釈。各プロパティにはそれに付着したコメントを添える。これは `inka review` が出力する内容と順序である。
+- 証拠を取り込んでいる `test` の bind は、参照の下にテストの契約本文を、ソースのとおり全文示す。改行と
+  インデントを保ち、どの部分もクリックの奥に畳まない。受け入れは interface ハッシュを通じて本文に束縛される
+  (`test-evidence.md`)ので、レビューする人は description と同じように本文を読む。証拠がない bind には
+  示す本文がなく、代わりにその理由を示す。
 - 判断の対象である description は、周囲の並べられたノードの description から視覚的に区別する。defeater は
   supporter から区別して示す。並べられたノードが supporter か defeater かを、文言から読み取らせない。
 - それより深いものは表示せず、その場で展開もしない: 並べられたノードは description としてのみ現れる。
