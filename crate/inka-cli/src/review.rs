@@ -7446,4 +7446,105 @@ fiat leaf {
             "{second}"
         );
     }
+
+    #[test]
+    fn a_project_whose_format_changes_while_the_session_starts_ends_it_before_any_question() {
+        // Arrange: a project of format 2 with a defeater to register, that
+        // becomes one of format 3 once the holds of the start are written:
+        // the clock is read for them first.
+        let dir = project_of_format_2(ARGUED);
+        let manifest = dir.path().join("inka.toml");
+        let mut now = || {
+            let instant = tick();
+            fs::write(&manifest, FORMAT_3).expect("the manifest writes");
+            instant
+        };
+
+        // Act
+        let (outcome, transcript, err) = session_at("alice", dir.path(), false, "a\n", &mut now);
+
+        // Assert: the session does not go on under the other format, and
+        // asks nothing.
+        assert!(matches!(outcome, Outcome::Failed), "{transcript}{err}");
+        assert!(
+            err.contains(
+                "the project was of format 2 when the session started and is of format 3 now"
+            ),
+            "{transcript}{err}"
+        );
+        assert!(!transcript.contains(" > "), "{transcript}");
+    }
+
+    #[test]
+    fn a_hold_the_hold_rules_of_a_node_leave_out_does_not_keep_an_accept_from_being_recorded() {
+        // Arrange: only signed holds stop `leaf`, and bob's is not signed.
+        let dir = project_under(CLAIM, "hold leaf {\n    only: signed\n}\n");
+        let (outcome, said, err) = run_single(
+            "bob",
+            dir.path(),
+            Decision::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not sure".to_owned()),
+            },
+        );
+        assert!(matches!(outcome, Outcome::Ok), "{said}{err}");
+
+        // Act: alice accepts `leaf`, leaves the hold as it is, and leaves.
+        let transcript = walked("alice", dir.path(), "a\ns\nq\n");
+
+        // Assert: the hold is shown with the rule that leaves it out, and
+        // the acceptance is recorded all the same, as the core takes it.
+        assert!(
+            transcript.contains("left out by the rule `hold leaf` of the policy"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("recorded accept of fiat:leaf\n"),
+            "{transcript}"
+        );
+        assert!(!transcript.contains("no accept recorded"), "{transcript}");
+        assert_eq!(labels_of(dir.path(), "alice"), ["accept"]);
+    }
+
+    #[test]
+    fn a_hold_shown_on_its_own_says_the_release_rule_not_met_and_is_not_asked_again_once_released()
+    {
+        // Arrange: only signed releases end a hold. bob's hold was recorded
+        // while `leaf` carried `#mass`, which it carries no more.
+        let dir = project_under(TAGGED, "release * {\n    only: signed\n}\n");
+        let (outcome, said, err) = run_single(
+            "bob",
+            dir.path(),
+            Decision::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not given".to_owned()),
+            },
+        );
+        assert!(matches!(outcome, Outcome::Ok), "{said}{err}");
+        fs::write(
+            dir.path().join("argument/arg.inka"),
+            TAGGED.replace("fiat leaf #mass #given {", "fiat leaf #given {"),
+        )
+        .expect("the argument writes");
+        let beside = "Hold on a node that is not listed";
+        let not_met = "the releases do not meet the rule `release *` of the policy";
+
+        // Act: in the walk narrowed to the tag, alice, not signed, releases
+        // the hold; then she and carol each start such a walk.
+        let (outcome, first) = tagged("alice", dir.path(), &["mass"], "l\nno longer mass\nq\n");
+        let (_, again) = tagged("alice", dir.path(), &["mass"], "q\n");
+        let (_, carol) = tagged("carol", dir.path(), &["mass"], "q\n");
+
+        // Assert: the release is recorded and does not end the hold. alice
+        // is not asked about it again, and nothing more is written; carol
+        // is, and is told under the hold which rule its releases do not
+        // meet.
+        assert!(matches!(outcome, Outcome::Ok), "{first}");
+        assert!(first.contains(beside), "{first}");
+        assert!(first.contains("stays in force"), "{first}");
+        assert!(!again.contains(beside), "{again}");
+        assert_eq!(labels_of(dir.path(), "alice"), ["release"]);
+        let (_, shown) = carol.split_once(beside).expect("carol is asked about it");
+        assert!(shown.contains(&format!("    {not_met}\n")), "{carol}");
+    }
 }

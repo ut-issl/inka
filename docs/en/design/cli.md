@@ -296,8 +296,9 @@ has the `frontend` value `review`.
   records v3, written under the version of the policy in the file, and what counts is what the rules of the
   policy say (`policy-language.md`): the walk shows what they add where it shows the thing they are about, as
   said below and in [Records left out by the policy](#records-left-out-by-the-policy).
-- The records of one walk are of one format, the one the project had when the session started. A project that
-  reads as one of another format later in the session ends it, and the command exits with 1:
+- The records of one walk are of one format, the one the project had when the session started, before the holds
+  of the start were written. A project that reads as one of another format later in the session, also right
+  after those holds, ends it, and the command exits with 1:
   `` error: the project was of format 2 when the session started and is of format 3 now: the session ends here;
   start `inka review` again to review it as it is now ``. Nothing is recorded on the project of the other format.
 
@@ -385,7 +386,8 @@ has the `frontend` value `review`.
    `a[b]stain` or `[t]urn into defeater`. A hold the reviewer has released, and that stays in force, is not
    asked about again.
 4. What is chosen for a hold is recorded before the next is shown.
-5. An accept or a resolved is recorded when no hold is left in force on the node. Otherwise nothing is
+5. An accept or a resolved is recorded when no hold that stops the node is left in force on it: a hold the
+   `hold` rules of the node leave out stops nothing there, and does not keep it back. Otherwise nothing is
    recorded for it, which is said — `no accept recorded: 1 hold remains on fiat:leaf` — and is not a failure:
    the session goes on and exits with 0. Nothing is written on that way out, so the project is read once more
    before it is taken: when the holds on the target are no longer the ones that were shown — another
@@ -738,8 +740,8 @@ with the reason.
 - `inka review --list` says the same after the holds: without `--verbose` the line above, and with it a section
   of its own, `Records left out by the policy (N)`, with each record as `inka eval --verbose` lists it.
 - The interactive walk says the line, or with `--verbose` the list, when it starts, before the first target,
-  and again when it ends, after `decisions recorded: …`: the second time as the project reads then, with the
-  records of the session among them.
+  and again when it ends, after `decisions recorded: …`: the second time as the session last read the project,
+  which it does after each record, so with the records of the session among them.
 - `--verbose` goes with `inka eval` and with a list or a walk of `inka review`. With the flag of a decision,
   with `--sign-holds`, or with `--signed-by`, it is a usage error.
 - `inka eval --json` gives every record left out as `left_out`, with `--verbose` or without it; the key is left
@@ -1127,7 +1129,8 @@ listed and walked, and nothing else.
 - A walk asks about the same holds the list shows. A hold that is listed and is in force only on nodes the
   walk does not come to — the tag was taken off the node after the hold was placed — is shown on its own
   before the targets, under `Hold on a node that is not listed`, with who placed it, on what, why, where it
-  is in force and the text it was placed on. It takes `re[l]ease hold` or `a[b]stain`. No judgement is asked
+  is in force, each `release` rule its releases do not meet and each `hold` rule that leaves it out, and the
+  text it was placed on. It takes `re[l]ease hold` or `a[b]stain`. No judgement is asked
   on its node, which the filter does not list, and it is not turned into a defeater there: that is done on
   the node, in a walk that comes to it. When what was chosen for it is not recorded because the project
   changed, and the hold fails the overall result as the project then reads, it is asked about at once as

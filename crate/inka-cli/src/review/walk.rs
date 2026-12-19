@@ -221,6 +221,13 @@ pub(super) fn run(
             color,
         );
     }
+    // The format the session starts on, read before anything is written:
+    // the holds it writes as it starts are of this format, and so is
+    // every record after them. A project that does not load has none, and
+    // the registration says what is wrong with it.
+    let started = inka_core::argument::load_argument(project_dir)
+        .ok()
+        .map(|argument| argument.view.format);
     // A session registers, when it starts, every defeater the source has
     // and the records do not.
     match register(
@@ -248,6 +255,16 @@ pub(super) fn run(
     let Some(reading) = read_again(project_dir, request, err, color)? else {
         return Ok(Outcome::Failed);
     };
+    // The project may have become one of another format since the holds
+    // of the start were written: the session does not go on under it.
+    let format = started.unwrap_or(reading.argument.view.format);
+    if reading.argument.view.format != format {
+        return fail(
+            &format_changed(format, reading.argument.view.format),
+            err,
+            color,
+        );
+    }
     let choice = if all {
         QueueChoice {
             states: Vec::new(),
@@ -261,9 +278,8 @@ pub(super) fn run(
         request,
         choice,
         session,
-        // The format of the first reading after the registration: every
-        // later reading is held to it.
-        format: reading.argument.view.format,
+        // Every later reading is held to it.
+        format,
         out,
         err,
         color,
@@ -822,6 +838,9 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             sanitize(&hold.comment),
             sanitize(&crate::eval::place_of_a_hold(hold.without_target, on))
         )?;
+        for note in hold_notes_here(hold) {
+            writeln!(self.out, "    {}", sanitize(&note))?;
+        }
         self.text_as_it_was(hold.text.as_ref())?;
         writeln!(self.out)
     }
@@ -1551,18 +1570,23 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 )?;
                 return Ok(Flow::On);
             }
-            if !self.holds_of(id).is_empty() {
+            // A hold the `hold` rules of the node leave out stops nothing
+            // there (`policy-language.md`, Holds): it stays listed, and
+            // does not keep the acceptance from being recorded, as the
+            // core does not refuse it for such a hold.
+            let held = |walk: &Self| -> Vec<String> {
+                walk.holds_of(id)
+                    .iter()
+                    .filter(|hold| hold.left_out_by.is_empty())
+                    .map(|hold| hold.id.clone())
+                    .collect()
+            };
+            if !held(self).is_empty() {
                 // Nothing is written on this way out, so nothing would say
                 // that the holds are not what the reading has: another
                 // reviewer may have released one meanwhile. The project is
                 // read once more, and the target shown again when they
                 // are not.
-                let held = |walk: &Self| -> Vec<String> {
-                    walk.holds_of(id)
-                        .iter()
-                        .map(|hold| hold.id.clone())
-                        .collect()
-                };
                 let before = held(self);
                 self.read()?;
                 if self.lost {
