@@ -44,6 +44,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use inka_core::identity::{Issuers, UNSIGNED_SIG};
 use inka_core::manifest::Format;
+use inka_core::policy::canonical::version_hash;
 use inka_core::record::v2::{Frontend, Label, Record};
 use inka_core::record::v3;
 use inka_core::recording::RAISED_IN_REVIEW;
@@ -535,7 +536,8 @@ fn written_through(
     // names another format by the time the files are written makes the
     // write a change, and no record is appended to a store that has stopped
     // holding its version.
-    let (format, read) = format_of(project_dir, &state)?;
+    let (manifest, mut read) = manifest_of(project_dir, &state)?;
+    let format = manifest.project.format;
     let store = records::store_dir(project_dir, format);
     let own = format!(
         "{}/{}.jsonl",
@@ -548,11 +550,16 @@ fn written_through(
     let mut raised: Vec<(String, String)> = Vec::new();
     // The versions of the policy the write stores: each comes with a record
     // on a part.
-    let mut stored: Vec<String> = Vec::new();
+    let mut stored: Vec<(String, Vec<u8>)> = Vec::new();
+    // The reviewer's file with the records appended. It is written after
+    // every other file, as the core writes it (`records::record`): a write
+    // that fails part-way leaves no record that names a view, or is on a
+    // part of a version, that is not stored.
+    let mut record_file: Option<(PathBuf, Vec<u8>)> = None;
     if !request.append.is_empty() {
         let path = path_under(project_dir, &own).map_err(|failure| failure.to_string())?;
         match appended(recording, format, &state, &path, &own, &request.append, now) {
-            Ok(content) => writes.push((path, content)),
+            Ok(content) => record_file = Some((path, content)),
             Err(Disallowed::Changed) => return Ok(changed(&own)),
             Err(Disallowed::Refused(message)) => return Err(message),
         }
@@ -576,7 +583,7 @@ fn written_through(
             // A view, or a version, that is stored already is kept as it is.
             Ok(Allowed::Kept) => {}
             Ok(Allowed::Stores) => {
-                stored.push(name.clone());
+                stored.push((name.clone(), content.clone()));
                 writes.push((path, content));
             }
             Ok(Allowed::Raises(id)) => {
@@ -587,15 +594,10 @@ fn written_through(
             Err(Disallowed::Refused(message)) => return Err(message),
         }
     }
-    // A version is stored when a record on a part is written, and by
-    // nothing else: one sent with no such record is not stored.
-    if let Some(name) = stored.first()
-        && !(request.append.iter()).any(|line| matches!(read_line(line), Ok(v3::Recorded::Part(_))))
+    if let Some(changed) =
+        versions_held(project_dir, &manifest, &state, &mut read, &stored, request)?
     {
-        return Err(format!(
-            "`{name}` is a version of the policy, which is stored with a record on a part of \
-             the policy, in the same write; the write carries none"
-        ));
+        return Ok(changed);
     }
     for (name, id) in &raised {
         if !holds_raised(&request.append, id) {
@@ -605,6 +607,7 @@ fn written_through(
             ));
         }
     }
+    writes.extend(record_file);
     for (path, _) in &writes {
         if let Err(message) = writable(project_dir, path) {
             // A file the page read that is no longer what it read changed:
@@ -620,6 +623,52 @@ fn written_through(
         .map(|(path, content)| FileWrite { path, content })
         .collect();
     Ok(outcome_of(write(&read, &files)))
+}
+
+/// Holds the versions of the policy a write stores, `stored` by name and
+/// content, to what stores one: a record on a part in the same write, and
+/// the policy in the file. `Some` is the change the write is answered with
+/// when the policy file is no longer what the page read; an error refuses
+/// the write.
+fn versions_held(
+    project_dir: &Path,
+    manifest: &inka_core::manifest::Manifest,
+    state: &ReadState,
+    read: &mut ReadState,
+    stored: &[(String, Vec<u8>)],
+    request: &WriteRequest,
+) -> Result<Option<WriteOutcome>, String> {
+    let Some((first, _)) = stored.first() else {
+        return Ok(None);
+    };
+    // A version is stored when a record on a part is written, and by
+    // nothing else: one sent with no such record is not stored.
+    let on_a_part = |line: &String| matches!(read_line(line), Ok(v3::Recorded::Part(_)));
+    if !request.append.iter().any(on_a_part) {
+        return Err(format!(
+            "`{first}` is a version of the policy, which is stored with a record on a part of \
+             the policy, in the same write; the write carries none"
+        ));
+    }
+    // And the version stored is the one in the file: the policy of the
+    // project as it reads now, which the write is conditional on. That a
+    // file holds the version its name says does not make it that one.
+    let (policy, in_file) = policy_in_file(project_dir, manifest, read)?;
+    for (name, content) in stored {
+        let sent = std::str::from_utf8(content).map(version_hash);
+        if sent != Ok(in_file) {
+            // A policy edited since the page read it is a project that
+            // changed, which the page reads again.
+            if state.observed(&policy) && changed_since(state, &policy) {
+                return Ok(Some(changed(&policy.display().to_string())));
+            }
+            return Err(format!(
+                "`{name}` is not the version of the policy in the file, which is {in_file}: a \
+                 record on a part stores the version in the file, and no other"
+            ));
+        }
+    }
+    Ok(None)
 }
 
 /// What the page is told of a write: written, a change it reads the
@@ -906,26 +955,30 @@ fn allowed(
         records::check_version_file(path, content)
             .map_err(|failure| format!("`{name}`: {failure}"))?;
         // A version is stored under the hash of its text, as a view is
-        // under the hash of its content: one that is there and is that
-        // version is kept, when the page read it so, and one the page did
-        // not see came after it read the project.
+        // under the hash of its content, and is never replaced.
         return match now_holding(state, path, name)? {
-            Some(existing) if records::check_version_file(path, &existing).is_ok() => {
-                if state.observed(path) && state.still_holds(path, Some(&existing)) {
-                    Ok(Allowed::Kept)
-                } else {
-                    Err(Disallowed::Changed)
-                }
+            None => Ok(Allowed::Stores),
+            // A file the page did not see, or saw with other bytes, came
+            // after it read the project, whatever it holds: the page reads
+            // the project again.
+            Some(existing)
+                if !state.observed(path) || !state.still_holds(path, Some(&existing)) =>
+            {
+                Err(Disallowed::Changed)
             }
-            // What is there under the name and is not that version is not
-            // replaced: a stored version is never edited, and the store
-            // does not load with it, which `inka check` reports.
+            // One the page read, and that is the version its name says, is
+            // kept as it is.
+            Some(existing) if records::check_version_file(path, &existing).is_ok() => {
+                Ok(Allowed::Kept)
+            }
+            // One the page read that is not that version is not replaced:
+            // a stored version is never edited, and the store does not load
+            // with it, which `inka check` reports.
             Some(_) => Err(format!(
                 "`{name}` is there and does not hold the version its name says; a stored \
                  version is never replaced"
             )
             .into()),
-            None => Ok(Allowed::Stores),
         };
     }
     if one_below("argument/", "inka") {
@@ -958,11 +1011,15 @@ fn allowed(
     .into())
 }
 
-/// The format of the project, as its manifest names it: which records its
-/// store holds. With it, `state` and this reading of the manifest in one
-/// state: what a write that rests on the format is conditional on. A
-/// manifest `state` saw otherwise makes that state one that matches nothing.
-fn format_of(project_dir: &Path, state: &ReadState) -> Result<(Format, ReadState), String> {
+/// The manifest of the project, which names its format — which records its
+/// store holds — and its policy file. With it, `state` and this reading of
+/// the manifest in one state: what a write that rests on the format is
+/// conditional on. A manifest `state` saw otherwise makes that state one
+/// that matches nothing.
+fn manifest_of(
+    project_dir: &Path,
+    state: &ReadState,
+) -> Result<(inka_core::manifest::Manifest, ReadState), String> {
     let path = project_dir.join("inka.toml");
     // Read as every file of the project is: a pipe is not waited on.
     let outcome = read_regular(&path, true);
@@ -976,10 +1033,49 @@ fn format_of(project_dir: &Path, state: &ReadState) -> Result<(Format, ReadState
     );
     let manifest = outcome.map_err(|failure| format!("inka.toml cannot be read: {failure}"))?;
     let manifest = String::from_utf8(manifest).map_err(|_| "inka.toml is not UTF-8".to_owned())?;
-    let format = inka_core::manifest::parse_manifest(&manifest)
-        .map(|manifest| manifest.project.format)
+    let manifest = inka_core::manifest::parse_manifest(&manifest)
         .map_err(|failure| format!("inka.toml does not read: {failure}"))?;
-    Ok((format, read))
+    Ok((manifest, read))
+}
+
+/// The policy file `manifest` names, and the hash of the version in it as
+/// the core reads it: of the canonical form of its text. The reading is
+/// taken into `read`, so that the write is conditional on it: a policy
+/// edited before the files are written makes the write a change. Nothing is
+/// decided here: the file is read and hashed, and no record is looked at.
+fn policy_in_file(
+    project_dir: &Path,
+    manifest: &inka_core::manifest::Manifest,
+    read: &mut ReadState,
+) -> Result<(PathBuf, inka_core::hash::ViewHash), String> {
+    let Some(section) = &manifest.policy else {
+        return Err(
+            "the project names no policy, so no version of one is stored beside its records"
+                .to_owned(),
+        );
+    };
+    // As the core forms it: `inka.toml` may write `/` on every platform.
+    let path = project_dir.join(section.file.components().collect::<PathBuf>());
+    // Read as every file of the project is: a pipe is not waited on.
+    let outcome = read_regular(&path, true);
+    WorkingTree::new(project_dir).take_in(
+        read,
+        Read::File {
+            path: &path,
+            outcome: &outcome,
+        },
+    );
+    let said = |why: &dyn std::fmt::Display| format!("the policy file cannot be read: {why}");
+    let text = String::from_utf8(outcome.map_err(|failure| said(&failure))?)
+        .map_err(|failure| said(&failure))?;
+    let mut sources = inka_core::source::SourceMap::new();
+    let file_id = sources.add_file(path.clone(), text.clone());
+    let parse = inka_core::policy::parse(file_id, &text);
+    if !parse.errors.is_empty() {
+        return Err("the policy file does not read as a policy; `inka check` says why".to_owned());
+    }
+    let version = inka_core::policy::canonical::canonical(&parse.policy).version;
+    Ok((path, version))
 }
 
 /// The project's values, which decide how the description of a defeater is
@@ -1101,6 +1197,98 @@ mod tests {
         let written =
             std::fs::read_to_string(dir.path().join("records/iwata.jsonl")).expect("the records");
         assert_eq!(written, format!("{}\n", request.append[0]));
+    }
+
+    #[test]
+    fn the_version_a_record_on_a_part_stores_is_written_before_the_record() {
+        // Arrange: a project of format 3 with a policy, read as a page
+        // reads it, and an accept of a part decided on that reading.
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        std::fs::write(
+            dir.path().join("inka.toml"),
+            "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+             [policy]\nfile = \"project.inkapolicy\"\n",
+        )
+        .expect("the manifest");
+        std::fs::write(
+            dir.path().join("project.inkapolicy"),
+            "phases { draft, pdr }\ncurrent pdr\n",
+        )
+        .expect("the policy");
+        std::fs::create_dir(dir.path().join("argument")).expect("the directory");
+        std::fs::write(
+            dir.path().join("argument/a.inka"),
+            "objective root {\n    ```\n    the claim\n    ```\n    supporters: cell\n}\n\n\
+             fiat cell {\n    ```\n    the cell\n    ```\n}\n",
+        )
+        .expect("the argument");
+        let tree = WorkingTree::new(dir.path());
+        let files = inka_core::files::snapshot(&tree, dir.path()).expect("the snapshot");
+        let state = tree.state().to_wire(dir.path());
+        let page = inka_core::files::policy_page(
+            &files,
+            Some(inka_core::counting::Reviewing::unsigned("iwata")),
+            Issuers::shipped(),
+            None,
+            false,
+        )
+        .expect("inside");
+        let page = serde_json::to_value(page).expect("JSON");
+        assert_eq!(page["kind"], "policy", "{page}");
+        let decided = inka_core::files::decide_on_part_in(
+            &files,
+            "iwata",
+            serde_json::from_value(serde_json::json!({
+                "version": page["proposal"]["version"],
+                "replaced": page["proposal"]["proposed"],
+                "decision": {"label": "accept", "part": "list", "comment": null},
+            }))
+            .expect("a request"),
+            now(),
+            Issuers::shipped(),
+            None,
+            Frontend::Serve,
+        )
+        .expect("inside");
+        let mut request = WriteRequest {
+            state,
+            files: BTreeMap::new(),
+            append: Vec::new(),
+        };
+        for (path, content) in &decided.writes {
+            if Path::new(path)
+                .extension()
+                .is_some_and(|ext| ext == "jsonl")
+            {
+                let text = std::str::from_utf8(content).expect("UTF-8");
+                request.append.extend(text.lines().map(str::to_owned));
+            } else {
+                request
+                    .files
+                    .insert(path.clone(), Base64::encode_string(content));
+            }
+        }
+        assert_eq!(
+            (request.append.len(), request.files.len()),
+            (1, 1),
+            "{:?}",
+            decided.response
+        );
+
+        // Act: the write is handed its files in the order they are made.
+        let mut order = Vec::new();
+        let outcome = written_through(&iwata(), dir.path(), &request, |_, files| {
+            order = files
+                .iter()
+                .map(|file| file.path.extension().expect("an extension").to_owned())
+                .collect();
+            Ok(())
+        });
+
+        // Assert: the version first, then the record that is on a part of
+        // it, as the core writes the two.
+        assert!(matches!(outcome, Ok(WriteOutcome::Written)), "{outcome:?}");
+        assert_eq!(order, ["inkapolicy", "jsonl"]);
     }
 
     #[test]

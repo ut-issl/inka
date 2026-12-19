@@ -100,9 +100,16 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
       (v3)), whole, as `records/policies/<hash in hex>.inkapolicy`, held to the hash its name is, which the
       server computes from the text. It is written only where no file has the name, and only in a write that
       appends a record on a part: `` `records/policies/….inkapolicy` is a version of the policy, which is
-      stored with a record on a part of the policy, in the same write; the write carries none ``. A version
-      that is there already and that the snapshot read is kept as it is; one that came after the snapshot
-      makes the write a change; and what is there under the name and is not that version is never replaced.
+      stored with a record on a part of the policy, in the same write; the write carries none ``. It is the
+      version in the file and no other: the server reads the policy file the manifest names, as it is at the
+      write, and holds the hash of its canonical form to the name; the write is conditional on that reading
+      too. A valid version of another policy is refused, `` `…` is not the version of the policy in the
+      file ``, and a policy file edited since the snapshot read it makes the write a change. This holds the
+      file to the project and decides nothing about the record. The version is written before the record, as
+      the core writes the two, so that a write that fails part-way leaves no record without its version. A
+      file under the name is never replaced. One the snapshot did not see, or saw with other bytes, came after
+      the page read the project and makes the write a change, whatever it holds. One the snapshot read is kept
+      as it is when it holds that version, and refused with status 422 when it does not.
 
     Any other file is refused: `` a page writes the records of its reviewer, stored views, argument files
     and, in a project of format 3, the version of the policy a record on a part stores; not `…` ``.
@@ -557,7 +564,13 @@ the policy), in the same words, and writes the records it writes.
 - **What is written.** The record, appended to the reviewer's file, and the canonical text of the version in
   the file under `records/policies/`, unless it is stored already, in the one conditional write of a decision
   (see [Foundation](#foundation)). A request names the version of the policy that was on screen, and the core
-  records nothing when the file holds another: the page then reads the project again.
+  records nothing when the file holds another: the page then reads the project again. A decision is made on
+  the project the review on screen was computed from: while the review is computed again for a page read
+  since, the one on screen stays and offers no operation.
+- **A record left without its version is not repaired here.** A write that failed part-way and could not be
+  undone can leave a record on a part without the stored version. `inka review --policy` with the same
+  decision stores the version and answers that the record is there already. The page does not: the same
+  decision is refused as the record that is there, and nothing is written.
 - **A formal policy.** When the version in the file is formal the page says
   `the policy is accepted: version sha256:… is formal` and `no part of the policy has changed`, asks for no
   version, and lists the holds in force, which take their release and their abstain; such a record names that

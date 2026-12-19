@@ -219,6 +219,42 @@ describe('a decision on a part', () => {
     expect((call?.[1]?.headers as Record<string, string>)['X-Inka-Session']).toBe('the-token')
   })
 
+  test('records an abstain on a part, about no hold, which the review read again shows as the reviewer’s own', async () => {
+    // Arrange
+    const files = project()
+    const fetcher = server(files, unsigned)
+    const shown = await computePage(undefined)
+    const data = reviewed(await policyPage(shown, null))
+    const request: PartDecisionRequest = {
+      version: data.proposal.version,
+      replaced: { kind: 'no_version' },
+      decision: { label: 'abstain', part: 'role:lead', hold: null, comment: null },
+    }
+
+    // Act: the decision, written into the project as the server writes it, and the page read again.
+    const response = await decideOnPart(unsigned, request, shown)
+    const [write] = requests(fetcher, '/api/write')
+    const lines = write?.append as string[]
+    files.set('records/e2e.jsonl', new Uint8Array(Buffer.from(lines.map((line) => `${line}\n`).join(''), 'utf8')))
+    for (const [path, content] of Object.entries(write?.files as Record<string, string>)) {
+      files.set(path, new Uint8Array(Buffer.from(content, 'base64')))
+    }
+    const after = reviewed(await policyPage(await computePage(undefined), null))
+
+    // Assert: the record names the part and refers to no hold.
+    expect(response.outcome).toBe('recorded')
+    expect(lines).toHaveLength(1)
+    const record = JSON.parse(lines[0] ?? '') as Record<string, unknown>
+    expect(record).toMatchObject({ target: 'policy:role:lead', label: 'abstain' })
+    expect(record.re ?? null).toBeNull()
+    expect(after.review?.parts.map((part) => [part.part, part.own])).toEqual([
+      ['role:lead', 'abstain'],
+      ['rule:accept fiat *', null],
+      ['list', null],
+    ])
+    expect(after.review?.abstained).toEqual([])
+  })
+
   test('is a change, with nothing written, when the policy on screen is not the one in the file', async () => {
     const fetcher = server(project(), unsigned)
     const shown = await computePage(undefined)

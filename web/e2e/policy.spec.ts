@@ -71,22 +71,28 @@ test('an accept of a part, once the version replaced is confirmed, is one write 
 test('a further record on the same part must say why, and a hold is listed until it is released', async ({ page }) => {
   await page.goto('/#/policy')
   await page.getByRole('button', { name: 'Confirm' }).click()
-  const list = page.getByRole('region', { name: /\] list / })
+  // A part no other test records on: what this test finds is what it wrote.
+  const role = page.getByRole('region', { name: /\] role:lead / })
+  await role.getByRole('button', { name: 'Accept' }).click()
+  await expect(page.getByText('Recorded accept of role:lead, replacing no version.')).toBeVisible()
+  await expect(role).toContainText('your last judgement on it: accept')
 
   // The core refuses a second record without a reason, and the page asks for it.
-  await list.getByRole('button', { name: 'Abstain' }).click()
-  await expect(list.getByRole('alert')).toContainText('a further record must say why')
-  await expect(list.getByRole('button', { name: 'Place hold' })).toBeDisabled()
-  await list.getByLabel('Comment').fill('a rule for binds is missing')
-  await list.getByRole('button', { name: 'Place hold' }).click()
-  await expect(page.getByText('Recorded hold of list, replacing no version.')).toBeVisible()
+  await role.getByRole('button', { name: 'Abstain' }).click()
+  await expect(role.getByRole('alert')).toContainText('a further record must say why')
+  await expect(role.getByRole('button', { name: 'Place hold' })).toBeDisabled()
+  await role.getByLabel('Comment').fill('who is the lead?')
+  await role.getByRole('button', { name: 'Place hold' }).click()
+  await expect(page.getByText('Recorded hold of role:lead, replacing no version.')).toBeVisible()
 
   // The hold is in force on the part, and takes its release.
   const holds = page.getByRole('region', { name: 'Holds in force on parts' })
-  await expect(holds).toContainText('list: on hold by ? e2e in inka serve: a rule for binds is missing')
-  const hold = holds.getByRole('group', { name: 'Hold on list' })
-  await hold.getByLabel('Comment').fill('it is not needed yet')
+  await expect(holds).toContainText('role:lead: on hold by ? e2e in inka serve: who is the lead?')
+  const hold = holds.getByRole('group', { name: 'Hold on role:lead' })
+  await hold.getByLabel('Comment').fill('it is said in the roster')
   await hold.getByRole('button', { name: 'Release hold' }).click()
-  await expect(page.getByText(/^Recorded release of sha256:[0-9a-f]+ \(on list\), replacing no version\.$/)).toBeVisible()
+  await expect(
+    page.getByText(/^Recorded release of sha256:[0-9a-f]+ \(on role:lead\), replacing no version\.$/),
+  ).toBeVisible()
   await expect(page.getByRole('region', { name: 'Holds in force on parts' })).toHaveCount(0)
 })

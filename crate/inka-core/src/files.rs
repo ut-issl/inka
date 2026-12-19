@@ -203,6 +203,14 @@ pub fn policy_page(
 /// record on a part is not signed where its key is kept, and the answer
 /// refuses in those words.
 ///
+/// A decision that is not recorded hands back no file. That includes the
+/// one repair the core makes on the disk: a record on a part that a failed
+/// write left without its stored version gets the version back when the
+/// same decision is made again, which is answered as the record that is
+/// there already ([`crate::recording::apply_on_part`]). Here the version
+/// the core prepared is dropped with the refusal, so a page does not
+/// perform that repair: `inka review --policy` with the same decision does.
+///
 /// # Errors
 ///
 /// Returns [`OutsidePath`] when a path of `files` does not name a file

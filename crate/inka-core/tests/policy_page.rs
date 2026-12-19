@@ -670,3 +670,99 @@ fn a_session_under_a_certificate_alone_is_told_so_and_records_nothing_on_a_part(
     );
     assert_eq!(decided.writes, Files::new());
 }
+
+#[test]
+fn an_abstain_on_a_part_names_the_part_and_no_hold_and_the_review_then_shows_it() {
+    // Arrange
+    let project = project(FIRST);
+
+    // Act: an abstain on the part itself, and the review read again.
+    let decided = decide(
+        &project,
+        "carol",
+        Choice::NoVersion,
+        PartDecisionData::Abstain {
+            part: Some("role:lead".to_owned()),
+            hold: None,
+            comment: None,
+        },
+    );
+    write_back(&project, &decided.writes);
+    let after = data(page(&project, Some("carol"), None))
+        .review
+        .expect("a review");
+
+    // Assert: the record is on the part, about no hold.
+    assert!(
+        matches!(decided.response, DecisionResponse::Recorded { .. }),
+        "{:?}",
+        decided.response
+    );
+    let line = String::from_utf8(decided.writes["records/carol.jsonl"].clone()).expect("text");
+    let Recorded::Part(record) = Recorded::from_line(line.trim_end()).expect("a record v3") else {
+        panic!("a record on a part");
+    };
+    assert_eq!(record.label(), Label::Abstain);
+    assert_eq!(record.part().to_string(), "role:lead");
+    assert_eq!(record.re(), None);
+    let own: Vec<_> = (after.parts.iter())
+        .map(|part| (part.part.as_str(), part.own))
+        .collect();
+    assert_eq!(own[0], ("role:chief", None));
+    assert_eq!(own[1], ("role:lead", Some(Label::Abstain)));
+    assert_eq!(after.abstained, Vec::<String>::new());
+}
+
+#[test]
+fn a_version_stated_that_does_not_read_is_refused_only_while_the_policy_is_not_formal() {
+    // Arrange: a formal policy with a hold on a part, and a choice whose
+    // version is no hash.
+    let mut formal = founded();
+    let version = formal.policy_version();
+    let hold = formal
+        .apply_on_part(
+            "erin",
+            PartOperation::Hold {
+                part: "list".to_owned(),
+                comment: Some("a rule is missing".to_owned()),
+            },
+            Replaced::Version(version),
+        )
+        .expect("the hold is recorded");
+    let not_a_hash = || Choice::Version("not-a-hash".to_owned());
+    let proposed = project(FIRST);
+
+    // Act: nothing is replaced once the version is formal, so the choice is
+    // not read there; on a version that is not formal it is.
+    let released = decide(
+        &formal,
+        "erin",
+        not_a_hash(),
+        PartDecisionData::Release {
+            hold: hold.id().to_string(),
+            comment: "answered".to_owned(),
+        },
+    );
+    let refused = decide(&proposed, "carol", not_a_hash(), accept("list"));
+
+    // Assert: the release names the formal version itself.
+    assert!(
+        matches!(released.response, DecisionResponse::Recorded { .. }),
+        "{:?}",
+        released.response
+    );
+    let line = String::from_utf8(released.writes["records/erin.jsonl"].clone()).expect("text");
+    let last = line.lines().last().expect("a line");
+    let Recorded::Part(record) = Recorded::from_line(last).expect("a record v3") else {
+        panic!("a record on a part");
+    };
+    assert_eq!(record.policy_version(), Some(version));
+    assert_eq!(
+        refused.response,
+        DecisionResponse::Refused {
+            message: "`not-a-hash` is not the hash of a version".to_owned(),
+            comment_required: None
+        }
+    );
+    assert_eq!(refused.writes, Files::new());
+}

@@ -459,6 +459,69 @@ describe('PolicySurface', () => {
     await screen.findByText('Nothing was recorded: the server answered 500 to the write')
   })
 
+  test('says that a write failed, with what it may have left, when the write was partial', async () => {
+    // Arrange: the server could not put back all of a write that failed.
+    const user = userEvent.setup()
+    const note =
+      'Part of the write may be in the project. Read it again, and look at what it holds, before deciding anything more.'
+    server(changed(), [{ outcome: 'failed', message: 'records/iwata.jsonl could not be written', note }])
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: 'Confirm' }))
+
+    // Act
+    await user.click(await within(part('list')).findByRole('button', { name: 'Accept' }))
+
+    // Assert: not said to have recorded nothing.
+    await screen.findByText('The write failed: records/iwata.jsonl could not be written')
+    expect(screen.getByText(note)).toBeInTheDocument()
+    expect(screen.queryByText(/Nothing was recorded/)).toBeNull()
+  })
+
+  test('offers no operation while the review is computed again for a page read since', async () => {
+    // Arrange: the review of the first page; that of the second waits.
+    const user = userEvent.setup()
+    let release: (response: Response) => void = () => {}
+    const second = new Promise<Response>((resolve) => {
+      release = resolve
+    })
+    let reviews = 0
+    const fetcher = vi.fn((url: string, _init?: RequestInit) => {
+      if (url.startsWith(PART_DECISIONS_URL)) {
+        return Promise.resolve(Response.json({ outcome: 'recorded', records: ['sha256:01'] }))
+      }
+      reviews += 1
+      return reviews <= 2 ? Promise.resolve(Response.json(changed())) : second
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const first = shown()
+    const view = render(<PolicySurface snapshot={first} reviewer={iwata} />)
+    await user.click(await screen.findByRole('button', { name: 'Confirm' }))
+    await within(part('list')).findByRole('button', { name: 'Accept' })
+
+    // Act: a page read since arrives, and its review is not there yet.
+    view.rerender(<PolicySurface snapshot={shown()} reviewer={iwata} />)
+
+    // Assert: the review of the earlier page stays on screen and takes no decision.
+    await screen.findByText(
+      'Reading the project again: nothing is recorded until the policy is shown as it reads now.',
+    )
+    expect(screen.getByText('parts that changed: 2')).toBeInTheDocument()
+    for (const name of ['Accept', 'Place hold', 'Abstain', 'Release hold']) {
+      expect(screen.queryByRole('button', { name })).toBeNull()
+    }
+
+    // Act: the review of the page in hand arrives.
+    const later = changed()
+    if (later.review !== null) later.review.parts = [list]
+    release(Response.json(later))
+
+    // Assert: the operations are back, on the review as it reads now.
+    await screen.findByText('parts that changed: 1')
+    await user.click(within(part('list')).getByRole('button', { name: 'Accept' }))
+    await screen.findByText(`Recorded accept of list, replacing version ${BASE}.`)
+    expect(screen.queryByText(/Reading the project again/)).toBeNull()
+  })
+
   test('says that a formal policy is accepted and that no part has changed, with the holds still listed', async () => {
     // Arrange
     const user = userEvent.setup()

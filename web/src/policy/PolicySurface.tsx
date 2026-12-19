@@ -74,7 +74,13 @@ export function PolicySurface({ snapshot, reviewer = null, onReload }: Props) {
   // and nothing is stated of it yet.
   const [statement, setStatement] = useState<{ readonly of: string | undefined; readonly choice: Choice } | null>(null)
   const stated = statement !== null && statement.of === version ? statement.choice : null
-  const [read, setRead] = useState<{ readonly stated: Choice | null; readonly page: PolicyPage } | null>(null)
+  // The review on screen, with the page and the statement it was computed
+  // from: a decision is made on that page, and on no page read since.
+  const [read, setRead] = useState<{
+    readonly of: Snapshot
+    readonly stated: Choice | null
+    readonly page: PolicyPage
+  } | null>(null)
   const [changing, setChanging] = useState(false)
   const { outcome, setOutcome, say } = useOutcome()
 
@@ -84,7 +90,7 @@ export function PolicySurface({ snapshot, reviewer = null, onReload }: Props) {
   useEffect(() => {
     let live = true
     void loadPolicy(snapshot, stated).then((page) => {
-      if (live) setRead({ stated, page })
+      if (live) setRead({ of: snapshot, stated, page })
     })
     return () => {
       live = false
@@ -124,9 +130,14 @@ export function PolicySurface({ snapshot, reviewer = null, onReload }: Props) {
   // The review on screen is against the version stated only once it has
   // been computed for it: until then no operation names that version.
   const current = sameChoice(read.stated, stated)
+  // And it is of the page in hand only once it has been computed from it:
+  // while a page read since is being reviewed, the one on screen stays, and
+  // takes no decision, which would be made on a project it does not show.
+  const fresh = read.of === snapshot
+  const shown = read.of
   const recording = reviewer !== null && data.records_nothing === null
   // Before the first record: the version replaced is confirmed or changed.
-  const settled = review !== null && current && (review.formal || stated !== null)
+  const settled = review !== null && current && fresh && (review.formal || stated !== null)
 
   const record: Record = async (decision, what) => {
     if (reviewer === null || review === null) return { outcome: 'refused', message: 'this page records nothing' }
@@ -134,10 +145,17 @@ export function PolicySurface({ snapshot, reviewer = null, onReload }: Props) {
     // is stated is not read.
     const replaced = review.formal ? NO_VERSION : stated
     if (replaced === null) return { outcome: 'refused', message: 'the version replaced is not stated yet' }
-    const response = await recordOnPart(reviewer, snapshot, review.version, replaced, decision)
+    // What the record names follows from what is sent, on the page it is
+    // decided on: said of the request, not of a review shown afterwards.
+    const names = review.formal
+      ? `on version ${review.version} of the policy, which is formal`
+      : replaced.kind === 'version'
+        ? `replacing version ${replaced.version}`
+        : 'replacing no version'
+    const response = await recordOnPart(reviewer, shown, review.version, replaced, decision)
     switch (response.outcome) {
       case 'recorded':
-        say('recorded', `Recorded ${what}, ${namedBy(review)}.`)
+        say('recorded', `Recorded ${what}, ${names}.`)
         onReload?.()
         break
       case 'changed':
@@ -154,7 +172,10 @@ export function PolicySurface({ snapshot, reviewer = null, onReload }: Props) {
         else say('problem', `Nothing was recorded: ${response.message}`)
         break
       case 'failed':
-        say('problem', `Nothing was recorded: ${response.message}`, response.note)
+        // A write that failed part-way may have left part of itself: it is
+        // not said to have recorded nothing.
+        if (response.note) say('problem', `The write failed: ${response.message}`, response.note)
+        else say('problem', `Nothing was recorded: ${response.message}`)
         break
     }
     return response
@@ -189,7 +210,11 @@ export function PolicySurface({ snapshot, reviewer = null, onReload }: Props) {
           ) : (
             <p className="policy__line">parts that changed: {review.parts.length}</p>
           )}
-          {recording && !settled ? (
+          {recording && !fresh ? (
+            <p className="policy__note" role="status">
+              Reading the project again: nothing is recorded until the policy is shown as it reads now.
+            </p>
+          ) : recording && !settled ? (
             <p className="policy__note">
               Confirm the version this change replaces, or change it, before recording on a part.
             </p>
@@ -223,12 +248,6 @@ export function PolicySurface({ snapshot, reviewer = null, onReload }: Props) {
       )}
     </section>
   )
-}
-
-/** The version a record names, as `inka review --policy` says it after the record. */
-function namedBy(review: PolicyReview): string {
-  if (review.replaced === null) return `on version ${review.version} of the policy, which is formal`
-  return review.replaced.kind === 'version' ? `replacing version ${review.replaced.version}` : 'replacing no version'
 }
 
 /**

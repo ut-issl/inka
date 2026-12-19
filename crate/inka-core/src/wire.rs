@@ -32,12 +32,12 @@ use crate::identity::{Device, Issuers};
 use crate::judge::Judge;
 use crate::lines::LineDifference;
 use crate::local::LocalContent;
-use crate::policy::formal::NotFormal;
+use crate::policy::formal::{Formality, NotFormal};
 use crate::policy::review::{self as policy_review, Choice, PolicyReview, Proposal, ReviewError};
 use crate::queue::QueueChoice;
 use crate::record::Timestamp;
 use crate::record::v2::{Frontend, Label, RecordId};
-use crate::recording::{PartOperation, Refusal};
+use crate::recording::{PartOperation, Refusal, Replaced};
 use crate::records;
 use crate::records::StoreError;
 use crate::review::{
@@ -1244,9 +1244,6 @@ pub fn decide_on_part_in<S: Storage>(
         Ok(operation) => operation,
         Err(message) => return refused(message),
     };
-    let Some(replaced) = replaced.replaced() else {
-        return refused(not_a_version(&replaced));
-    };
     let Ok(argument) = load_argument_with(project_dir, storage) else {
         return refused("the project does not check; nothing can be decided on it".to_owned());
     };
@@ -1265,6 +1262,23 @@ pub fn decide_on_part_in<S: Storage>(
     // As in `decide_in`: the write is conditional on the state as these
     // reads left it.
     let storage = &Pinned::new(storage);
+    // Once the version in the file is formal nothing is replaced, and what
+    // the request states is not read: a release of a hold on a formal
+    // version is not refused for a choice nothing reads. Whether it is
+    // formal is read from the store as the decision reads it.
+    let formal =
+        match records::load_to_record_with(&records_dir, argument.view.format, storage, issuers) {
+            Ok(loaded) => Formality::of_canonical(policy, &loaded).is_formal(policy.version),
+            Err(error) => return refused(error.to_string()),
+        };
+    let replaced = if formal {
+        Replaced::None
+    } else {
+        match replaced.replaced() {
+            Some(replaced) => replaced,
+            None => return refused(not_a_version(&replaced)),
+        }
+    };
     let reviewer = Reviewer {
         storage,
         records_dir: &records_dir,
