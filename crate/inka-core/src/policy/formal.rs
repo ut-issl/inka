@@ -263,6 +263,40 @@ impl Formality {
         &self.holds
     }
 
+    /// The parts of `policy`, the policy in the file, whose acceptances
+    /// are missing for it to replace `replaced`, a stored version, or no
+    /// version, in the canonical order of the parts: what a review of the
+    /// policy says of a version that is stated as the one replaced, whether
+    /// or not an acceptance names it yet ([`NotFormal::replacing`] reports
+    /// only the versions the acceptances name).
+    ///
+    /// `None` when `replaced` names a version that is not formal, which
+    /// nothing can replace, or `policy` does not read. `records` are those
+    /// this was decided from.
+    #[must_use]
+    pub fn missing_to_replace(
+        &self,
+        policy: &Canonical,
+        records: &Records,
+        replaced: Option<ViewHash>,
+    ) -> Option<Vec<MissingPart>> {
+        let file = Version::read(policy.version, &policy.text)?;
+        let replaced = match replaced {
+            Some(hash) if self.is_formal(hash) => {
+                let (_, text) = (records.versions().iter()).find(|(name, _)| *name == hash)?;
+                Some(Version::read(hash, text)?)
+            }
+            Some(_) => return None,
+            None => None,
+        };
+        Some(missing(
+            &file,
+            replaced.as_ref(),
+            records.on_parts(),
+            &self.roles,
+        ))
+    }
+
     /// Whether `version` is a formal version of the policy: the version in
     /// the file or a stored one. What a record on a part may name as the
     /// version it replaces ([`crate::recording::Replaced`]).

@@ -76,10 +76,12 @@ use crate::check::Outcome;
 use crate::load::load_project_view_with;
 use crate::render::render;
 
+mod policy;
 mod sign;
 mod single;
 mod walk;
 
+pub use policy::PolicyForm;
 pub use single::Decision;
 pub use walk::{Uncovered, uncovered, unregistered};
 
@@ -134,6 +136,14 @@ pub enum Action {
     /// Offer each unsigned hold to be signed again, one at a time:
     /// `--sign-holds`.
     SignHolds,
+    /// Review the parts of the policy instead of the nodes: `--policy`.
+    Policy {
+        /// The version the policy in the file replaces, as `--replaces`
+        /// states it; `None` leaves it to what the store puts forward.
+        replaces: Option<String>,
+        /// The form of the review.
+        form: PolicyForm,
+    },
 }
 
 /// The command's connection to the terminal, injected so tests can drive the
@@ -286,6 +296,14 @@ pub fn run(
     color: bool,
 ) -> io::Result<Outcome> {
     let screen = session.screen;
+    if let Action::Policy { replaces, form } = &request.action {
+        let asked = policy::Asked {
+            project_dir,
+            request,
+            replaces: replaces.as_deref(),
+        };
+        return policy::run(&asked, form, &mut session, out, err, color);
+    }
     // Everything is read through the storage the records are written
     // through, so a decision is recorded only on the project as it was read.
     let storage = WorkingTree::new(project_dir);
@@ -303,7 +321,10 @@ pub fn run(
         // A decision given on the command line is one no page was shown for.
         frontend: match request.action {
             Action::Single { .. } => Frontend::ReviewArgs,
-            Action::List | Action::Interactive { .. } | Action::SignHolds => Frontend::Review,
+            Action::List
+            | Action::Interactive { .. }
+            | Action::SignHolds
+            | Action::Policy { .. } => Frontend::Review,
         },
         issuers: Issuers::shipped(),
         device: request.device.as_ref(),

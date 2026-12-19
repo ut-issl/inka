@@ -802,6 +802,7 @@ argument is not established, whatever its nodes say.
   ```
 
 - `--tag` does not narrow the report, which is said of the policy and of no node.
+- The parts are accepted with `inka review --policy` ([Reviewing the policy](#reviewing-the-policy)).
 - `inka review --list` says the same lines, after everything else it lists, and nothing when the policy is
   formal. The interactive walk says them when it ends, after everything else it says: the walk records under
   the version in the file all the same.
@@ -837,6 +838,214 @@ argument is not established, whatever its nodes say.
   `: no acceptance of a part names a version to replace yet` instead, and `; a version named as replaced is not
   formal` when one is not, followed by `, kept out by holds on current` with the parts whose holds keep such a
   version out, on its own parts or on those of a version it rests on, each part once.
+
+## Reviewing the policy
+
+`inka review --policy` reviews the parts of the policy in the file instead of the nodes (`policy-language.md`,
+Reviewing the policy). It has the three forms of the review of the nodes: a list, one decision on the command
+line, and a session on a terminal. What it shows is computed by the core, from the argument, the records and the
+version stated as replaced, and every record is made through the core.
+
+| Form | Arguments |
+| --- | --- |
+| List the parts that changed | `--policy --list [--verbose] [--replaces <version>]` |
+| Accept a part | `--policy <part> --accept [--comment <text>] [--replaces <version>]` |
+| Place hold on a part | `--policy <part> --hold --comment <text> [--replaces <version>]` |
+| Abstain, on a part | `--policy <part> --abstain [--comment <text>] [--replaces <version>]` |
+| Abstain, on a hold | `--policy --abstain --on <hold> [--comment <text>] [--replaces <version>]` |
+| Release hold | `--policy --release <hold> --comment <text> [--replaces <version>]` |
+| Session | `--policy [--all] [--replaces <version>]` |
+
+- A part is named as a record names it: `role:<name>`, `phases`, `current`, `list`, or `rule:<heading>` with the
+  heading in its canonical text, such as `"rule:accept * #power"`. A part the policy does not have is refused:
+  `` error: the policy has no part `role:nobody` ``.
+- `--policy` does not go with what is about nodes: `--tag`, `--state`, `--namespace`, `--order`, `--sign-holds`,
+  `--resolved`, `--dismiss` and `--reattach` with `--to`. `--replaces` goes with `--policy` only. Each is a usage
+  error, which exits with 2.
+- `--as` is taken as in the review of the nodes. The list and the session read the reviewer's own judgements
+  with it.
+- In a project of format 2, and in one of format 3 that names no policy, every form fails with 1:
+  `error: the project has no policy: a part of the policy is recorded on in format 3 only`.
+- A hold on a part is named as a hold on a node is (Naming a hold): by its identifier, or by the first 8 or more
+  of its digits among the holds recorded on parts.
+
+### The version replaced
+
+Every record on a part names the version the policy in the file replaces, and whoever records states it
+(`policy-language.md`, Reviewing the policy). The three forms settle it in the same way, and read no git history
+for it.
+
+- `--replaces <version>` states it: `none` for a first version or a restart, the hash of a version in full, or
+  the first 8 or more of its digits when they are the start of the hash of one stored version only. What does
+  not read so is refused: `` error: `latest` does not name a version: --replaces takes `none`, the hash of a
+  version, `sha256:` and 64 hex digits, or the first 8 or more of the digits ``.
+- Without `--replaces`, the one version the records put forward is taken. That is the version an acceptance of a
+  part of the policy in the file names already, when the acceptances name one only; with none named, the formal
+  version that has not been replaced, when there is one only; and no version, when no version is formal. Among
+  the versions the acceptances name, only formal versions that have not been replaced count: an acceptance of a
+  part that an earlier change brought names the version that change replaced.
+- A restart — no version, while a version is formal — is never put forward, also when an acceptance names it
+  already. It is stated with `--replaces none`.
+- Where the records put none forward, as after a merge of two branches that each replaced the same version, the
+  list and a decision on the command line fail with 1 and list the choices, and nothing is written:
+  `error: the records do not say which version the policy in the file replaces; state it with one of: --replaces
+  sha256:…, --replaces sha256:…, --replaces none (a restart)`. The session asks instead.
+- The version stated is held to being formal by the core, and one that is not is refused:
+  `error: the policy in the file cannot replace sha256:…: it is not a formal version of the policy`.
+  Whether it was the one to state is asked by the check against the history
+  ([Records against the history](#records-against-the-history)).
+- Once the version in the file is formal, nothing is replaced: a record on a part of it names that version
+  itself. `--replaces` is then not read, and a line says so:
+  `--replaces is not read: the version in the file is formal, and a record on a part of it names that version
+  itself`.
+
+### The list
+
+`inka review --policy --list` prints what is replaced, the parts that changed against it, and the holds in force
+on parts. It writes nothing.
+
+```text
+the policy in the file, version sha256:…, replaces version sha256:…
+parts that changed: 2
+
+── [1/2] rule:accept * #power ── changed ── acceptances missing ────────────────
+   rule:accept * #power: the acceptances do not meet the rule `accept policy` of that version
+   your last judgement on it: abstain
+
+  accept * #power {
+-     require: role(lead, 1)
++     require: role(chief, 1) or role(lead, 1)
+  }
+
+selects 1 node; the requirement of 1 changes
+
+── [2/2] list ── changed ── no acceptance missing ──────────────────────────────
+
+  role chief
+  role lead
+  accept * #power
++ accept objective *
+  accept policy
+
+holds in force on parts: 1
+  list: on hold by ? erin in inka review: a rule is missing
+    hold sha256:…
+```
+
+- The first line is `the policy in the file, version sha256:…, replaces version sha256:…`, or
+  `… replaces no version: a first version`, or `… replaces no version: a restart` while a version is formal. When
+  the version in the file is formal, it is `the policy is accepted: version sha256:… is formal`, no part is
+  listed, and the holds in force follow.
+- Only the parts that changed are listed: the parts of the policy in the file that the version replaced does not
+  have with the same hash, in canonical order, and every part when no version is replaced. A part is `added` when
+  the version replaced has none of its name, and `changed` otherwise. A removed rule has no part in the file: it
+  changes the `list`.
+- The header of a part says `acceptances missing` or `no acceptance missing`. What is missing is said under it in
+  the words of `inka eval`: the `accept policy` rules of the version replaced its acceptances do not meet, or
+  `no acceptance`. `your last judgement on it:` gives the reviewer's own last accept, hold or abstain on the part
+  as it reads now that names the version replaced, when there is one.
+- The difference of the canonical forms follows, line by line: a line that is gone under `-`, a new one under
+  `+`, and one that stayed under neither. An added part is all `+`.
+- For a rule, a line says how many nodes it selects and of how many the requirement changes
+  (`policy-language.md`, What a rule changes): `selects 3 nodes; the requirement of 1 changes`. A rule on the
+  parts of the policy selects no node, and the parts of its own version it selects are said instead:
+  `selects these parts of its own version: role:chief, list`.
+- A rule that is shown with another part is named. A removed rule is shown with the `list`:
+  `` removed rule `accept fiat *`: selects 1 node; the requirement of 1 changes ``. A rule whose text is the
+  same and that asks something else of a node, since its `when` holds under one `current` only, is shown with
+  `current`, or with `phases` when `current` did not change:
+  `` rule `accept fiat * when phase >= pdr`, whose text is the same: selects 1 node; the requirement of 1
+  changes ``.
+- With `--verbose`, each node whose requirement changes follows its rule: its id, its mode and the opening of
+  its description, then what was asked of it before and what is asked after, one rule of the same label to a
+  line, with its heading, its `require` and its filters. No rule is `the built-in requirement`.
+
+  ```text
+  selects 1 node; the requirement of 1 changes
+    leaf (fiat): the leaf is given
+      before: the built-in requirement
+      after: `accept * #power`: role(lead, 1); only: signed
+  ```
+
+- The holds in force on the parts of the version in the file come last, each in the words of `inka eval` with
+  its identifier under it. Nothing is said when there is none.
+
+### One decision on a part
+
+A part with the flag of a decision records that one decision and exits. Its `frontend` is `review-args`.
+
+- One line is printed for the record, which says the version it names:
+  `recorded accept of role:lead, replacing version sha256:… in records/carol.jsonl`, or
+  `…, replacing no version in …`. On a part of a version that is formal it is
+  `recorded hold of list, on version sha256:… of the policy, which is formal in records/erin.jsonl`.
+- A record about a hold names the hold, and in brackets the part it is on:
+  `recorded release of sha256:… (on role:lead), replacing version sha256:… in records/carol.jsonl`.
+- The rules are those of every record (`spec.md`, Recording): `--hold` and `--release` without `--comment` are
+  refused, and so is a further record of the reviewer on the same part as it reads now. An acceptance is recorded
+  whether or not it will count: which acceptances make a version formal is read by the evaluation.
+- A hold on a part of a formal version can be placed, and leaves that version formal
+  ([A policy that is not accepted](#a-policy-that-is-not-accepted)).
+- A device that holds a certificate alone records nothing on a part, and the refusal says so.
+
+### The session
+
+`inka review --policy --as <reviewer>` with no flag of a decision goes through the parts on a terminal. A record
+made in it has the `frontend` value `review`. When standard input is not a terminal it is refused with 1:
+`` error: standard input is not a terminal; use --policy --list to see the parts that changed, or the flag of a
+decision to record one, such as `--policy <part> --accept` or `--policy <part> --hold --comment "..."` ``. The
+session registers no defeater and covers no hold: it writes only what the reviewer decides.
+
+- Before anything is written, the session says the version replaced — the one `--replaces` states, or the one
+  the records put forward — and asks:
+
+  ```text
+  this change replaces version sha256:…
+  [y]es  [c]hange  [q]uit >
+  ```
+
+  A first version reads `this change replaces no version: a first version`, and a restart
+  `this change replaces no version: a restart`.
+- `[c]hange` lists the choices: each formal version that has not been replaced, then no version. The answer is
+  the number of one, or `q`. Where the records put no version forward, the session says
+  `the records do not say which version this change replaces` and shows the list at once.
+
+  ```text
+  the version this change replaces:
+    1. version sha256:…
+    2. version sha256:…
+    3. no version: a restart
+  number, or [q]uit >
+  ```
+
+- Then each part that changed and that the reviewer has not judged is shown as the list shows it, and takes
+  `[a]ccept`, `place [h]old`, `a[b]stain`, `[s]kip` or `[q]uit`. A part with a rule that changes the requirement
+  of a node also takes `[o]pen effect`, which prints those nodes as `--verbose` does and asks again.
+- When some changed parts are left out since the reviewer has judged them, a line says how many:
+  `parts that changed: 3; 1 you have judged, not asked about (--all asks about them)`. With `--all` every changed
+  part is shown.
+- A hold asks for its comment, which is required. A further record of the reviewer on the same part must say
+  why: the rule's sentence is printed, the comment is asked for, and the record is made with it. No comment
+  given skips the part.
+- After every record the project is read again, and the next part is shown as it reads then. A record that is
+  refused since the project changed is not made: the part is shown again as it reads now. When the policy in
+  the file is no longer the version the session started on, the session ends and the command exits with 1:
+  `` error: the policy in the file was version sha256:… when the session started and is version sha256:… now:
+  the session ends here; start `inka review --policy` again to review it as it is now ``.
+- When the version in the file becomes formal during the session, the parts left are not asked about, since a
+  record on a part of a formal version no longer says what it replaces. A line says how many:
+  `the version in the file is formal now: 2 parts are not asked about`.
+- After the parts, each hold in force on a part is shown under a ruled line, `── hold on role:lead ──`, with who
+  placed it, why, and its identifier. It takes `re[l]ease hold`, `a[b]stain`, `[s]kip` or `[q]uit`; a release
+  asks for its comment. The holds the reviewer placed in this session, and those they have abstained on, are
+  not asked about, and a line says how many:
+  `holds in force on parts: 2; 1 you placed in this session or have abstained on, not asked about`.
+- When the version in the file is formal as the session starts, it says
+  `the policy is accepted: version sha256:… is formal` and `no part of the policy has changed`, and goes through
+  the holds only.
+- The session ends with `decisions recorded: N`. Then it says `the policy is accepted: version sha256:… is
+  formal`, or, while the version is not formal, the lines `inka eval` says of it
+  ([A policy that is not accepted](#a-policy-that-is-not-accepted)). It exits with 1 when a decision was taken
+  and not recorded, and with 0 otherwise, also when the reviewer quits.
 
 ## Records against the history
 

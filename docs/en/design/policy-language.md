@@ -465,6 +465,17 @@ acceptance of the whole file would invite accepting without reading.
   replaced version. For a rule, the review also shows the number of nodes it selects and the nodes whose
   requirement changes; opened, each shows its id, the opening of its description, and the requirement before and
   after.
+- **Settling the replaced version.** A front end settles the replaced version before it shows the parts or
+  records on one, from the store alone: the policy in the file, the stored versions and the records. It reads no
+  git history. The core says what the store gives. Where the acceptances of the parts of the policy in the file
+  name one version already, that one is proposed. Where they name none and one formal version has not been
+  replaced, that one is proposed. Where no version is formal, no version is proposed: a first version. Among the
+  versions the acceptances name, only formal versions that have not been replaced count, since an acceptance of
+  a part that an earlier change brought names the version that change replaced. Where several choices remain, as
+  after a merge of two branches that each replaced the same version, none is proposed and the reviewer is asked.
+  A restart is never proposed, also when an acceptance names it already: the reviewer states it explicitly. The
+  reviewer confirms or changes what is proposed before anything is written, and can state any formal version.
+  What holds the choice to the parent commit is the check against the history, not the front end.
 - **What a rule changes.** The core computes it from the argument as it reads now and the two versions, and reads
   no record: it says what is asked, not whether it is met.
   - A rule is told apart by its heading, which carries its selector. A rule whose selector was edited is therefore
