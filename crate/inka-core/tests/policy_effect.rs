@@ -110,6 +110,7 @@ fn asked(rule: &str, require: &str, only: &[&str]) -> Asked {
         rule: rule.to_owned(),
         require: Some(require.to_owned()),
         only: only.iter().map(|&filter| filter.to_owned()).collect(),
+        fresh_in: None,
     }
 }
 
@@ -259,7 +260,10 @@ fn a_rule_removed_changes_the_nodes_it_selected_back_to_what_the_rest_asks() {
     assert_eq!(node.opening, "the cell");
     assert_eq!(
         node.before,
-        [asked("accept cell", "role(chief, 1)", &["fresh", "signed"])]
+        [Asked {
+            fresh_in: Some("pdr".to_owned()),
+            ..asked("accept cell", "role(chief, 1)", &["fresh", "signed"])
+        }]
     );
     assert!(node.after.is_empty(), "{node:?}");
 }
@@ -346,6 +350,7 @@ fn rules_of_each_label_are_asked_of_the_side_they_are_about() {
             rule: "hold *".to_owned(),
             require: None,
             only: vec!["signed".to_owned()],
+            fresh_in: None,
         }]
     );
     // What is asked of a node is that of the rules of the same label only.
@@ -444,5 +449,81 @@ fn a_first_version_adds_every_rule_and_the_version_replaced_is_read_from_the_sto
             Some(unknown)
         ),
         Err(EffectError::NotStored(unknown))
+    );
+}
+
+#[test]
+fn a_rule_that_keeps_fresh_records_changes_its_nodes_when_the_phase_moves() {
+    // Arrange: `fresh` keeps the records of the current phase, and
+    // `current` moves from `pdr` to `cdr`; `fresh(pdr)` names its phase.
+    let rules = "accept bus {\n    require: any(1)\n    only: fresh(pdr)\n}\n\
+                 accept cell {\n    require: any(1)\n    only: fresh\n}\n";
+    let project = project("cdr", rules);
+
+    // Act
+    let effects = replacing(&project, "pdr", rules);
+
+    // Assert: the text of both rules is the same. The one with `fresh` asks
+    // for records of another phase, which is said with the phase of each
+    // version; the one that names its phase asks what it asked.
+    let fresh = of(&effects, "accept cell");
+    assert_eq!(fresh.change, RuleChange::Same);
+    let [node] = fresh.changed.as_slice() else {
+        panic!("one node changes: {fresh:?}");
+    };
+    let in_phase = |phase: &str| Asked {
+        fresh_in: Some(phase.to_owned()),
+        ..asked("accept cell", "any(1)", &["fresh"])
+    };
+    assert_eq!(node.before, [in_phase("pdr")]);
+    assert_eq!(node.after, [in_phase("cdr")]);
+    assert!(of(&effects, "accept bus").changed.is_empty(), "{effects:?}");
+}
+
+#[test]
+fn a_phase_a_version_does_not_declare_and_a_stored_version_that_does_not_read_are_errors() {
+    use inka_core::eval::EvalError;
+
+    // Arrange: a rule of the version replaced names a phase its `phases`
+    // does not list.
+    let project = project("pdr", "");
+    let argument = project.argument();
+    let now = argument.policy.as_ref().expect("a policy");
+    let unknown = parsed(&text(
+        "pdr",
+        "accept cell when phase >= frr {\n    require: any(1)\n}\n",
+    ));
+
+    // Act and assert: it cannot be compared, in either version.
+    let named = |error: Result<Vec<RuleEffect>, EvalError>| match error {
+        Err(EvalError::UnknownPolicyPhase { phase }) => phase,
+        other => panic!("an unknown phase: {other:?}"),
+    };
+    assert_eq!(
+        named(effect::effects(&argument.view, now, Some(&unknown))),
+        "frr"
+    );
+    assert_eq!(
+        named(effect::effects(&argument.view, &unknown, Some(now))),
+        "frr"
+    );
+
+    // Arrange: a file under the name of a version, in the store, whose
+    // text is not a policy.
+    let hash = argument
+        .policy_canonical
+        .as_ref()
+        .expect("a canonical form")
+        .version;
+    let records = inka_core::records::Records::V3 {
+        nodes: Vec::new(),
+        parts: Vec::new(),
+        versions: vec![(hash, "accept {".to_owned())],
+    };
+
+    // Act and assert: it is not a version anything can be compared with.
+    assert_eq!(
+        effect::of_change(&argument.view, now, &records, Some(hash)),
+        Err(EffectError::NotStored(hash))
     );
 }

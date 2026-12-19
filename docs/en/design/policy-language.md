@@ -489,8 +489,10 @@ acceptance of the whole file would invite accepting without reading.
   - A rule *applies* to a node it selects while its `when` holds under the `current` of its version. The
     requirement of a node *changes* under a rule when the rule applies to it in one version and not in the
     other, or applies in both and asks something else: another `require`, or other filters. A rule whose comment
-    alone changed is a changed part that changes no requirement. A rule whose text is the same can change one,
-    when `current` moved and its `when` holds in one version only.
+    alone changed is a changed part that changes no requirement. A rule whose text is the same can change one
+    when `current` moved: its `when` holds in one version only, or it has the filter `fresh`, which keeps the
+    records of the current phase and so of another phase in each version. The phase `fresh` is read against is
+    given with what the rule asks; `fresh(p)` names its phase and does not move.
   - For each such node, the requirement before and after is every rule of the same label that applies to it in
     that version, each with its heading, its `require` and its filters in canonical form — `role(lead)` reads
     `role(lead, 1)`. With none applying, the built-in requirement is asked (`any(1)` for an acceptance and for
