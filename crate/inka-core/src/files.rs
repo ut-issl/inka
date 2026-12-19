@@ -639,6 +639,7 @@ pub fn history_check(
         .map(|(id, parent)| {
             Ok(crate::storage::Parent {
                 id: id.clone(),
+                full_id: id.clone(),
                 files: placed_files(&parent.files)?,
                 links: placed_links(&parent.links)?,
                 submodules: std::collections::BTreeSet::new(),
@@ -648,6 +649,7 @@ pub fn history_check(
     storage.set_history(Ok(crate::storage::Committed {
         // One history, given once: every reading of it names this commit.
         id: "HEAD".to_owned(),
+        full_id: "HEAD".to_owned(),
         head: placed_files(&head.files)?,
         links: placed_links(&head.links)?,
         submodules: std::collections::BTreeSet::new(),

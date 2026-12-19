@@ -175,6 +175,7 @@ impl Snapshot {
 fn parent(id: &str, commit: &Snapshot) -> Parent {
     Parent {
         id: id.to_owned(),
+        full_id: String::new(),
         files: commit.files.clone(),
         links: commit.links.clone(),
         submodules: commit.submodules.clone(),
@@ -200,6 +201,7 @@ fn one_step_of(project: &Project, head: &Snapshot, parents: &[(&str, &Snapshot)]
     }
     storage.set_history(Ok(Committed {
         id: String::new(),
+        full_id: String::new(),
         head: head.files.clone(),
         links: head.links.clone(),
         submodules: head.submodules.clone(),
@@ -257,6 +259,7 @@ fn over_of(
                 id: (*id).to_owned(),
                 committed: Committed {
                     id: (*id).to_owned(),
+                    full_id: String::new(),
                     head: held(id).files.clone(),
                     links: held(id).links.clone(),
                     submodules: held(id).submodules.clone(),
@@ -1876,11 +1879,13 @@ fn what_a_commit_of_format_2_has_under_the_directory_of_the_versions_is_not_held
     storage.put(root.join("records/alice.jsonl"), "one\n");
     storage.set_history(Ok(Committed {
         id: String::new(),
+        full_id: String::new(),
         head: with.clone(),
         links: links.clone(),
         submodules: BTreeSet::new(),
         parents: vec![Parent {
             id: "aaaaaaa".to_owned(),
+            full_id: String::new(),
             files: with.clone(),
             links,
             submodules: BTreeSet::new(),
@@ -2617,6 +2622,7 @@ fn of_two_parents(
     }
     storage.set_history(Ok(Committed {
         id: String::new(),
+        full_id: String::new(),
         head: head.clone(),
         links: BTreeSet::new(),
         submodules: BTreeSet::new(),

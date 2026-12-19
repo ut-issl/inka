@@ -237,6 +237,11 @@ pub struct Ends {
     pub since_commit: String,
     /// The short id of the commit the range ends with: `HEAD`.
     pub head: String,
+    /// The full id of that commit. Two readings are of one range when the
+    /// full ids of their ends are the same: a short id is as long as the
+    /// configuration of git has it at the time, and is for a person to
+    /// read.
+    pub head_commit: String,
 }
 
 /// A range as a test gives it to an [`InMemory`]: its ends, and the commits
@@ -285,9 +290,13 @@ pub enum RangeError {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Committed {
     /// The id of the commit `HEAD` names, as it is shown to a person: the
-    /// short one. Empty when there is no commit. Two readings that give
-    /// another id are of two commits.
+    /// short one. Empty when there is no commit.
     pub id: String,
+    /// The full id of that commit. Empty when there is no commit. Two
+    /// readings that give another full id are of two commits; the short
+    /// id says nothing of that, since it is as long as the configuration
+    /// of git has it at the time of the reading.
+    pub full_id: String,
     /// The files `HEAD` holds under the directory, each by the path the core
     /// forms for it, with its content. Empty when there is no commit.
     pub head: BTreeMap<PathBuf, Vec<u8>>,
@@ -312,6 +321,8 @@ pub struct Committed {
 pub struct Parent {
     /// The commit's id as it is shown to a person: the short one.
     pub id: String,
+    /// The commit's full id, as [`Committed::full_id`].
+    pub full_id: String,
     /// The files the commit holds under the directory, as
     /// [`Committed::head`].
     pub files: BTreeMap<PathBuf, Vec<u8>>,
@@ -2352,7 +2363,8 @@ impl InMemory {
     /// Gives the project a history: what [`ReadText::committed`] answers
     /// from then on, for every directory, or the reason it cannot be read.
     /// Until one is given, the storage keeps no history
-    /// ([`Unread::NotKept`]).
+    /// ([`Unread::NotKept`]). A commit that is given without a full id has
+    /// its short id for one.
     pub fn set_history(&self, history: Result<Committed, Unread>) {
         *self.history.lock().unwrap_or_else(PoisonError::into_inner) = Some(history);
     }
@@ -2360,6 +2372,8 @@ impl InMemory {
     /// Gives the project the commits of a range: what
     /// [`ReadText::committed_since`] answers from then on, whatever commit
     /// it is asked to start from, or the reason the range cannot be read.
+    /// The short ids of its ends are their full ids too, and so is that of
+    /// a commit given without a full id.
     pub fn set_range(&self, range: Result<Range, RangeError>) {
         *self.range.lock().unwrap_or_else(PoisonError::into_inner) = Some(range);
     }
@@ -2489,9 +2503,12 @@ impl ReadText for InMemory {
                 });
             }
         }
+        // A range is given by its short ids alone, which are its full
+        // ids here.
         Ok(Ends {
             since_commit: range.since.clone(),
             since: range.since,
+            head_commit: range.head.clone(),
             head: range.head,
         })
     }
@@ -2553,13 +2570,25 @@ fn lexical(path: &Path) -> PathBuf {
 
 /// `committed`, with the files, the links and the submodules that are at
 /// one of `paths` or under it and no others.
+///
+/// A commit that is given without a full id has its short id for one: a
+/// history a test gives names each commit once, and two commits it names
+/// differently are two commits.
 fn under(paths: &[PathBuf], committed: Committed) -> Committed {
     let asked = |path: &Path| paths.iter().any(|asked| path.starts_with(asked));
     let files = |files: BTreeMap<PathBuf, Vec<u8>>| {
         files.into_iter().filter(|(path, _)| asked(path)).collect()
     };
     let links = |links: BTreeSet<PathBuf>| links.into_iter().filter(|path| asked(path)).collect();
+    let full = |full_id: String, id: &str| {
+        if full_id.is_empty() {
+            id.to_owned()
+        } else {
+            full_id
+        }
+    };
     Committed {
+        full_id: full(committed.full_id, &committed.id),
         id: committed.id,
         head: files(committed.head),
         links: links(committed.links),
@@ -2568,6 +2597,7 @@ fn under(paths: &[PathBuf], committed: Committed) -> Committed {
             .parents
             .into_iter()
             .map(|parent| Parent {
+                full_id: full(parent.full_id, &parent.id),
                 id: parent.id,
                 files: files(parent.files),
                 links: links(parent.links),
@@ -4867,11 +4897,13 @@ mod tests {
         let (files, parent_links) = held("parent");
         Committed {
             id: "2222222".to_owned(),
+            full_id: String::new(),
             head,
             links,
             submodules: BTreeSet::new(),
             parents: vec![Parent {
                 id: "1111111".to_owned(),
+                full_id: String::new(),
                 files,
                 links: parent_links,
                 submodules: BTreeSet::new(),
@@ -4928,6 +4960,44 @@ mod tests {
             ]
         );
         assert!(paths_of(&none).iter().all(Vec::is_empty));
+    }
+
+    #[test]
+    fn a_commit_in_memory_given_without_a_full_id_has_its_short_id_for_one() {
+        // Arrange: a history whose commits have a short id alone, and one
+        // whose commits have a full id as well.
+        let short_alone = InMemory::new();
+        short_alone.set_history(Ok(commit_with_a_parent("head")));
+        let with_full_ids = InMemory::new();
+        let mut committed = commit_with_a_parent("head");
+        committed.full_id = "2222222222222222".to_owned();
+        committed.parents[0].full_id = "1111111111111111".to_owned();
+        with_full_ids.set_history(Ok(committed));
+        let ids = |storage: &InMemory| {
+            let committed = storage
+                .committed(Path::new("one"), &[])
+                .expect("the history is read");
+            let parent = &committed.parents[0];
+            [
+                (committed.id.clone(), committed.full_id.clone()),
+                (parent.id.clone(), parent.full_id.clone()),
+            ]
+        };
+        let pair = |id: &str, full_id: &str| (id.to_owned(), full_id.to_owned());
+
+        // Act / Assert: two commits a test names differently are two
+        // commits to a caller that tells them apart by the full id.
+        assert_eq!(
+            ids(&short_alone),
+            [pair("2222222", "2222222"), pair("1111111", "1111111")]
+        );
+        assert_eq!(
+            ids(&with_full_ids),
+            [
+                pair("2222222", "2222222222222222"),
+                pair("1111111", "1111111111111111")
+            ]
+        );
     }
 
     #[test]
@@ -5000,6 +5070,7 @@ mod tests {
                 since: "0000000".to_owned(),
                 since_commit: "0000000".to_owned(),
                 head: "bbbbbbb".to_owned(),
+                head_commit: "bbbbbbb".to_owned(),
             }
         );
         let ids: Vec<&str> = given.iter().map(|step| step.id.as_str()).collect();
@@ -5121,6 +5192,7 @@ mod tests {
                 since: "0000000".to_owned(),
                 since_commit: "0000000".to_owned(),
                 head: "aaaaaaa".to_owned(),
+                head_commit: "aaaaaaa".to_owned(),
             })
         );
         assert_eq!(unread, Err(RangeError::NotAnAncestor));

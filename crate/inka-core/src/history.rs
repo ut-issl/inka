@@ -843,11 +843,13 @@ fn with_policies(
 /// Each reading names `HEAD` anew. One that names another commit than the
 /// first did, or other parents, is of another commit, and the two are not
 /// put together as one: the history moved ([`Unread::Moved`]), and the
-/// check is not made.
+/// check is not made. Which commit a reading names is told by the full id:
+/// a short id that is longer or shorter at one reading than at another is
+/// of the same commit.
 fn put_together(committed: &mut Committed, read: Committed) -> Result<(), Unread> {
-    let same_parents = (committed.parents.iter().map(|parent| &parent.id))
-        .eq(read.parents.iter().map(|parent| &parent.id));
-    if read.id != committed.id || !same_parents {
+    let same_parents = (committed.parents.iter().map(|parent| &parent.full_id))
+        .eq(read.parents.iter().map(|parent| &parent.full_id));
+    if read.full_id != committed.full_id || !same_parents {
         return Err(Unread::Moved);
     }
     committed.head.extend(read.head);
@@ -1179,8 +1181,11 @@ pub fn check_since(
     // Each reading names the two ends anew. A range that has other ends
     // than the one the policy files were learned from may hold commits
     // whose policy was not read: the history moved, and what was compared
-    // is not reported as a check of either range.
-    if ends != named {
+    // is not reported as a check of either range. The ends are told by
+    // their full ids: the short ones are for a person to read.
+    let same_ends =
+        (&ends.since_commit, &ends.head_commit) == (&named.since_commit, &named.head_commit);
+    if !same_ends {
         return Err(Unread::Moved.into());
     }
     Ok(Checked {
@@ -1213,13 +1218,13 @@ fn policies_of_range(
     // from, and `HEAD` is not read for one: its parents may not be there,
     // in a clone that ends at it, and no commit of the range needs them.
     // The ends are still held against those of the second reading.
-    if named.since == named.head {
+    if named.since_commit == named.head_commit {
         return Ok((policies, named));
     }
     let at_head = reader.committed(project_dir, &[Path::new(MANIFEST)])?;
     // `HEAD` is named anew here: the manifest read is that of the end of
-    // the range only when it is the same commit.
-    if at_head.id != named.head {
+    // the range only when it is the same commit, by its full id.
+    if at_head.full_id != named.head_commit {
         return Err(Unread::Moved.into());
     }
     policies_named(project_dir, &at_head, &mut policies);
@@ -2152,6 +2157,7 @@ mod tests {
     fn parent(id: &str, held: &[(&str, &str)]) -> Parent {
         Parent {
             id: id.to_owned(),
+            full_id: String::new(),
             files: files(held),
             links: BTreeSet::new(),
             submodules: BTreeSet::new(),
@@ -2167,6 +2173,7 @@ mod tests {
         }
         storage.set_history(Ok(Committed {
             id: "9999999".to_owned(),
+            full_id: String::new(),
             head: files(head),
             links: BTreeSet::new(),
             submodules: BTreeSet::new(),
@@ -2564,11 +2571,13 @@ mod tests {
         let storage = InMemory::new();
         storage.set_history(Ok(Committed {
             id: String::new(),
+            full_id: String::new(),
             head: BTreeMap::new(),
             links: links(&[ALICE, VIEW, "project/records/notes.txt"]),
             submodules: BTreeSet::new(),
             parents: vec![Parent {
                 id: "1111111".to_owned(),
+                full_id: String::new(),
                 files: BTreeMap::new(),
                 links: links(&["project/records/views", "project/records/notes.txt"]),
                 submodules: BTreeSet::new(),
@@ -2858,6 +2867,7 @@ mod tests {
             id: id.to_owned(),
             committed: Committed {
                 id: id.to_owned(),
+                full_id: String::new(),
                 head: files(held),
                 links: BTreeSet::new(),
                 submodules: BTreeSet::new(),
@@ -3020,14 +3030,23 @@ mod tests {
     const WITH_A_POLICY: &str = "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
                                  [policy]\nfile = \"project.inkapolicy\"\n";
 
+    /// The commit the range of a [`Moving`] starts after, by its full id.
+    const SINCE: &str = "000000000000";
+
     /// A history that may name other commits at each reading: `heads` and
     /// `parents` are the commit `HEAD` names and its parent at each
     /// reading of `HEAD`, and `ends` the commit a range ends with at each
-    /// reading of the range. The last of each is given from then on.
+    /// reading of the range, each by its full id. The last of each is
+    /// given from then on.
+    ///
+    /// `shown` is how many characters of a full id the short id has at
+    /// each reading, of `HEAD` or of the range, in the order they are
+    /// made: the whole of it when none is given.
     struct Moving {
         heads: &'static [&'static str],
         parents: &'static [&'static str],
         ends: &'static [&'static str],
+        shown: &'static [usize],
         of_head: std::cell::Cell<usize>,
         of_range: std::cell::Cell<usize>,
     }
@@ -3042,13 +3061,28 @@ mod tests {
                 heads,
                 parents,
                 ends,
+                shown: &[usize::MAX],
                 of_head: std::cell::Cell::new(0),
                 of_range: std::cell::Cell::new(0),
             }
         }
 
+        /// The same history, with short ids of `shown` characters at each
+        /// reading.
+        fn shown(self, shown: &'static [usize]) -> Self {
+            Self { shown, ..self }
+        }
+
         fn at(given: &[&'static str], reading: usize) -> &'static str {
             given[reading.min(given.len() - 1)]
+        }
+
+        /// The short id of the commit `full` at the reading that is being
+        /// made.
+        fn short(&self, full: &str) -> String {
+            let reading = self.of_head.get() + self.of_range.get();
+            let shown = self.shown[reading.min(self.shown.len() - 1)];
+            full[..shown.min(full.len())].to_owned()
         }
     }
 
@@ -3062,15 +3096,23 @@ mod tests {
         }
 
         fn committed(&self, _: &Path, _: &[&Path]) -> Result<Committed, Unread> {
-            let reading = self.of_head.replace(self.of_head.get() + 1);
+            let reading = self.of_head.get();
+            let commit = Self::at(self.heads, reading);
+            let earlier = Self::at(self.parents, reading);
             let held = [("project/inka.toml", WITH_A_POLICY)];
-            Ok(Committed {
-                id: Self::at(self.heads, reading).to_owned(),
+            let committed = Committed {
+                id: self.short(commit),
+                full_id: commit.to_owned(),
                 head: files(&held),
                 links: BTreeSet::new(),
                 submodules: BTreeSet::new(),
-                parents: vec![parent(Self::at(self.parents, reading), &held)],
-            })
+                parents: vec![Parent {
+                    full_id: earlier.to_owned(),
+                    ..parent(&self.short(earlier), &held)
+                }],
+            };
+            self.of_head.set(self.of_head.get() + 1);
+            Ok(committed)
         }
 
         fn committed_since(
@@ -3080,12 +3122,15 @@ mod tests {
             _: &str,
             _: &mut dyn FnMut(Step),
         ) -> Result<crate::storage::Ends, RangeError> {
-            let reading = self.of_range.replace(self.of_range.get() + 1);
-            Ok(crate::storage::Ends {
-                since: "0000000".to_owned(),
-                since_commit: "0000000".to_owned(),
-                head: Self::at(self.ends, reading).to_owned(),
-            })
+            let head = Self::at(self.ends, self.of_range.get());
+            let ends = crate::storage::Ends {
+                since: self.short(SINCE),
+                since_commit: SINCE.to_owned(),
+                head: self.short(head),
+                head_commit: head.to_owned(),
+            };
+            self.of_range.set(self.of_range.get() + 1);
+            Ok(ends)
         }
     }
 
@@ -3158,12 +3203,14 @@ mod tests {
             };
             Some(Committed {
                 id: self.history.id.clone(),
+                full_id: self.history.id.clone(),
                 head: files(&self.history.head),
                 links: BTreeSet::new(),
                 submodules: BTreeSet::new(),
                 parents: (self.history.parents.iter())
                     .map(|parent| Parent {
                         id: parent.id.clone(),
+                        full_id: parent.id.clone(),
                         files: files(&parent.files),
                         links: BTreeSet::new(),
                         submodules: BTreeSet::new(),
@@ -3213,6 +3260,7 @@ mod tests {
             Ok(crate::storage::Ends {
                 since: "0000000".to_owned(),
                 since_commit: "0000000".to_owned(),
+                head_commit: id.clone(),
                 head: id,
             })
         }
@@ -3227,6 +3275,7 @@ mod tests {
         PartlyRead {
             history: Committed {
                 id: "aaaaaaa".to_owned(),
+                full_id: String::new(),
                 head: files(&after),
                 links: BTreeSet::new(),
                 submodules: BTreeSet::new(),
@@ -3426,5 +3475,89 @@ mod tests {
 
         // Assert
         assert_eq!(checked, Err(RangeError::Unread(Unread::Moved)));
+    }
+
+    #[test]
+    fn a_head_whose_short_id_alone_is_another_at_a_later_reading_has_not_moved() {
+        // Arrange: the same commits at every reading, named by short ids
+        // of 7 characters at the first and of 12 afterwards, as when
+        // `core.abbrev` is changed between two readings.
+        let still =
+            Moving::new(&["aaaaaaaaaaaa"], &["111111111111"], &["aaaaaaaaaaaa"]).shown(&[7, 12]);
+
+        // Act
+        let checked = check(Path::new("project"), &still, &Issuers::default());
+
+        // Assert: the readings are of one commit, and are put together.
+        assert!(checked.is_ok(), "{checked:?}");
+        assert!(still.of_head.get() > 1);
+    }
+
+    #[test]
+    fn a_head_that_is_another_commit_with_the_same_short_id_has_moved() {
+        // Arrange: two commits whose ids start alike, shown by as many
+        // characters as they share.
+        let moving = Moving::new(
+            &["aaaaaaaaaaaa", "aaaaaaabbbbb"],
+            &["111111111111"],
+            &["aaaaaaaaaaaa"],
+        )
+        .shown(&[7]);
+
+        // Act
+        let checked = check(Path::new("project"), &moving, &Issuers::default());
+
+        // Assert
+        assert_eq!(checked, Err(Unread::Moved));
+    }
+
+    #[test]
+    fn a_range_whose_short_ids_alone_are_others_at_a_later_reading_has_not_moved() {
+        // Arrange: the same range at every reading. The readings are of
+        // the manifests of the range, of the manifest of `HEAD`, and of
+        // the files of the range; the short ids grow before the second,
+        // or before the third.
+        let still = |shown| {
+            Moving::new(&["aaaaaaaaaaaa"], &["111111111111"], &["aaaaaaaaaaaa"]).shown(shown)
+        };
+
+        for shown in [&[7, 12, 12], &[7, 7, 12]] {
+            // Act
+            let checked = check_since(
+                Path::new("project"),
+                &still(shown),
+                &Issuers::default(),
+                "base",
+            );
+
+            // Assert: the range is checked, and named as its last reading
+            // names it.
+            let checked = checked.unwrap_or_else(|error| panic!("{shown:?}: {error}"));
+            assert_eq!(checked.since, SINCE);
+            assert_eq!(checked.since_commit, SINCE);
+            assert_eq!(checked.head, "aaaaaaaaaaaa");
+        }
+    }
+
+    #[test]
+    fn a_range_whose_end_is_another_commit_with_the_same_short_id_has_moved() {
+        // Arrange: the range ends with another commit at its second
+        // reading, or `HEAD` names another between the two, whose id
+        // starts as that of the first as far as it is shown.
+        let end = Moving::new(
+            &["aaaaaaaaaaaa"],
+            &["111111111111"],
+            &["aaaaaaaaaaaa", "aaaaaaabbbbb"],
+        )
+        .shown(&[7]);
+        let head = Moving::new(&["aaaaaaabbbbb"], &["111111111111"], &["aaaaaaaaaaaa"]).shown(&[7]);
+
+        for moving in [end, head] {
+            // Act
+            let checked = check_since(Path::new("project"), &moving, &Issuers::default(), "base");
+
+            // Assert
+            assert_eq!(checked, Err(RangeError::Unread(Unread::Moved)));
+        }
     }
 }

@@ -1560,7 +1560,11 @@ record can be written.
     history that moves
     while it is read — HEAD names another commit at one reading of the
     check than at another — is not checked either, and eval says so: the
-    readings are not put together, and the check is not tried again.
+    readings are not put together, and the check is not tried again. Which
+    commit a reading names is told by the full id of the commit. A short
+    id that is longer at one reading than at another, as when
+    `core.abbrev` is changed between the two, is of the same commit, and
+    the history has not moved.
 - The check in eval covers one step, from the parents of HEAD to HEAD and the
   working tree. A line removed in an earlier commit is not seen by it.
   `inka eval --since <commit>` makes the same check for every commit from the
@@ -1591,7 +1595,8 @@ record can be written.
     shallow clone that lacks a commit of the range or a parent of one, no
     repository, no `git`; and a history that moves while the range is
     read, so that the range has other ends, or HEAD names another commit
-    than its end, at one reading than at another. A step whose versions of
+    than its end, at one reading than at another, each commit told by its
+    full id as above. A step whose versions of
     the policy are not checked, since a commit or a parent of it is not
     read (What is read of a commit, above), is an error in the same way.
   - What it does not see. The check compares the commits that are there. A

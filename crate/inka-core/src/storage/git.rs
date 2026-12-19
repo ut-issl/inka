@@ -204,6 +204,7 @@ pub(super) fn committed_since(
         since: place.short(&since)?,
         since_commit: since,
         head: place.short(&head)?,
+        head_commit: head,
     })
 }
 
@@ -496,14 +497,17 @@ impl Place {
         };
         Ok(Committed {
             id,
+            full_id: commit.to_owned(),
             head: files(&head_files),
             links: head_files.links.clone(),
             submodules: head_files.submodules.clone(),
             parents: ids
                 .into_iter()
+                .zip(&parents)
                 .zip(&parent_files)
-                .map(|(id, listed)| Parent {
+                .map(|((id, full_id), listed)| Parent {
                     id,
+                    full_id: full_id.clone(),
                     files: files(listed),
                     links: listed.links.clone(),
                     submodules: listed.submodules.clone(),
@@ -930,6 +934,90 @@ mod tests {
             committed.parents[0].files.get(&repo.join("records")),
             Some(&b"no directory\n".to_vec())
         );
+    }
+
+    /// The history of a repository, read with short ids of 7 characters
+    /// at the first reading and of 12 at every later one: `core.abbrev`
+    /// is set before each.
+    struct Abbreviating {
+        readings: std::cell::Cell<usize>,
+    }
+
+    impl crate::storage::ReadText for Abbreviating {
+        fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+            std::fs::read(path)
+        }
+
+        fn list(&self, _: &Path) -> std::io::Result<Vec<crate::storage::Entry>> {
+            Ok(Vec::new())
+        }
+
+        fn committed(
+            &self,
+            project: &Path,
+            paths: &[&Path],
+        ) -> Result<crate::storage::Committed, Unread> {
+            let reading = self.readings.replace(self.readings.get() + 1);
+            let length = if reading == 0 { "7" } else { "12" };
+            git(project, &["config", "core.abbrev", length]);
+            committed(project, paths)
+        }
+    }
+
+    #[test]
+    fn a_short_id_of_another_length_at_a_later_reading_is_of_the_same_commit() {
+        // Arrange: two commits of a project of format 3 whose manifest
+        // names a policy file, so that the check reads the history again
+        // for the manifests and for the policy files.
+        let root = tempfile::tempdir().expect("a directory");
+        let repo = root.path().join("repo");
+        git(root.path(), &["init", "--quiet", "repo"]);
+        let manifest = "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+                        [policy]\nfile = \"project.inkapolicy\"\n";
+        std::fs::write(repo.join("inka.toml"), manifest).expect("the file writes");
+        std::fs::write(repo.join("project.inkapolicy"), "").expect("the file writes");
+        std::fs::create_dir(repo.join("records")).expect("the directory creates");
+        std::fs::write(repo.join("records/alice.jsonl"), "one\n").expect("the file writes");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "--quiet", "-m", "one"]);
+        std::fs::write(repo.join("records/alice.jsonl"), "one\ntwo\n").expect("the file writes");
+        git(&repo, &["commit", "--quiet", "-am", "two"]);
+        let records = Path::new("records");
+
+        // Act: two readings by themselves, and the check, which makes
+        // three.
+        let reader = Abbreviating {
+            readings: std::cell::Cell::new(0),
+        };
+        let first = crate::storage::ReadText::committed(&reader, &repo, &[records])
+            .expect("the history is read");
+        let second = crate::storage::ReadText::committed(&reader, &repo, &[records])
+            .expect("the history is read");
+        let ends = super::committed_since(&repo, &[records], "HEAD~1", &mut |_| {})
+            .expect("the range is read");
+        reader.readings.set(0);
+        let issuers = crate::identity::Issuers::default();
+        let checked = crate::history::check(&repo, &reader, &issuers);
+
+        // Assert: the short ids are others, of the commit and of its
+        // parent, and the full ids are the same; the check puts its
+        // readings together, and does not take the history for one that
+        // moved.
+        assert_eq!((first.id.len(), second.id.len()), (7, 12));
+        assert_eq!(first.full_id.len(), 40);
+        assert_eq!(first.full_id, second.full_id);
+        assert!(second.full_id.starts_with(&second.id));
+        let (before, after) = (&first.parents[0], &second.parents[0]);
+        assert_eq!((before.id.len(), after.id.len()), (7, 12));
+        assert_eq!(before.full_id, after.full_id);
+        assert!(after.full_id.starts_with(&after.id));
+        assert_eq!(
+            (&ends.since_commit, &ends.head_commit),
+            (&after.full_id, &second.full_id)
+        );
+        assert_eq!((&ends.since, &ends.head), (&after.id, &second.id));
+        assert!(checked.is_ok(), "{checked:?}");
+        assert_eq!(reader.readings.get(), 3);
     }
 
     #[test]
