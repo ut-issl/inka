@@ -81,6 +81,15 @@ impl Format {
     pub const fn is_experimental(self) -> bool {
         matches!(self, Self::V3)
     }
+
+    /// The number `inka.toml` names the format by.
+    #[must_use]
+    pub const fn number(self) -> u8 {
+        match self {
+            Self::V2 => 2,
+            Self::V3 => 3,
+        }
+    }
 }
 
 /// What a project that names format 1 is told: how to move to format 2.
