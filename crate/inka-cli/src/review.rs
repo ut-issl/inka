@@ -7463,8 +7463,9 @@ fiat leaf {
         // Act
         let (outcome, transcript, err) = session_at("alice", dir.path(), false, "a\n", &mut now);
 
-        // Assert: the session does not go on under the other format, and
-        // asks nothing.
+        // Assert: the session does not go on under the other format: it
+        // asks nothing, and writes nothing into the project of format 3,
+        // not the holds of its start either.
         assert!(matches!(outcome, Outcome::Failed), "{transcript}{err}");
         assert!(
             err.contains(
@@ -7473,6 +7474,8 @@ fiat leaf {
             "{transcript}{err}"
         );
         assert!(!transcript.contains(" > "), "{transcript}");
+        assert!(records_of(dir.path(), "alice").is_empty(), "{transcript}");
+        assert!(!transcript.contains("registered"), "{transcript}");
     }
 
     #[test]
