@@ -1040,12 +1040,13 @@ struct Heading {
     without_evidence: Option<BlockedReason>,
 }
 
-/// [`write_target`] under the heading given.
+/// [`write_target`] under the heading given: `content` is the local view of
+/// `node`, as the page carries it.
 fn write_shown(
     node: &ViewNode,
     heading: &Heading,
     (position, total): (usize, usize),
-    view: &ArgumentView,
+    content: &LocalContent,
     statuses: &Statuses<'_>,
     screen: Screen,
     out: &mut impl Write,
@@ -1092,7 +1093,6 @@ fn write_shown(
     }
     writeln!(out)?;
 
-    let content = LocalContent::of(view, node);
     write_comment(content.comment.as_deref(), screen, out)?;
     write_description(&content.description, group, screen, out)?;
     if let Some(evidence) = &content.evidence {
@@ -1104,6 +1104,9 @@ fn write_shown(
             screen,
             out,
         )?;
+        if let Some(body) = &evidence.body {
+            write_body(body, screen, out)?;
+        }
     }
     // The lists under the names the DSL gives them.
     if let Some(children) = &content.children {
@@ -1315,6 +1318,19 @@ fn write_list(
         .with_leaves(entries);
     for line in tree.to_string().lines() {
         writeln!(out, "  {line}")?;
+    }
+    Ok(())
+}
+
+/// The contract body of a test, under its reference, in full: an acceptance
+/// of the bind binds to it. It is source, so its lines and indentation are
+/// kept; a line wider than the terminal is wrapped, never cut.
+fn write_body(body: &str, screen: Screen, out: &mut impl Write) -> io::Result<()> {
+    // Two columns of indent, two more under the reference, then the frame's four.
+    let width = screen.width.saturating_sub(2 + 2 + 4);
+    let title = screen.dim().apply_to("body").to_string();
+    for line in frame(&wrap(body, width), Some(&title), &[], Frame::Child, screen) {
+        writeln!(out, "    {line}")?;
     }
     Ok(())
 }
@@ -2110,11 +2126,12 @@ fiat leaf {
             detail: state_detail(&item.state),
             without_evidence: None,
         };
+        let content = LocalContent::of(view, &inka_core::evidence::EvidenceSet::default(), node);
         write_shown(
             node,
             &heading,
             (position, total),
-            view,
+            &content,
             statuses,
             screen,
             out,
@@ -3709,6 +3726,66 @@ fiat leaf {
             .take_while(|line| !line.is_empty())
             .map(|line| line.strip_prefix("  ").unwrap_or(line).to_owned())
             .collect()
+    }
+
+    #[test]
+    fn the_contract_body_of_a_test_bind_is_shown_in_full_under_its_reference() {
+        // Arrange: a bind whose imported test has a blank line, indentation
+        // and a tab.
+        let dir = project_of_format_2(
+            "objective root {\n    ```\n    it is tested\n    ```\n    supporters: tested\n}\n\n\
+             bind tested {\n    ```\n    the margin holds\n    ```\n    // the rig test\n    test: \"margin::holds\"\n}\n",
+        );
+        let manifest = dir.path().join("inka.toml");
+        let text = fs::read_to_string(&manifest).expect("the manifest reads");
+        fs::write(
+            &manifest,
+            format!("{text}\n[evidence]\nfiles = [\"evidence.json\"]\n"),
+        )
+        .expect("the manifest writes");
+        fs::write(
+            dir.path().join("evidence.json"),
+            r##"{"v": 1, "tests": [{"id": "margin::holds", "body": "#[test]\nfn holds() {\n\n    let margin = 3;\n\tassert!(margin > 0);\n}", "executions": [{"case": "default", "outcome": "pass"}]}]}"##,
+        )
+        .expect("the evidence writes");
+
+        // Act
+        let (_, transcript, _) = session("alice", dir.path(), false, "s\ns\n");
+
+        // Assert: under the reference, line by line, nothing folded.
+        assert!(
+            transcript.contains(
+                "  // the rig test\n  test: \"margin::holds\"\n    \
+                 ╭─ body ───────────────────╮\n    \
+                 │ #[test]                  │\n    \
+                 │ fn holds() {             │\n    \
+                 │                          │\n    \
+                 │     let margin = 3;      │\n    \
+                 │     assert!(margin > 0); │\n    \
+                 │ }                        │\n    \
+                 ╰──────────────────────────╯\n"
+            ),
+            "{transcript}"
+        );
+    }
+
+    #[test]
+    fn a_test_bind_without_its_evidence_shows_its_reference_and_no_body() {
+        // Arrange: the project imports no evidence.
+        let dir = project_of_format_2(
+            "objective root {\n    ```\n    it is tested\n    ```\n    supporters: tested\n}\n\n\
+             bind tested {\n    ```\n    the margin holds\n    ```\n    test: \"margin::holds\"\n}\n",
+        );
+
+        // Act
+        let (_, transcript, _) = session("alice", dir.path(), true, &"s\n".repeat(4));
+
+        // Assert
+        assert!(
+            transcript.contains("  test: \"margin::holds\"\n"),
+            "{transcript}"
+        );
+        assert!(!transcript.contains("─ body ─"), "{transcript}");
     }
 
     #[test]

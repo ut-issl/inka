@@ -37,7 +37,8 @@
         "evidence": {
           "kind": "veriq",
           "target": "aocs.verify_momentum_budget",
-          "comment": null
+          "comment": null,
+          "body": null
         },
         "children": null,
         "defeaters": null,
@@ -151,7 +152,8 @@
         "evidence": {
           "kind": "veriq",
           "target": "aocs.verify_attitude_knowledge",
-          "comment": null
+          "comment": null,
+          "body": null
         },
         "children": null,
         "defeaters": null,
@@ -198,7 +200,8 @@
         "evidence": {
           "kind": "veriq",
           "target": "aocs.verify_pointing_control",
-          "comment": null
+          "comment": null,
+          "body": null
         },
         "children": null,
         "defeaters": null,
@@ -245,7 +248,8 @@
         "evidence": {
           "kind": "veriq",
           "target": "aocs.verify_detumble",
-          "comment": null
+          "comment": null,
+          "body": null
         },
         "children": null,
         "defeaters": null,
@@ -824,7 +828,8 @@
         "evidence": {
           "kind": "veriq",
           "target": "aocs.verify_sun_pointing",
-          "comment": null
+          "comment": null,
+          "body": null
         },
         "children": null,
         "defeaters": null,
