@@ -3299,9 +3299,17 @@ mod tests {
 
     const LINE_DROPPED: &str = "project/records/alice.jsonl: line 1 of parent commit 1111111 is \
                                 missing from HEAD and from the working tree";
-    const VERSIONS_NOT_CHECKED: &str = "project/inka.toml: the manifests of HEAD and of its parents, or the policy files they \
-         name, could not be read from the history (a parent commit of HEAD cannot be read), so \
-         the versions of the policy of HEAD were not checked against the history";
+    /// The line that says the versions were not checked. The path of the
+    /// manifest is put together from its parts, so it has the separator of
+    /// the platform.
+    fn versions_not_checked() -> String {
+        format!(
+            "{}: the manifests of HEAD and of its parents, or the policy files they name, could \
+             not be read from the history (a parent commit of HEAD cannot be read), so the \
+             versions of the policy of HEAD were not checked against the history",
+            Path::new("project").join("inka.toml").display()
+        )
+    }
 
     #[test]
     fn a_manifest_the_history_cannot_give_leaves_the_record_lines_checked_and_the_versions_not() {
@@ -3319,7 +3327,7 @@ mod tests {
         assert_eq!(
             said,
             [
-                (VERSIONS_NOT_CHECKED.to_owned(), true),
+                (versions_not_checked(), true),
                 (LINE_DROPPED.to_owned(), false),
             ]
         );
@@ -3340,7 +3348,7 @@ mod tests {
         assert_eq!(
             said,
             [
-                (VERSIONS_NOT_CHECKED.to_owned(), true),
+                (versions_not_checked(), true),
                 (LINE_DROPPED.to_owned(), false),
             ]
         );
