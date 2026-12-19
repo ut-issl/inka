@@ -300,7 +300,9 @@ has the `frontend` value `review`.
   of the start were written. A project that reads as one of another format later in the session, also right
   after those holds, ends it, and the command exits with 1:
   `` error: the project was of format 2 when the session started and is of format 3 now: the session ends here;
-  start `inka review` again to review it as it is now ``. Nothing is recorded on the project of the other format.
+  start `inka review` again to review it as it is now ``. Nothing is recorded on the project of the other format:
+  the holds of the start are refused by the core too, when the project it loads for them is of another format
+  than the one the session read first.
 
 ### When a session starts
 
@@ -368,7 +370,9 @@ has the `frontend` value `review`.
 - A hold the reviewer has abstained on is not asked about again. It stays listed at the start of every
   session, since the argument does not pass while it stands. So is one the reviewer has released and that
   stays in force, since the releases do not meet a `release` rule of the policy on it: it is listed with that
-  rule, and waits for the releases of others.
+  rule, and waits for the releases of others. A reviewer whose earlier release does not count — it was made
+  before they held the role the rule asks for — and who could meet the rule now releases the hold again on the
+  command line, with `--release`.
 - A hold that fails the overall result and is still in force on a node is asked about here and not again on
   that node. Left in force, it keeps an accept or a resolved from being recorded there, as any hold does.
   A hold that comes to fail the overall result during the session — the argument was edited under it — was
