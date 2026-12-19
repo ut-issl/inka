@@ -298,7 +298,7 @@ inka は，`issuer.inka-project.org` の issuer が発行した証明書で署�
 - `inka review <node>` は，`--accept`，`--resolved`，`--hold`，`--abstain` を取ります。
   `--abstain --on <hold>`，`--release <hold>`，`--reattach <hold> --to <node>` は，hold に対する操作です。
   hold は，識別子か，その先頭の 8 桁以上で指します。
-- 対話のレビューは，各対象の立場を示し，その対象の hold を 1 つずつ扱い，自分が承認した版からの変更を項目ごとに示します。
+- 対話のレビューは，各対象の立場を示し，その対象の hold を 1 つずつ扱い，自分が承認したバージョンからの変更を項目ごとに示します。
   `--all` は，判断済みのものも含めて，すべての対象を順に見ます。
 - Raise defeater と Answer defeater は，レビューの中から，反論をソースに書き込みます。
   Turn into defeater は，hold から反論を作ります。

@@ -12,13 +12,13 @@ format 1 is no longer read: write `format = 2` in inka.toml, write `supporters:`
 
 ## 形式 1 のプロジェクト
 
-次の順で行う。`inka review` はマニフェストを読むので、マニフェストが形式 2 を指定し、ほかの版の inka を指定しなくなってからで
+次の順で行う。`inka review` はマニフェストを読むので、マニフェストが形式 2 を指定し、ほかのバージョンの inka を指定しなくなってからで
 ないと動かない。
 
-1. **マニフェストが版を指定していれば、更新する。**
+1. **マニフェストがバージョンを指定していれば、更新する。**
    `[project] inka-version` で古いリリースを指定したマニフェストは、ほかの何かを読む前に、そのことで拒否される。
    エラーは `the project uses inka <old>, and this is inka <new>: …` となる。
-   このキーを、動かす inka の版、つまり `inka --version` が表示するものに書き換える。
+   このキーを、動かす inka のバージョン、つまり `inka --version` が表示するものに書き換える。
    キーがないマニフェストは変えなくてよい。
 2. **形式を指定する。**
    `inka.toml` の `[project]` に `format = 2` と書く。
@@ -47,8 +47,8 @@ format 1 is no longer read: write `format = 2` in inka.toml, write `supporters:`
    inka はこのディレクトリを読まず、言及もしない。
    削除してもよいし、形式 1 で承認されたものの履歴として残してもよい。どちらでも git の履歴には残る。
 
-まだ移していないプロジェクトでも、`[project] inka-version` で版を指定していれば、その版の inka でそのまま使える。
-その版は形式 1 を読むからである。
+まだ移していないプロジェクトでも、`[project] inka-version` でバージョンを指定していれば、そのバージョンの inka でそのまま使える。
+そのバージョンは形式 1 を読むからである。
 
 ## そのほかに変わったこと
 
