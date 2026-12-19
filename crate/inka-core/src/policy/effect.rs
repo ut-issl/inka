@@ -144,7 +144,7 @@ pub fn of_change(
 
 /// The version stored under `hash` in `records`, parsed; `None` when it is
 /// not stored or does not parse.
-fn stored(records: &Records, hash: ViewHash) -> Option<Policy> {
+pub(super) fn stored(records: &Records, hash: ViewHash) -> Option<Policy> {
     let (_, text) = records.versions().iter().find(|(name, _)| *name == hash)?;
     let mut map = SourceMap::new();
     let file = map.add_file(format!("{hash}.inkapolicy").into(), text.clone());

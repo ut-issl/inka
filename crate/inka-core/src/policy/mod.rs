@@ -5,8 +5,8 @@
 //! module reads such a file into a syntax tree, prints it back, computes its
 //! canonical form and hashes, gives the loader the phases it declares,
 //! tells the counting what its rules ask of the acceptances of a node,
-//! decides whether the version in the file is formal, and says what a rule
-//! changes between two versions.
+//! decides whether the version in the file is formal, says what a rule
+//! changes between two versions, and gives the review of its parts.
 
 pub mod ast;
 pub mod canonical;
@@ -18,6 +18,7 @@ pub mod formal;
 mod lexer;
 mod parser;
 pub mod print;
+pub mod review;
 pub mod select;
 
 pub use parser::{Parse, parse};

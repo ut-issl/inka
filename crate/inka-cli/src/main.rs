@@ -108,10 +108,13 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             states,
             namespaces,
             order,
+            policy,
+            replaces,
             decision,
         } => {
             let color = color_choice.resolve(no_color, io::stderr().is_terminal());
             let action = review_action(decision, list, all, sign_holds);
+            let action = policy_action(action, policy, replaces, all);
             let identity = match review_identity(approver.as_deref(), &action)? {
                 Ok(identity) => identity,
                 Err(outcome) => return Ok(outcome),
@@ -321,6 +324,26 @@ fn review_action(
     }
 }
 
+/// `action`, the form the flags of `inka review` ask for, as the review of
+/// the parts of the policy when `policy` is given: `--policy`, with what
+/// `--replaces` states.
+fn policy_action(
+    action: review::Action,
+    policy: bool,
+    replaces: Option<String>,
+    all: bool,
+) -> review::Action {
+    if !policy {
+        return action;
+    }
+    let form = match action {
+        review::Action::Single { decision } => review::PolicyForm::Single { decision },
+        review::Action::List => review::PolicyForm::List,
+        _ => review::PolicyForm::Interactive { all },
+    };
+    review::Action::Policy { replaces, form }
+}
+
 /// Who `inka review` given `given` with `--as` records as, and signs as
 /// when it signs holds again, or whose queue it shows when it lists; the
 /// outcome the command ends with when there is no one, or `--as` is refused.
@@ -328,7 +351,15 @@ fn review_identity(
     given: Option<&str>,
     action: &review::Action,
 ) -> io::Result<Result<device::Identity, Outcome>> {
-    if let (review::Action::List, Some(given)) = (action, given) {
+    let lists = matches!(
+        action,
+        review::Action::List
+            | review::Action::Policy {
+                form: review::PolicyForm::List,
+                ..
+            }
+    );
+    if let (true, Some(given)) = (lists, given) {
         // The queue records nothing, so `--as` may name another reviewer
         // than the certificate: the queue is then that reviewer's, unsigned.
         let mut warnings = Vec::new();
