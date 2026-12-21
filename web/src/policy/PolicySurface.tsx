@@ -35,6 +35,9 @@ import {
   askedLines,
   effectLine,
   effectNode,
+  memberAccount,
+  memberSaid,
+  MISMATCH,
   missingPart,
   partHeader,
   partHold,
@@ -435,7 +438,12 @@ function Chooser({
   )
 }
 
-/** One part that changed, as the list of `inka review --policy` shows it, with the judgement on it. */
+/**
+ * One part that changed, as the list of `inka review --policy` shows it, with
+ * the judgement on it. A role says who each member written as `id(...)` is,
+ * from the signed records, and marks in words a comment that names someone
+ * else.
+ */
 function Part({
   part,
   place,
@@ -469,6 +477,21 @@ function Part({
       {part.missing !== null ? <p className="policy__line">{neutralize(missingPart(part.missing))}</p> : null}
       {part.own !== null ? <p className="policy__line">your last judgement on it: {part.own}</p> : null}
       <Lines difference={part.difference} />
+      {part.members.length > 0 ? (
+        <ul className="policy__members" aria-label="Who each account is">
+          {part.members.map((member, index) => (
+            <li key={index} className="policy__line">
+              <span className="reference">{neutralize(memberAccount(member))}</span>:{' '}
+              {member.verdict === 'mismatch' ? (
+                <>
+                  <strong>{MISMATCH}</strong>:{' '}
+                </>
+              ) : null}
+              {neutralize(memberSaid(member))}
+            </li>
+          ))}
+        </ul>
+      ) : null}
       {part.effects.map((effect) => (
         <Effect key={`${effect.change}:${effect.part}`} effect={effect} />
       ))}

@@ -7,6 +7,7 @@
  * and never carries it alone.
  */
 
+import type { AccountMember } from '../generated/AccountMember'
 import type { Asked } from '../generated/Asked'
 import type { BlameReason } from '../generated/BlameReason'
 import type { BlockedReason } from '../generated/BlockedReason'
@@ -254,6 +255,58 @@ export function replacesLine(review: PolicyReview, proposal: Proposal): string {
 /** What became of a part and whether acceptances are missing, as the header of a part says it. */
 export function partHeader(part: PartReview): string {
   return `${part.change} · ${part.missing === null ? 'no acceptance missing' : 'acceptances missing'}`
+}
+
+/** The account of a member of a role, as the policy writes it. */
+export function memberAccount(member: AccountMember): string {
+  return `id(${member.provider}:${member.number})`
+}
+
+/** The word that marks a member whose comment names someone other than its account: said in text, not by colour. */
+export const MISMATCH = 'MISMATCH'
+
+function listed(names: readonly string[]): string {
+  const quoted = names.map((name) => `\`${name}\``)
+  return quoted.length <= 1 ? quoted.join('') : `${quoted.slice(0, -1).join(', ')} and ${quoted[quoted.length - 1]!}`
+}
+
+/**
+ * Who the account of a member of a role written as `id(...)` is, as `inka
+ * review --policy` words it after the account and, for a mismatch, after
+ * `MISMATCH`: the names the signed records carry for it and the one its
+ * provider gave, or that nothing is known of it. The page reads the records
+ * and does not ask the provider: where the terminal says `--online` asks
+ * GitHub, the page names the command.
+ */
+export function memberSaid(member: AccountMember): string {
+  const { recorded, answer } = member
+  if (member.verdict === 'unknown') {
+    const provider =
+      answer.kind === 'no_such_account'
+        ? ', and GitHub knows no such account'
+        : member.provider === 'github'
+          ? '; `inka review --policy --online` asks GitHub'
+          : ', and its provider is not asked'
+    return `nothing is known of this account: no record is signed by it${provider}`
+  }
+  const mismatch = member.verdict === 'mismatch'
+  const found: string[] = []
+  if (recorded.length > 0) {
+    found.push(
+      mismatch
+        ? `the signed records name ${listed(recorded)}`
+        : `${listed(recorded)}, from ${recorded.length === 1 ? 'a signed record' : 'signed records'}`,
+    )
+  }
+  if (answer.kind === 'named') found.push(mismatch ? `GitHub names \`${answer.name}\`` : `\`${answer.name}\`, from GitHub`)
+  if (answer.kind === 'no_such_account') found.push('GitHub knows no such account')
+  return mismatch ? `the comment says \`${member.comment ?? ''}\`, ${found.join(', and ')}` : found.join('; ')
+}
+
+/** The whole line of a member of a role written as `id(...)`: its account, `MISMATCH` when it is one, and who it is. */
+export function memberLine(member: AccountMember): string {
+  const marked = member.verdict === 'mismatch' ? `${MISMATCH}: ` : ''
+  return `${memberAccount(member)}: ${marked}${memberSaid(member)}`
 }
 
 function nodeCount(count: number): string {

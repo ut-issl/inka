@@ -40,6 +40,7 @@ const rule: PartReview = {
   },
   missing: { part: 'rule:accept * #power', rules: ['accept policy'] },
   own: 'abstain',
+  members: [],
   effects: [
     {
       part: 'rule:accept * #power',
@@ -75,6 +76,7 @@ const list: PartReview = {
   },
   missing: null,
   own: null,
+  members: [],
   effects: [
     {
       part: 'rule:accept fiat *',
@@ -587,6 +589,54 @@ describe('PolicySurface', () => {
     for (const name of ['Confirm', 'Accept', 'Place hold', 'Abstain', 'Release hold']) {
       expect(screen.queryByRole('button', { name })).toBeNull()
     }
+  })
+
+  test('says who each account of a role is, and marks a comment that names someone else in words', async () => {
+    // Arrange: the first lead signed as `alice`; the second, whose comment says `erin`, as `bob`.
+    const role: PartReview = {
+      part: 'role:lead',
+      change: 'changed',
+      before: 'role lead { alice, bob }\n',
+      after: 'role lead { id(github:42), id(github:583231) }\n',
+      difference: { kind: 'lines', lines: [{ change: 'added', text: 'role lead { id(github:42), id(github:583231) }' }] },
+      missing: null,
+      own: null,
+      effects: [],
+      members: [
+        {
+          provider: 'github',
+          number: '583231',
+          comment: 'alice',
+          recorded: ['alice'],
+          answer: { kind: 'not_asked' },
+          verdict: 'agrees',
+        },
+        {
+          provider: 'github',
+          number: '42',
+          comment: 'erin',
+          recorded: ['bob'],
+          answer: { kind: 'not_asked' },
+          verdict: 'mismatch',
+        },
+      ],
+    }
+    const data = changed()
+    server({ ...data, review: { ...data.review!, parts: [role, list] } })
+
+    // Act
+    renderPage()
+
+    // Assert: one line for each account, under the role and under no other part.
+    await screen.findByText('parts that changed: 2')
+    const members = within(part('role:lead')).getByRole('list', { name: 'Who each account is' })
+    expect(within(members).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'id(github:583231): `alice`, from a signed record',
+      'id(github:42): MISMATCH: the comment says `erin`, the signed records name `bob`',
+    ])
+    // The mark is text, and it is on the member that differs alone.
+    expect(within(members).getByText('MISMATCH').tagName).toBe('STRONG')
+    expect(within(part('list')).queryByRole('list', { name: 'Who each account is' })).toBeNull()
   })
 
   test('says why there is nothing to review when the project has no policy', async () => {

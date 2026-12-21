@@ -530,7 +530,11 @@ the Web UI offers the same. The conversion keeps the policy from being abused:
 - The original name is kept as a comment on the line above the `id(...)`. The file is written in the layout of
   [Formatting](#formatting), in which a role with a comment on a member has one member per line. A comment
   proves nothing, so the review of a role shows, for each `id(...)`, the name of the account found from the
-  records or the provider, and shows a mismatch with the comment.
+  records or the provider, and shows a mismatch with the comment (`cli.md`, Who each account is). The names
+  from the records are the reviewer names of the signed records of that account, all of them when it changed
+  its name. The provider is asked only by `inka review --policy --online`, and only GitHub; the page of the
+  Web UI reads the records. The name of the comment is its last line, and it is a mismatch only when that is
+  none of the names found.
 - eval never converts names: names are matched with reviewer names, and `id(...)` with certificates.
 
 ## What `inka check` reports

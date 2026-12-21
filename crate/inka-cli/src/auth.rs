@@ -463,6 +463,32 @@ pub fn github_account(api: &str, login: &str) -> Result<Option<String>, String> 
     }
 }
 
+/// The login name of the GitHub account of the number `number` now, as
+/// `GET /user/<number>` of the API at `api` gives it without a token;
+/// `None` when GitHub knows no such account. The request carries the number
+/// and nothing about who asks.
+///
+/// # Errors
+///
+/// As [`github_account`].
+pub fn github_name_of(api: &str, number: &str) -> Result<Option<String>, String> {
+    #[derive(Deserialize)]
+    struct User {
+        login: String,
+    }
+    let client = Client::new(AUTH_TIMEOUT);
+    let (status, text) = client
+        .get(&format!("{api}/user/{number}"))
+        .map_err(|failure| failure.to_string())?;
+    match status {
+        200 => serde_json::from_str::<User>(&text)
+            .map(|user| Some(user.login))
+            .map_err(|_| "its answer cannot be read".to_owned()),
+        404 => Ok(None),
+        _ => Err(format!("it answered with the status {status}")),
+    }
+}
+
 /// Unix seconds now.
 #[must_use]
 pub fn now() -> u64 {

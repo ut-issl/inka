@@ -7,12 +7,14 @@
 import { describe, expect, test } from 'vitest'
 
 import wording from '../../fixtures/wording.json'
+import type { AccountMember } from '../generated/AccountMember'
 import type { Judge } from '../generated/Judge'
 import type { LeftOutRecord } from '../generated/LeftOutRecord'
 import type { NotFormal } from '../generated/NotFormal'
 import { signed, unsigned } from '../test/factory'
 import {
   askedLines,
+  memberLine,
   blameReason,
   judge,
   judges,
@@ -89,6 +91,55 @@ describe('who made a judgement, and where', () => {
 
   test('an unsigned judgement is marked as not verified', () => {
     expect(judge(unsigned('sato', 'review-args'))).toBe('? sato on the command line')
+  })
+})
+
+describe('who each account of a role is', () => {
+  const member = (overrides: Partial<AccountMember>): AccountMember => ({
+    provider: 'github',
+    number: '583231',
+    comment: 'alice',
+    recorded: ['alice'],
+    answer: { kind: 'not_asked' },
+    verdict: 'agrees',
+    ...overrides,
+  })
+
+  test('an account whose records carry the name of the comment is said plainly', () => {
+    expect(memberLine(member({}))).toBe('id(github:583231): `alice`, from a signed record')
+    expect(memberLine(member({ recorded: ['alice', 'alice2', 'al'] }))).toBe(
+      'id(github:583231): `alice`, `alice2` and `al`, from signed records',
+    )
+  })
+
+  test('a comment that names someone else is marked in words', () => {
+    expect(memberLine(member({ comment: 'erin', verdict: 'mismatch' }))).toBe(
+      'id(github:583231): MISMATCH: the comment says `erin`, the signed records name `alice`',
+    )
+    expect(
+      memberLine(member({ comment: 'erin', verdict: 'mismatch', answer: { kind: 'named', name: 'alice2' } })),
+    ).toBe('id(github:583231): MISMATCH: the comment says `erin`, the signed records name `alice`, and GitHub names `alice2`')
+  })
+
+  test('an account no record is signed by is said to be unknown, with what would ask', () => {
+    expect(memberLine(member({ recorded: [], verdict: 'unknown' }))).toBe(
+      'id(github:583231): nothing is known of this account: no record is signed by it; `inka review --policy --online` asks GitHub',
+    )
+    expect(memberLine(member({ provider: 'google', recorded: [], verdict: 'unknown' }))).toBe(
+      'id(google:583231): nothing is known of this account: no record is signed by it, and its provider is not asked',
+    )
+    expect(memberLine(member({ recorded: [], verdict: 'unknown', answer: { kind: 'no_such_account' } }))).toBe(
+      'id(github:583231): nothing is known of this account: no record is signed by it, and GitHub knows no such account',
+    )
+  })
+
+  test('the answer of the provider is said beside the records', () => {
+    expect(memberLine(member({ recorded: [], answer: { kind: 'named', name: 'alice' } }))).toBe(
+      'id(github:583231): `alice`, from GitHub',
+    )
+    expect(memberLine(member({ answer: { kind: 'no_such_account' } }))).toBe(
+      'id(github:583231): `alice`, from a signed record; GitHub knows no such account',
+    )
   })
 })
 

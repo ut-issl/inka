@@ -1,4 +1,8 @@
-role lead { e2e }
+role lead {
+    e2e,
+    // erin
+    id(github:42)
+}
 
 accept fiat * {
     require: role(lead)

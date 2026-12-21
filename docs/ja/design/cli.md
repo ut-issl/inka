@@ -849,20 +849,21 @@ hold は、置かれたノードがどうなっても、解除されるまで残
 
 | 形 | 引数 |
 | --- | --- |
-| 変わった部分の一覧 | `--policy --list [--verbose] [--replaces <version>]` |
+| 変わった部分の一覧 | `--policy --list [--verbose] [--online] [--replaces <version>]` |
 | 部分への Accept | `--policy <part> --accept [--comment <text>] [--replaces <version>]` |
 | 部分への Place hold | `--policy <part> --hold --comment <text> [--replaces <version>]` |
 | 部分への Abstain | `--policy <part> --abstain [--comment <text>] [--replaces <version>]` |
 | hold への Abstain | `--policy --abstain --on <hold> [--comment <text>] [--replaces <version>]` |
 | Release hold | `--policy --release <hold> --comment <text> [--replaces <version>]` |
-| セッション | `--policy [--all] [--replaces <version>]` |
+| セッション | `--policy [--all] [--online] [--replaces <version>]` |
 
 - 部分は、レコードが示す名前で指定する。`role:<name>`、`phases`、`current`、`list`、または
   `rule:<heading>` である。見出しは正規形の文面で書く。たとえば `"rule:accept * #power"` である。
   ポリシーにない部分は拒否する。`` error: the policy has no part `role:nobody` `` と示す。
 - `--policy` は、ノードについてのフラグとは組み合わせられない。`--tag`、`--state`、`--namespace`、`--order`、
-  `--sign-holds`、`--resolved`、`--dismiss`、`--reattach` と `--to` である。`--replaces` は `--policy` と
-  だけ組み合わせる。どれも使い方の誤りであり、終了コード 2 で終了する。
+  `--sign-holds`、`--resolved`、`--dismiss`、`--reattach` と `--to` である。`--replaces` と `--online` は `--policy` と
+  だけ組み合わせる。`--online` は、部分を表示する形、つまり一覧とセッションにだけ付けられ、コマンドラインでの
+  判断には付けられない。どれも使い方の誤りであり、終了コード 2 で終了する。
 - `--as` は、ノードのレビューと同じように受け取る。一覧とセッションは、これでレビューする人自身の判断を読む。
 - フォーマット 2 のプロジェクトと、ポリシーを指定していないフォーマット 3 のプロジェクトでは、どの形も 1 で
   失敗する。`error: the project has no policy: a part of the policy is recorded on in format 3 only` と示す。
@@ -981,6 +982,68 @@ holds in force on parts: 1
 
 - 最後に、ファイルにあるバージョンの部分に適用中の hold を、`inka eval` と同じ言葉で示し、その下に識別子を
   示す。hold がなければ何も示さない。
+
+### それぞれのアカウントが誰か
+
+ロールには、差分の下にもう 1 つのまとまりを表示する。`id(<provider>:<number>)` で書かれたメンバーごとに、
+その上の正規形の文面と同じ順に 1 行で、そのアカウントが誰かを示す(`policy-language.md`、名前とアカウント)。
+一覧は `--verbose` の有無にかかわらず表示し、セッションはその部分について尋ねる前に表示する。コマンドライン
+での判断は部分を表示しないので、この行も表示しない。
+
+```text
+── [1/1] role:lead ── changed ── acceptances missing ───────────────────────────
+   role:lead: no acceptance
+
+- role lead { alice, bob, gina }
++ role lead {
++     // erin
++     id(github:42),
++     // alice
++     id(github:583231),
++     // gina
++     id(github:9)
++ }
+
+id(github:42): MISMATCH: the comment says `erin`, the signed records name `bob`
+id(github:583231): `alice`, from a signed record
+id(github:9): nothing is known of this account: no record is signed by it; `--online` asks GitHub
+```
+
+- アカウントの名前は、証明書がその提供元と番号を示す、署名されたレコードのレビューする人の名前である。ノードへの
+  レコードでも、ポリシーの部分へのレコードでもよい。名前を変えたアカウントには名前が複数あり、すべて表示する。
+  `` id(github:1): `alice` and `alice2`, from signed records `` となる。
+- コメントが示す名前は、メンバーに付いたコメントの最後の行である。`inka policy accounts` が、変換した名前を
+  書く場所である。名前は、数えるときにレビューする人の名前を比べるのと同じ方法で比べる。
+- コメントが名前を示していれば、見つかった名前と照らし合わせる。どの名前とも違うとき、行はアカウントのあとに
+  `MISMATCH:` と書き、続けて、コメントが示す名前と見つかった名前を示す。この語は色の有無にかかわらず出力する
+  ので、`grep MISMATCH` でそのようなメンバーをすべて探せる。コメントのないメンバーには食い違うものがないので、
+  そのまま表示する。
+- `--online` がなければレコードだけを読み、ネットワークは使わない。どのレコードにも署名していないアカウントは
+  `nothing is known of this account: no record is signed by it` とし、GitHub のアカウントなら
+  `` ; `--online` asks GitHub `` を、ほかのアカウントなら `, and its provider is not asked` を続ける。
+- `--online` を付けると、表示する GitHub のアカウントを、それぞれ 1 回ずつ GitHub に尋ねる。
+  `GET https://api.github.com/user/<number>` をトークンなしで送る。リクエストに含まれるのは番号だけで、尋ねる側の
+  情報は含まれない。Google のアカウントは尋ねない。GitHub が答えた名前は、コメントが示してよい名前の 1 つに
+  加わる:
+
+  ```text
+  id(github:42): MISMATCH: the comment says `erin`, the signed records name `bob`, and GitHub names `bob`
+  id(github:583231): `alice`, from a signed record; `alice`, from GitHub
+  id(github:7): `gina`, from GitHub
+  id(github:8): `dave`, from a signed record; GitHub knows no such account
+  id(github:9): nothing is known of this account: no record is signed by it, and GitHub knows no such account
+  ```
+
+  署名されたレコードのないアカウントの食い違いは
+  `` MISMATCH: the comment says `erin`, GitHub names `bob` `` となる。
+- GitHub には、何かを表示したり記録したりする前に尋ねる。一覧は出力の前に尋ねる。セッションは、置き換える
+  バージョンが決まったあと、最初の部分の前に、1 回だけ尋ねる。GitHub から読める答えが得られないとき、つまり
+  到達できないときや、リクエストの回数を制限しているときのように 200 と 404 以外のステータスを返したときは、
+  何も記録せずに終了コード 1 で終了する。
+  `` error: GitHub cannot be asked who `id(github:42)` is: it answered with the status 403; nothing is
+  recorded `` と示す。
+- これらの行は知らせるだけで、何も決めない。食い違いがあっても終了コードは変わらず、その部分は同じ判断を
+  受け付ける。
 
 ### 部分への 1 つの判断
 

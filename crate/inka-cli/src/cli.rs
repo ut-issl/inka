@@ -204,6 +204,13 @@ pub enum Command {
         /// store puts forward is taken, when there is one.
         #[arg(long, value_name = "VERSION", requires = "policy", value_parser = clap::builder::NonEmptyStringValueParser::new())]
         replaces: Option<String>,
+        /// With --policy, ask GitHub for the name of each account a member
+        /// of a role shown is written as with `id(github:<number>)`, beside
+        /// the names the signed records carry for it. Without it nothing is
+        /// asked. It goes with the forms that show the parts: --list, and
+        /// the parts one at a time.
+        #[arg(long, requires = "policy", conflicts_with_all = ["target", "decision", "on", "comment"])]
+        online: bool,
         #[command(flatten)]
         decision: ReviewFlags,
     },
