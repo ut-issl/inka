@@ -140,7 +140,7 @@ jobs:
 
       - name: Validate Renovate config
         run: |
-          npx --yes --package renovate@45.39.2 \
+          npx --yes --package renovate@45.43.1 \
             renovate-config-validator .github/renovate.json5
 
   lint-markdown:
@@ -328,7 +328,7 @@ jobs:
         if: github.event_name != 'pull_request'
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: '0.13.17'
+          version: '0.14.0'
 
       - name: Lint YAML
         if: github.event_name != 'pull_request'
