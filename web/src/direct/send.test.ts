@@ -618,6 +618,8 @@ describe('S2: a reviewer’s branch is only made, never replaced nor taken up', 
     expect(reviewBranch('iwata-')).toBe('inka/iwata_2D')
     expect(reviewBranch('-iwata')).toBe('inka/_2Diwata')
     expect(reviewBranch('iwata_2D')).toBe('inka/iwata_5F2D')
+    expect(reviewBranch('iwata', 'feature/-x')).toBe('inka/iwata--on--feature_2F-x')
+    expect(reviewBranch('iwata', '日')).toBe('inka/iwata--on--_E6_97_A5')
   })
 
   test('an account’s name with a hyphen is in the branch’s name as it is, and the name holds nothing a URL spells otherwise', () => {

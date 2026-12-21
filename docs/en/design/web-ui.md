@@ -882,9 +882,10 @@ What holds:
   as it starts, makes the commit on that tip, and moves the branch only from it, in the same way.
 - **S2. A reviewer's branch is only made.** The branch a sending makes is `inka/<reviewer>` for the default
   branch and `inka/<reviewer>--on--<branch>` for another, each name spelled so that two branches never share one:
-  letters, digits and a single `-` between two of them stay as they are, as in `inka/shunsuke-shimomura`, and
-  every other character is `_` and its two hexadecimal digits, as in `feature_2Fx` for `feature/x`. The name
-  holds no `%`, which whatever takes a branch's name from a URL would read back as the character it escapes.
+  ASCII letters and digits stay as they are, and so does a `-` with a character other than `-` on each side, as
+  in `inka/shunsuke-shimomura`; every other byte of the name in UTF-8 is `_` and its two hexadecimal digits, as
+  in `feature_2Fx` for `feature/x` and `_E6_97_A5` for `日`. The name holds no `%`, which whatever takes a
+  branch's name from a URL would read back as the character it escapes.
   It is made only where no branch has the name, which GitHub refuses otherwise. A branch that is there is never
   replaced and never taken up: a name held by a branch with no open pull request into the branch read is
   passed over for the next (`…--2`, `…--3`), whoever made it, up to twenty names; when all are taken the sending
