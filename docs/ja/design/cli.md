@@ -799,6 +799,7 @@ hold は、置かれたノードがどうなっても、解除されるまで残
   ```
 
 - `--tag` はこの報告を絞り込まない。報告はポリシーについてのもので、ノードについてのものではない。
+- 部分は `inka review --policy` で受け入れる(「[ポリシーのレビュー](#ポリシーのレビュー)」)。
 - `inka review --list` は、一覧のいちばん最後に同じ行を示す。ポリシーが正式なら何も示さない。
   対話的なレビューは、終了時に、ほかのすべてのあとで同じ行を示す。その場合も、ファイルにあるバージョンの
   もとで記録する。
@@ -835,6 +836,226 @@ hold は、置かれたノードがどうなっても、解除されるまで残
   `; a version named as replaced is not formal` を付ける。そのあとに、`, kept out by holds on current` の形で、
   そのようなバージョンを正式にさせない hold のある部分を続ける。そのバージョン自身の部分でも、そのバージョンが拠っているバージョンの部分でも、
   各部分を 1 度ずつ示す。
+
+## ポリシーのレビュー
+
+`inka review --policy` は、ノードの代わりに、ファイルにあるポリシーの部分をレビューする(`policy-language.md`、
+ポリシーのレビュー)。ノードのレビューと同じ 3 つの形がある。一覧、コマンドラインでの 1 つの判断、端末での
+セッションである。表示する内容は、core が、論証、レコード、置き換えるバージョンとして述べられたバージョンから
+計算する。レコードはすべて core を通して作る。
+
+| 形 | 引数 |
+| --- | --- |
+| 変わった部分の一覧 | `--policy --list [--verbose] [--replaces <version>]` |
+| 部分への Accept | `--policy <part> --accept [--comment <text>] [--replaces <version>]` |
+| 部分への Place hold | `--policy <part> --hold --comment <text> [--replaces <version>]` |
+| 部分への Abstain | `--policy <part> --abstain [--comment <text>] [--replaces <version>]` |
+| hold への Abstain | `--policy --abstain --on <hold> [--comment <text>] [--replaces <version>]` |
+| Release hold | `--policy --release <hold> --comment <text> [--replaces <version>]` |
+| セッション | `--policy [--all] [--replaces <version>]` |
+
+- 部分は、レコードが示す名前で指定する。`role:<name>`、`phases`、`current`、`list`、または
+  `rule:<heading>` である。見出しは正規形の文面で書く。たとえば `"rule:accept * #power"` である。
+  ポリシーにない部分は拒否する。`` error: the policy has no part `role:nobody` `` と示す。
+- `--policy` は、ノードについてのフラグとは組み合わせられない。`--tag`、`--state`、`--namespace`、`--order`、
+  `--sign-holds`、`--resolved`、`--dismiss`、`--reattach` と `--to` である。`--replaces` は `--policy` と
+  だけ組み合わせる。どれも使い方の誤りであり、終了コード 2 で終了する。
+- `--as` は、ノードのレビューと同じように受け取る。一覧とセッションは、これでレビューする人自身の判断を読む。
+- フォーマット 2 のプロジェクトと、ポリシーを指定していないフォーマット 3 のプロジェクトでは、どの形も 1 で
+  失敗する。`error: the project has no policy: a part of the policy is recorded on in format 3 only` と示す。
+- 部分への hold は、ノードへの hold と同じように指定する(hold の指定)。識別子か、その先頭の 8 桁以上で
+  指定し、部分に記録された hold の中から探す。
+
+### 置き換えるバージョン
+
+部分へのレコードはすべて、ファイルにあるポリシーが置き換えるバージョンを示す。それを述べるのは、記録する人である
+(`policy-language.md`、ポリシーのレビュー)。3 つの形は同じ方法でこれを決める。そのために git の履歴は
+読まない。
+
+- `--replaces <version>` で述べる。最初のバージョンとやり直しには `none` を、それ以外にはバージョンのハッシュの
+  全体か、その先頭の 8 桁以上を指定する。先頭の桁は、保存されたバージョンのうち 1 つだけのハッシュの先頭で
+  あるときに使える。そう読めないものは拒否する。
+  `` error: `latest` does not name a version: --replaces takes `none`, the hash of a version, `sha256:` and 64 hex
+  digits, or the first 8 or more of the digits `` と示す。
+- `--replaces` がなければ、レコードから 1 つに決まるバージョンを使う。ファイルにあるポリシーの部分への受け入れが
+  すでに示しているバージョンが 1 つだけなら、そのバージョンである。示されたバージョンがなければ、置き換えられて
+  いない正式なバージョンが 1 つだけのときに、そのバージョンである。正式なバージョンが 1 つもなければ、
+  バージョンなしである。受け入れが示すバージョンのうち数えるのは、置き換えられていない正式なバージョンだけである。
+  以前の変更で入った部分への受け入れは、その変更が置き換えたバージョンを示しているからである。
+- やり直し(正式なバージョンがあるのに、何も置き換えないこと)は、受け入れがすでにそれを示していても、
+  提案しない。`--replaces none` で述べる。
+- レコードから 1 つに決まらないとき(同じバージョンを置き換えた 2 つのブランチをマージしたあとなど)、一覧と
+  コマンドラインでの判断は 1 で失敗し、選択肢を並べる。何も書かない。
+  `error: the records do not say which version the policy in the file replaces; state it with one of: --replaces
+  sha256:…, --replaces sha256:…, --replaces none (a restart)` と示す。セッションは、代わりに尋ねる。
+- 述べられたバージョンが正式であることは core が確かめ、正式でなければ拒否する。
+  `error: the policy in the file cannot replace sha256:…: it is not a formal version of the policy` と示す。
+  そのバージョンを述べるべきだったかどうかは、履歴との照合が確かめる
+  (「[レコードと履歴の照合](#レコードと履歴の照合)」)。
+- ファイルにあるバージョンが正式になったあとは、何も置き換えない。その部分へのレコードは、そのバージョン自身を示す。
+  このとき `--replaces` は読まず、そのことを 1 行で示す。
+  `--replaces is not read: the version in the file is formal, and a record on a part of it names that version
+  itself` である。
+
+### 一覧
+
+`inka review --policy --list` は、何を置き換えるか、それに対して変わった部分、部分に適用中の hold を出力する。
+何も書かない。
+
+```text
+the policy in the file, version sha256:…, replaces version sha256:…
+parts that changed: 3
+
+── [1/3] rule:accept * #power ── changed ── acceptances missing ────────────────
+   rule:accept * #power: the acceptances do not meet the rule `accept policy` of that version
+   your last judgement on it: abstain
+
+  accept * #power {
+-     require: role(lead, 1)
++     require: role(chief, 1) or role(lead, 1)
+  }
+
+selects 1 node; the requirement of 1 changes
+
+── [2/3] rule:accept objective * ── added ── acceptances missing ───────────────
+   rule:accept objective *: the acceptances do not meet the rule `accept policy` of that version
+
++ accept objective * {
++     require: any(2)
++ }
+
+selects 1 node; the requirement of 1 changes
+
+── [3/3] list ── changed ── no acceptance missing ──────────────────────────────
+
+  role chief
+  role lead
+  accept * #power
++ accept objective *
+  accept policy
+
+holds in force on parts: 1
+  list: on hold by ? erin in inka review: a rule is missing
+    hold sha256:…
+```
+
+- 最初の行は `the policy in the file, version sha256:…, replaces version sha256:…` である。最初のバージョンでは
+  `… replaces no version: a first version`、正式なバージョンがあるときは `… replaces no version: a restart` と
+  なる。ファイルにあるバージョンが正式なら、`the policy is accepted: version sha256:… is formal` となり、
+  部分は並べず、適用中の hold が続く。
+- 並べるのは変わった部分だけである。ファイルにあるポリシーの部分のうち、置き換えるバージョンが同じハッシュで
+  持たないものを、正規形の順に並べる。何も置き換えないときは、すべての部分を並べる。置き換えるバージョンに
+  その名前の部分がなければ `added`、あれば `changed` とする。削除された規則は、ファイルに部分を持たない。
+  その削除は `list` を変える。
+- 部分のヘッダは `acceptances missing` か `no acceptance missing` を示す。足りないものは、その下に `inka eval` と
+  同じ言葉で示す。置き換えるバージョンの `accept policy` 規則のうち受け入れが満たしていないもの、または
+  `no acceptance` である。`your last judgement on it:` は、いまの文面の部分への、置き換えるバージョンを示す
+  レビューする人自身の最後の accept、hold、abstain を、あるときに示す。
+- 続いて、正規形の差分を行ごとに示す。なくなった行には `-`、新しい行には `+` を付け、残った行には何も
+  付けない。追加された部分は、すべての行が `+` である。
+- 規則については、その規則が選ぶノードの数と、要件が変わるノードの数を 1 行で示す(`policy-language.md`、
+  規則が何を変えるか)。`selects 3 nodes; the requirement of 1 changes` である。ポリシーの部分についての規則は
+  ノードを選ばないので、代わりに、その規則が自分のバージョンの中で選ぶ部分を示す。
+  `selects these parts of its own version: role:chief, list` である。
+- ほかの部分とともに示す規則は、名前を付けて示す。削除された規則は `list` とともに示す。
+  `` removed rule `accept fiat *`: selects 1 node; the requirement of 1 changes `` である。文面が同じで、
+  `when` が片方の `current` でだけ成り立つためにノードに求めるものが変わる規則は、`current` とともに示す。
+  `current` が変わっていなければ `phases` とともに示す。
+  `` rule `accept fiat * when phase >= pdr`, whose text is the same: selects 1 node; the requirement of 1
+  changes `` である。
+- `--verbose` を付けると、要件が変わるノードを規則のあとに 1 つずつ示す。ノードの id、モード、description の
+  冒頭を示し、続いて、前に求められていたものと、あとで求められるものを示す。同じラベルの規則を 1 行に 1 つ、
+  見出し、`require`、フィルタとともに並べる。規則がなければ `the built-in requirement` とする。フィルタ
+  `fresh` を持つ規則の行は、どのフェーズのレコードを残すかで終える。そのバージョンの `current` である。
+  `` after: `accept cell`: any(1); only: fresh (fresh: of phase cdr) `` となる。
+
+  ```text
+  selects 1 node; the requirement of 1 changes
+    leaf (fiat): the leaf is given
+      before: the built-in requirement
+      after: `accept * #power`: role(lead, 1); only: signed
+  ```
+
+- 最後に、ファイルにあるバージョンの部分に適用中の hold を、`inka eval` と同じ言葉で示し、その下に識別子を
+  示す。hold がなければ何も示さない。
+
+### 部分への 1 つの判断
+
+部分に判断のフラグを付けると、その判断を 1 つ記録して終了する。`frontend` は `review-args` である。
+
+- レコードについて 1 行を出力し、そのレコードが示すバージョンを示す。
+  `recorded accept of role:lead, replacing version sha256:… in records/carol.jsonl`、または
+  `…, replacing no version in …` である。正式なバージョンの部分へのレコードでは
+  `recorded hold of list, on version sha256:… of the policy, which is formal in records/erin.jsonl` となる。
+- hold についてのレコードは hold を示し、括弧の中にその hold がある部分を示す。
+  `recorded release of sha256:… (on role:lead), replacing version sha256:… in records/carol.jsonl` である。
+- 規則は、すべてのレコードに共通のものである(`spec.md` の「記録」)。`--comment` のない `--hold` と `--release` は
+  拒否する。いまの文面の同じ部分への、そのレビューする人の 2 つめ以降のレコードも、コメントがなければ拒否する。
+  受け入れは、数えられるかどうかにかかわらず記録する。どの受け入れがバージョンを正式にするかは、評価が読む。
+- 正式なバージョンの部分にも hold を置ける。そのバージョンは正式なままである
+  (「[受け入れられていないポリシー](#受け入れられていないポリシー)」)。
+- 証明書だけを持つデバイスは、部分へのレコードを記録しない。拒否のメッセージがそのことを示す。
+
+### セッション
+
+判断のフラグを付けない `inka review --policy --as <reviewer>` は、端末で部分を 1 つずつ辿る。ここで作った
+レコードの `frontend` は `review` である。標準入力が端末でなければ、1 で拒否する。
+`` error: standard input is not a terminal; use --policy --list to see the parts that changed, or the flag of a
+decision to record one, such as `--policy <part> --accept` or `--policy <part> --hold --comment "..."` `` と示す。
+このセッションは defeater を登録せず、hold が届いていない場所を覆うこともしない。書くのは、レビューする人が決めたものだけである。
+
+- 何かを書く前に、セッションは置き換えるバージョンを示して尋ねる。`--replaces` が述べたバージョンか、レコードから
+  1 つに決まるバージョンである。
+
+  ```text
+  this change replaces version sha256:…
+  [y]es  [c]hange  [q]uit >
+  ```
+
+  最初のバージョンでは `this change replaces no version: a first version`、やり直しでは
+  `this change replaces no version: a restart` となる。
+- `[c]hange` は選択肢を並べる。置き換えられていない正式なバージョンをそれぞれ並べ、最後にバージョンなしを並べる。
+  答えはその番号か `q` である。レコードから 1 つに決まらないときは、
+  `the records do not say which version this change replaces` と示し、すぐにこの一覧を表示する。
+
+  ```text
+  the version this change replaces:
+    1. version sha256:…
+    2. version sha256:…
+    3. no version: a restart
+  number, or [q]uit >
+  ```
+
+- 続いて、変わった部分のうちレビューする人がまだ判断していないものを、一覧と同じように 1 つずつ表示する。
+  それぞれ `[a]ccept`、`place [h]old`、`a[b]stain`、`[s]kip`、`[q]uit` を受け取る。ノードの要件を変える規則が
+  ある部分は `[o]pen effect` も受け取る。これは `--verbose` と同じようにそのノードを出力し、もう一度尋ねる。
+- レビューする人が判断済みのために表示しない部分があるときは、その数を 1 行で示す。
+  `parts that changed: 3; 1 you have judged, not asked about (--all asks about them)` である。`--all` を付けると、
+  変わった部分をすべて表示する。
+- hold はコメントを尋ねる。コメントは必須である。いまの文面の同じ部分への、そのレビューする人の 2 つめ以降の
+  レコードは、理由を示さなければならない。規則の文を出力してコメントを尋ね、そのコメントを付けて記録する。
+  コメントがなければ、その部分を飛ばす。
+- レコードを 1 つ記録するたびにプロジェクトを読み直し、次の部分をそのときの内容で表示する。プロジェクトが
+  変わったために拒否されたレコードは作らず、その部分をいまの内容でもう一度表示する。ファイルにあるポリシーが
+  セッションの開始時のバージョンでなくなったら、セッションを終え、コマンドは 1 で終了する。
+  `` error: the policy in the file was version sha256:… when the session started and is version sha256:… now:
+  the session ends here; start `inka review --policy` again to review it as it is now `` と示す。
+- セッションの途中でファイルにあるバージョンが正式になったら、残りの部分は尋ねない。正式なバージョンの部分への
+  レコードは、何を置き換えるかをもう示さないからである。その数を 1 行で示す。
+  `the version in the file is formal now: 2 parts are not asked about` である。
+- 部分のあと、部分に適用中の hold を 1 つずつ、罫線の行 `── hold on role:lead ──` の下に表示する。誰が置いたか、
+  理由、識別子を示す。それぞれ `re[l]ease hold`、`a[b]stain`、`[s]kip`、`[q]uit` を受け取る。release は
+  コメントを尋ねる。このセッションでレビューする人が置いた hold と、レビューする人が abstain した hold は尋ねず、
+  その数を 1 行で示す。
+  `holds in force on parts: 2; 1 you placed in this session or have abstained on, not asked about` である。
+- セッションの開始時にファイルにあるバージョンが正式なら、
+  `the policy is accepted: version sha256:… is formal` と `no part of the policy has changed` を示し、hold だけを
+  辿る。
+- セッションは `decisions recorded: N` で終わる。続いて
+  `the policy is accepted: version sha256:… is formal` を示す。バージョンが正式でないあいだは、`inka eval` が
+  それについて示す行を示す(「[受け入れられていないポリシー](#受け入れられていないポリシー)」)。
+  判断をしたのに記録できなかったものがあれば 1 で終了し、それ以外は 0 で終了する。レビューする人が途中で
+  やめたときも 0 である。
 
 ## レコードと履歴の照合
 

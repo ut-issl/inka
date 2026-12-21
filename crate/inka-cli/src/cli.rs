@@ -59,6 +59,9 @@ pub enum LoginProvider {
 }
 
 /// A top-level `inka` subcommand.
+// Parsed once for each run of the program: the size of `Review`, which has
+// a flag for each form and each decision, costs nothing worth a box.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Create a new project: a manifest, a values file, and a starter
@@ -130,7 +133,8 @@ pub enum Command {
         online: bool,
     },
     /// Review the targets: list the queue, walk it interactively, record
-    /// one decision on one target, or sign unsigned holds again.
+    /// one decision on one target, or sign unsigned holds again. With
+    /// --policy, review the parts of the policy in the same three forms.
     #[command(group = ArgGroup::new("decision").args([
         "accept", "resolved", "hold", "abstain", "dismiss", "release", "reattach",
     ]))]
@@ -185,6 +189,21 @@ pub enum Command {
         /// leaves-up (the default), roots-down, file or id.
         #[arg(long, value_name = "ORDER", default_value = "leaves-up", conflicts_with_all = ["sign_holds", "target", "decision", "on", "to", "comment"], value_parser = clap::value_parser!(inka_core::queue::QueueOrder))]
         order: inka_core::queue::QueueOrder,
+        /// Review the parts of the policy instead of the nodes: with
+        /// --list, the parts that changed against the version replaced;
+        /// with a part and the flag of a decision, one record on that
+        /// part; with neither, the parts one at a time on a terminal. A
+        /// part is named as a record names it: `role:<name>`, `phases`,
+        /// `current`, `list` or `rule:<heading>`.
+        #[arg(long, conflicts_with_all = ["sign_holds", "tags", "states", "namespaces", "order", "resolved", "dismiss", "reattach", "to"])]
+        policy: bool,
+        /// The version of the policy the one in the file replaces, which
+        /// every record on a part names: `none` for a first version or a
+        /// restart, or the hash of a formal version, in full or by the
+        /// first 8 or more of its digits. Without it, the one version the
+        /// store puts forward is taken, when there is one.
+        #[arg(long, value_name = "VERSION", requires = "policy", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        replaces: Option<String>,
         #[command(flatten)]
         decision: ReviewFlags,
     },
@@ -572,6 +591,66 @@ mod tests {
                 "{args:?}"
             );
         }
+    }
+
+    #[test]
+    fn review_takes_policy_with_a_list_a_decision_on_a_part_or_neither() {
+        // Act / Assert: the three forms parse, each with `--replaces`.
+        for rest in [
+            vec!["--list", "--verbose"],
+            vec!["--all"],
+            vec!["rule:accept * #power", "--accept"],
+            vec!["list", "--hold", "--comment", "why"],
+            vec!["--release", "aaaaaaaa", "--comment", "why"],
+            vec!["--abstain", "--on", "aaaaaaaa"],
+            vec![],
+        ] {
+            let mut args = vec!["inka", "review", "--policy", "--replaces", "none"];
+            args.extend(rest.iter().copied());
+            let parsed = Cli::try_parse_from(&args).expect("it parses");
+            assert!(
+                matches!(
+                    &parsed.command,
+                    Command::Review { policy: true, replaces: Some(replaces), .. }
+                        if replaces == "none"
+                ),
+                "{args:?}"
+            );
+        }
+
+        // What is about nodes does not go with it, nor `--replaces`
+        // without it.
+        for args in [
+            vec!["inka", "review", "--policy", "--tag", "power"],
+            vec!["inka", "review", "--policy", "--state", "on-hold"],
+            vec!["inka", "review", "--policy", "--namespace", "power"],
+            vec!["inka", "review", "--policy", "--order", "id"],
+            vec!["inka", "review", "--policy", "--sign-holds"],
+            vec!["inka", "review", "--policy", "leaf", "--resolved"],
+            vec!["inka", "review", "--policy", "leaf", "--dismiss"],
+            vec![
+                "inka",
+                "review",
+                "--policy",
+                "--reattach",
+                "aaaaaaaa",
+                "--to",
+                "leaf",
+            ],
+        ] {
+            let error = Cli::try_parse_from(&args).expect_err("the flags do not go together");
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{args:?}"
+            );
+        }
+        let error = Cli::try_parse_from(["inka", "review", "--list", "--replaces", "none"])
+            .expect_err("--replaces needs --policy");
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
     }
 
     #[test]

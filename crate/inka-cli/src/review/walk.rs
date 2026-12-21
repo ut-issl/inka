@@ -65,13 +65,13 @@ pub(super) const fn offer(before: &'static str, key: char, after: &'static str) 
 
 // The words are those of the documents; a key means one thing wherever it
 // is offered.
-const ACCEPT: Offer = offer("", 'a', "ccept");
+pub(super) const ACCEPT: Offer = offer("", 'a', "ccept");
 const MARK_RESOLVED: Offer = offer("mark ", 'r', "esolved");
 const NOT_RESOLVED: Offer = offer("", 'n', "ot resolved");
-const PLACE_HOLD: Offer = offer("place ", 'h', "old");
-const ABSTAIN: Offer = offer("a", 'b', "stain");
+pub(super) const PLACE_HOLD: Offer = offer("place ", 'h', "old");
+pub(super) const ABSTAIN: Offer = offer("a", 'b', "stain");
 const DISMISS: Offer = offer("d", 'i', "smiss");
-const RELEASE_HOLD: Offer = offer("re", 'l', "ease hold");
+pub(super) const RELEASE_HOLD: Offer = offer("re", 'l', "ease hold");
 const REATTACH_HOLD: Offer = offer("r", 'e', "attach hold");
 const CHANGE_DECISION: Offer = offer("", 'c', "hange decision");
 const RAISE_DEFEATER: Offer = offer("raise ", 'd', "efeater");

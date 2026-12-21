@@ -221,7 +221,7 @@ fn on_the_side(argument: &Argument, target: &str, wanted: Side) -> Result<(), St
 }
 
 /// The fewest digits a hold is named by.
-const SHORTEST_PREFIX: usize = 8;
+pub(super) const SHORTEST_PREFIX: usize = 8;
 
 /// The identifier a hold is named by on the command line: in full, as
 /// `sha256:<64 hex digits>`, or by the first eight or more of its digits when
@@ -232,26 +232,10 @@ const SHORTEST_PREFIX: usize = 8;
 /// among the holds recorded in the store, released ones included, so that
 /// the rules say of a released one that it is.
 fn hold_named(context: &Reviewer<'_>, format: Format, named: &str) -> Result<RecordId, String> {
-    if let Ok(id) = named.parse::<RecordId>() {
-        return Ok(id);
-    }
-    let digits = named.strip_prefix("sha256:").unwrap_or(named);
-    // All of the digits without `sha256:` in front are the identifier too.
-    if let Ok(id) = format!("sha256:{digits}").parse::<RecordId>() {
-        return Ok(id);
-    }
-    let shaped = digits.len() >= SHORTEST_PREFIX
-        && digits.len() < 64
-        && digits
-            .chars()
-            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c));
-    if !shaped {
-        return Err(format!(
-            "`{}` does not name a hold: a hold is named by the identifier of its record, \
-             `sha256:` and 64 hex digits, or by the first {SHORTEST_PREFIX} or more of the digits",
-            sanitize(named)
-        ));
-    }
+    let digits = match hold_name(named)? {
+        HoldName::Full(id) => return Ok(id),
+        HoldName::Prefix(digits) => digits,
+    };
     let recorded = records::load_with(
         context.records_dir,
         format,
@@ -272,17 +256,56 @@ fn hold_named(context: &Reviewer<'_>, format: Format, named: &str) -> Result<Rec
     one_of(digits, &holds)
 }
 
+/// What names a hold on the command line.
+pub(super) enum HoldName<'a> {
+    /// The identifier in full.
+    Full(RecordId),
+    /// The first digits of the identifier, eight or more.
+    Prefix(&'a str),
+}
+
+/// How `named` names a hold, or that it names none: it is neither an
+/// identifier nor the start of one.
+pub(super) fn hold_name(named: &str) -> Result<HoldName<'_>, String> {
+    if let Ok(id) = named.parse::<RecordId>() {
+        return Ok(HoldName::Full(id));
+    }
+    let digits = named.strip_prefix("sha256:").unwrap_or(named);
+    // All of the digits without `sha256:` in front are the identifier too.
+    if let Ok(id) = format!("sha256:{digits}").parse::<RecordId>() {
+        return Ok(HoldName::Full(id));
+    }
+    if is_prefix(digits) {
+        return Ok(HoldName::Prefix(digits));
+    }
+    Err(format!(
+        "`{}` does not name a hold: a hold is named by the identifier of its record, \
+         `sha256:` and 64 hex digits, or by the first {SHORTEST_PREFIX} or more of the digits",
+        sanitize(named)
+    ))
+}
+
+/// Whether `digits` can be the start of a hash, short of the whole: eight
+/// or more hex digits in lowercase, and fewer than 64.
+pub(super) fn is_prefix(digits: &str) -> bool {
+    digits.len() >= SHORTEST_PREFIX
+        && digits.len() < 64
+        && digits
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+}
+
 /// A recorded hold, as a prefix is looked up among them.
-struct Named {
-    id: RecordId,
-    by: Judge,
-    target: String,
+pub(super) struct Named {
+    pub(super) id: RecordId,
+    pub(super) by: Judge,
+    pub(super) target: String,
 }
 
 /// The one hold of `holds` whose identifier starts with `digits`, or why
 /// there is not one: none does, or several do, which are then listed so
 /// that one can be named by more digits.
-fn one_of(digits: &str, holds: &[Named]) -> Result<RecordId, String> {
+pub(super) fn one_of(digits: &str, holds: &[Named]) -> Result<RecordId, String> {
     let prefix = format!("sha256:{digits}");
     let matching: Vec<&Named> = holds
         .iter()
