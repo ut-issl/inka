@@ -323,6 +323,51 @@ phases { draft, pdr, cdr }
 }
 
 #[test]
+fn a_record_by_account_never_takes_away_reviewers_who_hold_the_role_by_name() {
+    // Arrange: the lead is `alice` and `bob`, and one account signs an
+    // acceptance under each name, which the counting tells apart.
+    let by_name = "\
+role lead for #power { alice, bob }
+phases { draft, pdr, cdr }
+";
+    let rules = "accept fiat * {\n    require: role(lead, 2)\n}\n";
+    let mut project = project_declaring(by_name, rules);
+    let first = project.policy_version();
+    accept_signed(
+        &mut project,
+        &device("alice", Provider::GitHub, "1001"),
+        "cell",
+    );
+    accept_signed(
+        &mut project,
+        &device("bob", Provider::GitHub, "1001"),
+        "cell",
+    );
+    let two_names = project.evaluate();
+
+    // Act: the next version names the lead by account, and the account
+    // accepts again under a third name.
+    policy_declaring(
+        &project,
+        "role lead for #power { id(github:1001), id(github:2002) }\n\
+         phases { draft, pdr, cdr }\n",
+        "pdr",
+        rules,
+    );
+    project.adopt_policy("founder", first);
+    accept_signed(
+        &mut project,
+        &device("carol", Provider::GitHub, "1001"),
+        "cell",
+    );
+    let with_the_account = project.evaluate();
+
+    // Assert: adding a record does not undo a requirement that was met.
+    assert!(is_good(&two_names, "cell"));
+    assert!(is_good(&with_the_account, "cell"));
+}
+
+#[test]
 fn including_an_id_is_met_by_a_signed_record_of_that_account() {
     // Arrange
     let rules = "accept fiat * {\n    require: including(id(github:1001))\n}\n";

@@ -1039,17 +1039,7 @@ fn signed_on_a_rule_on_the_policy_leaves_out_an_unsigned_acceptance_of_a_part() 
     // Act: `erin` accepts the changed part unsigned, then signed.
     project.accept_part("erin", "phases", stated(&first));
     let unsigned = missing(&project);
-    let key = test_issuer::device_key(4);
-    let certificate = test_issuer::Grant {
-        reviewer: "erin",
-        provider: Provider::GitHub,
-        account: "1001",
-        display_name: "Erin",
-        valid_after: 0,
-        valid_before: u64::MAX,
-    }
-    .issue(key.public_key(), &test_issuer::current());
-    let device = Device::new(key, certificate, Issuers::shipped(), 0).expect("the device signs");
+    let device = device("erin", "1001");
     project
         .apply_on_part_signed(
             "erin",
@@ -1064,6 +1054,60 @@ fn signed_on_a_rule_on_the_policy_leaves_out_an_unsigned_acceptance_of_a_part() 
 
     // Assert
     assert_eq!(unsigned, [unmet("phases", "accept policy")]);
+    assert!(is_formal(&project));
+}
+
+/// A device of `reviewer`, whose certificate names the account `account`
+/// of GitHub.
+fn device(reviewer: &str, account: &str) -> Device {
+    let key = test_issuer::device_key(4);
+    let certificate = test_issuer::Grant {
+        reviewer,
+        provider: Provider::GitHub,
+        account,
+        display_name: reviewer,
+        valid_after: 0,
+        valid_before: u64::MAX,
+    }
+    .issue(key.public_key(), &test_issuer::current());
+    Device::new(key, certificate, Issuers::shipped(), 0).expect("the device signs")
+}
+
+#[test]
+fn a_part_is_accepted_for_a_role_by_the_account_its_id_names() {
+    // Arrange: the chief, an account, accepts the parts of the policy.
+    let rules = "role chief { id(github:1001) }\nphases { draft, pdr }\ncurrent draft\n\n\
+                 accept policy {\n    require: role(chief)\n}\n";
+    let mut project = founded(rules);
+    let first = version(&project);
+    write(
+        &project,
+        &rules.replace("{ draft, pdr }", "{ draft, pdr, cdr }"),
+    );
+    let accept = |project: &mut Project, device: Option<&Device>, reviewer: &str| {
+        project
+            .apply_on_part_signed(
+                reviewer,
+                device,
+                PartOperation::Accept {
+                    part: "phases".to_owned(),
+                    comment: None,
+                },
+                stated(&first),
+            )
+            .expect("an acceptance of the part");
+    };
+
+    // Act: unsigned, then signed by another account, then by the account.
+    accept(&mut project, None, "erin");
+    let unsigned = missing(&project);
+    accept(&mut project, Some(&device("erin", "2002")), "erin");
+    let another_account = missing(&project);
+    accept(&mut project, Some(&device("renamed", "1001")), "renamed");
+
+    // Assert
+    assert_eq!(unsigned, [unmet("phases", "accept policy")]);
+    assert_eq!(another_account, [unmet("phases", "accept policy")]);
     assert!(is_formal(&project));
 }
 
