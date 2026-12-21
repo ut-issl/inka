@@ -68,6 +68,12 @@ phases { draft, pdr, cdr }
 /// `current pdr` and `rules`, its counterclaims registered and their
 /// registration holds released.
 fn project(rules: &str) -> Project {
+    project_declaring(DECLARATIONS, rules)
+}
+
+/// As [`project`], with the roles and phases of `declarations` in place of
+/// `DECLARATIONS`.
+fn project_declaring(declarations: &str, rules: &str) -> Project {
     let mut project = Project::new(&[ARGUMENT.to_owned()]);
     fs::write(
         project.dir.path().join("inka.toml"),
@@ -75,7 +81,7 @@ fn project(rules: &str) -> Project {
          files = [\"evidence.json\"]\n\n[policy]\nfile = \"project.inkapolicy\"\n",
     )
     .expect("the manifest writes");
-    policy(&project, "pdr", rules);
+    policy_declaring(&project, declarations, "pdr", rules);
     project.found_policy("founder");
     for hold in project
         .apply("erin", Operation::Register)
@@ -171,17 +177,183 @@ fn queue(project: &Project, reviewer: Option<&str>) -> ReviewQueue {
 }
 
 fn iwata() -> Device {
+    device("iwata", Provider::GitHub, "1001")
+}
+
+/// A device of `reviewer`, whose certificate names `account` at `provider`.
+fn device(reviewer: &str, provider: Provider, account: &str) -> Device {
     let key = test_issuer::device_key(4);
     let certificate = test_issuer::Grant {
-        reviewer: "iwata",
-        provider: Provider::GitHub,
-        account: "1001",
-        display_name: "Iwata",
+        reviewer,
+        provider,
+        account,
+        display_name: reviewer,
         valid_after: 0,
         valid_before: u64::MAX,
     }
     .issue(key.public_key(), &test_issuer::current());
     Device::new(key, certificate, Issuers::shipped(), 0).expect("the device signs")
+}
+
+/// Accepts `target` for the reviewer of `device`, signed with it.
+fn accept_signed(project: &mut Project, device: &Device, target: &str) {
+    let reviewer = device.signer().reviewer().to_owned();
+    let timestamp = project.now();
+    project
+        .apply_signed(
+            &reviewer,
+            Some(device),
+            Operation::Accept {
+                target: target.to_owned(),
+                comment: None,
+            },
+            timestamp,
+        )
+        .expect("a signed acceptance");
+}
+
+/// The roles of the tests of members named by `id(...)`: the lead is the
+/// account 1001 of GitHub.
+const BY_ACCOUNT: &str = "\
+role lead for #power { id(github:1001) }
+phases { draft, pdr, cdr }
+";
+
+#[test]
+fn a_member_named_by_id_is_matched_by_a_signed_record_of_that_account() {
+    // Arrange
+    let rules = "accept fiat * {\n    require: role(lead)\n}\n";
+    let mut project = project_declaring(BY_ACCOUNT, rules);
+
+    // Act: `iwata` accepts unsigned, then signed under another account of
+    // GitHub, then under the same number at Google, and last under the
+    // account the role names.
+    project.accept("iwata", "cell");
+    let unsigned = project.evaluate();
+    accept_signed(
+        &mut project,
+        &device("iwata", Provider::GitHub, "2002"),
+        "cell",
+    );
+    let another_number = project.evaluate();
+    accept_signed(
+        &mut project,
+        &device("iwata", Provider::Google, "1001"),
+        "cell",
+    );
+    let another_provider = project.evaluate();
+    accept_signed(&mut project, &iwata(), "cell");
+    let the_account = project.evaluate();
+
+    // Assert
+    assert_eq!(unmet(&unsigned, "cell"), ["accept fiat *"]);
+    assert_eq!(unmet(&another_number, "cell"), ["accept fiat *"]);
+    assert_eq!(unmet(&another_provider, "cell"), ["accept fiat *"]);
+    assert!(is_good(&the_account, "cell"));
+}
+
+#[test]
+fn a_member_named_by_id_is_matched_under_whatever_name_the_account_signs() {
+    // Arrange
+    let rules = "accept fiat * {\n    require: role(lead)\n}\n";
+    let mut project = project_declaring(BY_ACCOUNT, rules);
+
+    // Act: the account has changed its login name.
+    accept_signed(
+        &mut project,
+        &device("renamed", Provider::GitHub, "1001"),
+        "cell",
+    );
+
+    // Assert
+    assert!(is_good(&project.evaluate(), "cell"));
+}
+
+#[test]
+fn an_account_that_signs_under_two_names_holds_a_role_once() {
+    // Arrange: two of the lead are asked for, and the role names two
+    // accounts.
+    let declarations = "\
+role lead for #power { id(github:1001), id(github:2002) }
+phases { draft, pdr, cdr }
+";
+    let rules = "accept fiat * {\n    require: role(lead, 2)\n}\n";
+    let mut project = project_declaring(declarations, rules);
+
+    // Act: one account accepts under two names, then the other accepts.
+    accept_signed(&mut project, &iwata(), "cell");
+    accept_signed(
+        &mut project,
+        &device("renamed", Provider::GitHub, "1001"),
+        "cell",
+    );
+    let one_account = project.evaluate();
+    accept_signed(
+        &mut project,
+        &device("sato", Provider::GitHub, "2002"),
+        "cell",
+    );
+    let two_accounts = project.evaluate();
+
+    // Assert
+    assert_eq!(unmet(&one_account, "cell"), ["accept fiat *"]);
+    assert!(is_good(&two_accounts, "cell"));
+}
+
+#[test]
+fn an_account_named_by_id_and_by_its_name_holds_a_role_once() {
+    // Arrange: the role names `iwata` and the account `iwata` signs with.
+    let declarations = "\
+role lead for #power { iwata, id(github:1001) }
+phases { draft, pdr, cdr }
+";
+    let rules = "accept fiat * {\n    require: role(lead, 2)\n}\n";
+    let mut project = project_declaring(declarations, rules);
+
+    // Act: the account accepts, then someone gives the name unsigned.
+    accept_signed(&mut project, &iwata(), "cell");
+    let signed_alone = project.evaluate();
+    project.accept("iwata", "cell");
+    let with_the_name_unsigned = project.evaluate();
+
+    // Assert: an unsigned record under the name is another reviewer, as the
+    // counting tells reviewers apart.
+    assert_eq!(unmet(&signed_alone, "cell"), ["accept fiat *"]);
+    assert!(is_good(&with_the_name_unsigned, "cell"));
+}
+
+#[test]
+fn including_an_id_is_met_by_a_signed_record_of_that_account() {
+    // Arrange
+    let rules = "accept fiat * {\n    require: including(id(github:1001))\n}\n";
+    let mut project = project(rules);
+
+    // Act
+    project.accept("iwata", "cell");
+    let unsigned = project.evaluate();
+    accept_signed(&mut project, &iwata(), "cell");
+    let signed = project.evaluate();
+
+    // Assert
+    assert_eq!(unmet(&unsigned, "cell"), ["accept fiat *"]);
+    assert!(is_good(&signed, "cell"));
+}
+
+#[test]
+fn a_role_in_charge_of_a_tag_is_held_by_the_account_its_id_names() {
+    // Arrange
+    let rules = "accept fiat * {\n    require: owner(node)\n}\n";
+    let mut project = project_declaring(BY_ACCOUNT, rules);
+
+    // Act
+    project.accept("iwata", "cell");
+    let unsigned = project.evaluate();
+    accept_signed(&mut project, &iwata(), "cell");
+    let signed = project.evaluate();
+
+    // Assert
+    assert_eq!(unmet(&unsigned, "cell"), ["accept fiat *"]);
+    assert!(is_good(&signed, "cell"));
 }
 
 #[test]

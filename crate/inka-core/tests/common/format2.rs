@@ -187,7 +187,8 @@ impl Project {
             .unwrap_or_else(|rejected| panic!("the project loads: {:?}", rejected.diagnostics))
     }
 
-    fn now(&mut self) -> Timestamp {
+    #[allow(dead_code)]
+    pub fn now(&mut self) -> Timestamp {
         self.clock += 1;
         format!(
             "2026-12-07T{:02}:{:02}:{:02}Z",
