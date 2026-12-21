@@ -38,7 +38,8 @@ interface NodeSpec {
   readonly description: string
   readonly tags: string[]
   readonly root: boolean
-  readonly evidence?: { kind: 'veriq' | 'test'; target: string }
+  /** The evidence reference, with the contract body imported for a test; none unless given. */
+  readonly evidence?: { kind: 'veriq' | 'test'; target: string; body?: string }
   readonly deadline?: { until: string; promote?: Mode }
   /** The side of the node; the pro side unless a test says otherwise. */
   readonly side?: Side | null
@@ -126,7 +127,7 @@ export function snapshot(specs: readonly Spec[]): Snapshot {
         comment: spec.comments.block ?? null,
         description: spec.description,
         evidence: evidence
-          ? { ...evidence, comment: spec.comments[evidence.kind] ?? null }
+          ? { ...evidence, comment: spec.comments[evidence.kind] ?? null, body: evidence.body ?? null }
           : null,
         children:
           entries.length > 0

@@ -1684,7 +1684,7 @@ pub(crate) fn snapshot(
                 blamed_below: count(blamed_below),
                 status,
                 review: review.get(node.id.as_str()).cloned(),
-                local: LocalContent::of(view, node),
+                local: LocalContent::of(view, evidence, node),
                 side: node.side,
                 situation: takes_record
                     .contains(node.id.as_str())
@@ -2374,7 +2374,10 @@ mod tests {
         // Assert
         let right = node(&snapshot, "right");
         let view_node = argument.view.node("right").expect("the view has the node");
-        assert_eq!(right.local, LocalContent::of(&argument.view, view_node));
+        assert_eq!(
+            right.local,
+            LocalContent::of(&argument.view, &argument.evidence, view_node)
+        );
         assert_eq!(
             right.view_hash,
             current_hash(&argument.view, view_node, &argument.evidence).ok()

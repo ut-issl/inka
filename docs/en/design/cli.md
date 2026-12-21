@@ -416,6 +416,9 @@ has the `frontend` value `review`.
   header says why, in the words of a blocked reason: `` no imported test evidence provides `t::contrary` ``.
   `inka review --list` says the same under the target's line: `` evidence not there: no imported test
   evidence provides `t::contrary` ``.
+- A `test` bind whose evidence is imported shows the contract body of the test under `test: "<test-id>"`, in
+  full, in a frame titled `body`. Its line breaks and indentation are kept; a tab becomes four spaces, and a line
+  wider than the terminal is wrapped, never cut.
 - A bind whose test no imported evidence provides is said so in one of two ways, wherever the reason is given:
   `` no imported test evidence provides `t::shown` `` when the project imports evidence that lacks the test, and
   `` the project imports no test evidence: nothing provides `t::shown` `` when its `[evidence]` section names no
