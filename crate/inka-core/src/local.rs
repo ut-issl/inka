@@ -7,17 +7,19 @@
 //! of format 2, of its direct defeaters; nothing deeper.
 //! [`LocalView`](crate::hash::LocalView) is that content arranged for
 //! hashing. [`LocalContent`] is the same content arranged for reading, plus
-//! the two things a reader needs that the hash leaves out on purpose: the ids
-//! and the evidence reference.
+//! what a reader needs that the hash takes in another form or leaves out on
+//! purpose: the ids, the evidence reference and, for a test whose evidence is
+//! imported, the contract body the interface hash is taken of.
 //!
 //! Every surface that shows a target — `inka review` in a terminal, the Web
 //! UI — renders this one structure, so they cannot disagree about what a
 //! target shows or in what order: the comment on the block, the description,
-//! the evidence reference, the supporters, the defeaters, the deadline, each
+//! the evidence reference with the contract body, the supporters, the defeaters, the deadline, each
 //! property under the comment attached to it.
 
 use serde::Serialize;
 
+use crate::evidence::EvidenceSet;
 use crate::view::{ArgumentView, EvidenceKind, Mode, Property, ViewNode};
 
 /// One node's local view, as content to present.
@@ -40,7 +42,8 @@ pub struct LocalContent {
     pub deadline: Option<DeadlineContent>,
 }
 
-/// A bind's evidence reference with the comment on its property.
+/// A bind's evidence reference with the comment on its property, and the
+/// contract body of the test it names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct EvidenceContent {
@@ -48,6 +51,12 @@ pub struct EvidenceContent {
     /// The opaque evidence target, verbatim.
     pub target: String,
     pub comment: Option<String>,
+    /// The contract body of the test, exactly as the imported evidence
+    /// delivers it: an acceptance of the bind binds to it through the
+    /// interface hash, so a reviewer reads it in full. `None` when the
+    /// evidence is not there — the test is not imported, or the reference
+    /// is on veriq — and the bind is then without its evidence.
+    pub body: Option<String>,
 }
 
 /// A list property — `supporters:`, which the hash v1 calls `children:`, or
@@ -102,17 +111,25 @@ impl EvidenceContent {
 }
 
 impl LocalContent {
-    /// The local view of `node`, read from `view`.
+    /// The local view of `node`, read from `view`, with the contract body of
+    /// a test bind read from `evidence`.
     #[must_use]
-    pub fn of(view: &ArgumentView, node: &ViewNode) -> Self {
+    pub fn of(view: &ArgumentView, evidence: &EvidenceSet, node: &ViewNode) -> Self {
         let comments = &node.comments;
         let on = |property: Property| comments.properties.get(&property).cloned();
 
         let evidence = node.evidence.as_ref().map(|reference| {
+            let body = match reference.kind {
+                EvidenceKind::Test => evidence
+                    .get(&reference.target)
+                    .map(|test| test.body.clone()),
+                EvidenceKind::Veriq => None,
+            };
             let mut content = EvidenceContent {
                 kind: reference.kind,
                 target: reference.target.clone(),
                 comment: None,
+                body,
             };
             content.comment = on(content.property());
             content
@@ -226,7 +243,11 @@ mod tests {
         ]);
 
         // Act
-        let content = LocalContent::of(&view, view.node("parent").expect("the parent"));
+        let content = LocalContent::of(
+            &view,
+            &EvidenceSet::default(),
+            view.node("parent").expect("the parent"),
+        );
 
         // Assert
         assert_eq!(content.comment.as_deref(), Some("on the block"));
@@ -256,7 +277,7 @@ mod tests {
         let view = view(vec![node("leaf", Mode::Fiat, &[])]);
 
         // Act
-        let content = LocalContent::of(&view, &view.nodes[0]);
+        let content = LocalContent::of(&view, &EvidenceSet::default(), &view.nodes[0]);
 
         // Assert
         assert_eq!(content.children, None);
@@ -279,7 +300,7 @@ mod tests {
         let view = view(vec![bind]);
 
         // Act
-        let content = LocalContent::of(&view, &view.nodes[0]);
+        let content = LocalContent::of(&view, &EvidenceSet::default(), &view.nodes[0]);
 
         // Assert
         assert_eq!(
@@ -288,8 +309,101 @@ mod tests {
                 kind: EvidenceKind::Veriq,
                 target: "aocs.verify".to_owned(),
                 comment: Some("why this evidence".to_owned()),
+                body: None,
             })
         );
+    }
+
+    /// The evidence of a project that imports one file holding `tests`, each
+    /// a test-id and its contract body.
+    fn imported(tests: &[(&str, &str)]) -> EvidenceSet {
+        let tests: Vec<serde_json::Value> = tests
+            .iter()
+            .map(|(id, body)| {
+                serde_json::json!({
+                    "id": id,
+                    "body": body,
+                    "executions": [{"case": "default", "outcome": "pass"}],
+                })
+            })
+            .collect();
+        let files = crate::storage::InMemory::new();
+        files.put(
+            "evidence.json",
+            serde_json::json!({"v": 1, "tests": tests}).to_string(),
+        );
+        crate::evidence::load_files(
+            std::path::Path::new(""),
+            &[std::path::PathBuf::from("evidence.json")],
+            &files,
+        )
+        .expect("the evidence loads")
+    }
+
+    fn test_bind(target: &str) -> ViewNode {
+        let mut bind = node("bound", Mode::Bind, &[]);
+        bind.evidence = Some(Evidence {
+            kind: EvidenceKind::Test,
+            target: target.to_owned(),
+        });
+        bind
+    }
+
+    #[test]
+    fn a_test_bind_carries_the_contract_body_its_evidence_delivers_verbatim() {
+        // Arrange: a body with the indentation and blank line of source.
+        let body = "#[test]\nfn holds() {\n\n    assert!(true);\r\n}";
+        let evidence = imported(&[("t::holds", body), ("t::other", "fn other() {}")]);
+        let view = view(vec![test_bind("t::holds")]);
+
+        // Act
+        let content = LocalContent::of(&view, &evidence, &view.nodes[0]);
+
+        // Assert: exactly as delivered, line endings included.
+        let shown = content.evidence.expect("a bind has evidence");
+        assert_eq!(shown.body.as_deref(), Some(body));
+    }
+
+    #[test]
+    fn a_test_bind_whose_test_is_not_imported_has_no_body() {
+        // Arrange
+        let view = view(vec![test_bind("t::absent")]);
+
+        // Act: evidence that lacks the test, and evidence never set up.
+        let lacking = LocalContent::of(
+            &view,
+            &imported(&[("t::other", "fn other() {}")]),
+            &view.nodes[0],
+        );
+        let unset = LocalContent::of(&view, &EvidenceSet::default(), &view.nodes[0]);
+
+        // Assert
+        for content in [lacking, unset] {
+            let shown = content.evidence.expect("the reference is still shown");
+            assert_eq!(shown.target, "t::absent");
+            assert_eq!(shown.body, None);
+        }
+    }
+
+    #[test]
+    fn a_veriq_bind_has_no_body_even_when_a_test_shares_its_target() {
+        // Arrange
+        let mut bind = node("bound", Mode::Bind, &[]);
+        bind.evidence = Some(Evidence {
+            kind: EvidenceKind::Veriq,
+            target: "t::holds".to_owned(),
+        });
+        let view = view(vec![bind]);
+
+        // Act
+        let content = LocalContent::of(
+            &view,
+            &imported(&[("t::holds", "fn holds() {}")]),
+            &view.nodes[0],
+        );
+
+        // Assert
+        assert_eq!(content.evidence.expect("a reference").body, None);
     }
 
     #[test]
@@ -307,7 +421,7 @@ mod tests {
         let view = view(vec![fiat]);
 
         // Act
-        let content = LocalContent::of(&view, &view.nodes[0]);
+        let content = LocalContent::of(&view, &EvidenceSet::default(), &view.nodes[0]);
 
         // Assert
         assert_eq!(
@@ -329,7 +443,7 @@ mod tests {
         let view = view(vec![node("parent", Mode::Structure, &["absent"])]);
 
         // Act
-        let content = LocalContent::of(&view, &view.nodes[0]);
+        let content = LocalContent::of(&view, &EvidenceSet::default(), &view.nodes[0]);
 
         // Assert
         let children = content.children.expect("the entry is still listed");
@@ -359,7 +473,7 @@ mod tests {
         ]);
 
         // Act
-        let content = LocalContent::of(&view, &view.nodes[0]);
+        let content = LocalContent::of(&view, &EvidenceSet::default(), &view.nodes[0]);
 
         // Assert: declaration order, each with its description.
         assert_eq!(content.children, None);
@@ -391,7 +505,7 @@ mod tests {
         let view = view(vec![node("leaf", Mode::Fiat, &[])]);
 
         // Act
-        let content = LocalContent::of(&view, &view.nodes[0]);
+        let content = LocalContent::of(&view, &EvidenceSet::default(), &view.nodes[0]);
         let json = serde_json::to_value(&content).expect("serializes");
 
         // Assert: the key is there, and `null`, as for `children`.

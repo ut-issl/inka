@@ -72,8 +72,8 @@ describe('LocalView', () => {
 
 
   test.each(PAYLOADS)('shows %s as text wherever the argument or a record can put it', (_name, payload) => {
-    // Arrange: the payload in every description, comment, evidence target
-    // and record comment a local view shows.
+    // Arrange: the payload in every description, comment, evidence target,
+    // contract body and record comment a local view shows.
     const hostile = snapshot([
       node('target', {
         mode: 'structure',
@@ -85,7 +85,7 @@ describe('LocalView', () => {
       node('bound', {
         mode: 'bind',
         description: payload,
-        evidence: { kind: 'test', target: payload },
+        evidence: { kind: 'test', target: payload, body: payload },
         comments: { test: payload },
       }),
       node('declined', { mode: 'fiat', description: payload }),
@@ -325,6 +325,39 @@ describe('LocalView', () => {
     const contract = screen.getByRole('region', { name: 'Contract content' }).textContent ?? ''
     expect(contract.indexOf('// the golden vectors')).toBeLessThan(contract.indexOf('test:'))
     expect(screen.getByText('"tests/hash.rs::golden"')).toBeInTheDocument()
+  })
+
+  test('shows the contract body of a test in full under its reference, as source', () => {
+    // Arrange: a body with a blank line, indentation and a tab.
+    const text = '#[test]\nfn holds() {\n\n    let margin = 3;\n\tassert!(margin > 0);\n}'
+    const bound = snapshot([
+      node('bound', {
+        mode: 'bind',
+        evidence: { kind: 'test', target: 'tests/margin.rs::holds', body: text },
+      }),
+    ]).nodes[0]!
+
+    // Act
+    render(<LocalView node={bound} />)
+
+    // Assert: all of it, verbatim, inside the contract content and after the reference.
+    const contract = screen.getByRole('region', { name: 'Contract content' })
+    const body = within(contract).getByRole('figure', { name: 'Contract body' })
+    expect(body.querySelector('code')?.textContent).toBe(text)
+    expect(screen.queryByRole('button', { name: /body/i })).toBeNull()
+    const order = contract.textContent ?? ''
+    expect(order.indexOf('"tests/margin.rs::holds"')).toBeLessThan(order.indexOf('fn holds()'))
+  })
+
+  test('shows no body for a bind whose evidence is not there', () => {
+    const bound = snapshot([
+      node('bound', { mode: 'bind', evidence: { kind: 'test', target: 'tests/margin.rs::holds' } }),
+    ]).nodes[0]!
+
+    render(<LocalView node={bound} />)
+
+    expect(screen.getByText('"tests/margin.rs::holds"')).toBeInTheDocument()
+    expect(screen.queryByRole('figure', { name: 'Contract body' })).toBeNull()
   })
 
   test('puts the source of a description one control away from its rendering', async () => {

@@ -579,6 +579,29 @@ a.reference:hover {
   font-size: 13px;
 }
 
+/* The contract body of a test: all of it, as source, nothing clipped or scrolled away. */
+.local__body {
+  margin: -4px 0 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 12px 8px;
+}
+
+.local__body-label {
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+
+.local__body-text {
+  margin: 4px 0 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+}
+
 .local__children {
   margin: 6px 0 0;
   padding: 0 0 0 14px;

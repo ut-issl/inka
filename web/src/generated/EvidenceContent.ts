@@ -2,10 +2,19 @@
 import type { EvidenceKind } from "./EvidenceKind";
 
 /**
- * A bind's evidence reference with the comment on its property.
+ * A bind's evidence reference with the comment on its property, and the
+ * contract body of the test it names.
  */
 export type EvidenceContent = { kind: EvidenceKind,
 /**
  * The opaque evidence target, verbatim.
  */
-target: string, comment: string | null, };
+target: string, comment: string | null,
+/**
+ * The contract body of the test, exactly as the imported evidence
+ * delivers it: an acceptance of the bind binds to it through the
+ * interface hash, so a reviewer reads it in full. `None` when the
+ * evidence is not there — the test is not imported, or the reference
+ * is on veriq — and the bind is then without its evidence.
+ */
+body: string | null, };
