@@ -113,13 +113,21 @@ charge of. A role is declared once.
 
 - A member is a reviewer name — an identifier, or a double-quoted string when it does not fit the identifier
   grammar, as an email address does not — or an account, `id(<provider>:<number>)`, as in `id(github:583231)`.
-  The provider and the number are those a certificate carries (`spec.md`, Identity).
+  The provider and the number are those a certificate carries (`spec.md`, Identity). The provider is `github` or
+  `google`: no certificate names another, so another is an error, in a role and in `including(...)` alike.
 - A name, written either way, must be one a record can carry as its reviewer name: ASCII letters, digits and `.`,
   `_`, `-`, `+`, `@`, with no `.` at either end, and not the name of a device on Windows such as `con`. A string
   such as `"Alice Smith"` matches no record, so it is an error, in a role and in `including(...)` alike.
 - A member named by name is matched by the reviewer name of a record. A login name that was freed can be taken by
   another person, who then holds the role. A member named by `id(...)` is matched only by signed records whose
-  certificate names that provider and that number, so it survives a change of name and cannot be taken over.
+  certificate names that provider and that number, so it survives a change of name and cannot be taken over. The
+  number is compared as it is written, digit for digit.
+- A member named by `id(...)` is one reviewer of the role. An account that signs under two names, having changed
+  its login name, holds the role once, where the counting otherwise tells the two names apart (`spec.md`,
+  Identity). So does an account that the role names both by `id(...)` and by its name. An unsigned record under
+  that name is from another reviewer, as it is everywhere. Where records of one account hold the role by name
+  under one version of the policy and by `id(...)` under another, the account adds no reviewer to those counted
+  by name, and takes none away: a record added never lowers the number.
 - The roles a reviewer holds are read from the version of the policy their record was made under (see
   [Reviewing the policy](#reviewing-the-policy)).
 

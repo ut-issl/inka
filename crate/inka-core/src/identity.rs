@@ -282,7 +282,9 @@ impl Provider {
         }
     }
 
-    fn from_name(name: &str) -> Option<Self> {
+    /// The provider `name` spells, as [`Provider::name`] spells it.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "github" => Some(Provider::GitHub),
             "google" => Some(Provider::Google),

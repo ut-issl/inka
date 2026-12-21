@@ -93,7 +93,12 @@ pub(crate) trait Counted {
     /// The phase it names.
     fn phase(&self) -> Option<&str>;
     /// Whether it is signed and its signature was verified.
-    fn verified(&self) -> bool;
+    fn verified(&self) -> bool {
+        self.account().is_some()
+    }
+    /// The account its verified certificate names, as the provider's name
+    /// and the account's number; none when it is unsigned.
+    fn account(&self) -> Option<(&str, &str)>;
     fn frontend(&self) -> Frontend;
     /// The version of the policy it names, as a digest.
     fn policy_version(&self) -> Option<ViewHash>;
@@ -113,8 +118,10 @@ impl Counted for Record {
         Record::phase(self)
     }
 
-    fn verified(&self) -> bool {
-        self.signature().is_some() && self.signer().is_some()
+    fn account(&self) -> Option<(&str, &str)> {
+        self.signature()?;
+        let signer = self.signer()?;
+        Some((signer.provider().name(), signer.account()))
     }
 
     fn frontend(&self) -> Frontend {
@@ -143,8 +150,10 @@ impl Counted for PartRecord {
         PartRecord::phase(self)
     }
 
-    fn verified(&self) -> bool {
-        self.signature().is_some() && self.signer().is_some()
+    fn account(&self) -> Option<(&str, &str)> {
+        self.signature()?;
+        let signer = self.signer()?;
+        Some((signer.provider().name(), signer.account()))
     }
 
     fn frontend(&self) -> Frontend {
@@ -616,14 +625,7 @@ fn atom_met<R: Counted>(atom: &Atom, set: &[&R], subject: &Subject<'_>, roles: &
     };
     match (atom, subject) {
         (Atom::Any(count), _) => at_least(reviewers(set.iter().copied()), *count),
-        (Atom::Role { name, count }, _) => {
-            let holding = reviewers(
-                set.iter()
-                    .copied()
-                    .filter(|record| holds_role(roles, name, *record)),
-            );
-            at_least(holding, count.unwrap_or(1))
-        }
+        (Atom::Role { name, count }, _) => at_least(holders(roles, name, set), count.unwrap_or(1)),
         (Atom::Including(member), _) => set.iter().any(|record| is_member(&member.value, *record)),
         (Atom::Owner(Owner::Node), Subject::Node(node)) => {
             owner(&|tag| node.tags.iter().any(|carried| carried == tag))
@@ -818,7 +820,7 @@ fn at_least(count: usize, required: u32) -> bool {
     usize::try_from(required).is_ok_and(|required| count >= required)
 }
 
-/// Whether the reviewer of `record` held the role named `name`.
+/// The number of reviewers of `set` who held the role named `name`.
 ///
 /// This is the one place a reviewer's roles are looked up. They are read
 /// from the version of the policy the record names with its `policy_hash`,
@@ -827,11 +829,49 @@ fn at_least(count: usize, required: u32) -> bool {
 /// there. An acceptance by someone who has since left a role still counts
 /// for it, and one given before joining it does not. A record that names no
 /// version, or one that is not formal, holds no role.
-fn holds_role<R: Counted>(roles: &Roles, name: &str, record: &R) -> bool {
-    roles
-        .then(record)
-        .and_then(|then| then.get(name))
-        .is_some_and(|role| is_among(role, record))
+///
+/// A member named by `id(...)` is one reviewer: the records that hold the
+/// role by their account count once for each account, under whatever names
+/// they were signed. The others hold it by their name, and are told apart as
+/// the counting tells reviewers apart. An account that a record holding the
+/// role by name carries too is counted there and not again. The number
+/// never falls when a record is added: a record by account adds its account
+/// or nothing, and a record by name adds a reviewer where it takes over an
+/// account.
+fn holders<R: Counted>(roles: &Roles, name: &str, set: &[&R]) -> usize {
+    let mut accounts: Vec<(&str, &str)> = Vec::new();
+    let mut by_name: Vec<&R> = Vec::new();
+    for record in set.iter().copied() {
+        let Some(role) = roles.then(record).and_then(|then| then.get(name)) else {
+            continue;
+        };
+        match record.account() {
+            Some(account) if names_account(role, account) => {
+                if !accounts.contains(&account) {
+                    accounts.push(account);
+                }
+            }
+            _ if is_among(role, record) => by_name.push(record),
+            _ => {}
+        }
+    }
+    let by_account_alone = accounts
+        .iter()
+        .filter(|account| {
+            !by_name
+                .iter()
+                .any(|record| record.account() == Some(**account))
+        })
+        .count();
+    by_account_alone + reviewers(by_name.into_iter())
+}
+
+/// Whether a member of `role` is `account`, named by `id(...)`.
+fn names_account(role: &Role, account: (&str, &str)) -> bool {
+    role.members.iter().any(|member| match &member.value {
+        Member::Account { provider, number } => (provider.as_str(), number.as_str()) == account,
+        Member::Name(_) => false,
+    })
 }
 
 /// Whether the reviewer of `record` is among the members of `role`.
@@ -845,12 +885,14 @@ fn is_among<R: Counted>(role: &Role, record: &R) -> bool {
 ///
 /// A member named by name is matched by the reviewer name of a record,
 /// signed or not, as the counting compares names ([`same_name`]). A member
-/// named by `id(...)` is matched by a signed record whose certificate names
-/// that provider and number; that is not read yet, so no record is such a
-/// member.
+/// named by `id(...)` is matched by a signed record whose verified
+/// certificate names that provider and that number, under whatever name:
+/// the number is compared as it is written, digit for digit.
 fn is_member<R: Counted>(member: &Member, record: &R) -> bool {
     match member {
         Member::Name(name) => same_name(name, record.reviewer()),
-        Member::Account { .. } => false,
+        Member::Account { provider, number } => {
+            record.account() == Some((provider.as_str(), number.as_str()))
+        }
     }
 }

@@ -18,6 +18,7 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::Block;
 use crate::deadline::listing;
 use crate::graph::Side;
+use crate::identity::Provider;
 use crate::manifest::PhasesSection;
 use crate::record::v2::{Frontend, approver_name, same_name};
 use crate::source::{Diagnostics, Error, Span, Spanned, Warning};
@@ -134,16 +135,33 @@ impl<'a, D> Checker<'a, D> {
     /// ([`approver_name`]): no record matches such a member, so it names no
     /// one.
     fn member(&mut self, member: &Member, span: Span) {
-        if let Member::Name(name) = member
-            && let Err(reason) = approver_name(name)
-        {
-            self.error(
-                span,
-                format!(
-                    "no record can carry the name `{}` as its reviewer: {reason}",
-                    print::member(member)
-                ),
-            );
+        match member {
+            Member::Name(name) => {
+                if let Err(reason) = approver_name(name) {
+                    self.error(
+                        span,
+                        format!(
+                            "no record can carry the name `{}` as its reviewer: {reason}",
+                            print::member(member)
+                        ),
+                    );
+                }
+            }
+            // An account is matched by the certificate of a signed record,
+            // which names one of the providers an issuer signs for.
+            Member::Account { provider, .. } => {
+                if Provider::from_name(provider).is_none() {
+                    self.error(
+                        span,
+                        format!(
+                            "no certificate names an account of `{provider}`: the provider is \
+                             `{}` or `{}`",
+                            Provider::GitHub,
+                            Provider::Google
+                        ),
+                    );
+                }
+            }
         }
     }
 
@@ -892,7 +910,7 @@ impl Reading<'_> {
 fn can_be_carried(member: &Member) -> bool {
     match member {
         Member::Name(name) => approver_name(name).is_ok(),
-        Member::Account { .. } => true,
+        Member::Account { provider, .. } => Provider::from_name(provider).is_some(),
     }
 }
 
@@ -1479,6 +1497,24 @@ release * when phase >= cdr { require: holder }
                 "frontend(serve, web)"
             )]
         );
+    }
+
+    #[test]
+    fn an_account_of_a_provider_no_certificate_names_is_an_error_at_the_member() {
+        // Arrange, Act: in a role, and in `including(...)`.
+        let found = check_policy(
+            "role chief { dave, id(gitlab:7) }\n\
+             accept policy { require: role(chief) or including(id(gitlab:7)) }\n",
+        );
+
+        // Assert
+        let unknown = || {
+            error(
+                "no certificate names an account of `gitlab`: the provider is `github` or `google`",
+                "id(gitlab:7)",
+            )
+        };
+        assert_eq!(found, [unknown(), unknown()]);
     }
 
     /// The error of a member named by `name`, as written, for `reason`.
