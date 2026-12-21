@@ -261,7 +261,7 @@ export function PolicySurface({ snapshot, reviewer = null, onReload }: Props) {
       )}
       {reviewer !== null && offersAccounts() ? (
         <Accounts
-          roles={data.named_roles}
+          roles={data.named_roles ?? []}
           reviewer={reviewer}
           shown={shown}
           fresh={fresh}
@@ -625,6 +625,9 @@ function Part({
     after(await record(decision, `${label} of ${part.part}`), comment)
   }
   const needed = reason !== null
+  // A project may be computed by the core of an earlier version of inka,
+  // whose parts carry no members: nothing is said of the accounts then.
+  const members = (part.members as PartReview['members'] | undefined) ?? []
   return (
     <section className="policy__part" aria-labelledby={headingId}>
       <h3 id={headingId} className="policy__heading">
@@ -634,9 +637,9 @@ function Part({
       {part.missing !== null ? <p className="policy__line">{neutralize(missingPart(part.missing))}</p> : null}
       {part.own !== null ? <p className="policy__line">your last judgement on it: {part.own}</p> : null}
       <Lines difference={part.difference} />
-      {part.members.length > 0 ? (
+      {members.length > 0 ? (
         <ul className="policy__members" aria-label="Who each account is">
-          {part.members.map((member, index) => (
+          {members.map((member, index) => (
             <li key={index} className="policy__line">
               <span className="reference">{neutralize(memberAccount(member))}</span>:{' '}
               {member.verdict === 'mismatch' ? (

@@ -460,6 +460,9 @@ fn listed(names: &[String]) -> String {
     }
 }
 
+/// The word that marks a comment that names another than the account.
+const MISMATCH: &str = "MISMATCH";
+
 /// Who the account of `member`, a member of a role written as `id(...)`,
 /// is, on one line: the names the signed records carry for it and the one
 /// its provider gave, or that nothing is known of it. A comment beside the
@@ -493,11 +496,8 @@ fn member_line(member: &AccountMember, screen: Screen) -> String {
                 Answer::NotAsked => {}
             }
             let comment = member.comment.as_deref().unwrap_or_default();
-            let mismatch = screen
-                .styled(console::Style::new().red().bold())
-                .apply_to("MISMATCH");
             format!(
-                "{mismatch}: the comment says `{comment}`, {}",
+                "{MISMATCH}: the comment says `{comment}`, {}",
                 found.join(", and ")
             )
         }
@@ -514,7 +514,19 @@ fn member_line(member: &AccountMember, screen: Screen) -> String {
             found.join("; ")
         }
     };
-    sanitize(&format!("{}: {said}", member.account()))
+    // The text is made safe for a terminal before the mark is styled: the
+    // escapes of the style are the only ones in the line.
+    let account = sanitize(&format!("{}: ", member.account()));
+    let said = sanitize(&said);
+    match said.strip_prefix(MISMATCH) {
+        Some(rest) if member.verdict == Verdict::Mismatch => {
+            let mark = screen
+                .styled(console::Style::new().red().bold())
+                .apply_to(MISMATCH);
+            format!("{account}{mark}{rest}")
+        }
+        _ => format!("{account}{said}"),
+    }
 }
 
 /// What the rules shown with `part` change: for each, how many nodes it
@@ -1884,6 +1896,34 @@ mod tests {
         assert!(!out.contains("role:chief"), "{out}");
         assert!(out.contains("decisions recorded: 0\n"), "{out}");
         assert_eq!(records_of(dir.path(), "carol"), [] as [Value; 0]);
+    }
+
+    #[test]
+    fn a_styled_mismatch_reads_as_the_plain_line_once_the_style_is_stripped() {
+        // Arrange: a comment that carries an escape of its own.
+        let member = AccountMember::new(
+            "github",
+            "42",
+            Some("erin\u{1b}[31m"),
+            vec!["bob".to_owned()],
+            Answer::NotAsked,
+        );
+        let colour = Screen {
+            color: true,
+            width: 60,
+        };
+
+        // Act
+        let plain = member_line(&member, PLAIN);
+        let styled = member_line(&member, colour);
+
+        // Assert: the style is the only escape in the line.
+        assert_eq!(
+            plain,
+            "id(github:42): MISMATCH: the comment says `erin[31m`, the signed records name `bob`"
+        );
+        assert_ne!(styled, plain);
+        assert_eq!(console::strip_ansi_codes(&styled), plain);
     }
 
     #[test]

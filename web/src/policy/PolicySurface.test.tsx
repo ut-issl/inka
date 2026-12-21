@@ -656,6 +656,24 @@ describe('PolicySurface', () => {
     expect(within(part('list')).queryByRole('list', { name: 'Who each account is' })).toBeNull()
   })
 
+  test('shows the parts of a project computed by a core from before the accounts were shown', async () => {
+    // Arrange: the parts carry no `members`, and the policy no `named_roles`.
+    const data = changed()
+    const older = (part: PartReview): PartReview => {
+      const { members: _, ...rest } = part
+      return rest as PartReview
+    }
+    const { named_roles: __, ...policy } = { ...data, review: { ...data.review!, parts: data.review!.parts.map(older) } }
+    server(policy as typeof data)
+
+    // Act
+    renderPage()
+
+    // Assert: the parts show, and nothing is said of accounts.
+    await screen.findByText('parts that changed: 2')
+    expect(screen.queryByRole('list', { name: 'Who each account is' })).toBeNull()
+  })
+
   /** What a conversion of `lead` did: one member from a record, one left for lack of one, one whose numbers disagree. */
   const report: ConversionReport = {
     file: 'project.inkapolicy',
