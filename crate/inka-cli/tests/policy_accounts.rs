@@ -108,7 +108,12 @@ fn evaluated(dir: &Path) -> String {
         .arg(dir)
         .output()
         .expect("inka eval runs");
-    format!("{}{}", stdout(&output), stderr(&output))
+    let errors = stderr(&output);
+    assert!(
+        !errors.contains("error:"),
+        "inka eval reports and does not fail to read the project: {errors}"
+    );
+    format!("{}{errors}", stdout(&output))
 }
 
 /// GitHub's `GET /users/<login>`, on a port of this machine, until the test

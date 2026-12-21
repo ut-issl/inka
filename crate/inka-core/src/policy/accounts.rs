@@ -29,7 +29,7 @@ use super::ast::{DeclarationKind, Member, Policy};
 use super::count::Counted;
 use super::{parse, print};
 use crate::identity::Provider;
-use crate::record::v2::same_name;
+use crate::record::v2::{approver_name, same_name};
 use crate::records::Records;
 use crate::source::{self, FileId};
 
@@ -548,7 +548,9 @@ pub fn in_records(
 /// As [`convert`].
 pub fn asked(file_id: FileId, text: &str, roles: &[String]) -> Result<Vec<String>, Error> {
     let mut names = names(file_id, text, roles)?;
-    names.retain(|name| provider_of(name) == Provider::GitHub);
+    // A name no record can carry is no login: `inka check` rejects it, and
+    // it is not put into the address of a request.
+    names.retain(|name| provider_of(name) == Provider::GitHub && approver_name(name).is_ok());
     Ok(names)
 }
 
@@ -746,6 +748,20 @@ mod tests {
             .iter()
             .map(|member| (format!("{}/{}", member.role, member.name), &member.outcome))
             .collect()
+    }
+
+    #[test]
+    fn a_name_no_record_can_carry_is_not_asked_of_the_provider() {
+        // Arrange: `?` would end the path of the request at `alice`.
+        let mut map = crate::source::SourceMap::new();
+        let text = "role lead { alice, \"alice?x\", \"bob#y\" }\n";
+        let file = map.add_file("p.inkapolicy".into(), text.to_owned());
+
+        // Act
+        let asked = asked(file, text, &[]).expect("the policy parses");
+
+        // Assert
+        assert_eq!(asked, ["alice"]);
     }
 
     #[test]
