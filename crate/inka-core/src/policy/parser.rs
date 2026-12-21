@@ -468,15 +468,14 @@ impl Parser {
         }
         let mut id = self.expect_ident("`*` or a node id")?.value;
         while self.eat(&TokenKind::DoubleColon) {
-            if self.at(&TokenKind::Star) {
-                let span = self.join(start, self.current_span());
-                return self.fail(
-                    span,
-                    "a pattern with a namespace (`ns::*`) is not supported yet; write `*` or a full id",
-                );
+            if self.eat(&TokenKind::Star) {
+                return Ok(Spanned {
+                    span: self.join(start, self.previous_span()),
+                    value: Pattern::Namespace(id),
+                });
             }
             id.push_str("::");
-            id.push_str(&self.expect_ident("an id after `::`")?.value);
+            id.push_str(&self.expect_ident("an id or `*` after `::`")?.value);
         }
         Ok(Spanned {
             span: self.join(start, self.previous_span()),
