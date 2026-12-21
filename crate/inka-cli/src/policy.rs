@@ -257,9 +257,16 @@ fn convert_through(
         Ok(conversion) => conversion,
         Err(error) => return Ok(Err(refuse(error)?)),
     };
-    if let Some(new) = &conversion.text
-        && let Err(failure) = replaced(project_dir, &tree, &file, new, write)
-    {
+    let held = match &conversion.text {
+        Some(new) => replaced(project_dir, &tree, &file, new, write),
+        // Nothing is written, and what was read is held all the same: a
+        // report on a project that changed meanwhile is of another project.
+        None => write(&tree, &tree.state(), &[]).map_err(|failure| match failure {
+            WriteError::Changed { .. } => Failure::Changed(failure.to_string()),
+            _ => Failure::NotWritten(failure.to_string()),
+        }),
+    };
+    if let Err(failure) = held {
         return Ok(Err(failure));
     }
     Ok(Ok(Converted {
@@ -543,6 +550,29 @@ mod tests {
         // Assert: a change, with the edit as it was made.
         assert!(matches!(actual, Err(Failure::Changed(_))), "{actual:?}");
         assert_eq!(policy_of(dir.path()), edited);
+    }
+
+    #[test]
+    fn a_policy_edited_while_the_provider_answers_is_a_change_also_when_nothing_converts() {
+        // Arrange: the provider knows no such login, so nothing would be
+        // written; the policy was edited while it answered.
+        let dir = project();
+        let edited = "role lead { bob, carol }\n";
+        let slow = |_: &str| {
+            std::fs::write(dir.path().join("project.inkapolicy"), edited).expect("the edit");
+            Ok(None)
+        };
+        let unknown = |_: &str| Ok(None);
+
+        // Act
+        let actual = converting(dir.path(), &slow);
+        let unchanged = converting(project().path(), &unknown);
+
+        // Assert: a change, and no report of a project that is no more; an
+        // unchanged project is reported with nothing written.
+        assert!(matches!(actual, Err(Failure::Changed(_))), "{actual:?}");
+        assert_eq!(policy_of(dir.path()), edited);
+        assert!(unchanged.is_ok(), "{unchanged:?}");
     }
 
     #[test]

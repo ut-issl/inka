@@ -519,7 +519,8 @@ export async function convertAccounts(
       body: JSON.stringify({ state: read.state, roles, online }),
     })
   } catch (error) {
-    return failed(`could not reach the server: ${message(error)}`)
+    // The request may have reached the server and its answer been lost: it is not known that nothing was written.
+    return { ...failed(`no answer came from the server: ${message(error)}`), partial: true }
   }
   if (response.status === 409) return { outcome: 'changed' }
   const answer = (await response.json().catch(() => null)) as
@@ -531,7 +532,8 @@ export async function convertAccounts(
     return answer?.partial === true ? { ...why, partial: true } : why
   }
   if (answer === null || !Array.isArray(answer.members) || typeof answer.written !== 'boolean') {
-    return failed('the server did not answer with what became of each member')
+    // The server answered that it converted, and not what: the file may be written.
+    return { ...failed('the server did not answer with what became of each member'), partial: true }
   }
   return { outcome: 'converted', report: answer as ConversionReport }
 }

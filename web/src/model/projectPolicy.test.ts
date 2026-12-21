@@ -183,10 +183,12 @@ describe('the conversion of names to accounts', () => {
       outcome: 'failed',
       message: 'the policy declares no role `crew`',
     })
-    // A server that does not route the conversion answers with its viewer.
+    // A server that does not route the conversion answers with its viewer. An answer of success that does not
+    // say what was converted leaves it unknown whether the file was written.
     expect(await convertAccounts(unsigned, shown, ['lead'], false)).toEqual({
       outcome: 'failed',
       message: 'the server did not answer with what became of each member',
+      partial: true,
     })
     expect(await convertAccounts(unsigned, shown, ['lead'], false)).toEqual({
       outcome: 'failed',

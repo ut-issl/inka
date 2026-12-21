@@ -652,8 +652,9 @@ the policy), in the same words, and writes the records it writes.
     and reads the project again, so the roles converted show among the parts that changed, to be accepted.
   - A project that changed since the page read it is not converted: the page says so and reads the project
     again. Any other refusal, and a GitHub that gave no answer to read, is said with the reason of the server,
-    after `Nothing was converted:`; nothing was written. A write that failed part-way is not said so: the
-    page says `The write failed:` with the reason, then
+    after `Nothing was converted:`; nothing was written. A write that failed part-way is not said so, nor
+    is a request whose answer was lost or does not say what was converted, since the file may be written: the
+    page says `The conversion did not end:` with the reason, then
     `The policy file may have been changed. What it holds now is on screen: look at it before converting
     again.`, and reads the project again.
   - The conversion writes no record, so a session that signs is offered it too.

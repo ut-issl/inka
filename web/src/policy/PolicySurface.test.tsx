@@ -844,7 +844,7 @@ describe('PolicySurface', () => {
 
     // Assert: not said as a conversion that wrote nothing, and what the file holds now is read.
     const alert = await within(accounts()).findByRole('alert')
-    expect(alert).toHaveTextContent(`The write failed: ${message}`)
+    expect(alert).toHaveTextContent(`The conversion did not end: ${message}`)
     expect(alert).toHaveTextContent('The policy file may have been changed.')
     expect(alert).not.toHaveTextContent('Nothing was converted')
     expect(onReload).toHaveBeenCalledTimes(1)

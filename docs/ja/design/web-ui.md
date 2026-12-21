@@ -649,7 +649,8 @@ Raise defeater・Answer defeater・Turn into defeater は、論証に書き込�
   - ページが読んだあとに変わったプロジェクトは変換しない。ページはそのことを示し、プロジェクトを
     読み直す。そのほかの拒否と、GitHub から読める応答がなかった場合は、`Nothing was converted:` に続けて
     サーバの示した理由を示す。どちらの場合も何も書かれていない。途中で失敗した書き込みは、そのようには
-    示さない。ページは `The write failed:` に続けて理由を示し、
+    示さない。応答が失われた要求と、何を変換したかを示さない応答も同じである。ファイルは書かれているかも
+    しれないからである。ページは `The conversion did not end:` に続けて理由を示し、
     `The policy file may have been changed. What it holds now is on screen: look at it before converting
     again.` を示して、プロジェクトを読み直す。
   - 変換はレコードを書かないので、署名するセッションにも提供する。

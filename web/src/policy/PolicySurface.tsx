@@ -327,11 +327,12 @@ function Accounts({
       case 'failed':
         setReport(null)
         if (came.partial === true) {
-          // The file was replaced and could not be put back: it is not said
-          // that nothing was converted, and the page is read again.
+          // The file was replaced and could not be put back, or the answer
+          // was lost: it is not said that nothing was converted, and the
+          // page is read again.
           say(
             'problem',
-            `The write failed: ${came.message}`,
+            `The conversion did not end: ${came.message}`,
             'The policy file may have been changed. What it holds now is on screen: look at it before converting again.',
           )
           onReload?.()
