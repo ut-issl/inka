@@ -28,6 +28,21 @@ export interface Core {
     frontend?: Frontend,
   ): { response: string; writes: Map<string, Uint8Array> }
   preview(files: Map<string, Uint8Array>, text: string): string
+  /**
+   * The review of the parts of the policy, as JSON text; `replaced` is the
+   * version the reviewer stated as replaced, as JSON text. A core from before
+   * the page of the policy has no such function.
+   */
+  policyPage?(files: Map<string, Uint8Array>, reviewer?: string, certificate?: string, replaced?: string): string
+  /** A decision on a part of the policy; absent from a core from before the page of the policy. */
+  decideOnPart?(
+    files: Map<string, Uint8Array>,
+    approver: string,
+    request: string,
+    timestamp: string,
+    certificate?: string,
+    frontend?: Frontend,
+  ): { response: string; writes: Map<string, Uint8Array> }
   start(
     files: Map<string, Uint8Array>,
     approver: string,

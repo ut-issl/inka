@@ -32,11 +32,12 @@ use crate::identity::{Device, Issuers};
 use crate::judge::Judge;
 use crate::lines::LineDifference;
 use crate::local::LocalContent;
-use crate::policy::formal::NotFormal;
+use crate::policy::formal::{Formality, NotFormal};
+use crate::policy::review::{self as policy_review, Choice, PolicyReview, Proposal, ReviewError};
 use crate::queue::QueueChoice;
 use crate::record::Timestamp;
 use crate::record::v2::{Frontend, Label, RecordId};
-use crate::recording::Refusal;
+use crate::recording::{PartOperation, Refusal, Replaced};
 use crate::records;
 use crate::records::StoreError;
 use crate::review::{
@@ -109,6 +110,12 @@ pub struct Snapshot {
     /// parts lack acceptances. `null` when it is formal, and without a
     /// policy.
     pub policy_not_formal: Option<NotFormal>,
+    /// The hash of the version of the policy in the file: the page then
+    /// offers the review of its parts ([`PolicyPage`]). `None`, and left
+    /// out of the JSON, without a policy, and in a project of format 2.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub policy_version: Option<String>,
     /// Suspicions raised while loading; the argument stands despite them.
     pub warnings: Vec<Finding>,
     /// The phases the `until:` of a defeater written from a review may
@@ -1043,6 +1050,311 @@ pub fn decide_in<S: Storage>(
     }
 }
 
+/// What a request for the review of the parts of the policy answers with:
+/// the page of its own the Web UI reviews them on (`policy-language.md` →
+/// Reviewing the policy, Where). It is what `inka review --policy` shows,
+/// computed by the same functions.
+// As for `Page`: one is made for each request and serialized at once.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PolicyPage {
+    /// The project has a policy: what its version replaces, and its parts.
+    Policy(PolicyData),
+    /// There is no policy to review, or the project or its records do not
+    /// read: `message` says which.
+    Unavailable { message: String },
+}
+
+/// The review of the parts of the policy in the file, as a page shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct PolicyData {
+    /// What the store says of the version the policy in the file replaces.
+    pub proposal: Proposal,
+    /// The review of the parts against the version the request states as
+    /// replaced, or, when it states none, against the one the store puts
+    /// forward. `null` when none is stated and none is put forward — the
+    /// reviewer chooses first — and when the version stated is refused.
+    pub review: Option<PolicyReview>,
+    /// Why there is no review against the version the request states: it is
+    /// not a formal version of the store, in the words of `inka review
+    /// --policy`. `null` otherwise.
+    pub refused: Option<String>,
+    /// Why this session records nothing on a part of the policy, when it
+    /// does not: it signs under a certificate alone, and a record on a part
+    /// is not signed where its key is kept
+    /// ([`DecideError::PartUnderCertificateAlone`]). The page says so and
+    /// offers no operation. `null` for a session that records on parts, and
+    /// for no session.
+    pub records_nothing: Option<String>,
+}
+
+/// One decision on a part of the policy, as a page asks for it to be
+/// recorded.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct PartDecisionRequest {
+    /// The hash of the version of the policy in the file that was on
+    /// screen. The decision is recorded only if the policy in the file is
+    /// still that version.
+    pub version: String,
+    /// The version the policy in the file replaces, as the reviewer stated
+    /// it: the record names it. Not read once the version in the file is
+    /// formal, where a record names that version itself.
+    pub replaced: Choice,
+    pub decision: PartDecisionData,
+}
+
+/// The judgement on a part, or about a hold on one.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "label", rename_all = "snake_case")]
+pub enum PartDecisionData {
+    /// An accept of the part `part`, named as a record names it, with an
+    /// optional note.
+    Accept {
+        part: String,
+        comment: Option<String>,
+    },
+    /// A hold placed on the part `part`; it must say why.
+    Hold { part: String, comment: String },
+    /// No judgement: on the part `part`, or, with `hold`, on whether the
+    /// hold on a part with that record identifier should be released. One
+    /// of the two is named, and not both.
+    Abstain {
+        #[serde(default)]
+        part: Option<String>,
+        #[serde(default)]
+        hold: Option<String>,
+        comment: Option<String>,
+    },
+    /// Ends the hold on a part with the record identifier `hold`; it must
+    /// say why.
+    Release { hold: String, comment: String },
+}
+
+/// The review of the parts of the policy of the project rooted at
+/// `project_dir`, read through `reader`, for `reviewer` when one is given:
+/// against the version `replaced` states, or the one the store puts forward
+/// when it states none. `certificate_alone` says that the session signs
+/// under a certificate whose key is kept outside the core, as a page's
+/// does: it records nothing on a part, and the page says so.
+///
+/// Never fails: a project that does not check, has no policy, or whose
+/// records do not read is a [`PolicyPage::Unavailable`] that says so.
+#[must_use]
+pub fn policy_page_with(
+    reader: &dyn ReadText,
+    project_dir: &Path,
+    reviewer: Option<Reviewing<'_>>,
+    issuers: &Issuers,
+    replaced: Option<&Choice>,
+    certificate_alone: bool,
+) -> PolicyPage {
+    let unavailable = |message: String| PolicyPage::Unavailable { message };
+    let Ok(argument) = load_argument_with(project_dir, reader) else {
+        return unavailable(
+            "the project does not check; the parts of its policy cannot be reviewed".to_owned(),
+        );
+    };
+    if argument.policy_canonical.is_none() {
+        return unavailable(ReviewError::NoPolicy.to_string());
+    }
+    let store = records::store_dir(project_dir, argument.view.format);
+    let loaded = match records::load_with(&store, argument.view.format, reader, issuers) {
+        Ok(loaded) => loaded,
+        Err(error) => return unavailable(error.to_string()),
+    };
+    let proposal = match policy_review::proposal(&argument, &loaded) {
+        Ok(proposal) => proposal,
+        Err(error) => return unavailable(error.to_string()),
+    };
+    // Once the version in the file is formal nothing is replaced, whatever
+    // is stated: the review lists no part, and the holds in force.
+    let choice = if proposal.formal {
+        Some(Choice::NoVersion)
+    } else {
+        replaced.cloned().or_else(|| proposal.proposed.clone())
+    };
+    let (review, refused) = match &choice {
+        None => (None, None),
+        Some(choice) => match choice.replaced() {
+            None => (None, Some(not_a_version(choice))),
+            Some(replaced) => match policy_review::review(&argument, &loaded, replaced, reviewer) {
+                Ok(review) => (Some(review), None),
+                Err(error) => (None, Some(error.to_string())),
+            },
+        },
+    };
+    PolicyPage::Policy(PolicyData {
+        proposal,
+        review,
+        refused,
+        records_nothing: (reviewer.is_some() && certificate_alone)
+            .then(|| DecideError::PartUnderCertificateAlone.to_string()),
+    })
+}
+
+/// What is said of a choice whose version does not read as a hash.
+fn not_a_version(choice: &Choice) -> String {
+    match choice {
+        Choice::Version(version) => format!("`{version}` is not the hash of a version"),
+        Choice::NoVersion => "no version".to_owned(),
+    }
+}
+
+/// Records the decision on a part of the policy a page asked for, as `inka
+/// review --policy` would: through the same
+/// [`crate::recording::apply_on_part`], into the same file, with the version
+/// of the policy stored beside the records in the same conditional write.
+///
+/// The project is read through `storage`, and the decision is recorded only
+/// if the policy in the file is still the version the request names — the
+/// one the page showed — and the write only if everything read for it still
+/// holds, as [`decide_with`] has it for a node. `approver`, `timestamp` and
+/// `frontend` are the caller's: a request cannot name them.
+#[must_use]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the arguments of decide_in, for a decision on a part"
+)]
+pub fn decide_on_part_in<S: Storage>(
+    storage: &S,
+    project_dir: &Path,
+    approver: &str,
+    request: PartDecisionRequest,
+    timestamp: Timestamp,
+    issuers: &Issuers,
+    device: Option<&Device>,
+    frontend: Frontend,
+) -> DecisionResponse {
+    let refused = |message: String| DecisionResponse::Refused {
+        message,
+        comment_required: None,
+    };
+    let PartDecisionRequest {
+        version,
+        replaced,
+        decision,
+    } = request;
+    // What is asked, before anything is read.
+    let operation = match part_operation_of(decision) {
+        Ok(operation) => operation,
+        Err(message) => return refused(message),
+    };
+    let Ok(argument) = load_argument_with(project_dir, storage) else {
+        return refused("the project does not check; nothing can be decided on it".to_owned());
+    };
+    let Some(policy) = argument.policy_canonical.as_ref() else {
+        return refused(DecideError::NoPolicy.to_string());
+    };
+    // The policy on screen is the one decided on: a part is named by its
+    // name, and the same name in another version is another text.
+    if policy.version.to_string() != version {
+        return DecisionResponse::Changed;
+    }
+    let records_dir = records::store_dir(project_dir, argument.view.format);
+    if let Err(error) = review::check_store(&records_dir, argument.view.format, storage, issuers) {
+        return refused(error.to_string());
+    }
+    // As in `decide_in`: the write is conditional on the state as these
+    // reads left it.
+    let storage = &Pinned::new(storage);
+    // Once the version in the file is formal nothing is replaced, and what
+    // the request states is not read: a release of a hold on a formal
+    // version is not refused for a choice nothing reads. Whether it is
+    // formal is read from the store as the decision reads it.
+    let formal =
+        match records::load_to_record_with(&records_dir, argument.view.format, storage, issuers) {
+            Ok(loaded) => Formality::of_canonical(policy, &loaded).is_formal(policy.version),
+            Err(error) => return refused(error.to_string()),
+        };
+    let replaced = if formal {
+        Replaced::None
+    } else {
+        match replaced.replaced() {
+            Some(replaced) => replaced,
+            None => return refused(not_a_version(&replaced)),
+        }
+    };
+    let reviewer = Reviewer {
+        storage,
+        records_dir: &records_dir,
+        approver,
+        phase: &argument.manifest.phases.current,
+        policy_canonical: Some(policy),
+        frontend,
+        issuers,
+        device,
+    };
+    match crate::recording::apply_on_part(&reviewer, operation, replaced, timestamp) {
+        Ok(record) => DecisionResponse::Recorded {
+            records: vec![record.id().to_string()],
+            defeaters: None,
+        },
+        Err(DecideError::Store(StoreError::Changed { .. })) => DecisionResponse::Changed,
+        Err(DecideError::Store(error)) => DecisionResponse::Failed {
+            message: error.to_string(),
+            note: None,
+        },
+        Err(error @ DecideError::Refused(Refusal::CommentRequiredAgain { .. })) => {
+            DecisionResponse::Refused {
+                message: error.to_string(),
+                comment_required: Some(true),
+            }
+        }
+        Err(error) => refused(error.to_string()),
+    }
+}
+
+/// The operation on a part a request asks for, or what is wrong with the
+/// request. A comment of nothing but whitespace is no comment.
+fn part_operation_of(decision: PartDecisionData) -> Result<PartOperation, String> {
+    let hold_named = |hold: &str| {
+        hold.parse::<RecordId>()
+            .map_err(|_| format!("`{hold}` is not the identifier of a record"))
+    };
+    let said = |comment: Option<String>| comment.filter(|comment| !comment.trim().is_empty());
+    Ok(match decision {
+        PartDecisionData::Accept { part, comment } => PartOperation::Accept {
+            part,
+            comment: said(comment),
+        },
+        PartDecisionData::Hold { part, comment } => PartOperation::Hold {
+            part,
+            comment: said(Some(comment)),
+        },
+        PartDecisionData::Abstain {
+            part: Some(part),
+            hold: None,
+            comment,
+        } => PartOperation::Abstain {
+            part,
+            comment: said(comment),
+        },
+        PartDecisionData::Abstain {
+            part: None,
+            hold: Some(hold),
+            comment,
+        } => PartOperation::AbstainOnHold {
+            hold: hold_named(&hold)?,
+            comment: said(comment),
+        },
+        PartDecisionData::Abstain { .. } => {
+            return Err(
+                "an abstain names the part it is on, or the hold it is about, and not both"
+                    .to_owned(),
+            );
+        }
+        PartDecisionData::Release { hold, comment } => PartOperation::Release {
+            hold: hold_named(&hold)?,
+            comment: said(Some(comment)),
+        },
+    })
+}
+
 /// The acceptance `label` asks for on `target`: an accept is for the pro
 /// side and a resolved for the con side, so a label that does not name the
 /// side the node was shown on is refused before anything is read.
@@ -1406,6 +1718,8 @@ pub(crate) fn snapshot(
         failing_holds: failing_holds(view, evaluation, reviewed, targets),
         left_out: evaluation.left_out.clone(),
         policy_not_formal: evaluation.policy_not_formal.clone(),
+        policy_version: (argument.policy_canonical.as_ref())
+            .map(|policy| policy.version.to_string()),
         warnings: warning_findings(source_map, warnings),
         deadlines: Deadlines::of(&argument.manifest.phases),
         project: None,
@@ -2759,6 +3073,8 @@ mod tests {
         DecisionRequest::export_all(&config).expect("the request types export");
         DecisionResponse::export_all(&config).expect("the response types export");
         PreviewRequest::export_all(&config).expect("the preview request types export");
+        PolicyPage::export_all(&config).expect("the policy page types export");
+        PartDecisionRequest::export_all(&config).expect("the part request types export");
         Preview::export_all(&config).expect("the preview types export");
         // The generator leaves spaces at line ends; the repository's hooks
         // would strip them and put the files out of date.

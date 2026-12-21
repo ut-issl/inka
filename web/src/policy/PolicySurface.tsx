@@ -1,0 +1,580 @@
+/**
+ * The policy page: the parts of the policy reviewed apart from the argument
+ * (`web-ui.md`, The policy page).
+ *
+ * It shows what `inka review --policy` shows, in its words, and writes the
+ * records it writes: what the policy in the file replaces, the parts that
+ * changed against that version — each with what its acceptances lack, the
+ * reviewer's own judgement, the difference of the canonical forms and what a
+ * rule changes on the nodes — and the holds in force on parts. All of it is
+ * computed by the core; this draws it, and holds only what the reviewer
+ * stated as the version replaced, which it sends back to the core.
+ *
+ * Nothing is recorded before the reviewer has confirmed the version the
+ * records put forward, or stated another. A page that records nothing — a
+ * read-only server, or a session whose records on parts cannot be signed —
+ * shows everything and offers no operation.
+ */
+
+import { useCallback, useEffect, useId, useState } from 'react'
+
+import type { Choice } from '../generated/Choice'
+import type { DecisionResponse } from '../generated/DecisionResponse'
+import type { PartDecisionData } from '../generated/PartDecisionData'
+import type { PartHold } from '../generated/PartHold'
+import type { PartReview } from '../generated/PartReview'
+import type { PolicyData } from '../generated/PolicyData'
+import type { PolicyPage } from '../generated/PolicyPage'
+import type { PolicyReview } from '../generated/PolicyReview'
+import type { Proposal } from '../generated/Proposal'
+import type { ReviewerSession } from '../generated/ReviewerSession'
+import type { RuleEffect } from '../generated/RuleEffect'
+import type { Snapshot } from '../generated/Snapshot'
+import { loadPolicy, recordOnPart } from '../model/policy'
+import {
+  askedLines,
+  effectLine,
+  effectNode,
+  missingPart,
+  partHeader,
+  partHold,
+  policyAccepted,
+  replacedWords,
+  replacesLine,
+} from '../model/wording'
+import { OutcomeLine, useOutcome } from '../review/deciding'
+import { Lines } from '../review/Difference'
+import { Choices } from '../review/Steps'
+import { neutralize } from '../text/neutralize'
+
+interface Props {
+  /** The page on screen: the policy is reviewed on the project it was computed from. */
+  readonly snapshot: Snapshot
+  /** Who the server records as; `null` on a read-only server. */
+  readonly reviewer?: ReviewerSession | null
+  /** Asks for the page again, after something was recorded. */
+  readonly onReload?: (() => void) | undefined
+}
+
+/** Sends one decision; resolves with what came of it. */
+type Record = (decision: PartDecisionData, what: string) => Promise<DecisionResponse>
+
+const NO_VERSION: Choice = { kind: 'no_version' }
+
+function sameChoice(one: Choice | null, other: Choice | null): boolean {
+  if (one === null || other === null) return one === other
+  if (one.kind === 'version' && other.kind === 'version') return one.version === other.version
+  return one.kind === other.kind
+}
+
+export function PolicySurface({ snapshot, reviewer = null, onReload }: Props) {
+  const version = snapshot.policy_version
+  // What the reviewer stated as the version replaced, for the version of the
+  // policy it was stated for: another policy in the file is another change,
+  // and nothing is stated of it yet.
+  const [statement, setStatement] = useState<{ readonly of: string | undefined; readonly choice: Choice } | null>(null)
+  const stated = statement !== null && statement.of === version ? statement.choice : null
+  // The review on screen, with the page and the statement it was computed
+  // from: a decision is made on that page, and on no page read since.
+  const [read, setRead] = useState<{
+    readonly of: Snapshot
+    readonly stated: Choice | null
+    readonly page: PolicyPage
+  } | null>(null)
+  const [changing, setChanging] = useState(false)
+  const { outcome, setOutcome, say } = useOutcome()
+
+  // The review is computed again for every page read, and for every version
+  // stated. The one on screen stays until the next has arrived.
+  const statedKey = stated === null ? '' : JSON.stringify(stated)
+  useEffect(() => {
+    let live = true
+    void loadPolicy(snapshot, stated).then((page) => {
+      if (live) setRead({ of: snapshot, stated, page })
+    })
+    return () => {
+      live = false
+    }
+    // `stated` is compared by what it says, not by identity.
+  }, [snapshot, statedKey])
+
+  const state = useCallback(
+    (choice: Choice) => {
+      setStatement({ of: version, choice })
+      setChanging(false)
+      setOutcome(null)
+    },
+    [version, setOutcome],
+  )
+
+  if (read === null) {
+    return (
+      <section className="policy" aria-label="Policy review">
+        <p className="policy__note">Reading the policy…</p>
+      </section>
+    )
+  }
+  if (read.page.kind === 'unavailable') {
+    return (
+      <section className="policy" aria-label="Policy review">
+        <h2 className="policy__title">Policy</h2>
+        <p className="policy__note" role="alert">
+          {neutralize(read.page.message)}
+        </p>
+      </section>
+    )
+  }
+
+  const data: PolicyData = read.page
+  const { proposal, review } = data
+  // The review on screen is against the version stated only once it has
+  // been computed for it: until then no operation names that version.
+  const current = sameChoice(read.stated, stated)
+  // And it is of the page in hand only once it has been computed from it:
+  // while a page read since is being reviewed, the one on screen stays, and
+  // takes no decision, which would be made on a project it does not show.
+  const fresh = read.of === snapshot
+  const shown = read.of
+  const recording = reviewer !== null && data.records_nothing === null
+  // Before the first record: the version replaced is confirmed or changed.
+  const settled = review !== null && current && fresh && (review.formal || stated !== null)
+
+  const record: Record = async (decision, what) => {
+    if (reviewer === null || review === null) return { outcome: 'refused', message: 'this page records nothing' }
+    // Once the version in the file is formal nothing is replaced, and what
+    // is stated is not read.
+    const replaced = review.formal ? NO_VERSION : stated
+    if (replaced === null) return { outcome: 'refused', message: 'the version replaced is not stated yet' }
+    // What the record names follows from what is sent, on the page it is
+    // decided on: said of the request, not of a review shown afterwards.
+    const names = review.formal
+      ? `on version ${review.version} of the policy, which is formal`
+      : replaced.kind === 'version'
+        ? `replacing version ${replaced.version}`
+        : 'replacing no version'
+    const response = await recordOnPart(reviewer, shown, review.version, replaced, decision)
+    switch (response.outcome) {
+      case 'recorded':
+        say('recorded', `Recorded ${what}, ${names}.`)
+        onReload?.()
+        break
+      case 'changed':
+        say(
+          'problem',
+          'The project has changed since the policy was shown, so nothing was recorded. What it says now is on screen.',
+        )
+        onReload?.()
+        break
+      case 'refused':
+        // A further record that gave no reason is asked for one where it
+        // was given, and is not said here as well.
+        if (response.comment_required === true && decision.comment === null) setOutcome(null)
+        else say('problem', `Nothing was recorded: ${response.message}`)
+        break
+      case 'failed':
+        // A write that failed part-way may have left part of itself: it is
+        // not said to have recorded nothing.
+        if (response.note) say('problem', `The write failed: ${response.message}`, response.note)
+        else say('problem', `Nothing was recorded: ${response.message}`)
+        break
+    }
+    return response
+  }
+
+  return (
+    <section className="policy" aria-label="Policy review">
+      <h2 className="policy__title">Policy</h2>
+      {reviewer === null ? (
+        <p className="policy__note">This page records nothing: every part is shown, and no operation is offered.</p>
+      ) : data.records_nothing !== null ? (
+        <p className="policy__note" role="status" aria-label="This session records nothing on a part">
+          {neutralize(data.records_nothing)}
+        </p>
+      ) : null}
+      <Replaced
+        proposal={proposal}
+        review={current ? review : null}
+        refused={current ? data.refused : null}
+        stated={stated}
+        recording={recording}
+        changing={changing}
+        onChange={() => setChanging(true)}
+        onCancel={() => setChanging(false)}
+        onState={state}
+      />
+      <OutcomeLine outcome={outcome} />
+      {review === null || !current ? null : (
+        <>
+          {review.formal ? (
+            <p className="policy__line">no part of the policy has changed</p>
+          ) : (
+            <p className="policy__line">parts that changed: {review.parts.length}</p>
+          )}
+          {recording && !fresh ? (
+            <p className="policy__note" role="status">
+              Reading the project again: nothing is recorded until the policy is shown as it reads now.
+            </p>
+          ) : recording && !settled ? (
+            <p className="policy__note">
+              Confirm the version this change replaces, or change it, before recording on a part.
+            </p>
+          ) : null}
+          {review.parts.map((part, index) => (
+            <Part
+              // A part that reads otherwise starts afresh: a comment typed
+              // for one text is not offered under another.
+              key={`${part.part}\n${part.after}`}
+              part={part}
+              place={`[${index + 1}/${review.parts.length}]`}
+              reviewer={recording && settled ? reviewer : null}
+              record={record}
+            />
+          ))}
+          {review.holds.length === 0 ? null : (
+            <section className="policy__holds" aria-label="Holds in force on parts">
+              <h3 className="policy__heading">holds in force on parts: {review.holds.length}</h3>
+              {review.holds.map((hold) => (
+                <Hold
+                  key={hold.id}
+                  hold={hold}
+                  abstained={review.abstained.includes(hold.id)}
+                  reviewer={recording && settled ? reviewer : null}
+                  record={record}
+                />
+              ))}
+            </section>
+          )}
+        </>
+      )}
+    </section>
+  )
+}
+
+/**
+ * A further record of the reviewer on a part must say why: the core's
+ * refusal of one that gave no reason, kept until the record is made with
+ * one. `after` is told what came of each decision.
+ */
+function useReasonNeeded() {
+  const [reason, setReason] = useState<string | null>(null)
+  // How many records were made here: the comment of one is not offered for
+  // the next.
+  const [recorded, setRecorded] = useState(0)
+  const after = (response: DecisionResponse, comment: string | null) => {
+    if (response.outcome === 'refused' && response.comment_required === true && comment === null) {
+      setReason(response.message)
+    } else if (response.outcome === 'recorded') {
+      setReason(null)
+      setRecorded((count) => count + 1)
+    }
+  }
+  return { reason, recorded, after }
+}
+
+/**
+ * What the policy in the file replaces, and the choice of it: confirmed or
+ * changed before the first record on a part is written.
+ */
+function Replaced({
+  proposal,
+  review,
+  refused,
+  stated,
+  recording,
+  changing,
+  onChange,
+  onCancel,
+  onState,
+}: {
+  proposal: Proposal
+  review: PolicyReview | null
+  refused: string | null
+  stated: Choice | null
+  recording: boolean
+  changing: boolean
+  onChange: () => void
+  onCancel: () => void
+  onState: (choice: Choice) => void
+}) {
+  if (proposal.formal) {
+    return <p className="policy__line">{neutralize(policyAccepted(proposal.version))}</p>
+  }
+  // With nothing to review against, the choice is asked for at once.
+  const undecided = review === null
+  const proposed = proposal.proposed
+  return (
+    <section className="policy__replaced" aria-label="The version replaced">
+      {review !== null ? <p className="policy__line">{neutralize(replacesLine(review, proposal))}</p> : null}
+      {refused !== null ? (
+        <p className="policy__note" role="alert">
+          {neutralize(refused)}
+        </p>
+      ) : null}
+      {undecided && refused === null ? (
+        <p className="policy__line">the records do not say which version this change replaces</p>
+      ) : null}
+      {review !== null && stated === null && proposed !== null ? (
+        <p className="policy__note">
+          The records put this version forward.
+          {recording ? ' Nothing is recorded on a part until you confirm it or change it.' : null}
+        </p>
+      ) : null}
+      {review !== null && stated !== null ? <p className="policy__note">You stated this version.</p> : null}
+      {undecided || changing ? (
+        <Chooser
+          proposal={proposal}
+          recording={recording}
+          onState={onState}
+          onCancel={undecided ? undefined : onCancel}
+        />
+      ) : (
+        <div className="decision__actions">
+          {recording && stated === null && proposed !== null ? (
+            <button type="button" className="button" onClick={() => onState(proposed)}>
+              Confirm
+            </button>
+          ) : null}
+          <button type="button" className="button" onClick={onChange}>
+            Change
+          </button>
+        </div>
+      )}
+    </section>
+  )
+}
+
+/**
+ * The choices of the version replaced: each formal version that has not been
+ * replaced, then no version, then any other version by its hash, which the
+ * core holds to being formal.
+ */
+function Chooser({
+  proposal,
+  recording,
+  onState,
+  onCancel,
+}: {
+  proposal: Proposal
+  recording: boolean
+  onState: (choice: Choice) => void
+  onCancel: (() => void) | undefined
+}) {
+  const name = useId()
+  const otherId = useId()
+  const [chosen, setChosen] = useState<string | null>(null)
+  const [other, setOther] = useState('')
+  const choice: Choice | null =
+    chosen === null
+      ? null
+      : chosen === 'none'
+        ? NO_VERSION
+        : chosen === 'other'
+          ? other.trim() === ''
+            ? null
+            : { kind: 'version', version: other.trim() }
+          : { kind: 'version', version: chosen }
+  return (
+    <fieldset className="policy__chooser">
+      <legend>the version this change replaces:</legend>
+      {proposal.candidates.map((candidate) => (
+        <label key={candidate} className="policy__choice">
+          <input
+            type="radio"
+            name={name}
+            checked={chosen === candidate}
+            onChange={() => setChosen(candidate)}
+          />{' '}
+          {neutralize(replacedWords({ kind: 'version', version: candidate }, proposal))}
+        </label>
+      ))}
+      <label className="policy__choice">
+        <input type="radio" name={name} checked={chosen === 'none'} onChange={() => setChosen('none')} />{' '}
+        {replacedWords(NO_VERSION, proposal)}
+      </label>
+      <label className="policy__choice">
+        <input type="radio" name={name} checked={chosen === 'other'} onChange={() => setChosen('other')} /> another
+        formal version, by its hash
+      </label>
+      {chosen === 'other' ? (
+        <>
+          <label className="decision__label" htmlFor={otherId}>
+            Hash of the version
+          </label>
+          <input
+            id={otherId}
+            className="decision__comment"
+            type="text"
+            value={other}
+            placeholder="sha256:…"
+            onChange={(event) => setOther(event.target.value)}
+          />
+        </>
+      ) : null}
+      {chosen === 'none' && proposal.any_formal ? (
+        <p className="policy__note">
+          A restart replaces no version while a version is formal: the check against the history fails the pull
+          request that contains it.
+        </p>
+      ) : null}
+      <div className="decision__actions">
+        <button
+          type="button"
+          className="button"
+          disabled={choice === null}
+          onClick={() => choice !== null && onState(choice)}
+        >
+          {recording ? 'State this version' : 'Show against this version'}
+        </button>
+        {onCancel ? (
+          <button type="button" className="button" onClick={onCancel}>
+            Cancel
+          </button>
+        ) : null}
+      </div>
+    </fieldset>
+  )
+}
+
+/** One part that changed, as the list of `inka review --policy` shows it, with the judgement on it. */
+function Part({
+  part,
+  place,
+  reviewer,
+  record,
+}: {
+  part: PartReview
+  place: string
+  /** Who records, when a judgement is offered on the part. */
+  reviewer: ReviewerSession | null
+  record: Record
+}) {
+  const headingId = useId()
+  const { reason, recorded, after } = useReasonNeeded()
+  const judge = (label: 'accept' | 'hold' | 'abstain') => async (comment: string | null) => {
+    const decision: PartDecisionData =
+      label === 'hold'
+        ? { label, part: part.part, comment: comment ?? '' }
+        : label === 'accept'
+          ? { label, part: part.part, comment }
+          : { label, part: part.part, hold: null, comment }
+    after(await record(decision, `${label} of ${part.part}`), comment)
+  }
+  const needed = reason !== null
+  return (
+    <section className="policy__part" aria-labelledby={headingId}>
+      <h3 id={headingId} className="policy__heading">
+        <span className="policy__place">{place}</span> <span className="reference">{neutralize(part.part)}</span>{' '}
+        <span className="policy__state">{partHeader(part)}</span>
+      </h3>
+      {part.missing !== null ? <p className="policy__line">{neutralize(missingPart(part.missing))}</p> : null}
+      {part.own !== null ? <p className="policy__line">your last judgement on it: {part.own}</p> : null}
+      <Lines difference={part.difference} />
+      {part.effects.map((effect) => (
+        <Effect key={`${effect.change}:${effect.part}`} effect={effect} />
+      ))}
+      {reviewer === null ? null : (
+        <>
+          {needed ? <p role="alert">{neutralize(reason)}</p> : null}
+          <Choices
+            key={recorded}
+            reviewer={reviewer}
+            choices={[
+              { name: 'Accept', reason: needed ? 'required' : 'optional', act: judge('accept') },
+              { name: 'Place hold', reason: 'required', act: judge('hold') },
+              { name: 'Abstain', reason: needed ? 'required' : 'optional', act: judge('abstain') },
+            ]}
+            hint={
+              needed
+                ? 'A further record of yours on this part must say why.'
+                : 'A hold must say why. An acceptance is recorded whether or not it will count.'
+            }
+          />
+        </>
+      )}
+    </section>
+  )
+}
+
+/**
+ * What a rule changes: the nodes it selects and those whose requirement
+ * changes, which open to each node's id, its mode, the opening of its
+ * description, and what was asked of it before and what is asked after.
+ */
+function Effect({ effect }: { effect: RuleEffect }) {
+  const line = neutralize(effectLine(effect))
+  // With no node whose requirement changes there is nothing to open.
+  if (effect.changed.length === 0) return <p className="policy__line">{line}</p>
+  return (
+    <details className="policy__effect">
+      <summary>{line}</summary>
+      <ul className="policy__nodes">
+        {effect.changed.map((node) => (
+          <li key={node.id} className="policy__node">
+            <p className="policy__line">{neutralize(effectNode(node))}</p>
+            {[...askedLines('before', node.before), ...askedLines('after', node.after)].map((asked, index) => (
+              <p key={index} className="policy__asked">
+                {neutralize(asked)}
+              </p>
+            ))}
+          </li>
+        ))}
+      </ul>
+    </details>
+  )
+}
+
+/** A hold in force on a part, with its release and the abstain on it. */
+function Hold({
+  hold,
+  abstained,
+  reviewer,
+  record,
+}: {
+  hold: PartHold
+  abstained: boolean
+  reviewer: ReviewerSession | null
+  record: Record
+}) {
+  const about = `${hold.id} (on ${hold.part})`
+  const { reason, recorded, after } = useReasonNeeded()
+  const needed = reason !== null
+  return (
+    <div className="hold" role="group" aria-label={`Hold on ${neutralize(hold.part)}`}>
+      <p className="hold__line">{neutralize(partHold(hold))}</p>
+      <p className="hold__id">hold {neutralize(hold.id)}</p>
+      {abstained ? <p className="policy__note">You have abstained on it.</p> : null}
+      {reviewer === null ? null : (
+        <>
+          {needed ? <p role="alert">{neutralize(reason)}</p> : null}
+          <Choices
+            key={recorded}
+            reviewer={reviewer}
+            choices={[
+              {
+                name: 'Release hold',
+                reason: 'required',
+                act: async (comment) => {
+                  const decision: PartDecisionData = { label: 'release', hold: hold.id, comment: comment ?? '' }
+                  after(await record(decision, `release of ${about}`), comment)
+                },
+              },
+              {
+                name: 'Abstain',
+                reason: needed ? 'required' : 'optional',
+                act: async (comment) => {
+                  const decision: PartDecisionData = { label: 'abstain', part: null, hold: hold.id, comment }
+                  after(await record(decision, `abstain of ${about}`), comment)
+                },
+              },
+            ]}
+            hint={
+              needed
+                ? 'A further record of yours on this part must say why.'
+                : 'A release must say why. An abstain leaves the hold in force.'
+            }
+          />
+        </>
+      )}
+    </div>
+  )
+}

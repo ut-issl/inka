@@ -1,0 +1,5 @@
+role lead { e2e }
+
+accept fiat * {
+    require: role(lead)
+}

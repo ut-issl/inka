@@ -79,6 +79,12 @@ left_out: Array<LeftOutRecord>,
  */
 policy_not_formal: NotFormal | null,
 /**
+ * The hash of the version of the policy in the file: the page then
+ * offers the review of its parts ([`PolicyPage`]). `None`, and left
+ * out of the JSON, without a policy, and in a project of format 2.
+ */
+policy_version?: string,
+/**
  * Suspicions raised while loading; the argument stands despite them.
  */
 warnings: Array<Finding>,

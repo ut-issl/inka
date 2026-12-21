@@ -16,7 +16,7 @@
 //! [`review`] takes it as stated. A restart, which replaces no version
 //! while a version is formal, is never put forward.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::argument::Argument;
 use crate::counting::Reviewing;
@@ -32,7 +32,8 @@ use super::effect::{self, EffectError, RuleChange, RuleEffect};
 use super::formal::{Formality, MissingPart, NotFormal, PartHold, Standing};
 
 /// A version a change of the policy can be said to replace.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", content = "version", rename_all = "snake_case")]
 pub enum Choice {
     /// No version: a first version, or a restart.
@@ -59,6 +60,7 @@ impl Choice {
 
 /// What the store says of the version the policy in the file replaces.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Proposal {
     /// The hash of the version in the file.
     pub version: String,
@@ -94,6 +96,7 @@ pub struct Proposal {
 /// What became of a part between the version replaced and the one in the
 /// file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum PartChange {
     /// The version replaced has no part of this name, or no version is
@@ -106,6 +109,7 @@ pub enum PartChange {
 /// One part of the policy in the file that changed against the version
 /// replaced.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PartReview {
     /// The part, as a record names it: `role:<name>`, `phases`, `current`,
     /// `list` or `rule:<heading>`.
@@ -140,6 +144,7 @@ pub struct PartReview {
 /// The review of the parts of the policy in the file, against the version
 /// stated as replaced.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PolicyReview {
     /// The hash of the version in the file.
     pub version: String,

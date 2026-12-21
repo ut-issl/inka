@@ -20,11 +20,12 @@
 //! Started with an approver (`--as`), or on a loopback address on a device
 //! with a valid certificate, whose reviewer is then the approver, it also
 //! writes what a decision made in the page wrote (`POST /api/write`), and, with
-//! the certificate, signs its records first (`POST /api/sign`). Three things
+//! the certificate, signs its records first (`POST /api/sign`). Four things
 //! can change through it and nothing else: records of the session appended to
-//! the reviewer's file, stored views, and argument files, for the defeater a
-//! decision adds. It does so under conditions the router enforces rather than
-//! trusts the page to respect:
+//! the reviewer's file, stored views, argument files, for the defeater a
+//! decision adds, and the version of the policy a record on a part stores
+//! beside the records. It does so under conditions the router enforces rather
+//! than trusts the page to respect:
 //!
 //! - the approver and the key are fixed here, at startup; a record of another
 //!   reviewer, or one not signed by this key on a server that signs, is
@@ -4262,6 +4263,512 @@ mod tests {
             "{said}"
         );
         assert!(!dir.path().join("records/iwata.jsonl").exists());
+    }
+
+    /// The decision on a part of the policy a page makes on `files` as
+    /// `approver`: with `device`, as a session that signs.
+    fn decided_on_part(
+        files: &Files,
+        approver: &str,
+        decision: &serde_json::Value,
+        device: Option<&Device>,
+    ) -> inka_core::files::Decided {
+        let page = inka_core::files::policy_page(
+            files,
+            Some(inka_core::counting::Reviewing::unsigned(approver)),
+            inka_core::identity::Issuers::shipped(),
+            None,
+            false,
+        )
+        .expect("inside");
+        let page = serde_json::to_value(page).expect("JSON");
+        let request = serde_json::json!({
+            "version": page["proposal"]["version"],
+            "replaced": page["proposal"]["proposed"],
+            "decision": decision,
+        });
+        inka_core::files::decide_on_part_in(
+            files,
+            approver,
+            serde_json::from_value(request).expect("a request"),
+            crate::review::now(),
+            inka_core::identity::Issuers::shipped(),
+            device,
+            inka_core::record::v2::Frontend::Serve,
+        )
+        .expect("inside")
+    }
+
+    /// The path, relative to the project, of the one stored version among
+    /// `writes`.
+    fn stored_version_of(writes: &Files) -> String {
+        writes
+            .keys()
+            .find(|path| path.starts_with("records/policies/"))
+            .expect("a record on a part stores the version")
+            .clone()
+    }
+
+    #[tokio::test]
+    async fn a_record_on_a_part_is_written_with_the_version_of_the_policy_it_stores() {
+        // Arrange: a page of a session that records unsigned accepts a part
+        // of the policy of a project of format 3.
+        let dir = project_of_format_3();
+        let app = || recording(dir.path());
+        let snapshot = snapshot_of(app()).await;
+        let decided = decided_on_part(
+            &files_of_snapshot(&snapshot),
+            "iwata",
+            &serde_json::json!({"label": "accept", "part": "current", "comment": null}),
+            None,
+        );
+        assert!(
+            matches!(decided.response, DecisionResponse::Recorded { .. }),
+            "{:?}",
+            decided.response
+        );
+        let version = stored_version_of(&decided.writes);
+
+        // Act
+        let response = send(
+            app(),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot, &decided.writes)),
+        )
+        .await;
+
+        // Assert: the record v3 on the part and the version are there, as
+        // `inka review --policy` leaves them, and the store loads.
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            std::fs::read(dir.path().join(&version)).expect("the version is stored"),
+            decided.writes[&version]
+        );
+        let stored = inka_core::records::load(
+            &dir.path().join("records"),
+            inka_core::manifest::Format::V3,
+            inka_core::identity::Issuers::shipped(),
+        )
+        .expect("the store loads");
+        let [record] = stored.on_parts() else {
+            panic!("one record on a part: {stored:?}");
+        };
+        assert_eq!(record.part().to_string(), "current");
+        assert_eq!(
+            record.frontend(),
+            inka_core::record::v2::Frontend::Serve,
+            "made in inka serve"
+        );
+        assert_eq!(stored.versions().len(), 1);
+
+        // And a second record of the same version keeps the stored version
+        // as it is, read by the page that writes it.
+        let snapshot = snapshot_of(app()).await;
+        let decided = decided_on_part(
+            &files_of_snapshot(&snapshot),
+            "iwata",
+            &serde_json::json!({"label": "hold", "part": "phases", "comment": "why two?"}),
+            None,
+        );
+        assert_eq!(
+            decided.writes.keys().collect::<Vec<_>>(),
+            ["records/iwata.jsonl"],
+            "the version is stored already"
+        );
+        let response = send(
+            app(),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot, &decided.writes)),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(records(dir.path()).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_version_of_the_policy_is_stored_only_as_itself_and_with_a_record_on_a_part() {
+        // Arrange
+        let dir = project_of_format_3();
+        let app = || recording(dir.path());
+        let snapshot = snapshot_of(app()).await;
+        let decided = decided_on_part(
+            &files_of_snapshot(&snapshot),
+            "iwata",
+            &serde_json::json!({"label": "accept", "part": "current", "comment": null}),
+            None,
+        );
+        let version = stored_version_of(&decided.writes);
+        // The version without its record; another text under its name; and
+        // a name that is no hash.
+        let alone: Files = [(version.clone(), decided.writes[&version].clone())].into();
+        let mut edited = decided.writes.clone();
+        edited.insert(version.clone(), b"current draft\n".to_vec());
+        let mut misnamed = decided.writes.clone();
+        let text = misnamed.remove(&version).expect("the version");
+        misnamed.insert("records/policies/latest.inkapolicy".to_owned(), text);
+
+        for (what, writes, says) in [
+            (
+                "a version alone",
+                &alone,
+                "is stored with a record on a part of the policy, in the same write; the write \
+                 carries none",
+            ),
+            ("another text", &edited, "its text hashes to"),
+            (
+                "a name that is no hash",
+                &misnamed,
+                "its name is not the hash of a version",
+            ),
+        ] {
+            // Act
+            let response = send(
+                app(),
+                Method::POST,
+                WRITE_PATH,
+                &OWN_PAGE,
+                Some(&write_body(&snapshot, writes)),
+            )
+            .await;
+
+            // Assert: refused, and nothing written.
+            assert_eq!(
+                response.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{what}"
+            );
+            let said = body_of(response).await;
+            assert!(said.contains(says), "{what}: {said}");
+            assert!(!dir.path().join("records").exists(), "{what}");
+        }
+    }
+
+    /// The canonical text of the policy `text`, and where its version is
+    /// stored, relative to the project.
+    fn version_of(text: &str) -> (String, Vec<u8>) {
+        let mut sources = inka_core::source::SourceMap::new();
+        let file = sources.add_file("other.inkapolicy".into(), text.to_owned());
+        let parsed = inka_core::policy::parse(file, text);
+        assert!(parsed.errors.is_empty(), "the policy reads");
+        let canonical = inka_core::policy::canonical::canonical(&parsed.policy);
+        let hex = canonical.version.to_string().replace("sha256:", "");
+        (
+            format!("records/policies/{hex}.inkapolicy"),
+            canonical.text.into_bytes(),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_valid_version_that_is_not_the_one_in_the_file_is_not_stored() {
+        // Arrange: a record on a part of the policy in the file, sent with
+        // a version that holds what its name says and is another policy.
+        let dir = project_of_format_3();
+        let app = || recording(dir.path());
+        let snapshot = snapshot_of(app()).await;
+        let decided = decided_on_part(
+            &files_of_snapshot(&snapshot),
+            "iwata",
+            &serde_json::json!({"label": "accept", "part": "current", "comment": null}),
+            None,
+        );
+        let mut writes = decided.writes.clone();
+        writes.remove(&stored_version_of(&decided.writes));
+        let (name, text) = version_of("phases { draft, pdr }\ncurrent draft\n");
+        writes.insert(name, text);
+
+        // Act
+        let response = send(
+            app(),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot, &writes)),
+        )
+        .await;
+
+        // Assert: refused, and neither the record nor the version written.
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let said = body_of(response).await;
+        assert!(
+            said.contains("is not the version of the policy in the file"),
+            "{said}"
+        );
+        assert!(!dir.path().join("records").exists());
+    }
+
+    #[tokio::test]
+    async fn a_policy_edited_since_the_page_read_it_makes_the_write_of_its_version_a_change() {
+        // Arrange: the page decides on the policy it read; the file is
+        // edited before the write.
+        let dir = project_of_format_3();
+        let app = || recording(dir.path());
+        let snapshot = snapshot_of(app()).await;
+        let decided = decided_on_part(
+            &files_of_snapshot(&snapshot),
+            "iwata",
+            &serde_json::json!({"label": "accept", "part": "current", "comment": null}),
+            None,
+        );
+        std::fs::write(
+            dir.path().join("project.inkapolicy"),
+            "phases { draft, pdr }\ncurrent draft\n",
+        )
+        .expect("the policy is edited");
+
+        // Act
+        let response = send(
+            app(),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot, &decided.writes)),
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert!(!dir.path().join("records").exists());
+    }
+
+    #[tokio::test]
+    async fn a_version_under_a_name_in_uppercase_is_refused_and_nothing_is_written() {
+        // Arrange: the bytes of the version in the file, under the hash
+        // spelled in uppercase, which is not how the core spells it.
+        let dir = project_of_format_3();
+        let app = || recording(dir.path());
+        let snapshot = snapshot_of(app()).await;
+        let decided = decided_on_part(
+            &files_of_snapshot(&snapshot),
+            "iwata",
+            &serde_json::json!({"label": "accept", "part": "current", "comment": null}),
+            None,
+        );
+        let version = stored_version_of(&decided.writes);
+        let hex = version
+            .trim_start_matches("records/policies/")
+            .trim_end_matches(".inkapolicy");
+        let shouted = format!("records/policies/{}.inkapolicy", hex.to_uppercase());
+        assert_ne!(shouted, version, "the hash has a letter");
+        let mut writes = decided.writes.clone();
+        let text = writes.remove(&version).expect("the version");
+        writes.insert(shouted.clone(), text);
+
+        // Act
+        let response = send(
+            app(),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot, &writes)),
+        )
+        .await;
+
+        // Assert: neither the record file nor a version under either name.
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let said = body_of(response).await;
+        assert!(
+            said.contains("its name is not the hash of a version"),
+            "{said}"
+        );
+        assert!(!dir.path().join("records/iwata.jsonl").exists());
+        assert!(!dir.path().join(&shouted).exists());
+        assert!(!dir.path().join(&version).exists());
+    }
+
+    #[tokio::test]
+    async fn a_file_under_the_name_of_the_version_is_never_replaced() {
+        // Arrange: the page decides; then something that is not the version
+        // appears under its name.
+        let dir = project_of_format_3();
+        let app = || recording(dir.path());
+        let snapshot = snapshot_of(app()).await;
+        let accept = serde_json::json!({"label": "accept", "part": "current", "comment": null});
+        let decided = decided_on_part(&files_of_snapshot(&snapshot), "iwata", &accept, None);
+        let version = stored_version_of(&decided.writes);
+        std::fs::create_dir_all(dir.path().join("records/policies")).expect("the directory");
+        std::fs::write(dir.path().join(&version), "current draft\n").expect("another text");
+
+        // Act: the write on the snapshot that saw no such file; then the
+        // same write on a snapshot that read the file as it is.
+        let unseen = send(
+            app(),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot, &decided.writes)),
+        )
+        .await;
+        let seen = send(
+            app(),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot_of(app()).await, &decided.writes)),
+        )
+        .await;
+
+        // Assert: a file that came after the page read the project is a
+        // change, whatever it holds; one the page read is refused. Neither
+        // replaces it, and no record is appended.
+        assert_eq!(unseen.status(), StatusCode::CONFLICT);
+        assert_eq!(seen.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let said = body_of(seen).await;
+        assert!(
+            said.contains("a stored version is never replaced"),
+            "{said}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(&version)).expect("the file"),
+            "current draft\n"
+        );
+        assert!(!dir.path().join("records/iwata.jsonl").exists());
+    }
+
+    #[tokio::test]
+    async fn a_version_stored_after_the_page_read_the_project_makes_the_write_a_change() {
+        // Arrange: the page decides; before its write another session
+        // stores the same version.
+        let dir = project_of_format_3();
+        let app = || recording(dir.path());
+        let snapshot = snapshot_of(app()).await;
+        let decided = decided_on_part(
+            &files_of_snapshot(&snapshot),
+            "iwata",
+            &serde_json::json!({"label": "accept", "part": "current", "comment": null}),
+            None,
+        );
+        let version = stored_version_of(&decided.writes);
+        std::fs::create_dir_all(dir.path().join("records/policies")).expect("the directory");
+        std::fs::write(dir.path().join(&version), &decided.writes[&version]).expect("the version");
+
+        // Act
+        let response = send(
+            app(),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot, &decided.writes)),
+        )
+        .await;
+
+        // Assert: the page reads the project again, and nothing is appended.
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert!(!dir.path().join("records/iwata.jsonl").exists());
+    }
+
+    #[tokio::test]
+    async fn a_server_that_signs_neither_signs_nor_writes_a_record_on_a_part() {
+        // Arrange: a server with a device. The core of its page, which
+        // holds the certificate alone, drafts no record on a part; the
+        // lines here are what a page would have to make up.
+        let dir = project_of_format_3();
+        let app = || recording_signed("iwata", Some(iwata_s_device()), dir.path());
+        let snapshot = snapshot_of(app()).await;
+        let files = files_of_snapshot(&snapshot);
+        let accept = serde_json::json!({"label": "accept", "part": "current", "comment": null});
+        let certificate = iwata_s_device()
+            .certificate_line()
+            .expect("the certificate line");
+        let alone = Device::certified(
+            inka_core::identity::certificate_of(
+                &certificate,
+                inka_core::identity::Issuers::shipped(),
+            )
+            .expect("the certificate holds"),
+            inka_core::identity::Issuers::shipped(),
+            u64::try_from(jiff::Timestamp::now().as_second()).expect("after 1970"),
+        )
+        .expect("the certificate is valid now");
+        let refused = decided_on_part(&files, "iwata", &accept, Some(&alone));
+        let unsigned = decided_on_part(&files, "iwata", &accept, None);
+        let line = String::from_utf8(unsigned.writes["records/iwata.jsonl"].clone())
+            .expect("UTF-8")
+            .trim_end()
+            .to_owned();
+
+        // Act
+        let signing = send(
+            app(),
+            Method::POST,
+            SIGN_PATH,
+            &OWN_PAGE,
+            Some(&serde_json::json!({"records": [line]}).to_string()),
+        )
+        .await;
+        let writing = send(
+            app(),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot, &unsigned.writes)),
+        )
+        .await;
+
+        // Assert: the core refuses in its words and writes nothing, and the
+        // server signs and writes no such record either.
+        let DecisionResponse::Refused { message, .. } = &refused.response else {
+            panic!("refused: {:?}", refused.response);
+        };
+        assert!(
+            message.contains("this device holds a certificate alone"),
+            "{message}"
+        );
+        assert!(refused.writes.is_empty());
+        for (what, response) in [("signing", signing), ("writing", writing)] {
+            assert_eq!(
+                response.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{what}"
+            );
+            let said = body_of(response).await;
+            assert!(
+                said.contains("a record on a part of the policy is not signed here"),
+                "{what}: {said}"
+            );
+        }
+        assert!(!dir.path().join("records").exists());
+    }
+
+    #[tokio::test]
+    async fn a_record_on_a_part_is_not_written_to_a_project_of_format_2() {
+        // Arrange: a record on a part made for a project of format 3, sent
+        // to a server over a project of format 2.
+        let of_format_3 = project_of_format_3();
+        let page = snapshot_of(recording(of_format_3.path())).await;
+        let decided = decided_on_part(
+            &files_of_snapshot(&page),
+            "iwata",
+            &serde_json::json!({"label": "accept", "part": "current", "comment": null}),
+            None,
+        );
+        let dir = project_of_format_2();
+        let snapshot = snapshot_of(recording(dir.path())).await;
+
+        // Act
+        let response = send(
+            recording(dir.path()),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot, &decided.writes)),
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let said = body_of(response).await;
+        assert!(
+            said.contains(
+                "a record v3 is not written to the records of this project, whose format holds \
+                 records v2"
+            ),
+            "{said}"
+        );
+        assert!(!dir.path().join("records").exists());
     }
 
     #[tokio::test]

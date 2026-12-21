@@ -1,0 +1,14 @@
+# A project of format 3 with a policy for the browser tests of the policy
+# page (`web/e2e/policy.spec.ts`): an objective on one leaf, and a policy no
+# one has accepted yet, so that every part is listed as a first version. It
+# has no records: the tests write the first.
+
+[project]
+name = "policy-review"
+format = 3
+
+[values]
+files = []
+
+[policy]
+file = "project.inkapolicy"

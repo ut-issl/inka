@@ -59,7 +59,7 @@ function Item({ label, children }: { label: string; children: ReactNode }) {
 }
 
 /** Two texts line by line: a line that is gone under `-`, a new one under `+`. */
-function Lines({ difference }: { difference: LineDifference }) {
+export function Lines({ difference }: { difference: LineDifference }) {
   if (difference.kind === 'too_long') {
     return (
       <p>

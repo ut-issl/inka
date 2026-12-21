@@ -3,7 +3,8 @@
 Invariants the Web UI holds. It is one application with two surfaces, built on the same shared model as every
 other output: a **review surface**, where a reviewer walks the review queue and records decisions as
 `inka review` does, and a **graph surface**, where the whole argument is explored and a selected node can be
-judged under its local view.
+judged under its local view. A project with a policy has, beside them, the **policy page**, where the parts of
+the policy are reviewed as `inka review --policy` reviews them.
 Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/design/web-ui/).
 
 ## Screens
@@ -64,8 +65,10 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
     `inka serve`, stamped within five minutes of the server's clock, and unsigned or addressed to this key —
     written with its `key_id` and `cert` and `-` for `sig`, as the core in the page writes it for a session
     that signs. A record v2 and a record v3 on a node are signed alike, each read in the layout its `v`
-    names. A record v3 on a part of the policy is refused, as no page writes one:
-    `a page writes records on nodes; a record on a part of the policy is not one`.
+    names. A record v3 on a part of the policy is refused: the core of a page drafts none for a session that
+    signs (`spec.md`, Front ends), so none is signed where the key is kept.
+    `` a record on a part of the policy is not signed here: a page writes one only for a session that records
+    unsigned, and `inka review --policy` writes one signed with the key on this device ``.
   - `POST /api/write`, on a recording server: what a decision wrote, with the state of the snapshot it was
     computed from, written in one step if that state still holds and with nothing written otherwise. Only
     what a decision writes is written:
@@ -81,7 +84,10 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
       v3`, or `a record v3 is not written to the records of this project, whose format holds records v2`.
       When `inka.toml` cannot be read or does not parse, the format is not known, and the whole write is
       refused: `inka.toml cannot be read: …`, or `inka.toml does not read: …`. Each refusal is answered
-      with status 422 and writes nothing;
+      with status 422 and writes nothing. A record v3 on a part of the policy
+      ([The policy page](#the-policy-page)) is among the records of a session that records unsigned, held to
+      the same form: the session reviewer's, made in `inka serve`, stamped within five minutes, unsigned,
+      in a project of format 3. On a server that signs it is refused with the sentence of `POST /api/sign`;
     - stored views, whole, each held to the hash its name is, as the core stores them; one that is there and
       is that view is kept as it is, and one that is there and is not is replaced only when the snapshot
       read its bytes;
@@ -89,12 +95,24 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
       text to the old one with the defeater written in as the core writes it — a `fiat` block added after
       one block, and its id added to that block's `defeaters:` — and decides nothing about the argument. The
       reviewer's hold on the new defeater, `raised in review`, is in the same write, as a raise writes the
-      two in one step; a defeater sent without it is refused.
+      two in one step; a defeater sent without it is refused;
+    - in a project of format 3, the version of the policy a record on a part stores (`spec.md`, Records
+      (v3)), whole, as `records/policies/<hash in hex>.inkapolicy`, held to the hash its name is, which the
+      server computes from the text. It is written only where no file has the name, and only in a write that
+      appends a record on a part: `` `records/policies/….inkapolicy` is a version of the policy, which is
+      stored with a record on a part of the policy, in the same write; the write carries none ``. It is the
+      version in the file and no other: the server reads the policy file the manifest names, as it is at the
+      write, and holds the hash of its canonical form to the name; the write is conditional on that reading
+      too. A valid version of another policy is refused, `` `…` is not the version of the policy in the
+      file ``, and a policy file edited since the snapshot read it makes the write a change. This holds the
+      file to the project and decides nothing about the record. The version is written before the record, as
+      the core writes the two, so that a write that fails part-way leaves no record without its version. A
+      file under the name is never replaced. One the snapshot did not see, or saw with other bytes, came after
+      the page read the project and makes the write a change, whatever it holds. One the snapshot read is kept
+      as it is when it holds that version, and refused with status 422 when it does not.
 
-    A stored version of the policy is not among them. One is stored when a record on a part of the policy is
-    written (`spec.md`, Records (v3)), and a page writes no such record, so a file under `records/policies/`
-    in a write is refused as any other file is: `` a page writes the records of its reviewer, stored views
-    and argument files; not `records/policies/….inkapolicy` ``.
+    Any other file is refused: `` a page writes the records of its reviewer, stored views, argument files
+    and, in a project of format 3, the version of the policy a record on a part stores; not `…` ``.
 
     Every file is written where its path leads inside the project, through no link and into no `.git`. A
     file is read without waiting on it: a pipe in the place of a file is refused, and one the snapshot read
@@ -119,10 +137,12 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
 - Text that comes from the argument, a comment or a record is never run as script and never loads an outside
   resource. The page may hold a token that can write to the repository and a key that signs, and that text was
   not written by the reviewer.
-- The Web UI changes two things and no others. It appends records
-  (see [Recording a decision](#recording-a-decision)), and it adds a defeater to the argument: one new block and
-  one entry in a `defeaters:` list (see [Raising a defeater](#raising-a-defeater)). Nothing in it edits text that
-  is already in the argument, the values, the evidence, or an existing record.
+- The Web UI changes three things and no others. It appends records
+  (see [Recording a decision](#recording-a-decision)), it adds a defeater to the argument: one new block and
+  one entry in a `defeaters:` list (see [Raising a defeater](#raising-a-defeater)), and, with a record on a
+  part of the policy, it stores the version of the policy in the file beside the records, where it is not
+  stored yet (see [The policy page](#the-policy-page)). Nothing in it edits text that is already in the
+  argument, the values, the evidence, a stored version, or an existing record.
 - The argument is a DAG. Every node appears exactly once in the graph; a node with multiple parents is shown
   through edges, never by duplication.
 - Rendering is deterministic: identity and ordering derive from the view's sorted block-ID order and from the
@@ -493,6 +513,82 @@ decision: the same reviewer, and a current view of the block being written next 
   once the form is closed.
 - The answer to the write names the defeater written and the records, as it names the records of every
   decision.
+
+## The policy page
+
+The parts of a policy are reviewed apart from the argument (`policy-language.md`, Reviewing the policy, Where):
+on a page of its own, at the route `#/policy`. It shows what `inka review --policy` shows (`cli.md`, Reviewing
+the policy), in the same words, and writes the records it writes.
+
+- **Reached from the top of the page, where there is a policy.** The page of the argument carries the hash of
+  the version of the policy in the file as `policy_version`; while it does, the bar at the top of the page names
+  this page, Policy, beside Review and Graph. A project of format 2, and one of format 3 that names no policy,
+  has no such entry, and the route says in the words of the core that the project has no policy.
+- **Computed by the core.** The page is computed in the browser from the files the page on screen was computed
+  from, by the functions `inka review --policy` prints from: what the store says of the version replaced, and
+  the review of the parts against a version. The TypeScript code holds one thing, the version the reviewer
+  stated as replaced, and sends it to the core; it does not compare versions, parts or records itself.
+- **The version replaced comes first.** The first line says it as the list of `inka review --policy` does:
+  `the policy in the file, version sha256:…, replaces version sha256:…`, or `… replaces no version: a first
+  version`, or `… replaces no version: a restart`.
+  - Where the records put one version forward (`policy-language.md`, Settling the replaced version), the parts
+    are shown against it, and the page offers Confirm and Change. Nothing is recorded on a part, and no
+    operation is offered, until the reviewer has confirmed it or stated another.
+  - Change lists the choices: each formal version that has not been replaced, then no version — a first version,
+    or a restart, which is said to fail the check against the history — then any other version by its hash.
+    A version stated that is not formal is refused in the sentence of the core, and the choice is asked for
+    again.
+  - Where the records put none forward, as after a merge of two branches that each replaced the same version,
+    the page says `the records do not say which version this change replaces`, shows the choices at once, and
+    shows no part until one is stated.
+  - What is stated holds for the version of the policy it was stated for, while the page is open. It is not
+    kept in the browser's storage: a page opened again asks again.
+- **Only the parts that changed.** `parts that changed: N`, then each part in the order of the terminal, with
+  its place, its name, `added` or `changed`, and `acceptances missing` or `no acceptance missing`; under it
+  what is missing, in the words of `inka eval`; `your last judgement on it:` with the reviewer's own accept,
+  hold or abstain; and the difference of the canonical forms, line by line.
+- **What a rule changes opens like a drop-down.** For a rule, the line
+  `selects 3 nodes; the requirement of 1 changes` is the summary of a disclosure. Opened, it lists each node
+  whose requirement changes: its id, its mode and the opening of its description, then what was asked of it
+  before and what is asked after, one rule to a line with its heading, its `require` and its filters, and
+  `the built-in requirement` where no rule applies. A rule with the filter `fresh` ends with the phase whose
+  records it keeps, as in the terminal: `(fresh: of phase cdr)`. A rule that changes the requirement of no node has nothing
+  to open and is one line. A removed rule is named and shown with the `list`, and a rule whose text is the
+  same with `current` or `phases`, as in the terminal. A rule on the parts of the policy says the parts of its
+  own version it selects instead.
+- **The holds in force on parts** come last, each in the words of `inka eval` with its identifier, and one the
+  reviewer has abstained on says so.
+- **The operations.** On a part: Accept, Place hold, which must say why, and Abstain. On a hold in force:
+  Release hold, which must say why, and Abstain. Each is one record, made by the core through the function
+  `inka review --policy` records through, with the `frontend` value of the page's records on nodes, and names
+  the version stated as replaced. The answer says what was recorded as the terminal does:
+  `Recorded accept of role:lead, replacing version sha256:….` A further record of the reviewer on the same
+  part must say why: the refusal of the core is shown by the part, and the same operation is taken once a
+  comment is given. The comment of one record is not offered for the next.
+- **What is written.** The record, appended to the reviewer's file, and the canonical text of the version in
+  the file under `records/policies/`, unless it is stored already, in the one conditional write of a decision
+  (see [Foundation](#foundation)). A request names the version of the policy that was on screen, and the core
+  records nothing when the file holds another: the page then reads the project again. A decision is made on
+  the project the review on screen was computed from: while the review is computed again for a page read
+  since, the one on screen stays and offers no operation.
+- **A record left without its version is not repaired here.** A write that failed part-way and could not be
+  undone can leave a record on a part without the stored version. `inka review --policy` with the same
+  decision stores the version and answers that the record is there already. The page does not: the same
+  decision is refused as the record that is there, and nothing is written.
+- **A formal policy.** When the version in the file is formal the page says
+  `the policy is accepted: version sha256:… is formal` and `no part of the policy has changed`, asks for no
+  version, and lists the holds in force, which take their release and their abstain; such a record names that
+  version itself.
+- **A session that signs records nothing on a part.** The core of a page holds the certificate alone, and a
+  record on a part is not signed where the key is kept (`spec.md`, Front ends). The page shows everything,
+  says so in the sentence of the core, and offers no operation; `inka review --policy` on the same device
+  records signed. So a page records on a part only under `inka serve --as <reviewer>` on a device without a
+  valid certificate, unsigned.
+- **Read-only.** A server started without a reviewer shows everything above and offers no operation, and says
+  so. The version to compare against can still be chosen, since that writes nothing.
+- **Opened directly in a browser.** The page is shown and records nothing: the session signs, and the work
+  held in the browser holds judgements on nodes only. A project computed with the core of a version of inka
+  from before this page has no entry for it.
 
 ## Opened directly in a browser
 
@@ -1039,7 +1135,8 @@ the local view's contract content.
   a node at the root. The argument file itself is carried separately, as `file`, for a grouping or a filter by
   file.
 - **Links between surfaces.** A local view on the review surface can be located in the graph, and a queued
-  node selected in the graph can be opened in the review surface.
+  node selected in the graph can be opened in the review surface. The bar at the top of the page leads to
+  both, and to [the policy page](#the-policy-page) where the project has a policy.
 
 ## What the browser remembers
 
@@ -1083,4 +1180,6 @@ What the viewer has open survives leaving the surface, opening another target, r
 - `spec.md` Comments (presentation at review), Sides, Records (the record a decision appends), Recording (what
   may be recorded and when), Identity (certificates, unsigned records, the front end of a record), Front ends
   (one core, three front ends), Evaluation semantics (established, defeated and blame)
+- `policy-language.md` Reviewing the policy (the parts, the version replaced, what a rule changes) and `cli.md`
+  Reviewing the policy (what the terminal shows, which the policy page shows too)
 - `full-plan.md` capability 2 (review-session upgrades) and capability 10 (visualization)

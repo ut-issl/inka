@@ -1,0 +1,12 @@
+objective root {
+    ```
+    The system is safe to operate.
+    ```
+    supporters: ground
+}
+
+fiat ground {
+    ```
+    The operating limits are set by the operator.
+    ```
+}
