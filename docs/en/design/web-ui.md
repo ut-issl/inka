@@ -140,6 +140,10 @@ The local view is the unit both surfaces present a node in. It is what an accept
   the descriptions of the direct supporters and then of the direct defeaters — each with the comment on its
   entry — and the deadline annotations, each property with the comment attached to it. This is the content and
   the order `inka review` prints.
+- A `test` bind whose evidence is imported shows the contract body of the test under its reference, in full and
+  verbatim as source: its line breaks and indentation are kept, and nothing of it is folded away behind a click.
+  An acceptance binds to the body through the interface hash (`test-evidence.md`), so a reviewer reads it like
+  the description. A bind whose evidence is not there has no body to show, and says why instead.
 - The description under judgement is visually set apart from the descriptions of the listed nodes around it,
   and the defeaters are set apart from the supporters: which way a listed node points is never left to its
   wording.
