@@ -881,10 +881,13 @@ What holds:
   changed. A reviewer's branch that is added to (S2) is not the branch the page read: the sending reads its tip
   as it starts, makes the commit on that tip, and moves the branch only from it, in the same way.
 - **S2. A reviewer's branch is only made.** The branch a sending makes is `inka/<reviewer>` for the default
-  branch and `inka/<reviewer>-on-<branch>` for another, each name spelled so that two branches never share one.
+  branch and `inka/<reviewer>--on--<branch>` for another, each name spelled so that two branches never share one:
+  letters, digits and a single `-` between two of them stay as they are, as in `inka/shunsuke-shimomura`, and
+  every other character is `_` and its two hexadecimal digits, as in `feature_2Fx` for `feature/x`. The name
+  holds no `%`, which whatever takes a branch's name from a URL would read back as the character it escapes.
   It is made only where no branch has the name, which GitHub refuses otherwise. A branch that is there is never
   replaced and never taken up: a name held by a branch with no open pull request into the branch read is
-  passed over for the next (`…-2`, `…-3`), whoever made it, up to twenty names; when all are taken the sending
+  passed over for the next (`…--2`, `…--3`), whoever made it, up to twenty names; when all are taken the sending
   says so, and the reviewer deletes those left without an open pull request. A branch that has such a pull
   request open, from this repository and not from a fork, is added to, by S1.
 - **S3. No record line twice on a branch.** A record line the branch committed onto already holds is not added

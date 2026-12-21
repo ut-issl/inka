@@ -85,30 +85,41 @@ export function delivered(sent: Sent): sent is Delivered {
 }
 
 /**
- * A name as a reviewer's branch spells it: every character but ASCII letters,
- * digits and `_` percent-encoded, so that `-` never occurs in it and the
- * spelling is reversible.
+ * A name as a reviewer's branch spells it: ASCII letters and digits as they
+ * are, and a `-` between two characters that are not `-`; every other byte as
+ * `_` and its two hexadecimal digits, `_` itself among them. The spelling
+ * therefore neither holds `--` nor begins or ends with `-`, two names never
+ * share one, and it holds no character a URL spells otherwise: a `%` in a
+ * branch's name is read back as what it escapes by whatever takes the name
+ * from a URL.
  */
 function spelled(text: string): string {
-  return [...new TextEncoder().encode(text)]
-    .map((byte) => {
+  const bytes = [...new TextEncoder().encode(text)]
+  const hyphen = '-'.charCodeAt(0)
+  return bytes
+    .map((byte, at) => {
       const char = String.fromCharCode(byte)
-      return /[A-Za-z0-9_]/.test(char) ? char : `%${byte.toString(16).toUpperCase().padStart(2, '0')}`
+      const before = bytes[at - 1]
+      const after = bytes[at + 1]
+      const between =
+        byte === hyphen && before !== undefined && before !== hyphen && after !== undefined && after !== hyphen
+      return /[A-Za-z0-9]/.test(char) || between ? char : `_${byte.toString(16).toUpperCase().padStart(2, '0')}`
     })
     .join('')
 }
 
 /**
  * The branch sending from `base` commits onto, for `reviewer`: `inka/<reviewer>`
- * for the default branch, `inka/<reviewer>-on-<base>` for another, each name
- * spelled so that it holds no `-` ({@link spelled}). Two different branches
- * read never give the same name, and `attempt` above 1 gives the next name,
- * `…-<attempt>`, when the one before is held by a branch without an open pull
+ * for the default branch, `inka/<reviewer>--on--<base>` for another, each name
+ * spelled so that it holds no `--` ({@link spelled}): an account's name with
+ * single hyphens inside it stays as it is. Two different branches read never
+ * give the same name, and `attempt` above 1 gives the next name,
+ * `…--<attempt>`, when the one before is held by a branch without an open pull
  * request.
  */
 export function reviewBranch(reviewer: string, base?: string, attempt = 1): string {
-  const stem = base === undefined ? `inka/${spelled(reviewer)}` : `inka/${spelled(reviewer)}-on-${spelled(base)}`
-  return attempt === 1 ? stem : `${stem}-${attempt}`
+  const stem = base === undefined ? `inka/${spelled(reviewer)}` : `inka/${spelled(reviewer)}--on--${spelled(base)}`
+  return attempt === 1 ? stem : `${stem}--${attempt}`
 }
 
 /** How many names {@link reviewBranch} tries before giving up. */
