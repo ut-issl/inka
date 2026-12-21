@@ -75,12 +75,30 @@ pub fn with_native_separators(expected: &str) -> String {
 /// certificate with a comment, on a line of its own.
 #[allow(dead_code)]
 pub fn device(reviewer: &str, valid_after: u64, valid_before: u64) -> tempfile::TempDir {
+    device_of(
+        reviewer,
+        inka_core::identity::Provider::GitHub,
+        "1001",
+        valid_after,
+        valid_before,
+    )
+}
+
+/// As [`device`], for the account `account` at `provider`.
+#[allow(dead_code)]
+pub fn device_of(
+    reviewer: &str,
+    provider: inka_core::identity::Provider,
+    account: &str,
+    valid_after: u64,
+    valid_before: u64,
+) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("a temp dir creates");
     let key = inka_core::identity::test_issuer::device_key(5);
     let mut certificate = inka_core::identity::test_issuer::Grant {
         reviewer,
-        provider: inka_core::identity::Provider::GitHub,
-        account: "1001",
+        provider,
+        account,
         display_name: reviewer,
         valid_after,
         valid_before,

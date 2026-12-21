@@ -205,7 +205,8 @@
 - **発行者と GitHub はバイナリに組み込んである**: `https://issuer.inka-project.org` と `https://github.com`。
   リリースされた inka をほかの発行者に向けることはできない。テストの発行者の鍵を信頼するビルド (テストだけが
   作る) は、変数 `INKA_ISSUER_URL` と `INKA_GITHUB_URL` が指す発行者と GitHub にだけ尋ね、ほかには尋ねない。
-  そのためテストが本物に届くことはない。
+  そのためテストが本物に届くことはない。`inka policy accounts --online` が尋ねる GitHub の API も同じである。
+  `https://api.github.com` を組み込んであり、このビルドは `INKA_GITHUB_API_URL` が指すものにだけ尋ねる。
 - 失敗したときは、標準エラーに `error:` と理由を示し、終了コード 1 で終わる。コードの期限切れ
   (`` the code expired before the login; run `inka auth` again ``)、ログインの取り消し、発行者の拒否
   (`the issuer gave no certificate: it refused: …` で、発行者のメッセージを添える)、発行者に届かないとき
@@ -1058,6 +1059,54 @@ decision to record one, such as `--policy <part> --accept` or `--policy <part> -
   それについて示す行を示す(「[受け入れられていないポリシー](#受け入れられていないポリシー)」)。
   判断をしたのに記録できなかったものがあれば 1 で終了し、それ以外は 0 で終了する。レビューする人が途中で
   やめたときも 0 である。
+
+## 名前をアカウントに変換する
+
+`inka policy accounts [<role>...] [--path <dir>] [--online]` は、プロジェクトのポリシーのロールの中の名前を
+`id(<provider>:<number>)` に書き換える(`policy-language.md`、名前とアカウント)。ロールを指定するとそのロールを、
+指定しなければすべてのロールを変換する。変換は core の 1 つの関数であり、Web UI も同じ関数を呼ぶ予定なので、
+どちらも同じファイルを書く。
+
+- 名前の番号は、プロジェクトのレコードストアにある、その名前で署名されたレコードの証明書の番号である。ノードへの
+  レコードでも、ポリシーの部分へのレコードでもよい。`--online` がなければほかには何も読まず、ネットワークも使わない。
+- `--online` を付けると、変換するロールの中の GitHub の名前を、それぞれ GitHub に尋ねる。
+  `GET https://api.github.com/users/<login>` をトークンなしで送る。リクエストに含まれるのは名前だけで、尋ねる側の
+  情報は含まれない。署名されたレコードのない名前は、その答えから変換する。署名されたレコードのある名前は、
+  GitHub が同じアカウントを答えるか、そのログイン名をもう知らないときにだけ変換する。Google の名前、つまり `@` を
+  含む名前は尋ねない。Google はメールアドレスからアカウントの番号を返さないからである。
+- 変換したメンバーには、元の名前をそのすぐ上のコメントとして残す。すでにコメントがあれば、そのあとに続ける。すでに
+  `id(...)` で書かれたメンバーと規則は変えない。ファイルは `inka fmt` と同じレイアウトで書くので、変換した
+  メンバーのあるロールは 1 行に 1 メンバーになる。
+- 名前で書かれたメンバーごとに、どうなったかを標準出力に 1 行で示す:
+
+  ```text
+  role `lead`: `alice` becomes `id(github:583231)`, from a signed record
+  role `lead`: `bob` becomes `id(github:42)`, from GitHub
+  role `lead`: `carol` is left: no record is signed under it; `--online` asks GitHub
+  role `lead`: `dana@example.com` is left: no record is signed under it, and Google gives no number for an address
+  role `lead`: `erin` is left: no record is signed under it, and GitHub knows no such login
+  role `lead`: `frank` is left: the numbers disagree: the signed records name `id(github:7)`, and GitHub names `id(github:9)`
+  ```
+
+- 変換しなかった名前があっても、ほかの名前は変換する。名前の番号が食い違うとき、つまり署名されたレコードと GitHub が
+  別のアカウントを指すときや、レコードだけで 2 つのアカウントがあるときは、その名前は別のアカウントに移っている。
+  その名前はそのままにして番号をすべて示し、標準エラーの `error:` の行でその名前を挙げ、ほかの名前を書いたあと
+  1 で終了する。レコードがないために残した名前だけなら、コマンドは失敗しない。
+- 書くのはポリシーファイルだけで、レコードは書かない。変換したロールはハッシュの変わった部分なので、ファイルにある
+  バージョンは、そのロールをもう一度受け入れるまで正式でない(「[ポリシーのレビュー](#ポリシーのレビュー)」)。
+  最後の行がそれを示す:
+
+  ```text
+  wrote `project.inkapolicy`: 2 converted, 4 left
+  the version in the file is not formal until `role:lead` is accepted again: run `inka review --policy`
+  ```
+
+  変換した名前が 1 つもなければ、ファイルを書かない:
+  `` nothing was converted: `project.inkapolicy` is not written ``。
+- 次のときは何も書かず、1 で終了する。指定したロールが宣言されていないとき
+  (`` error: the policy declares no role `crew` ``)、プロジェクトが check を通らないかポリシーを持たないとき、
+  `--online` で GitHub から読める答えが得られないときである。最後のものは、GitHub に届かないときと、リクエストの
+  頻度を制限されたときのように 200 と 404 以外のステータスが返ったときである。
 
 ## レコードと履歴の照合
 

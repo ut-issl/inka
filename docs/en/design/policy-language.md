@@ -512,8 +512,8 @@ acceptance of the whole file would invite accepting without reading.
 
 ## Names and accounts
 
-A command rewrites the names in a role as `id(...)`, and the Web UI offers the same. The conversion keeps the
-policy from being abused:
+`inka policy accounts` rewrites the names in a role as `id(...)` (`cli.md`, Converting names to accounts), and
+the Web UI offers the same. The conversion keeps the policy from being abused:
 
 - It only edits the policy file, and writes no record. The role's declaration must be accepted again before the
   version is formal: a correct conversion cannot skip it, or a substitution called a conversion would pass too.
@@ -521,11 +521,16 @@ policy from being abused:
   one, and otherwise asked of the provider. GitHub returns the number of a login without a token. Google
   documents no way to find an account number from an email address without that person's sign-in, so a Google
   member is converted only from a record.
+- The provider is asked only with `--online`: without it the command does not use the network, and a name
+  without a signed record is left as it is, with the reason. With it, every GitHub name being converted is
+  asked, also one with a record.
 - When the number in the repository's records and the provider's differ, the name has passed to another person:
-  the conversion leaves the name as it is and shows both numbers.
-- The original name is kept as a comment beside the `id(...)`. A comment proves nothing, so the review of a role
-  shows, for each `id(...)`, the name of the account found from the records or the provider, and shows a
-  mismatch with the comment.
+  the conversion leaves the name as it is and shows both numbers. So it does when the records alone hold two
+  accounts under one name. The other names are converted all the same.
+- The original name is kept as a comment on the line above the `id(...)`. The file is written in the layout of
+  [Formatting](#formatting), in which a role with a comment on a member has one member per line. A comment
+  proves nothing, so the review of a role shows, for each `id(...)`, the name of the account found from the
+  records or the provider, and shows a mismatch with the comment.
 - eval never converts names: names are matched with reviewer names, and `id(...)` with certificates.
 
 ## What `inka check` reports

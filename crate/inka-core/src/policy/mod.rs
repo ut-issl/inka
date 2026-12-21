@@ -8,6 +8,7 @@
 //! decides whether the version in the file is formal, says what a rule
 //! changes between two versions, and gives the review of its parts.
 
+pub mod accounts;
 pub mod ast;
 pub mod canonical;
 pub mod check;

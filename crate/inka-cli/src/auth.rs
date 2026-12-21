@@ -61,6 +61,14 @@ pub const ISSUER_URL_VAR: &str = "INKA_ISSUER_URL";
 /// only there.
 pub const GITHUB_URL_VAR: &str = "INKA_GITHUB_URL";
 
+/// Where GitHub's API is, compiled in: what `inka policy accounts --online`
+/// asks for the number of a login name.
+pub const GITHUB_API_URL: &str = "https://api.github.com";
+
+/// The variable naming GitHub's API in a build that trusts the test issuer,
+/// and only there.
+pub const GITHUB_API_URL_VAR: &str = "INKA_GITHUB_API_URL";
+
 /// The file in the configuration directory that remembers the display name
 /// `inka auth --display-name` was given.
 pub const DISPLAY_NAME_FILE: &str = "display-name";
@@ -396,6 +404,62 @@ pub fn public_log(endpoints: &Endpoints) -> Result<Vec<LogRow>, String> {
             Some(_) => return Err("the issuer's pages of /log do not move on".to_owned()),
             None => return Ok(rows),
         }
+    }
+}
+
+/// GitHub's API for this build, without a trailing `/`: the compiled-in
+/// one, or, in a build that trusts the test issuer, the one
+/// [`GITHUB_API_URL_VAR`] names, so that a test never reaches the real
+/// GitHub.
+///
+/// # Errors
+///
+/// In a build that trusts the test issuer, says so when the variable is not
+/// set.
+pub fn github_api_of_this_build() -> Result<String, String> {
+    github_api_of_build(TRUSTS_TEST_ISSUER, &|name| std::env::var(name).ok())
+}
+
+fn github_api_of_build(test: bool, var: &dyn Fn(&str) -> Option<String>) -> Result<String, String> {
+    if !test {
+        return Ok(GITHUB_API_URL.to_owned());
+    }
+    var(GITHUB_API_URL_VAR)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.trim_end_matches('/').to_owned())
+        .ok_or_else(|| {
+            format!(
+                "this build of inka trusts the test issuer, and asks only the GitHub API that \
+                 {GITHUB_API_URL_VAR} names; it is not set"
+            )
+        })
+}
+
+/// The number of the GitHub account that holds the login name `login` now,
+/// as `GET /users/<login>` of the API at `api` gives it without a token;
+/// `None` when GitHub knows no such login. The request carries the name and
+/// nothing about who asks.
+///
+/// # Errors
+///
+/// Says why there is no answer to read: GitHub did not answer, answered
+/// with another status than 200 or 404, as when it limits the rate of
+/// requests, or with what is not an account.
+pub fn github_account(api: &str, login: &str) -> Result<Option<String>, String> {
+    #[derive(Deserialize)]
+    struct User {
+        id: u64,
+    }
+    let client = Client::new(AUTH_TIMEOUT);
+    let (status, text) = client
+        .get(&format!("{api}/users/{login}"))
+        .map_err(|failure| failure.to_string())?;
+    match status {
+        200 => serde_json::from_str::<User>(&text)
+            .map(|user| Some(user.id.to_string()))
+            .map_err(|_| "its answer cannot be read".to_owned()),
+        404 => Ok(None),
+        _ => Err(format!("it answered with the status {status}")),
     }
 }
 
@@ -1652,6 +1716,20 @@ mod tests {
         );
         let unset = Endpoints::of_build(true, &|_| None).expect_err("nothing to ask");
         assert!(unset.contains("INKA_ISSUER_URL is not set"), "{unset}");
+        // The same holds for GitHub's API.
+        assert_eq!(
+            github_api_of_build(false, &|_| Some("http://127.0.0.1:1".to_owned())),
+            Ok(GITHUB_API_URL.to_owned())
+        );
+        assert_eq!(
+            github_api_of_build(true, &|_| Some("http://127.0.0.1:1/".to_owned())),
+            Ok("http://127.0.0.1:1".to_owned())
+        );
+        let unset = github_api_of_build(true, &|_| None).expect_err("no variable");
+        assert!(
+            unset.contains("INKA_GITHUB_API_URL names; it is not set"),
+            "{unset}"
+        );
     }
 
     #[test]
