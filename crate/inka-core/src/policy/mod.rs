@@ -4,14 +4,16 @@
 //! A project of format 3 names a `.inkapolicy` file in `inka.toml`. This
 //! module reads such a file into a syntax tree, prints it back, computes its
 //! canonical form and hashes, gives the loader the phases it declares,
-//! tells the counting what its rules ask of the acceptances of a node, and
-//! decides whether the version in the file is formal.
+//! tells the counting what its rules ask of the acceptances of a node,
+//! decides whether the version in the file is formal, and says what a rule
+//! changes between two versions.
 
 pub mod ast;
 pub mod canonical;
 pub mod check;
 pub mod complete;
 pub(crate) mod count;
+pub mod effect;
 pub mod formal;
 mod lexer;
 mod parser;
