@@ -353,7 +353,7 @@ describe('sending what is held', () => {
 
     // Assert: `feature` left alone; a branch of the reviewer's made from it, with a pull request into it.
     const branch = reviewBranch('iwata', 'feature')
-    expect(branch).toBe('inka/iwata-on-feature')
+    expect(branch).toBe('inka/iwata--on--feature')
     expect(sent).toMatchObject({ outcome: 'sent', branch, pull: { number: 1, opened: true } })
     expect(github.refs.get('feature')).toBe(featureTip)
     expect(github.commits.get(github.refs.get(branch) as string)?.parents).toEqual([featureTip])
@@ -387,7 +387,7 @@ describe('sending what is held', () => {
     const sent = await sendShown(source)
 
     // Assert
-    expect(sent).toMatchObject({ outcome: 'sent', branch: 'inka/iwata-on-feature', pull: { opened: true } })
+    expect(sent).toMatchObject({ outcome: 'sent', branch: 'inka/iwata--on--feature', pull: { opened: true } })
     expect(github.refs.get('feature')).toBe(featureTip)
   })
 
@@ -531,9 +531,9 @@ describe('S2: a reviewer’s branch is only made, never replaced nor taken up', 
     const sent = await sendShown(source)
 
     // Assert
-    expect(sent).toMatchObject({ outcome: 'sent', branch: 'inka/iwata-2', pull: { opened: true } })
+    expect(sent).toMatchObject({ outcome: 'sent', branch: 'inka/iwata--2', pull: { opened: true } })
     expect(github.refs.get('inka/iwata')).toBe(theirs)
-    expect(github.pulls.map((pull) => pull.head)).toEqual(['inka/iwata-2'])
+    expect(github.pulls.map((pull) => pull.head)).toEqual(['inka/iwata--2'])
   })
 
   test('a name taken while the commit was made is not written over: nothing is sent, and sending again takes the next', async () => {
@@ -558,7 +558,7 @@ describe('S2: a reviewer’s branch is only made, never replaced nor taken up', 
       message: "the reviewer's branch inka/iwata was made or moved by another sending meanwhile; send again",
     })
     expect(github.refs.get('inka/iwata')).toBe(theirs)
-    expect(again).toMatchObject({ outcome: 'sent', branch: 'inka/iwata-2' })
+    expect(again).toMatchObject({ outcome: 'sent', branch: 'inka/iwata--2' })
     expect(await heldIn(store, MAIN())).toBeUndefined()
   })
 
@@ -608,10 +608,36 @@ describe('S2: a reviewer’s branch is only made, never replaced nor taken up', 
 
   test('two branches read never share a reviewer’s branch, and the name spells the reviewer and the branch back', () => {
     // Assert
-    expect(reviewBranch('iwata', 'feature/x')).toBe('inka/iwata-on-feature%2Fx')
-    expect(reviewBranch('iwata', 'feature-x')).toBe('inka/iwata-on-feature%2Dx')
-    expect(reviewBranch('a-on-b')).toBe('inka/a%2Don%2Db')
-    expect(reviewBranch('iwata', 'feature', 3)).toBe('inka/iwata-on-feature-3')
+    expect(reviewBranch('iwata', 'feature/x')).toBe('inka/iwata--on--feature_2Fx')
+    expect(reviewBranch('iwata', 'feature-x')).toBe('inka/iwata--on--feature-x')
+    expect(reviewBranch('a-on-b')).toBe('inka/a-on-b')
+    expect(reviewBranch('a--on--b')).toBe('inka/a_2D_2Don_2D_2Db')
+    expect(reviewBranch('iwata', 'feature', 3)).toBe('inka/iwata--on--feature--3')
+    expect(reviewBranch('iwata', undefined, 2)).toBe('inka/iwata--2')
+    expect(reviewBranch('iwata--2')).toBe('inka/iwata_2D_2D2')
+    expect(reviewBranch('iwata-')).toBe('inka/iwata_2D')
+    expect(reviewBranch('-iwata')).toBe('inka/_2Diwata')
+    expect(reviewBranch('iwata_2D')).toBe('inka/iwata_5F2D')
+    expect(reviewBranch('iwata', 'feature/-x')).toBe('inka/iwata--on--feature_2F-x')
+    expect(reviewBranch('iwata', '日')).toBe('inka/iwata--on--_E6_97_A5')
+  })
+
+  test('an account’s name with a hyphen is in the branch’s name as it is, and the name holds nothing a URL spells otherwise', () => {
+    // Arrange
+    const names = [
+      reviewBranch('shunsuke-shimomura'),
+      reviewBranch('shunsuke-shimomura', undefined, 2),
+      reviewBranch('shunsuke-shimomura', 'feat/日本語 x%y', 2),
+    ]
+
+    // Assert
+    expect(names[0]).toBe('inka/shunsuke-shimomura')
+    expect(names[1]).toBe('inka/shunsuke-shimomura--2')
+    for (const name of names) {
+      expect(name).toMatch(/^inka\/[A-Za-z0-9_-]+$/)
+      expect(decodeURIComponent(name)).toBe(name)
+      expect(name.split('/').map(encodeURIComponent).join('/')).toBe(name)
+    }
   })
 })
 
@@ -717,11 +743,11 @@ describe('S4: the default branch is never chosen to commit onto', () => {
 
   test('the default branch is not taken as the reviewer’s branch, whatever it is named', async () => {
     // Arrange: the default branch is named as the reviewer's branch for `feature`, and heads a pull request into it.
-    const github = new Repository('owner', 'repo', 'inka/iwata-on-feature')
-    github.commitFiles('inka/iwata-on-feature', fixture())
+    const github = new Repository('owner', 'repo', 'inka/iwata--on--feature')
+    github.commitFiles('inka/iwata--on--feature', fixture())
     github.commitFiles('feature', fixture(), 'feature')
-    github.pulls.push({ number: 1, head: 'inka/iwata-on-feature', base: 'feature', title: 'x', state: 'open' })
-    const defaultTip = github.refs.get('inka/iwata-on-feature')
+    github.pulls.push({ number: 1, head: 'inka/iwata--on--feature', base: 'feature', title: 'x', state: 'open' })
+    const defaultTip = github.refs.get('inka/iwata--on--feature')
     const { source } = await openAsIwata(github, '/owner/repo/tree/feature')
     await acceptOne()
 
@@ -729,8 +755,8 @@ describe('S4: the default branch is never chosen to commit onto', () => {
     const sent = await sendShown(source)
 
     // Assert
-    expect(sent).toMatchObject({ outcome: 'sent', branch: 'inka/iwata-on-feature-2' })
-    expect(github.refs.get('inka/iwata-on-feature')).toBe(defaultTip)
+    expect(sent).toMatchObject({ outcome: 'sent', branch: 'inka/iwata--on--feature--2' })
+    expect(github.refs.get('inka/iwata--on--feature')).toBe(defaultTip)
   })
 })
 
@@ -1057,8 +1083,8 @@ describe('S6: work is forgotten only once its commit is on the branch', () => {
     })
     expect(github.asked.filter(isPull)).toHaveLength(1)
     expect(await heldIn(store, MAIN())).toBeUndefined()
-    expect(compareUrl('o', 'r', 'feature/x', 'inka/iwata-on-feature%2Fx')).toBe(
-      'https://github.com/o/r/compare/feature/x...inka/iwata-on-feature%252Fx?expand=1',
+    expect(compareUrl('o', 'r', 'feature/x', 'inka/iwata--on--feature_2Fx')).toBe(
+      'https://github.com/o/r/compare/feature/x...inka/iwata--on--feature_2Fx?expand=1',
     )
   })
 
@@ -1081,7 +1107,7 @@ describe('S6: work is forgotten only once its commit is on the branch', () => {
     const sent = await sendShown(second.source)
 
     // Assert
-    expect(sent).toMatchObject({ outcome: 'sent', branch: 'inka/iwata-2', pull: { opened: true } })
+    expect(sent).toMatchObject({ outcome: 'sent', branch: 'inka/iwata--2', pull: { opened: true } })
     expect(github.refs.get('inka/iwata')).toBe(left)
   })
 })
@@ -1585,7 +1611,7 @@ describe('where a sending goes', () => {
     const sent = await sendShown(source)
 
     // Assert
-    expect(sent).toMatchObject({ outcome: 'sent', branch: 'inka/iwata-on-feature', pull: { opened: true } })
+    expect(sent).toMatchObject({ outcome: 'sent', branch: 'inka/iwata--on--feature', pull: { opened: true } })
     expect(github.refs.get('feature')).toBe(tip)
   })
 
@@ -1601,7 +1627,7 @@ describe('where a sending goes', () => {
     const sent = await sendShown(source)
 
     // Assert
-    expect(sent).toMatchObject({ outcome: 'sent', branch: 'inka/iwata-on-feature' })
+    expect(sent).toMatchObject({ outcome: 'sent', branch: 'inka/iwata--on--feature' })
     expect(github.refs.get('feature')).toBe(tip)
   })
 
@@ -1618,7 +1644,7 @@ describe('where a sending goes', () => {
     const sent = await sendShown(source)
 
     // Assert
-    expect(sent).toMatchObject({ outcome: 'sent', branch: 'inka/iwata-2', pull: { opened: true } })
+    expect(sent).toMatchObject({ outcome: 'sent', branch: 'inka/iwata--2', pull: { opened: true } })
     expect(github.refs.get('inka/iwata')).toBe(theirs)
   })
 
