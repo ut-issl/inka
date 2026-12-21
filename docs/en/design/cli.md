@@ -212,7 +212,9 @@ instead (Stopping a key, below).
 - **The issuer and GitHub are compiled in**: `https://issuer.inka-project.org` and `https://github.com`. A
   released inka cannot be pointed at another issuer. A build that trusts the test issuer keys, which only the
   tests make, asks only the issuer and GitHub that the variables `INKA_ISSUER_URL` and `INKA_GITHUB_URL` name,
-  and no other, so a test never reaches the real ones.
+  and no other, so a test never reaches the real ones. The same holds for GitHub's API, which
+  `inka policy accounts --online` asks: `https://api.github.com` is compiled in, and such a build asks only the
+  one `INKA_GITHUB_API_URL` names.
 - A failure ends with `error:` and the reason on standard error, and exit code 1: the code expired
   (`` the code expired before the login; run `inka auth` again ``), the login was cancelled, the issuer refused
   (`the issuer gave no certificate: it refused: …`, with the issuer's message), or it could not be reached.
@@ -1067,6 +1069,55 @@ session registers no defeater and covers no hold: it writes only what the review
   formal`, or, while the version is not formal, the lines `inka eval` says of it
   ([A policy that is not accepted](#a-policy-that-is-not-accepted)). It exits with 1 when a decision was taken
   and not recorded, and with 0 otherwise, also when the reviewer quits.
+
+## Converting names to accounts
+
+`inka policy accounts [<role>...] [--path <dir>] [--online]` rewrites the names in the roles of the policy of a
+project as `id(<provider>:<number>)` (`policy-language.md`, Names and accounts). With roles, it converts those
+roles; with none, every role. The conversion is one function of the core, which the Web UI will call too, so
+both write the same file.
+
+- The number of a name is that of the certificate of a record signed under it, on a node or on a part of the
+  policy, in the record store of the project. Without `--online` nothing else is read, and the network is not
+  used.
+- With `--online`, each GitHub name in the roles converted is asked of GitHub, with
+  `GET https://api.github.com/users/<login>` and no token: the request carries the name and nothing about who
+  asks. A name without a signed record is converted from the answer. A name with one is converted only when
+  GitHub names the same account, or knows no such login any more. A Google name, one that holds `@`, is never
+  asked: Google gives no account number for an address.
+- A converted member keeps its name as a comment above it, after the comment it has. Members written as
+  `id(...)` already, and the rules, are not changed. The file is written as `inka fmt` lays it out, so a role
+  with a converted member has one member per line.
+- One line on standard output says what became of each member named by name:
+
+  ```text
+  role `lead`: `alice` becomes `id(github:583231)`, from a signed record
+  role `lead`: `bob` becomes `id(github:42)`, from GitHub
+  role `lead`: `carol` is left: no record is signed under it; `--online` asks GitHub
+  role `lead`: `dana@example.com` is left: no record is signed under it, and Google gives no number for an address
+  role `lead`: `erin` is left: no record is signed under it, and GitHub knows no such login
+  role `lead`: `frank` is left: the numbers disagree: the signed records name `id(github:7)`, and GitHub names `id(github:9)`
+  ```
+
+- A name that is left does not stop the others from being converted. When the numbers of a name disagree — the
+  signed records name one account and GitHub another, or the records alone name two — the name has passed to
+  another account: it is left, every number is shown, an `error:` line on standard error names it, and the
+  command exits with 1 after writing the others. A name left for lack of a record does not fail the command.
+- Only the policy file is written, and no record. A converted role is a part whose hash changed, so the version
+  in the file is not formal until the role is accepted again ([Reviewing the policy](#reviewing-the-policy)).
+  The last lines say so:
+
+  ```text
+  wrote `project.inkapolicy`: 2 converted, 4 left
+  the version in the file is not formal until `role:lead` is accepted again: run `inka review --policy`
+  ```
+
+  When no name was converted, the file is not written: `` nothing was converted: `project.inkapolicy` is not
+  written ``.
+- Nothing is written, and the command exits with 1, when a role named is not declared
+  (`` error: the policy declares no role `crew` ``), when the project does not check or has no policy, and, with
+  `--online`, when GitHub gives no answer to read: it cannot be reached, or answers with another status than 200
+  or 404, as when it limits the rate of requests.
 
 ## Records against the history
 

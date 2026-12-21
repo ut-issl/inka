@@ -273,6 +273,25 @@ pub enum PolicyCommand {
         #[arg(long)]
         hashes: bool,
     },
+    /// Rewrite the names in the roles of a project's policy as accounts,
+    /// `id(<provider>:<number>)`, keeping each name as a comment. The number
+    /// is that of the certificate of a record signed under the name. Only
+    /// the policy file is written: the roles converted must be accepted
+    /// again (`inka review --policy`) before the version is formal.
+    Accounts {
+        /// The roles to convert. Every role when none is given.
+        #[arg(value_name = "ROLE", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        roles: Vec<String>,
+        /// Project directory holding `inka.toml`; defaults to the current
+        /// directory.
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        /// Ask GitHub for the account of each GitHub name: a name without a
+        /// signed record is converted from the answer, and one whose record
+        /// names another account is left. Without it nothing is asked.
+        #[arg(long)]
+        online: bool,
+    },
 }
 
 /// When output should be coloured.
