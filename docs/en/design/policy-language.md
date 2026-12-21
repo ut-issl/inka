@@ -125,7 +125,9 @@ charge of. A role is declared once.
 - A member named by `id(...)` is one reviewer of the role. An account that signs under two names, having changed
   its login name, holds the role once, where the counting otherwise tells the two names apart (`spec.md`,
   Identity). So does an account that the role names both by `id(...)` and by its name. An unsigned record under
-  that name is from another reviewer, as it is everywhere.
+  that name is from another reviewer, as it is everywhere. Where records of one account hold the role by name
+  under one version of the policy and by `id(...)` under another, the account adds no reviewer to those counted
+  by name, and takes none away: a record added never lowers the number.
 - The roles a reviewer holds are read from the version of the policy their record was made under (see
   [Reviewing the policy](#reviewing-the-policy)).
 

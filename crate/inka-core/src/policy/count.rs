@@ -833,8 +833,11 @@ fn at_least(count: usize, required: u32) -> bool {
 /// A member named by `id(...)` is one reviewer: the records that hold the
 /// role by their account count once for each account, under whatever names
 /// they were signed. The others hold it by their name, and are told apart as
-/// the counting tells reviewers apart; one whose account is counted already
-/// is not counted again.
+/// the counting tells reviewers apart. An account that a record holding the
+/// role by name carries too is counted there and not again. The number
+/// never falls when a record is added: a record by account adds its account
+/// or nothing, and a record by name adds a reviewer where it takes over an
+/// account.
 fn holders<R: Counted>(roles: &Roles, name: &str, set: &[&R]) -> usize {
     let mut accounts: Vec<(&str, &str)> = Vec::new();
     let mut by_name: Vec<&R> = Vec::new();
@@ -852,12 +855,15 @@ fn holders<R: Counted>(roles: &Roles, name: &str, set: &[&R]) -> usize {
             _ => {}
         }
     }
-    let by_name = by_name.into_iter().filter(|record| {
-        record
-            .account()
-            .is_none_or(|account| !accounts.contains(&account))
-    });
-    accounts.len() + reviewers(by_name)
+    let by_account_alone = accounts
+        .iter()
+        .filter(|account| {
+            !by_name
+                .iter()
+                .any(|record| record.account() == Some(**account))
+        })
+        .count();
+    by_account_alone + reviewers(by_name.into_iter())
 }
 
 /// Whether a member of `role` is `account`, named by `id(...)`.
