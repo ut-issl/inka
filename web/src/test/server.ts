@@ -154,7 +154,7 @@ export async function convertNames(
 ): Promise<
   | { outcome: 'converted'; report: ConversionReport }
   | { outcome: 'changed' }
-  | { outcome: 'failed'; message: string }
+  | { outcome: 'failed'; message: string; partial?: true }
 > {
   try {
     const response = await fetch(ACCOUNTS_URL, {
@@ -163,8 +163,11 @@ export async function convertNames(
       body: JSON.stringify({ roles, online }),
     })
     if (response.status === 409) return { outcome: 'changed' }
-    const answer = (await response.json()) as ConversionReport & { message?: string }
-    if (!response.ok) return { outcome: 'failed', message: answer.message ?? `the server answered ${response.status}` }
+    const answer = (await response.json()) as ConversionReport & { message?: string; partial?: boolean }
+    if (!response.ok) {
+      const message = answer.message ?? `the server answered ${response.status}`
+      return answer.partial === true ? { outcome: 'failed', message, partial: true } : { outcome: 'failed', message }
+    }
     return { outcome: 'converted', report: answer }
   } catch (error) {
     return { outcome: 'failed', message: `could not reach the server: ${text(error)}` }

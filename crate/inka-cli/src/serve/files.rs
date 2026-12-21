@@ -70,6 +70,7 @@ use serde::{Deserialize, Serialize};
 use ssh_key::encoding::base64::{Base64, Encoding};
 
 use super::{App, Recording};
+use crate::place::writable;
 use crate::review::now;
 
 /// How far the instant of a record may lie from this server's clock, in
@@ -620,7 +621,7 @@ fn written_through(
     }
     writes.extend(record_file);
     for (path, _) in &writes {
-        if let Err(message) = writable(project_dir, path) {
+        if let Err(message) = writable(project_dir, path, "a page") {
             // A file the page read that is no longer what it read changed:
             // the page reads the project again, as for any other change.
             if state.observed(path) && changed_since(&state, path) {
@@ -734,45 +735,6 @@ fn changed(name: &str) -> WriteOutcome {
     WriteOutcome::Changed {
         message: format!("{name} changed after it was read; nothing was written"),
     }
-}
-
-/// Whether the file at `path` may be written where it is: every name from
-/// the project's directory down to it is a directory or the file itself,
-/// none of them a link, and none of them `.git`; what is not there yet is
-/// made there. A link inside the project could take a write anywhere.
-fn writable(project_dir: &Path, path: &Path) -> Result<(), String> {
-    let below = path
-        .strip_prefix(project_dir)
-        .map_err(|_| format!("{} is not inside the project", path.display()))?;
-    let mut at = project_dir.to_path_buf();
-    let names: Vec<_> = below.components().collect();
-    for (index, component) in names.iter().enumerate() {
-        let Component::Normal(name) = component else {
-            return Err(format!("{} is not inside the project", path.display()));
-        };
-        if name.eq_ignore_ascii_case(".git") {
-            return Err(format!("{} is in a .git directory", path.display()));
-        }
-        at.push(name);
-        match std::fs::symlink_metadata(&at) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                return Err(format!(
-                    "{} is a link; a page writes no file through one",
-                    at.display()
-                ));
-            }
-            Ok(metadata) if index + 1 < names.len() && !metadata.is_dir() => {
-                return Err(format!("{} is not a directory", at.display()));
-            }
-            Ok(metadata) if index + 1 == names.len() && !metadata.is_file() => {
-                return Err(format!("{} is not a regular file", at.display()));
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(format!("{} cannot be inspected: {error}", at.display())),
-        }
-    }
-    Ok(())
 }
 
 /// Why a file of a write is not written.
@@ -1137,8 +1099,18 @@ enum Converting {
     Refused(String),
     /// GitHub gave no answer to read; nothing was written.
     Unanswered(String),
-    /// The policy file could not be written.
-    Failed(String),
+    /// The policy file could not be written. When `partial`, it was
+    /// replaced and could not be put back: it may hold the conversion.
+    Failed { message: String, partial: bool },
+}
+
+/// Why a conversion failed at the write, as the page is told it.
+#[derive(Debug, Serialize)]
+struct ConversionFailed {
+    message: String,
+    /// Set when the policy file may have been changed all the same.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    partial: bool,
 }
 
 /// Converts the names in the roles of the policy to accounts and writes
@@ -1148,7 +1120,9 @@ enum Converting {
 /// Answers 200 with the [`ConversionReport`]; 409 when the project changed
 /// since the page read it; 422 when the conversion cannot be made; 502 when
 /// GitHub gave no answer to read; and 500 when the file could not be
-/// written. Every answer but the first has a `message` and wrote nothing.
+/// written. Every answer but the first has a `message` and wrote nothing,
+/// but a 500 with `partial`: the policy file was replaced, the write failed
+/// after that and could not be undone, so the file may be changed.
 pub(super) async fn accounts(
     State(app): State<App>,
     Json(request): Json<AccountsRequest>,
@@ -1168,7 +1142,11 @@ pub(super) async fn accounts(
         Ok(Converting::Changed(message)) => refused(StatusCode::CONFLICT, message),
         Ok(Converting::Refused(message)) => refused(StatusCode::UNPROCESSABLE_ENTITY, message),
         Ok(Converting::Unanswered(message)) => refused(StatusCode::BAD_GATEWAY, message),
-        Ok(Converting::Failed(message)) => refused(StatusCode::INTERNAL_SERVER_ERROR, message),
+        Ok(Converting::Failed { message, partial }) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ConversionFailed { message, partial }),
+        )
+            .into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -1180,8 +1158,10 @@ pub(super) async fn accounts(
 /// lead where they did, the manifest and the policy file are what the page
 /// read, and the policy file is written where its path leads inside the
 /// project, through no link. The conversion then holds the bytes it reads
-/// of the policy file to that reading once more, and writes under the
-/// project's lock only while they are still there.
+/// of the manifest and of the policy file to that reading once more, holds
+/// the path of the policy file to the project again once GitHub has
+/// answered, and writes under the project's lock only while everything it
+/// read is still there.
 fn converted(
     project_dir: &Path,
     request: &AccountsRequest,
@@ -1232,10 +1212,15 @@ fn converted(
     if changed_since(&state, &policy) {
         return changed(&shown);
     }
-    if let Err(message) = writable(project_dir, &policy) {
+    if let Err(message) = writable(project_dir, &policy, "a page") {
         return Converting::Refused(message);
     }
-    let seen = |path: &Path, bytes: &[u8]| path == policy && state.still_holds(path, Some(bytes));
+    // What the conversion reads of the manifest and of the policy file is
+    // held to what the page read, and to no other file's reading.
+    let manifest_file = project_dir.join("inka.toml");
+    let seen = |path: &Path, bytes: &[u8]| {
+        (path == policy || path == manifest_file) && state.still_holds(path, Some(bytes))
+    };
     // What the command prints on standard error is not sent: the findings
     // of a project that does not check are on its page already.
     let mut said = Vec::new();
@@ -1259,9 +1244,19 @@ fn converted(
         Ok(Err(Failure::Refused(message))) => Converting::Refused(message),
         Ok(Err(Failure::Unanswered(message))) => Converting::Unanswered(message),
         Ok(Err(Failure::Changed(message))) => Converting::Changed(message),
-        Ok(Err(Failure::NotWritten(message))) => Converting::Failed(message),
+        Ok(Err(Failure::NotWritten(message))) => Converting::Failed {
+            message,
+            partial: false,
+        },
+        Ok(Err(Failure::Partial(message))) => Converting::Failed {
+            message,
+            partial: true,
+        },
         // Writing to a `Vec` does not fail.
-        Err(failure) => Converting::Failed(failure.to_string()),
+        Err(failure) => Converting::Failed {
+            message: failure.to_string(),
+            partial: false,
+        },
     }
 }
 
@@ -1677,6 +1672,48 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(dir.path().join("project.inkapolicy")).expect("the policy"),
             ROLE
+        );
+    }
+
+    #[test]
+    fn a_policy_edited_while_the_provider_answers_is_a_change_and_keeps_the_edit() {
+        // Arrange: the provider answers after the policy was edited.
+        let dir = project_with_a_role();
+        let request = converting(dir.path(), Some(ROLE));
+        let file = dir.path().join("project.inkapolicy");
+        let edited = "role lead { bob, carol }\n";
+        let slow = |_: &str| {
+            std::fs::write(&file, edited).expect("the edit");
+            Ok(Some("42".to_owned()))
+        };
+
+        // Act
+        let actual = converted(dir.path(), &request, &slow);
+
+        // Assert
+        assert!(matches!(actual, Converting::Changed(_)), "{actual:?}");
+        assert_eq!(std::fs::read_to_string(&file).expect("the policy"), edited);
+    }
+
+    #[test]
+    fn a_write_that_may_have_left_the_file_changed_is_answered_as_partial() {
+        // Arrange and act: the body of each failure at the write.
+        let body = |partial: bool| {
+            serde_json::to_value(ConversionFailed {
+                message: "failed to write".to_owned(),
+                partial,
+            })
+            .expect("JSON")
+        };
+
+        // Assert: `partial` is said only when it is so.
+        assert_eq!(
+            body(true),
+            serde_json::json!({"message": "failed to write", "partial": true})
+        );
+        assert_eq!(
+            body(false),
+            serde_json::json!({"message": "failed to write"})
         );
     }
 }

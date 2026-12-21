@@ -144,14 +144,23 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
       member was converted. A name whose numbers disagree is answered with 200 too: the others are converted,
       as by the command.
     - 409, with nothing written, when the project is not what the page read: `inka.toml` or the policy file
-      has other bytes than the state holds, or a name of the manifest no longer leads where it did. The policy
-      file is held to the state when the request arrives, and again when the conversion reads it; the file is
-      then written under the project's lock, only while it still holds what the conversion read.
+      has other bytes than the state holds, or a name of the manifest no longer leads where it did. Both
+      files are held to the state when the request arrives, and again when the conversion reads them. The
+      conversion reads the project and its records through the storage it writes through, and the policy
+      file is written under the project's lock only while every file it read — `inka.toml`, the policy file,
+      the argument, the records — still holds what it read: a project that changed while GitHub answered,
+      as when `inka.toml` came to name another policy file, is answered with 409 too.
     - 422, with nothing written, when the conversion cannot be made: a role that is not declared, a project
       that does not check or names no policy, a state that does not hold the policy file, and a policy file
-      that is a link or lies outside the project.
+      that is a link, lies outside the project or is in a `.git` directory. Where the policy file leads is
+      looked at when the request arrives, and again just before the file is written, once GitHub has
+      answered, as the path of a file of `POST /api/write` is looked at just before its write: a link put in
+      the place of the file while GitHub answered is not written through. A link put there after that last
+      look and before the file is replaced is not seen, on either route.
     - 502, with nothing written, when GitHub gave no answer to read; 500 when the file could not be written.
-      Each answer other than 200 is `{"message": …}`.
+      Each answer other than 200 is `{"message": …}`. A 500 that also says `"partial": true` is a write
+      that replaced the policy file, failed after that and could not put it back: the file may hold the
+      conversion.
 
   The routes that write sit behind the same checks as a decision: the server's own name, its own page, its
   session token. A read-only server routes none of them.
@@ -641,9 +650,12 @@ the policy), in the same words, and writes the records it writes.
     `` the version in the file is not formal until `role:lead` is accepted again: on this page, or with
     `inka review --policy` ``
     and reads the project again, so the roles converted show among the parts that changed, to be accepted.
-  - A policy file that changed since the page read it is not converted: the page says so and reads the project
+  - A project that changed since the page read it is not converted: the page says so and reads the project
     again. Any other refusal, and a GitHub that gave no answer to read, is said with the reason of the server,
-    after `Nothing was converted:`; nothing was written.
+    after `Nothing was converted:`; nothing was written. A write that failed part-way is not said so: the
+    page says `The write failed:` with the reason, then
+    `The policy file may have been changed. What it holds now is on screen: look at it before converting
+    again.`, and reads the project again.
   - The conversion writes no record, so a session that signs is offered it too.
 - **A session that signs records nothing on a part.** The core of a page holds the certificate alone, and a
   record on a part is not signed where the key is kept (`spec.md`, Front ends). The page shows everything,

@@ -820,14 +820,34 @@ describe('PolicySurface', () => {
     readOnly.unmount()
 
     // Arrange and act: a recording page of a policy whose roles hold accounts alone.
-    server(changed())
+    const recording = server(changed())
     renderPage()
     await screen.findByText('parts that changed: 2')
 
-    // Assert
+    // Assert: neither page asked for a conversion.
     expect(accounts()).toHaveTextContent('No role names a member by name: there is nothing to convert.')
     expect(screen.queryByRole('button', { name: 'Convert names to accounts' })).toBeNull()
     expect(conversions(fetcher)).toEqual([])
+    expect(conversions(recording)).toEqual([])
+  })
+
+  test('says that the policy file may have been changed, and reads the page again, when the write failed part-way', async () => {
+    // Arrange: the server replaced the file and could not put it back.
+    const message = 'failed to write project.inkapolicy: the directory does not sync; left as written: project.inkapolicy'
+    server(changed({ named_roles: ['lead'] }), [], () => Response.json({ message, partial: true }, { status: 500 }))
+    const user = userEvent.setup()
+    const onReload = renderPage()
+    await screen.findByText('parts that changed: 2')
+
+    // Act
+    await user.click(within(accounts()).getByRole('button', { name: 'Convert names to accounts' }))
+
+    // Assert: not said as a conversion that wrote nothing, and what the file holds now is read.
+    const alert = await within(accounts()).findByRole('alert')
+    expect(alert).toHaveTextContent(`The write failed: ${message}`)
+    expect(alert).toHaveTextContent('The policy file may have been changed.')
+    expect(alert).not.toHaveTextContent('Nothing was converted')
+    expect(onReload).toHaveBeenCalledTimes(1)
   })
 
   test('says why there is nothing to review when the project has no policy', async () => {

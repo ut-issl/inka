@@ -10,6 +10,7 @@ mod fmt;
 mod init;
 mod load;
 mod online;
+mod place;
 mod policy;
 mod render;
 mod review;

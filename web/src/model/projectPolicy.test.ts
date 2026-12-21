@@ -174,6 +174,7 @@ describe('the conversion of names to accounts', () => {
       () => Response.json({ message: 'the policy declares no role `crew`' }, { status: 422 }),
       () => new Response('<!doctype html>', { status: 200 }),
       () => new Response('', { status: 500 }),
+      () => Response.json({ message: 'failed to write project.inkapolicy', partial: true }, { status: 500 }),
     ]
     converting(() => answers.shift()!())
     const shown = await computePage(undefined)
@@ -190,6 +191,12 @@ describe('the conversion of names to accounts', () => {
     expect(await convertAccounts(unsigned, shown, ['lead'], false)).toEqual({
       outcome: 'failed',
       message: 'the server answered 500 to the conversion',
+    })
+    // A write that failed part-way is told apart: the file may be changed.
+    expect(await convertAccounts(unsigned, shown, ['lead'], false)).toEqual({
+      outcome: 'failed',
+      message: 'failed to write project.inkapolicy',
+      partial: true,
     })
   })
 })

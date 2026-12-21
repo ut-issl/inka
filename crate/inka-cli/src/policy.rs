@@ -23,10 +23,11 @@ use inka_core::policy::accounts::{self, Answered, Left, Source};
 use inka_core::policy::{self, canonical};
 use inka_core::records;
 use inka_core::source::{Diagnostics, SourceMap};
-use inka_core::storage::{FileWrite, ReadText, Storage, WorkingTree, WriteError};
+use inka_core::storage::{FileWrite, ReadState, ReadText, Storage, WorkingTree, WriteError};
 
 use crate::check::Outcome;
-use crate::load::load_project_view;
+use crate::load::load_project_view_with;
+use crate::place::writable;
 use crate::render::render;
 
 /// Runs `inka policy canon` on `file`.
@@ -76,9 +77,10 @@ pub fn canon(
 /// answer.
 pub type Ask<'a> = &'a dyn Fn(&str) -> Result<Option<String>, String>;
 
-/// Whether the policy file at the path given, with the bytes the conversion
-/// reads of it, is what its caller saw: a page of `inka serve` converts the
-/// policy it showed, and no other.
+/// Whether a file the conversion rests on — `inka.toml`, and the policy file
+/// it names — at the path given, with the bytes the conversion reads of it,
+/// is what its caller saw: a page of `inka serve` converts the policy it
+/// showed, of the project it showed, and no other.
 pub type Seen<'a> = &'a dyn Fn(&Path, &[u8]) -> bool;
 
 /// A conversion that was made: what became of each member, and the policy
@@ -90,7 +92,8 @@ pub struct Converted {
     pub file: PathBuf,
 }
 
-/// Why a conversion was not made. Nothing was written.
+/// Why a conversion was not made. Nothing was written, but for
+/// [`Failure::Partial`].
 #[derive(Debug)]
 pub enum Failure {
     /// The project or its policy does not read: the findings were written
@@ -100,24 +103,38 @@ pub enum Failure {
     Refused(String),
     /// The provider gave no answer to read.
     Unanswered(String),
-    /// The policy file is not what the caller saw, or changed between the
-    /// reading and the write.
+    /// A file the conversion read is not what the caller saw, or changed
+    /// between the reading and the write.
     Changed(String),
-    /// The policy file could not be written.
+    /// The policy file could not be written, and is as it was.
     NotWritten(String),
+    /// The write failed after the policy file was replaced, and it could
+    /// not be put back: the file may hold the conversion.
+    Partial(String),
 }
+
+/// The conditional write of the working tree, as [`convert`] makes it.
+type WriteThrough<'a> =
+    &'a dyn Fn(&WorkingTree, &ReadState, &[FileWrite<'_>]) -> Result<(), WriteError>;
 
 /// Converts the names in `roles` of the policy of the project at
 /// `project_dir`, every role when none is given, and writes the policy
 /// file when a name was converted: the whole of the conversion, for the
 /// command and for `inka serve` alike, so that the two write the same file.
 ///
-/// The records of the project are read; GitHub is asked through `ask`,
+/// The project and its records are read; GitHub is asked through `ask`,
 /// when one is given, and not otherwise; the core converts
 /// ([`accounts::convert`]); and the file is written through the working
-/// tree, under the project's lock and only while it still holds what was
-/// read here. With `seen`, what was read here must also be what the caller
-/// saw. No record is written.
+/// tree everything was read through, under the project's lock and only
+/// while every file read here — `inka.toml`, which names the policy file,
+/// the policy file, the argument, the records — still holds what was read:
+/// a project that changed while GitHub answered is not written to. With
+/// `seen`, what was read here of `inka.toml` and of the policy file must
+/// also be what the caller saw. No record is written.
+///
+/// The policy file is written where its path leads inside the project,
+/// through no link and into no `.git`: that is held when the file is read
+/// and again just before it is written, after GitHub has answered.
 ///
 /// # Errors
 ///
@@ -130,9 +147,50 @@ pub fn convert(
     err: &mut impl Write,
     color: bool,
 ) -> std::io::Result<Result<Converted, Failure>> {
-    let Some(argument) = load_project_view(project_dir, err, color)? else {
+    convert_through(
+        project_dir,
+        roles,
+        ask,
+        seen,
+        &|tree, state, files| tree.write(state, files),
+        err,
+        color,
+    )
+}
+
+/// As [`convert`], with the conditional write of the working tree made by
+/// `write`.
+fn convert_through(
+    project_dir: &Path,
+    roles: &[String],
+    ask: Option<Ask<'_>>,
+    seen: Option<Seen<'_>>,
+    write: WriteThrough<'_>,
+    err: &mut impl Write,
+    color: bool,
+) -> std::io::Result<Result<Converted, Failure>> {
+    // Everything the conversion rests on is read through the tree the file
+    // is written through: the write is conditional on all of it.
+    let tree = WorkingTree::new(project_dir);
+    let Some(argument) = load_project_view_with(project_dir, &tree, err, color)? else {
         return Ok(Err(Failure::Diagnosed));
     };
+    let changed = |name: &dyn std::fmt::Display| {
+        Failure::Changed(format!(
+            "{name} changed after it was read; nothing was written"
+        ))
+    };
+    if let Some(seen) = seen {
+        let manifest = project_dir.join("inka.toml");
+        // The bytes the project was loaded from: read twice with different
+        // results, the state matches nothing, and the write is refused.
+        let held = tree
+            .read(&manifest)
+            .is_ok_and(|bytes| seen(&manifest, &bytes));
+        if !held {
+            return Ok(Err(changed(&"inka.toml")));
+        }
+    }
     let Some(section) = &argument.manifest.policy else {
         return Ok(Err(Failure::Refused(
             "the project has no policy: `inka policy accounts` converts the names in the roles \
@@ -142,9 +200,9 @@ pub fn convert(
     };
     // As the core forms it: `inka.toml` may write `/` on every platform.
     let file = project_dir.join(section.file.components().collect::<PathBuf>());
-    // The file is read through the tree it is written through: the write
-    // is conditional on this reading.
-    let tree = WorkingTree::new(project_dir);
+    if let Err(message) = writable(project_dir, &file, "a conversion") {
+        return Ok(Err(Failure::Refused(message)));
+    }
     let cannot_read = |error: &dyn std::fmt::Display| {
         Failure::Refused(format!("cannot read {}: {error}", file.display()))
     };
@@ -153,17 +211,14 @@ pub fn convert(
         Err(error) => return Ok(Err(cannot_read(&error))),
     };
     if seen.is_some_and(|seen| !seen(&file, &bytes)) {
-        return Ok(Err(Failure::Changed(format!(
-            "{} changed after it was read; nothing was written",
-            section.file.display()
-        ))));
+        return Ok(Err(changed(&section.file.display())));
     }
     let text = match String::from_utf8(bytes) {
         Ok(text) => text,
         Err(error) => return Ok(Err(cannot_read(&error))),
     };
     let store = records::store_dir(project_dir, argument.view.format);
-    let stored = match records::load(&store, argument.view.format, Issuers::shipped()) {
+    let stored = match records::load_with(&store, argument.view.format, &tree, Issuers::shipped()) {
         Ok(stored) => stored,
         Err(error) => return Ok(Err(Failure::Refused(error.to_string()))),
     };
@@ -202,23 +257,40 @@ pub fn convert(
         Ok(conversion) => conversion,
         Err(error) => return Ok(Err(refuse(error)?)),
     };
-    if let Some(new) = &conversion.text {
-        let write = FileWrite {
-            path: &file,
-            content: new.as_bytes(),
-        };
-        match tree.write(&tree.state(), &[write]) {
-            Ok(()) => {}
-            Err(changed @ WriteError::Changed { .. }) => {
-                return Ok(Err(Failure::Changed(changed.to_string())));
-            }
-            Err(failure) => return Ok(Err(Failure::NotWritten(failure.to_string()))),
-        }
+    if let Some(new) = &conversion.text
+        && let Err(failure) = replaced(project_dir, &tree, &file, new, write)
+    {
+        return Ok(Err(failure));
     }
     Ok(Ok(Converted {
         conversion,
         file: section.file.clone(),
     }))
+}
+
+/// Replaces the policy file at `file` with `new`, through `write`, while
+/// everything `tree` read still holds what it read.
+fn replaced(
+    project_dir: &Path,
+    tree: &WorkingTree,
+    file: &Path,
+    new: &str,
+    write: WriteThrough<'_>,
+) -> Result<(), Failure> {
+    // Held again, now that the provider has answered: the storage writes
+    // through a link, and one put in the place of the file while it
+    // answered, to a file of the same bytes, is no change of what was read.
+    writable(project_dir, file, "a conversion")
+        .map_err(|message| Failure::Refused(format!("{message}; nothing was written")))?;
+    let replaced = FileWrite {
+        path: file,
+        content: new.as_bytes(),
+    };
+    write(tree, &tree.state(), &[replaced]).map_err(|failure| match failure {
+        WriteError::Changed { .. } => Failure::Changed(failure.to_string()),
+        WriteError::Left { .. } => Failure::Partial(failure.to_string()),
+        _ => Failure::NotWritten(failure.to_string()),
+    })
 }
 
 /// Asks GitHub for the number of the account that holds a login name now,
@@ -262,7 +334,8 @@ pub fn accounts(
             Failure::Refused(message)
             | Failure::Unanswered(message)
             | Failure::Changed(message)
-            | Failure::NotWritten(message),
+            | Failure::NotWritten(message)
+            | Failure::Partial(message),
         ) => {
             writeln!(err, "error: {message}")?;
             Ok(Outcome::Failed)
@@ -405,5 +478,278 @@ mod tests {
             actual.expect_err("the write should fail").to_string(),
             "refused"
         );
+    }
+
+    const MANIFEST: &str = "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+                            [policy]\nfile = \"project.inkapolicy\"\n";
+    const ROLE: &str = "role lead { bob }\n";
+    const CONVERTED: &str = "role lead {\n    // bob\n    id(github:42)\n}\n";
+
+    /// A project of format 3 whose policy names `bob` as its lead.
+    fn project() -> tempfile::TempDir {
+        let dir = tempfile::TempDir::new().expect("create a temp dir");
+        std::fs::write(dir.path().join("inka.toml"), MANIFEST).expect("the manifest");
+        std::fs::write(dir.path().join("project.inkapolicy"), ROLE).expect("the policy");
+        std::fs::create_dir(dir.path().join("argument")).expect("the directory");
+        std::fs::write(
+            dir.path().join("argument/a.inka"),
+            "objective root {\n    ```\n    the claim\n    ```\n    supporters: leaf\n}\n\n\
+             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
+        )
+        .expect("the argument");
+        dir
+    }
+
+    fn policy_of(dir: &Path) -> String {
+        std::fs::read_to_string(dir.join("project.inkapolicy")).expect("the policy reads")
+    }
+
+    /// Converts every role of the project at `dir`, the provider being
+    /// `ask`, which may do something to the project before it answers.
+    fn converting(dir: &Path, ask: Ask<'_>) -> Result<Converted, Failure> {
+        convert(dir, &[], Some(ask), None, &mut Vec::new(), false).expect("the streams write")
+    }
+
+    /// The account the provider knows `bob` as.
+    const ACCOUNT: &str = "42";
+
+    #[test]
+    fn a_project_that_stays_as_it_was_read_is_converted() {
+        // Arrange
+        let dir = project();
+
+        // Act
+        let actual = converting(dir.path(), &|_| Ok(Some(ACCOUNT.to_owned())));
+
+        // Assert
+        let converted = actual.expect("the conversion is made");
+        assert_eq!(converted.conversion.changed_roles(), ["lead"]);
+        assert_eq!(policy_of(dir.path()), CONVERTED);
+    }
+
+    #[test]
+    fn a_policy_edited_while_the_provider_answers_is_not_written_over() {
+        // Arrange: the provider answers after the policy was edited.
+        let dir = project();
+        let edited = "role lead { bob, carol }\n";
+        let slow = |_: &str| {
+            std::fs::write(dir.path().join("project.inkapolicy"), edited).expect("the edit");
+            Ok(Some(ACCOUNT.to_owned()))
+        };
+
+        // Act
+        let actual = converting(dir.path(), &slow);
+
+        // Assert: a change, with the edit as it was made.
+        assert!(matches!(actual, Err(Failure::Changed(_))), "{actual:?}");
+        assert_eq!(policy_of(dir.path()), edited);
+    }
+
+    #[test]
+    fn a_manifest_that_comes_to_name_another_policy_while_the_provider_answers_writes_nothing() {
+        // Arrange: by the time the provider answers, `inka.toml` names
+        // another policy file.
+        let dir = project();
+        let other = "role lead { erin }\n";
+        std::fs::write(dir.path().join("other.inkapolicy"), other).expect("the other policy");
+        let renamed = MANIFEST.replace("project.inkapolicy", "other.inkapolicy");
+        let slow = |_: &str| {
+            std::fs::write(dir.path().join("inka.toml"), &renamed).expect("the edit");
+            Ok(Some(ACCOUNT.to_owned()))
+        };
+
+        // Act
+        let actual = converting(dir.path(), &slow);
+
+        // Assert: neither policy is written, and the manifest is as edited.
+        let Err(Failure::Changed(message)) = actual else {
+            panic!("a manifest that changed is a change: {actual:?}");
+        };
+        assert!(message.contains("inka.toml"), "{message}");
+        assert_eq!(policy_of(dir.path()), ROLE);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("other.inkapolicy")).expect("the other"),
+            other
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("inka.toml")).expect("the manifest"),
+            renamed
+        );
+    }
+
+    #[test]
+    fn a_record_added_while_the_provider_answers_writes_nothing() {
+        // Arrange: the records are part of what the conversion read.
+        let dir = project();
+        let slow = |_: &str| {
+            std::fs::create_dir_all(dir.path().join("records")).expect("the store");
+            std::fs::write(dir.path().join("records/erin.jsonl"), "").expect("a record file");
+            Ok(Some(ACCOUNT.to_owned()))
+        };
+
+        // Act
+        let actual = converting(dir.path(), &slow);
+
+        // Assert
+        assert!(matches!(actual, Err(Failure::Changed(_))), "{actual:?}");
+        assert_eq!(policy_of(dir.path()), ROLE);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_policy_swapped_for_a_link_while_the_provider_answers_is_not_written_through() {
+        // Arrange: by the time the provider answers, the policy file is a
+        // link to a file outside the project that holds the same bytes, so
+        // nothing that was read has changed.
+        let outside = tempfile::TempDir::new().expect("create a temp dir");
+        let target = outside.path().join("elsewhere.inkapolicy");
+        std::fs::write(&target, ROLE).expect("the target");
+        let dir = project();
+        let file = dir.path().join("project.inkapolicy");
+        let slow = |_: &str| {
+            std::fs::remove_file(&file).expect("the policy is removed");
+            std::os::unix::fs::symlink(&target, &file).expect("the link");
+            Ok(Some(ACCOUNT.to_owned()))
+        };
+
+        // Act
+        let actual = converting(dir.path(), &slow);
+
+        // Assert: refused, with the file outside as it was and the link
+        // still a link.
+        let Err(Failure::Refused(message)) = actual else {
+            panic!("a write through a link is refused: {actual:?}");
+        };
+        assert!(
+            message.ends_with(
+                "is a link; a conversion writes no file through one; nothing was written"
+            ),
+            "{message}"
+        );
+        assert_eq!(std::fs::read_to_string(&target).expect("the target"), ROLE);
+        assert!(
+            std::fs::symlink_metadata(&file)
+                .expect("the link")
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_policy_file_that_is_a_link_is_refused_before_the_provider_is_asked() {
+        // Arrange
+        let outside = tempfile::TempDir::new().expect("create a temp dir");
+        let target = outside.path().join("elsewhere.inkapolicy");
+        std::fs::write(&target, ROLE).expect("the target");
+        let dir = project();
+        let file = dir.path().join("project.inkapolicy");
+        std::fs::remove_file(&file).expect("the policy is removed");
+        std::os::unix::fs::symlink(&target, &file).expect("the link");
+        let asked = std::cell::Cell::new(false);
+        let ask = |_: &str| {
+            asked.set(true);
+            Ok(Some(ACCOUNT.to_owned()))
+        };
+
+        // Act
+        let actual = converting(dir.path(), &ask);
+
+        // Assert
+        assert!(matches!(actual, Err(Failure::Refused(_))), "{actual:?}");
+        assert!(!asked.get());
+        assert_eq!(std::fs::read_to_string(&target).expect("the target"), ROLE);
+    }
+
+    /// Converts as [`converting`] does, with the write of the storage
+    /// answered by `write`.
+    fn converting_through(dir: &Path, write: WriteThrough<'_>) -> Result<Converted, Failure> {
+        convert_through(
+            dir,
+            &[],
+            Some(&|_| Ok(Some(ACCOUNT.to_owned()))),
+            None,
+            write,
+            &mut Vec::new(),
+            false,
+        )
+        .expect("the streams write")
+    }
+
+    #[test]
+    fn a_write_the_storage_refuses_is_said_as_not_written_and_one_it_left_behind_as_partial() {
+        // Arrange: a storage that cannot write, and one that replaced the
+        // file and could not put it back.
+        let dir = project();
+        let file = dir.path().join("project.inkapolicy");
+        let refused = |_: &WorkingTree, _: &ReadState, _: &[FileWrite<'_>]| {
+            Err(WriteError::Io {
+                path: file.clone(),
+                source: std::io::Error::other("the disk is full"),
+            })
+        };
+        let left = |_: &WorkingTree, _: &ReadState, files: &[FileWrite<'_>]| {
+            std::fs::write(files[0].path, files[0].content).expect("the file is replaced");
+            Err(WriteError::Left {
+                path: file.clone(),
+                source: std::io::Error::other("the directory does not sync"),
+                left: vec![file.clone()],
+                changed: Vec::new(),
+                unread: Vec::new(),
+            })
+        };
+
+        // Act
+        let not_written = converting_through(dir.path(), &refused);
+        let before = policy_of(dir.path());
+        let partial = converting_through(dir.path(), &left);
+
+        // Assert: the first says nothing was written, and nothing was; the
+        // second says what was left, and is told apart.
+        let Err(Failure::NotWritten(message)) = not_written else {
+            panic!("a write that is refused is not written: {not_written:?}");
+        };
+        assert!(
+            message.ends_with("the disk is full; nothing was written"),
+            "{message}"
+        );
+        assert_eq!(before, ROLE);
+        let Err(Failure::Partial(message)) = partial else {
+            panic!("a write that left the file behind is partial: {partial:?}");
+        };
+        assert!(message.contains("the directory does not sync"), "{message}");
+        assert_eq!(policy_of(dir.path()), CONVERTED);
+    }
+
+    #[test]
+    fn a_project_another_inka_keeps_locked_is_not_written() {
+        // Arrange and act: another inka holds the project's lock for
+        // longer than the write waits.
+        let dir = project();
+        let mut err = Vec::new();
+        let outcome = convert_through(
+            dir.path(),
+            &[],
+            Some(&|_| Ok(Some(ACCOUNT.to_owned()))),
+            None,
+            &|_, _, _| {
+                Err(WriteError::Locked {
+                    path: dir.path().join(".inka.lock"),
+                })
+            },
+            &mut err,
+            false,
+        )
+        .expect("the streams write");
+
+        // Assert
+        let Err(Failure::NotWritten(message)) = outcome else {
+            panic!("a locked project is not written: {outcome:?}");
+        };
+        assert!(
+            message.ends_with("locked; nothing was written"),
+            "{message}"
+        );
+        assert_eq!(policy_of(dir.path()), ROLE);
     }
 }

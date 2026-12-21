@@ -1169,8 +1169,14 @@ file.
   another account: it is left, every number is shown, an `error:` line on standard error names it, and the
   command exits with 1 after writing the others. A name left for lack of a record does not fail the command.
 - The policy file is written as every file of a project is (`spec.md`, Project layout, Writes to a working
-  tree): under the project's lock, and only while it still holds what the command read. A file edited
-  meanwhile is left as it is, and the command exits with 1: `` error: … changed after it was read; nothing was written ``.
+  tree): under the project's lock, and only while every file the command read — `inka.toml`, the policy
+  file, the argument, the records — still holds what it read. A project that changed meanwhile, as while
+  GitHub answered, is left as it is, and the command exits with 1:
+  `` error: … changed after it was read; nothing was written ``.
+- The policy file is written where its path leads inside the project, through no link and into no `.git`
+  directory. That is looked at before GitHub is asked and again just before the file is written, and a policy
+  file that is a link is refused with nothing written:
+  `` error: … is a link; a conversion writes no file through one ``.
 - Only the policy file is written, and no record. A converted role is a part whose hash changed, so the version
   in the file is not formal until the role is accepted again ([Reviewing the policy](#reviewing-the-policy)).
   The last lines say so:

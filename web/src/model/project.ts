@@ -475,8 +475,12 @@ export type AccountsOutcome =
   | { readonly outcome: 'converted'; readonly report: ConversionReport }
   /** The project is not what the page on screen read; nothing was written. */
   | { readonly outcome: 'changed' }
-  /** The conversion was not made; nothing was written. */
-  | { readonly outcome: 'failed'; readonly message: string }
+  /**
+   * The conversion was not made; nothing was written, unless `partial`: the
+   * write failed after the policy file was replaced and could not be undone,
+   * so the file may be changed.
+   */
+  | { readonly outcome: 'failed'; readonly message: string; readonly partial?: true }
 
 /**
  * Whether this page converts the names in a role to accounts: one served by
@@ -494,7 +498,7 @@ export function convertsAccounts(): boolean {
  * page read. GitHub is asked for the account of each GitHub name in those
  * roles only when `online`, which sends it those names. Never throws: what
  * could not be done is a `failed` outcome with the reason, and nothing was
- * written.
+ * written, but for a failure the server marks `partial`.
  */
 export async function convertAccounts(
   reviewer: ReviewerSession,
@@ -518,8 +522,14 @@ export async function convertAccounts(
     return failed(`could not reach the server: ${message(error)}`)
   }
   if (response.status === 409) return { outcome: 'changed' }
-  const answer = (await response.json().catch(() => null)) as (Partial<ConversionReport> & { message?: string }) | null
-  if (!response.ok) return failed(answer?.message ?? `the server answered ${response.status} to the conversion`)
+  const answer = (await response.json().catch(() => null)) as
+    | (Partial<ConversionReport> & { message?: string; partial?: boolean })
+    | null
+  if (!response.ok) {
+    const why = failed(answer?.message ?? `the server answered ${response.status} to the conversion`)
+    // A write that failed part-way did not put the file back: said so, not as one that wrote nothing.
+    return answer?.partial === true ? { ...why, partial: true } : why
+  }
   if (answer === null || !Array.isArray(answer.members) || typeof answer.written !== 'boolean') {
     return failed('the server did not answer with what became of each member')
   }
