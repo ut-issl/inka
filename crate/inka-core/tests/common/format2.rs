@@ -389,6 +389,19 @@ impl Project {
         operation: recording::PartOperation,
         replaced: recording::Replaced,
     ) -> Result<inka_core::record::v3::PartRecord, DecideError> {
+        self.apply_on_part_signed(reviewer, None, operation, replaced)
+    }
+
+    /// As [`Project::apply_on_part`], signing the record with `device` when
+    /// one is given.
+    #[allow(dead_code)]
+    pub fn apply_on_part_signed(
+        &mut self,
+        reviewer: &str,
+        device: Option<&inka_core::identity::Device>,
+        operation: recording::PartOperation,
+        replaced: recording::Replaced,
+    ) -> Result<inka_core::record::v3::PartRecord, DecideError> {
         let timestamp = self.now();
         let argument = self.argument();
         let store = self.store();
@@ -401,7 +414,7 @@ impl Project {
             policy_canonical: argument.policy_canonical.as_ref(),
             frontend: Frontend::Review,
             issuers: inka_core::identity::Issuers::shipped(),
-            device: None,
+            device,
         };
         recording::apply_on_part(&reviewer, operation, replaced, timestamp)
     }

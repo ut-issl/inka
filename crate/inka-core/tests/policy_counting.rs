@@ -717,6 +717,33 @@ fn signed_keeps_the_records_whose_signature_is_verified() {
 }
 
 #[test]
+fn signed_on_a_resolved_rule_leaves_out_an_unsigned_resolved() {
+    // Arrange
+    let mut project = project("resolved * {\n    require: any(1)\n    only: signed\n}\n");
+    project.accept("bob", "refuted");
+    let unsigned = project.evaluate();
+
+    // Act
+    let device = iwata();
+    project
+        .apply_signed(
+            "iwata",
+            Some(&device),
+            Operation::Accept {
+                target: "refuted".to_owned(),
+                comment: None,
+            },
+            "2026-12-07T09:00:00Z".parse().expect("a valid timestamp"),
+        )
+        .expect("a signed resolved");
+    let signed = project.evaluate();
+
+    // Assert
+    assert_eq!(unmet(&unsigned, "refuted"), ["resolved *"]);
+    assert!(is_good(&signed, "refuted"));
+}
+
+#[test]
 fn the_requirement_is_asked_of_the_reviewers_the_filters_keep() {
     // Arrange: the lead accepts in `inka review`, which the rule leaves
     // out; someone else accepts in the browser.

@@ -10,6 +10,7 @@
 use std::fs;
 
 use inka_core::eval::{BlameReason, Evaluation};
+use inka_core::identity::{Device, Issuers, Provider, test_issuer};
 use inka_core::policy::formal::{
     KeptOutThrough, MissingPart, NotFormal, PartHold, Replacing, not_formal_lines,
 };
@@ -1021,6 +1022,49 @@ fn a_bare_fresh_on_a_rule_on_the_policy_is_met_by_nothing_and_fresh_of_a_phase_i
     // Assert
     assert_eq!(missing(&under_bare), [unmet("phases", "accept policy")]);
     assert!(is_formal(&under_a_phase));
+}
+
+#[test]
+fn signed_on_a_rule_on_the_policy_leaves_out_an_unsigned_acceptance_of_a_part() {
+    // Arrange: the parts of the policy are accepted by signed records.
+    let rules = "phases { draft, pdr }\ncurrent draft\n\n\
+                 accept policy {\n    require: any(1)\n    only: signed\n}\n";
+    let mut project = founded(rules);
+    let first = version(&project);
+    write(
+        &project,
+        &rules.replace("{ draft, pdr }", "{ draft, pdr, cdr }"),
+    );
+
+    // Act: `erin` accepts the changed part unsigned, then signed.
+    project.accept_part("erin", "phases", stated(&first));
+    let unsigned = missing(&project);
+    let key = test_issuer::device_key(4);
+    let certificate = test_issuer::Grant {
+        reviewer: "erin",
+        provider: Provider::GitHub,
+        account: "1001",
+        display_name: "Erin",
+        valid_after: 0,
+        valid_before: u64::MAX,
+    }
+    .issue(key.public_key(), &test_issuer::current());
+    let device = Device::new(key, certificate, Issuers::shipped(), 0).expect("the device signs");
+    project
+        .apply_on_part_signed(
+            "erin",
+            Some(&device),
+            PartOperation::Accept {
+                part: "phases".to_owned(),
+                comment: None,
+            },
+            stated(&first),
+        )
+        .expect("a signed acceptance of the part");
+
+    // Assert
+    assert_eq!(unsigned, [unmet("phases", "accept policy")]);
+    assert!(is_formal(&project));
 }
 
 #[test]
