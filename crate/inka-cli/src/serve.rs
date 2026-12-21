@@ -7,7 +7,7 @@
 //! bundle and the project's files; the page computes everything it shows with
 //! the core built as Wasm, the code `inka review` runs (#446).
 //!
-//! The server keeps no state of its own and computes nothing. Every snapshot
+//! The server keeps no state of its own and computes no page. Every snapshot
 //! (`GET /api/files`) reads the files the core reads as they are then, so the
 //! browser and the command line never disagree about what the repository
 //! says, and an edit shows on the next load without a restart. A project that
@@ -24,8 +24,14 @@
 //! can change through it and nothing else: records of the session appended to
 //! the reviewer's file, stored views, argument files, for the defeater a
 //! decision adds, and the version of the policy a record on a part stores
-//! beside the records. It does so under conditions the router enforces rather
-//! than trusts the page to respect:
+//! beside the records. A fifth changes through a route of its own
+//! (`POST /api/accounts`): the policy file, with the names in its roles
+//! converted to accounts. That one the server computes itself, with the
+//! function `inka policy accounts` runs, since the conversion reads the
+//! network when it is asked to and the two must write the same file; the
+//! page sends which roles and whether GitHub is asked, and no text. It does
+//! so under conditions the router enforces rather than trusts the page to
+//! respect:
 //!
 //! - the approver and the key are fixed here, at startup; a record of another
 //!   reviewer, or one not signed by this key on a server that signs, is
@@ -97,6 +103,10 @@ const SIGN_PATH: &str = "/api/sign";
 /// Path a page writes what a decision wrote to; routed only on a recording
 /// server.
 const WRITE_PATH: &str = "/api/write";
+
+/// Path a page has the names in the roles of the policy converted to
+/// accounts at; routed only on a recording server.
+const ACCOUNTS_PATH: &str = "/api/accounts";
 
 /// The largest body the write route takes. An argument file that takes a
 /// defeater is sent whole, base64-encoded (4/3 of its size), with the JSON
@@ -505,6 +515,12 @@ fn routes(app: App, assets: Assets) -> Router {
             let api = api.route(
                 WRITE_PATH,
                 post(files::write).layer(DefaultBodyLimit::max(MAX_WRITE_BODY)),
+            );
+            // The conversion carries the state of the snapshot, as a write
+            // does, and nothing larger.
+            let api = api.route(
+                ACCOUNTS_PATH,
+                post(files::accounts).layer(DefaultBodyLimit::max(MAX_WRITE_BODY)),
             );
             // Only a server that holds a key signs.
             let api = if recording.device.as_ref().is_some_and(Device::signs) {
@@ -2680,7 +2696,7 @@ mod tests {
         let app = recording(dir.path());
 
         for method in [Method::PUT, Method::DELETE, Method::PATCH] {
-            for path in [WRITE_PATH, FILES_PATH, SESSION_PATH] {
+            for path in [WRITE_PATH, ACCOUNTS_PATH, FILES_PATH, SESSION_PATH] {
                 let response = send(app.clone(), method.clone(), path, &OWN_PAGE, None).await;
 
                 assert_eq!(
@@ -4989,5 +5005,80 @@ mod tests {
         let written = without_instants(through_page.path());
         assert_eq!(written.len(), 4);
         assert_eq!(written, without_instants(on_disk.path()));
+    }
+
+    #[tokio::test]
+    async fn a_conversion_that_does_not_come_from_the_server_s_own_page_is_refused() {
+        // Arrange: each request is one header away from a valid one.
+        let dir = project_of_format_3();
+        let app = recording(dir.path());
+        let body = r#"{"state":{"files":{},"directories":{}},"roles":[],"online":true}"#;
+        let attempts: [(&str, Vec<(&str, &str)>); 5] = [
+            (
+                "no token",
+                vec![("host", HOST), ("origin", "http://127.0.0.1:8080")],
+            ),
+            (
+                "a wrong token",
+                vec![("host", HOST), (TOKEN_HEADER, "the-session-tokeX")],
+            ),
+            (
+                "another site's page",
+                vec![
+                    ("host", HOST),
+                    ("origin", "https://evil.example"),
+                    (TOKEN_HEADER, TOKEN),
+                ],
+            ),
+            (
+                "this server on another port",
+                vec![
+                    ("host", HOST),
+                    ("origin", "http://127.0.0.1:9999"),
+                    (TOKEN_HEADER, TOKEN),
+                ],
+            ),
+            (
+                "a foreign name pointed at loopback",
+                vec![
+                    ("host", "evil.example:8080"),
+                    ("origin", "http://evil.example:8080"),
+                    (TOKEN_HEADER, TOKEN),
+                ],
+            ),
+        ];
+
+        for (what, headers) in attempts {
+            // Act
+            let response = raw(
+                app.clone(),
+                Method::POST,
+                ACCOUNTS_PATH,
+                &headers,
+                Some(body),
+            )
+            .await;
+
+            // Assert
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{what}");
+        }
+        // And the same request from the server's own page gets past the
+        // guard: it is answered by the route.
+        let own = raw(app, Method::POST, ACCOUNTS_PATH, &OWN_PAGE, Some(body)).await;
+        assert_ne!(own.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn a_read_only_server_routes_no_conversion() {
+        // Arrange
+        let dir = project_of_format_3();
+        let app = read_only(dir.path(), Assets::None);
+        let body = r#"{"state":{"files":{},"directories":{}},"roles":[],"online":false}"#;
+
+        // Act
+        let response = raw(app, Method::POST, ACCOUNTS_PATH, &OWN_PAGE, Some(body)).await;
+
+        // Assert: the path is not there to post to.
+        assert!(!response.status().is_success(), "{}", response.status());
     }
 }

@@ -121,6 +121,11 @@ What it wrote is sent back, with the token in `X-Inka-Session`: on a server that
 from. The server writes only if that state still holds; otherwise nothing is written and the outcome is
 `changed`.
 
+One thing the page asks the server to compute: on the policy page, the names in the roles of the policy
+converted to accounts, as `inka policy accounts` converts them. It is `POST ./api/accounts`, with the token, the
+state of the snapshot, the roles and whether GitHub is asked; the server writes the policy file only if it is
+still what the page read (`docs/en/design/web-ui.md`, The policy page).
+
 The label is one of `accept`, `resolved`, `hold`, `abstain`, `release`, `dismiss`, `reattach` and `raise`, the
 last of which writes a defeater. A release, and an abstain on a hold, name the hold and no node. `view_hash` is
 the hash of the local view that was on screen, and `side` the side the target was shown on; `changed` means

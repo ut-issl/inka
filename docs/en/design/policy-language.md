@@ -513,7 +513,8 @@ acceptance of the whole file would invite accepting without reading.
 ## Names and accounts
 
 `inka policy accounts` rewrites the names in a role as `id(...)` (`cli.md`, Converting names to accounts), and
-the Web UI offers the same. The conversion keeps the policy from being abused:
+the policy page of the Web UI offers the same under an `inka serve` that records, with the same file as its
+result (`web-ui.md`, The policy page). The conversion keeps the policy from being abused:
 
 - It only edits the policy file, and writes no record. The role's declaration must be accepted again before the
   version is formal: a correct conversion cannot skip it, or a substitution called a conversion would pass too.
@@ -523,7 +524,8 @@ the Web UI offers the same. The conversion keeps the policy from being abused:
   member is converted only from a record.
 - The provider is asked only with `--online`: without it the command does not use the network, and a name
   without a signed record is left as it is, with the reason. With it, every GitHub name being converted is
-  asked, also one with a record.
+  asked, also one with a record. On the page it is a checkbox that says the names are sent to GitHub, and it
+  is off until the reviewer ticks it.
 - When the number in the repository's records and the provider's differ, the name has passed to another person:
   the conversion leaves the name as it is and shows both numbers. So it does when the records alone hold two
   accounts under one name. The other names are converted all the same.

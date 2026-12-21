@@ -16,7 +16,15 @@ import type { PartDecisionRequest } from '../generated/PartDecisionRequest'
 import type { PolicyData } from '../generated/PolicyData'
 import type { PolicyPage } from '../generated/PolicyPage'
 import { provideCore } from './core'
-import { computePage, decideOnPart, forgetProject, policyPage, readFrom } from './project'
+import {
+  computePage,
+  convertAccounts,
+  convertsAccounts,
+  decideOnPart,
+  forgetProject,
+  policyPage,
+  readFrom,
+} from './project'
 
 function repositoryRoot(): string {
   let dir = process.cwd()
@@ -111,6 +119,81 @@ function acceptOf(data: PolicyData, part: string): PartDecisionRequest {
   }
 }
 
+// Before the tests that read from a source in place of `inka serve`: none is put back.
+describe('the conversion of names to accounts', () => {
+  const report = {
+    file: 'project.inkapolicy',
+    written: true,
+    members: [{ role: 'lead', name: 'alice', outcome: { kind: 'converted', account: 'id(github:1)', source: 'records' } }],
+    changed_roles: ['lead'],
+  }
+
+  /** A server holding the project, recording as `unsigned`, that answers a conversion with `answer`. */
+  function converting(answer: () => Response) {
+    const files = project()
+    const fetcher = vi.fn((url: string, _init?: RequestInit) => {
+      if (url.endsWith('/api/session')) return Promise.resolve(Response.json({ reviewer: unsigned }))
+      if (url.endsWith('/api/files')) {
+        const encoded: Record<string, string> = {}
+        for (const [path, content] of files) encoded[path] = Buffer.from(content).toString('base64')
+        return Promise.resolve(Response.json({ project: 'the-project', files: encoded, state: STATE }))
+      }
+      if (url.endsWith('/api/accounts')) return Promise.resolve(answer())
+      return Promise.resolve(new Response('not found', { status: 404 }))
+    })
+    vi.stubGlobal('fetch', fetcher)
+    return fetcher
+  }
+
+  test('is asked of the server with the state of the page on screen, the roles and whether GitHub is asked', async () => {
+    // Arrange
+    const fetcher = converting(() => Response.json(report))
+    const shown = await computePage(undefined)
+
+    // Act
+    const actual = await convertAccounts(unsigned, shown, ['lead'], false)
+
+    // Assert: one request, from the page of this session, and the server's answer handed on.
+    expect(actual).toEqual({ outcome: 'converted', report })
+    expect(requests(fetcher, '/api/accounts')).toEqual([{ state: STATE, roles: ['lead'], online: false }])
+    const [, init] = fetcher.mock.calls.find(([url]) => url.endsWith('/api/accounts'))!
+    expect(init?.method).toBe('POST')
+    expect(new Headers(init?.headers).get('X-Inka-Session')).toBe('the-token')
+    expect(convertsAccounts()).toBe(true)
+  })
+
+  test('is a change when the server says the project is not what the page read', async () => {
+    converting(() => Response.json({ message: 'project.inkapolicy changed after it was read' }, { status: 409 }))
+    const shown = await computePage(undefined)
+
+    expect(await convertAccounts(unsigned, shown, ['lead'], true)).toEqual({ outcome: 'changed' })
+  })
+
+  test('fails with the reason of the server, or with its status when it gave none', async () => {
+    const answers = [
+      () => Response.json({ message: 'the policy declares no role `crew`' }, { status: 422 }),
+      () => new Response('<!doctype html>', { status: 200 }),
+      () => new Response('', { status: 500 }),
+    ]
+    converting(() => answers.shift()!())
+    const shown = await computePage(undefined)
+
+    expect(await convertAccounts(unsigned, shown, ['crew'], false)).toEqual({
+      outcome: 'failed',
+      message: 'the policy declares no role `crew`',
+    })
+    // A server that does not route the conversion answers with its viewer.
+    expect(await convertAccounts(unsigned, shown, ['lead'], false)).toEqual({
+      outcome: 'failed',
+      message: 'the server did not answer with what became of each member',
+    })
+    expect(await convertAccounts(unsigned, shown, ['lead'], false)).toEqual({
+      outcome: 'failed',
+      message: 'the server answered 500 to the conversion',
+    })
+  })
+})
+
 describe('the policy page', () => {
   test('is the core’s review of the files the page on screen was computed from', async () => {
     // Arrange
@@ -137,6 +220,8 @@ describe('the policy page', () => {
       },
     ])
     expect(data.records_nothing).toBeNull()
+    // The role names its member by name: the conversion to accounts has something to convert in it.
+    expect(data.named_roles).toEqual(['lead'])
   })
 
   test('is asked against the version the reviewer stated, and says the core’s refusal of one that is not formal', async () => {
@@ -326,5 +411,25 @@ describe('a source that keeps what is decided', () => {
     expect(data.records_nothing).toBe(sentence)
     expect(response).toEqual({ outcome: 'refused', message: sentence })
     expect(record).not.toHaveBeenCalled()
+  })
+})
+
+describe('the conversion of names to accounts, opened directly', () => {
+  test('is not asked of a server by the application opened directly, which does not offer it', async () => {
+    // Arrange: a source in place of `inka serve`.
+    const fetcher = server(project(), unsigned)
+    readFrom({
+      read: () => Promise.resolve({ project: 'the-project', files: project(), state: STATE }),
+      session: () => Promise.resolve({ reviewer: unsigned }),
+    })
+    const shown = await computePage(undefined)
+
+    // Act
+    const actual = await convertAccounts(unsigned, shown, ['lead'], false)
+
+    // Assert
+    expect(convertsAccounts()).toBe(false)
+    expect(actual.outcome).toBe('failed')
+    expect(requests(fetcher, '/api/accounts')).toEqual([])
   })
 })

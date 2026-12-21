@@ -33,8 +33,11 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
 - One application, two places it is opened from. The bundle that `inka serve` serves and the one opened
   directly in a browser are the same. They differ in what the core reads and writes: the working tree, through
   the server, or a branch on GitHub, through its API (see [Opened directly in a browser](#opened-directly-in-a-browser)).
-- The `inka serve` server reads and writes the working tree and signs with the key on the device, and nothing
-  else: it computes no page and decides nothing about what may be recorded. A write request from the page
+- The `inka serve` server reads and writes the working tree and signs with the key on the device: it computes
+  no page and decides nothing about what may be recorded. It computes one thing, the conversion of the names in
+  the roles of the policy to accounts (`POST /api/accounts` below), with the function `inka policy accounts`
+  runs: that conversion reads the network when it is asked to, and the two must write the same file. A write
+  request from the page
   carries the state of the files the page computed from, and the server checks that this state is unchanged
   and writes, atomically; to decide that, it compares bytes and computes no hash of a view (`spec.md`,
   Front ends). Apart from deciding, the write route validates what it is sent: a stored view is held to the
@@ -125,8 +128,33 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
     after the check and before the write, to a file the write does not replace, is not seen: the record is
     written against what the snapshot read. A save before the check is seen, as a change.
 
+  - `POST /api/accounts`, on a recording server: the names in the roles of the policy converted to accounts
+    ([The policy page](#the-policy-page)). The request is
+    `{"state": …, "roles": ["lead"], "online": false}`: the state of the snapshot the page computed from, the
+    roles to convert, every role when there is none, and whether GitHub is asked. It carries no text of the
+    policy: the server reads the policy file, converts with the function `inka policy accounts` runs
+    (`cli.md`, Converting names to accounts), and writes the policy file and no record. GitHub is asked only
+    when `online` is `true`, which sends it the GitHub names in those roles; left out, it is `false`.
+    - 200 answers with what the command prints, as data:
+      `{"file": "project.inkapolicy", "written": true, "members": [{"role": "lead", "name": "alice",
+      "outcome": {"kind": "converted", "account": "id(github:583231)", "source": "records"}}, …],
+      "changed_roles": ["lead"]}`. `source` is `records` or `provider`. A member that is left has the `kind`
+      `no_record`, `no_record_and_not_asked`, `unknown`, or `disagree`, which carries `records`, the accounts of
+      the signed records, and `provider`, the account GitHub names, or `null`. `written` is `false` when no
+      member was converted. A name whose numbers disagree is answered with 200 too: the others are converted,
+      as by the command.
+    - 409, with nothing written, when the project is not what the page read: `inka.toml` or the policy file
+      has other bytes than the state holds, or a name of the manifest no longer leads where it did. The policy
+      file is held to the state when the request arrives, and again when the conversion reads it; the file is
+      then written under the project's lock, only while it still holds what the conversion read.
+    - 422, with nothing written, when the conversion cannot be made: a role that is not declared, a project
+      that does not check or names no policy, a state that does not hold the policy file, and a policy file
+      that is a link or lies outside the project.
+    - 502, with nothing written, when GitHub gave no answer to read; 500 when the file could not be written.
+      Each answer other than 200 is `{"message": …}`.
+
   The routes that write sit behind the same checks as a decision: the server's own name, its own page, its
-  session token.
+  session token. A read-only server routes none of them.
 - The data the core hands the TypeScript code has one definition, in Rust. The TypeScript types are generated
   from it; the bundle holds no hand-written copy that could drift.
 - Nothing keeps state of its own about the argument. Every page is derived from the project's files as they are
@@ -137,12 +165,13 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
 - Text that comes from the argument, a comment or a record is never run as script and never loads an outside
   resource. The page may hold a token that can write to the repository and a key that signs, and that text was
   not written by the reviewer.
-- The Web UI changes three things and no others. It appends records
+- The Web UI changes four things and no others. It appends records
   (see [Recording a decision](#recording-a-decision)), it adds a defeater to the argument: one new block and
-  one entry in a `defeaters:` list (see [Raising a defeater](#raising-a-defeater)), and, with a record on a
+  one entry in a `defeaters:` list (see [Raising a defeater](#raising-a-defeater)), with a record on a
   part of the policy, it stores the version of the policy in the file beside the records, where it is not
-  stored yet (see [The policy page](#the-policy-page)). Nothing in it edits text that is already in the
-  argument, the values, the evidence, a stored version, or an existing record.
+  stored yet, and, when the reviewer asks for it, it rewrites the names in the roles of the policy file as
+  accounts, as `inka policy accounts` does (see [The policy page](#the-policy-page)). Nothing in it edits text
+  that is already in the argument, the values, the evidence, a stored version, or an existing record.
 - The argument is a DAG. Every node appears exactly once in the graph; a node with multiple parents is shown
   through edges, never by duplication.
 - Rendering is deterministic: identity and ordering derive from the view's sorted block-ID order and from the
@@ -586,16 +615,48 @@ the policy), in the same words, and writes the records it writes.
   `the policy is accepted: version sha256:… is formal` and `no part of the policy has changed`, asks for no
   version, and lists the holds in force, which take their release and their abstain; such a record names that
   version itself.
+- **Converting names to accounts.** Under a server that records, the last section of the page, Names and
+  accounts, offers the conversion of `inka policy accounts` (`cli.md`, Converting names to accounts), and
+  writes the file the command writes.
+  - The core lists the roles that name a member by name, in the order of the file. Each is a checkbox, ticked
+    at first; with none there is nothing to convert, and the page says so and shows no button.
+  - A second checkbox, off at first, asks GitHub:
+    `Ask GitHub for the account of each name: this sends the login names in the roles chosen to GitHub`.
+    Without it the network is not used, as for the command without `--online`.
+  - Convert names to accounts sends the roles ticked, whether GitHub is asked, and the state of the snapshot
+    the policy on screen was computed from, to `POST /api/accounts` (see [Foundation](#foundation)). The
+    server converts and writes; the page computes nothing of it.
+  - The answer is said in the words of the terminal, one line for each member named by name, then
+    `` wrote `project.inkapolicy`: 2 converted, 4 left ``, or
+    `` nothing was converted: `project.inkapolicy` is not written ``. One line differs from the terminal's:
+    where it says `` `--online` asks GitHub ``, the page says `ticking the box asks GitHub`.
+  - A name whose numbers disagree is left, with every number, and the words `the numbers disagree` of its
+    line are in bold, in text and not by colour:
+    `` role `lead`: `frank` is left: the numbers disagree: the signed records name `id(github:7)`, and GitHub
+    names `id(github:9)` ``.
+    Under the lines, an alert names it as the `error:` line of the command does:
+    `` the numbers disagree for `frank`: a name that passed to another account is not converted ``. The other
+    names are converted all the same.
+  - No record is written. After a conversion that wrote the file, the page says
+    `` the version in the file is not formal until `role:lead` is accepted again: on this page, or with
+    `inka review --policy` ``
+    and reads the project again, so the roles converted show among the parts that changed, to be accepted.
+  - A policy file that changed since the page read it is not converted: the page says so and reads the project
+    again. Any other refusal, and a GitHub that gave no answer to read, is said with the reason of the server,
+    after `Nothing was converted:`; nothing was written.
+  - The conversion writes no record, so a session that signs is offered it too.
 - **A session that signs records nothing on a part.** The core of a page holds the certificate alone, and a
   record on a part is not signed where the key is kept (`spec.md`, Front ends). The page shows everything,
-  says so in the sentence of the core, and offers no operation; `inka review --policy` on the same device
-  records signed. So a page records on a part only under `inka serve --as <reviewer>` on a device without a
-  valid certificate, unsigned.
+  says so in the sentence of the core, and offers no operation on a part or on a hold;
+  `inka review --policy` on the same device records signed. So a page records on a part only under
+  `inka serve --as <reviewer>` on a device without a valid certificate, unsigned.
 - **Read-only.** A server started without a reviewer shows everything above and offers no operation, and says
-  so. The version to compare against can still be chosen, since that writes nothing.
+  so. The version to compare against can still be chosen, since that writes nothing. It does not offer the
+  conversion of names to accounts, which writes the policy file, and has no route for it.
 - **Opened directly in a browser.** The page is shown and records nothing: the session signs, and the work
-  held in the browser holds judgements on nodes only. A project computed with the core of a version of inka
-  from before this page has no entry for it.
+  held in the browser holds judgements on nodes only. The conversion of names to accounts is not offered
+  there yet: it is the server that writes the policy file, and the application opened directly has none
+  (#469). A project computed with the core of a version of inka from before this page has no entry for it.
 
 ## Opened directly in a browser
 

@@ -15,6 +15,7 @@ import type { DecisionData } from '../generated/DecisionData'
 import type { DecisionRequest } from '../generated/DecisionRequest'
 import type { DecisionResponse } from '../generated/DecisionResponse'
 import type { Choice } from '../generated/Choice'
+import type { ConversionReport } from '../generated/ConversionReport'
 import type { Page } from '../generated/Page'
 import type { PartDecisionData } from '../generated/PartDecisionData'
 import type { PartDecisionRequest } from '../generated/PartDecisionRequest'
@@ -31,6 +32,8 @@ export const PREVIEW_URL = './api/preview'
 /** Where the stand-in asks for the review of the policy, and for a decision on a part. */
 export const POLICY_URL = './api/policy'
 export const PART_DECISIONS_URL = './api/policy/decisions'
+/** Where the stand-in asks for the conversion of names to accounts. */
+export const ACCOUNTS_URL = './api/accounts'
 
 export class SourceError extends Error {
   override readonly name = 'SourceError'
@@ -132,6 +135,37 @@ export async function recordOnPart(
       body: JSON.stringify(request),
     })
     return (await response.json()) as DecisionResponse
+  } catch (error) {
+    return { outcome: 'failed', message: `could not reach the server: ${text(error)}` }
+  }
+}
+
+/** The stand-in of `model/policy`: the page of a server, which offers the conversion. */
+export function offersAccounts(): boolean {
+  return true
+}
+
+/** The stand-in of `model/policy`: one conversion, sent as the server reads it but for the state. */
+export async function convertNames(
+  reviewer: ReviewerSession,
+  _shown: Snapshot,
+  roles: readonly string[],
+  online: boolean,
+): Promise<
+  | { outcome: 'converted'; report: ConversionReport }
+  | { outcome: 'changed' }
+  | { outcome: 'failed'; message: string }
+> {
+  try {
+    const response = await fetch(ACCOUNTS_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Inka-Session': reviewer.token },
+      body: JSON.stringify({ roles, online }),
+    })
+    if (response.status === 409) return { outcome: 'changed' }
+    const answer = (await response.json()) as ConversionReport & { message?: string }
+    if (!response.ok) return { outcome: 'failed', message: answer.message ?? `the server answered ${response.status}` }
+    return { outcome: 'converted', report: answer }
   } catch (error) {
     return { outcome: 'failed', message: `could not reach the server: ${text(error)}` }
   }

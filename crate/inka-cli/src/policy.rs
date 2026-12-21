@@ -9,18 +9,21 @@
 //! `inka policy accounts [<role>...]` rewrites the names in the roles of
 //! the policy of a project as `id(...)`
 //! (`docs/en/design/policy-language.md` → Names and accounts). The
-//! conversion is the core's [`accounts::convert`]; this module reads the
-//! records, asks GitHub when `--online` is given, says what became of each
-//! member, and writes the policy file and nothing else.
+//! conversion is the core's [`accounts::convert`]; [`convert`] here is the
+//! whole of it on a project — it reads the records, asks GitHub when it is
+//! given the means, and writes the policy file and nothing else — for the
+//! command, which then says what became of each member, and for the page
+//! of `inka serve` (`POST /api/accounts`), which is answered with the same.
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use inka_core::identity::Issuers;
 use inka_core::policy::accounts::{self, Answered, Left, Source};
 use inka_core::policy::{self, canonical};
 use inka_core::records;
 use inka_core::source::{Diagnostics, SourceMap};
+use inka_core::storage::{FileWrite, ReadText, Storage, WorkingTree, WriteError};
 
 use crate::check::Outcome;
 use crate::load::load_project_view;
@@ -73,10 +76,168 @@ pub fn canon(
 /// answer.
 pub type Ask<'a> = &'a dyn Fn(&str) -> Result<Option<String>, String>;
 
+/// Whether the policy file at the path given, with the bytes the conversion
+/// reads of it, is what its caller saw: a page of `inka serve` converts the
+/// policy it showed, and no other.
+pub type Seen<'a> = &'a dyn Fn(&Path, &[u8]) -> bool;
+
+/// A conversion that was made: what became of each member, and the policy
+/// file, which is written when a member was converted.
+#[derive(Debug)]
+pub struct Converted {
+    pub conversion: accounts::Conversion,
+    /// The policy file, as the manifest names it.
+    pub file: PathBuf,
+}
+
+/// Why a conversion was not made. Nothing was written.
+#[derive(Debug)]
+pub enum Failure {
+    /// The project or its policy does not read: the findings were written
+    /// to `err`, as `inka check` prints them.
+    Diagnosed,
+    /// The conversion cannot be made of this project, or of these roles.
+    Refused(String),
+    /// The provider gave no answer to read.
+    Unanswered(String),
+    /// The policy file is not what the caller saw, or changed between the
+    /// reading and the write.
+    Changed(String),
+    /// The policy file could not be written.
+    NotWritten(String),
+}
+
+/// Converts the names in `roles` of the policy of the project at
+/// `project_dir`, every role when none is given, and writes the policy
+/// file when a name was converted: the whole of the conversion, for the
+/// command and for `inka serve` alike, so that the two write the same file.
+///
+/// The records of the project are read; GitHub is asked through `ask`,
+/// when one is given, and not otherwise; the core converts
+/// ([`accounts::convert`]); and the file is written through the working
+/// tree, under the project's lock and only while it still holds what was
+/// read here. With `seen`, what was read here must also be what the caller
+/// saw. No record is written.
+///
+/// # Errors
+///
+/// Returns an error when writing to `err` fails.
+pub fn convert(
+    project_dir: &Path,
+    roles: &[String],
+    ask: Option<Ask<'_>>,
+    seen: Option<Seen<'_>>,
+    err: &mut impl Write,
+    color: bool,
+) -> std::io::Result<Result<Converted, Failure>> {
+    let Some(argument) = load_project_view(project_dir, err, color)? else {
+        return Ok(Err(Failure::Diagnosed));
+    };
+    let Some(section) = &argument.manifest.policy else {
+        return Ok(Err(Failure::Refused(
+            "the project has no policy: `inka policy accounts` converts the names in the roles \
+             of the policy that [policy] names in a project of format 3"
+                .to_owned(),
+        )));
+    };
+    // As the core forms it: `inka.toml` may write `/` on every platform.
+    let file = project_dir.join(section.file.components().collect::<PathBuf>());
+    // The file is read through the tree it is written through: the write
+    // is conditional on this reading.
+    let tree = WorkingTree::new(project_dir);
+    let cannot_read = |error: &dyn std::fmt::Display| {
+        Failure::Refused(format!("cannot read {}: {error}", file.display()))
+    };
+    let bytes = match tree.read(&file) {
+        Ok(bytes) => bytes,
+        Err(error) => return Ok(Err(cannot_read(&error))),
+    };
+    if seen.is_some_and(|seen| !seen(&file, &bytes)) {
+        return Ok(Err(Failure::Changed(format!(
+            "{} changed after it was read; nothing was written",
+            section.file.display()
+        ))));
+    }
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) => return Ok(Err(cannot_read(&error))),
+    };
+    let store = records::store_dir(project_dir, argument.view.format);
+    let stored = match records::load(&store, argument.view.format, Issuers::shipped()) {
+        Ok(stored) => stored,
+        Err(error) => return Ok(Err(Failure::Refused(error.to_string()))),
+    };
+    let mut source_map = SourceMap::new();
+    let file_id = source_map.add_file(file.clone(), text.clone());
+    let mut refuse = |error: accounts::Error| match error {
+        accounts::Error::Syntax(errors) => {
+            let diagnostics = Diagnostics {
+                errors,
+                warnings: Vec::new(),
+            };
+            render(&source_map, &diagnostics, err, color).map(|()| Failure::Diagnosed)
+        }
+        unknown @ accounts::Error::UnknownRole(_) => Ok(Failure::Refused(unknown.to_string())),
+    };
+    let recorded = match accounts::in_records(file_id, &text, roles, &stored) {
+        Ok(recorded) => recorded,
+        Err(error) => return Ok(Err(refuse(error)?)),
+    };
+    let mut answered = Vec::new();
+    if let Some(ask) = ask {
+        // The roles were found above, so the names to ask are there too.
+        for name in accounts::asked(file_id, &text, roles).unwrap_or_default() {
+            match ask(&name) {
+                Ok(number) => answered.push(Answered { name, number }),
+                Err(reason) => {
+                    return Ok(Err(Failure::Unanswered(format!(
+                        "GitHub cannot be asked for the account of `{name}`: {reason}; nothing \
+                         is written"
+                    ))));
+                }
+            }
+        }
+    }
+    let conversion = match accounts::convert(file_id, &text, roles, &recorded, &answered) {
+        Ok(conversion) => conversion,
+        Err(error) => return Ok(Err(refuse(error)?)),
+    };
+    if let Some(new) = &conversion.text {
+        let write = FileWrite {
+            path: &file,
+            content: new.as_bytes(),
+        };
+        match tree.write(&tree.state(), &[write]) {
+            Ok(()) => {}
+            Err(changed @ WriteError::Changed { .. }) => {
+                return Ok(Err(Failure::Changed(changed.to_string())));
+            }
+            Err(failure) => return Ok(Err(Failure::NotWritten(failure.to_string()))),
+        }
+    }
+    Ok(Ok(Converted {
+        conversion,
+        file: section.file.clone(),
+    }))
+}
+
+/// Asks GitHub for the number of the account that holds a login name now,
+/// at the API of this build (`auth::github_api_of_this_build`): what
+/// `--online` gives the command, and what a page that asks for it gives
+/// `inka serve`.
+///
+/// # Errors
+///
+/// As [`crate::auth::github_account`], and when this build has no API to
+/// ask.
+pub fn ask_github(login: &str) -> Result<Option<String>, String> {
+    crate::auth::github_account(&crate::auth::github_api_of_this_build()?, login)
+}
+
 /// Runs `inka policy accounts` on the project at `project_dir`: converts
 /// the names in `roles`, every role when none is given, and writes the
-/// policy file when a name was converted. GitHub is asked through `ask`,
-/// which `--online` gives; without it nothing is asked.
+/// policy file when a name was converted ([`convert`]). GitHub is asked
+/// through `ask`, which `--online` gives; without it nothing is asked.
 ///
 /// The outcome is a failure when nothing could be converted at all, as for
 /// a role the policy does not declare or a provider that did not answer,
@@ -94,85 +255,26 @@ pub fn accounts(
     err: &mut impl Write,
     color: bool,
 ) -> std::io::Result<Outcome> {
-    let Some(argument) = load_project_view(project_dir, err, color)? else {
-        return Ok(Outcome::Failed);
-    };
-    let Some(section) = &argument.manifest.policy else {
-        writeln!(
-            err,
-            "error: the project has no policy: `inka policy accounts` converts the names in the \
-             roles of the policy that [policy] names in a project of format 3"
-        )?;
-        return Ok(Outcome::Failed);
-    };
-    let file = project_dir.join(&section.file);
-    let text = match std::fs::read_to_string(&file) {
-        Ok(text) => text,
-        Err(error) => {
-            writeln!(err, "error: cannot read {}: {error}", file.display())?;
-            return Ok(Outcome::Failed);
-        }
-    };
-    let store = records::store_dir(project_dir, argument.view.format);
-    let stored = match records::load(&store, argument.view.format, Issuers::shipped()) {
-        Ok(stored) => stored,
-        Err(error) => {
-            writeln!(err, "error: {error}")?;
-            return Ok(Outcome::Failed);
-        }
-    };
-    let mut source_map = SourceMap::new();
-    let file_id = source_map.add_file(file.clone(), text.clone());
-    let mut refuse = |error: accounts::Error| match error {
-        accounts::Error::Syntax(errors) => {
-            let diagnostics = Diagnostics {
-                errors,
-                warnings: Vec::new(),
-            };
-            render(&source_map, &diagnostics, err, color)
-        }
-        unknown @ accounts::Error::UnknownRole(_) => writeln!(err, "error: {unknown}"),
-    };
-    let recorded = match accounts::in_records(file_id, &text, roles, &stored) {
-        Ok(recorded) => recorded,
-        Err(error) => {
-            refuse(error)?;
-            return Ok(Outcome::Failed);
-        }
-    };
-    let mut answered = Vec::new();
-    if let Some(ask) = ask {
-        // The roles were found above, so the names to ask are there too.
-        for name in accounts::asked(file_id, &text, roles).unwrap_or_default() {
-            match ask(&name) {
-                Ok(number) => answered.push(Answered { name, number }),
-                Err(reason) => {
-                    writeln!(
-                        err,
-                        "error: GitHub cannot be asked for the account of `{name}`: {reason}; \
-                         nothing is written"
-                    )?;
-                    return Ok(Outcome::Failed);
-                }
-            }
+    match convert(project_dir, roles, ask, None, err, color)? {
+        Ok(converted) => report(&converted.conversion, &converted.file, out, err),
+        Err(Failure::Diagnosed) => Ok(Outcome::Failed),
+        Err(
+            Failure::Refused(message)
+            | Failure::Unanswered(message)
+            | Failure::Changed(message)
+            | Failure::NotWritten(message),
+        ) => {
+            writeln!(err, "error: {message}")?;
+            Ok(Outcome::Failed)
         }
     }
-    let conversion = match accounts::convert(file_id, &text, roles, &recorded, &answered) {
-        Ok(conversion) => conversion,
-        Err(error) => {
-            refuse(error)?;
-            return Ok(Outcome::Failed);
-        }
-    };
-    report(&conversion, &file, &section.file, out, err)
 }
 
-/// Says what became of each member, writes the new text of the policy to
-/// `file`, shown as `shown`, when a member was converted, and fails when
-/// the numbers of a member disagree.
+/// Says what became of each member, and that the policy file, shown as
+/// `shown`, was written when a member was converted; fails when the numbers
+/// of a member disagree.
 fn report(
     conversion: &accounts::Conversion,
-    file: &Path,
     shown: &Path,
     out: &mut impl Write,
     err: &mut impl Write,
@@ -199,11 +301,7 @@ fn report(
         }
     }
     let left = conversion.members.len() - converted;
-    if let Some(new) = &conversion.text {
-        if let Err(error) = std::fs::write(file, new) {
-            writeln!(err, "error: cannot write {}: {error}", file.display())?;
-            return Ok(Outcome::Failed);
-        }
+    if conversion.text.is_some() {
         let parts: Vec<String> = conversion
             .changed_roles()
             .iter()

@@ -7,12 +7,13 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
+import type { ConversionReport } from '../generated/ConversionReport'
 import type { PartReview } from '../generated/PartReview'
 import type { PolicyData } from '../generated/PolicyData'
 import type { PolicyPage } from '../generated/PolicyPage'
 import type { ReviewerSession } from '../generated/ReviewerSession'
 import { node, snapshot, unsigned } from '../test/factory'
-import { PART_DECISIONS_URL, POLICY_URL } from '../test/server'
+import { ACCOUNTS_URL, PART_DECISIONS_URL, POLICY_URL } from '../test/server'
 import { PolicySurface } from './PolicySurface'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -114,6 +115,7 @@ function changed(overrides: Partial<PolicyData> = {}): PolicyData & { kind: 'pol
     },
     refused: null,
     records_nothing: null,
+    named_roles: [],
     ...overrides,
   }
 }
@@ -126,6 +128,7 @@ function formal(): PolicyPage {
     review: { version: FILE, formal: true, replaced: null, parts: [], holds: [hold], abstained: [], not_formal: null },
     refused: null,
     records_nothing: null,
+    named_roles: [],
   }
 }
 
@@ -134,9 +137,14 @@ function formal(): PolicyPage {
  * against, when it is a function — and each decision with the next of
  * `answers`, a recorded one when they run out.
  */
-function server(page: PolicyPage | ((replaced: unknown) => PolicyPage), answers: object[] = []) {
+function server(
+  page: PolicyPage | ((replaced: unknown) => PolicyPage),
+  answers: object[] = [],
+  conversion: () => Response = () => new Response('', { status: 404 }),
+) {
   const queue = [...answers]
   const fetcher = vi.fn((url: string, _init?: RequestInit) => {
+    if (url.startsWith(ACCOUNTS_URL)) return Promise.resolve(conversion())
     if (url.startsWith(PART_DECISIONS_URL)) {
       return Promise.resolve(Response.json(queue.shift() ?? { outcome: 'recorded', records: ['sha256:01'] }))
     }
@@ -155,6 +163,13 @@ function server(page: PolicyPage | ((replaced: unknown) => PolicyPage), answers:
 function sent(fetcher: ReturnType<typeof server>): unknown[] {
   return fetcher.mock.calls
     .filter(([url]) => url.startsWith(PART_DECISIONS_URL))
+    .map(([, init]) => JSON.parse(init?.body as string) as unknown)
+}
+
+/** The conversions asked for, in order. */
+function conversions(fetcher: ReturnType<typeof server>): unknown[] {
+  return fetcher.mock.calls
+    .filter(([url]) => url.startsWith(ACCOUNTS_URL))
     .map(([, init]) => JSON.parse(init?.body as string) as unknown)
 }
 
@@ -197,6 +212,8 @@ describe('PolicySurface', () => {
       '[1/2] rule:accept * #power changed · acceptances missing',
       '[2/2] list changed · no acceptance missing',
       'holds in force on parts: 1',
+      // The conversion of names to accounts is offered last, on a page that records.
+      'Names and accounts',
     ])
     const changedRule = part('rule:accept')
     expect(changedRule).toHaveTextContent(
@@ -637,6 +654,162 @@ describe('PolicySurface', () => {
     // The mark is text, and it is on the member that differs alone.
     expect(within(members).getByText('MISMATCH').tagName).toBe('STRONG')
     expect(within(part('list')).queryByRole('list', { name: 'Who each account is' })).toBeNull()
+  })
+
+  /** What a conversion of `lead` did: one member from a record, one left for lack of one, one whose numbers disagree. */
+  const report: ConversionReport = {
+    file: 'project.inkapolicy',
+    written: true,
+    members: [
+      { role: 'lead', name: 'alice', outcome: { kind: 'converted', account: 'id(github:583231)', source: 'records' } },
+      { role: 'lead', name: 'carol', outcome: { kind: 'no_record' } },
+      {
+        role: 'lead',
+        name: 'frank',
+        outcome: { kind: 'disagree', records: ['id(github:7)'], provider: 'id(github:9)' },
+      },
+    ],
+    changed_roles: ['lead'],
+  }
+
+  const accounts = () => screen.getByRole('region', { name: 'Names and accounts' })
+
+  test('converts the roles chosen without asking GitHub until the reviewer says so, and reads the page again', async () => {
+    // Arrange
+    const fetcher = server(changed({ named_roles: ['chief', 'lead'] }), [], () => Response.json(report))
+    const user = userEvent.setup()
+    const onReload = renderPage()
+    await screen.findByText('parts that changed: 2')
+    const section = accounts()
+
+    // Act: every role is chosen and GitHub is not asked, until the reviewer changes either.
+    const ask = within(section).getByRole('checkbox', { name: /^Ask GitHub for the account of each name/ })
+    expect(ask).not.toBeChecked()
+    expect(ask).toHaveAccessibleName(
+      'Ask GitHub for the account of each name: this sends the login names in the roles chosen to GitHub',
+    )
+    await user.click(within(section).getByRole('button', { name: 'Convert names to accounts' }))
+    await within(section).findByRole('list', { name: 'What became of each member' })
+    await user.click(within(section).getByRole('checkbox', { name: 'chief' }))
+    await user.click(ask)
+    await user.click(within(section).getByRole('button', { name: 'Convert names to accounts' }))
+
+    // Assert: what was asked for, with the token of the session, and a page read again after each write.
+    await waitFor(() =>
+      expect(conversions(fetcher)).toEqual([
+        { roles: ['chief', 'lead'], online: false },
+        { roles: ['lead'], online: true },
+      ]),
+    )
+    const [, init] = fetcher.mock.calls.find(([url]) => url.startsWith(ACCOUNTS_URL))!
+    expect(new Headers(init?.headers).get('X-Inka-Session')).toBe('the-token')
+    await waitFor(() => expect(onReload).toHaveBeenCalledTimes(2))
+  })
+
+  test('says what became of each member in the words of the terminal, and marks numbers that disagree in text', async () => {
+    // Arrange
+    server(changed({ named_roles: ['lead'] }), [], () => Response.json(report))
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('parts that changed: 2')
+
+    // Act
+    await user.click(within(accounts()).getByRole('button', { name: 'Convert names to accounts' }))
+
+    // Assert: a line for each member, then what was written and that the role is to be accepted again.
+    const members = await within(accounts()).findByRole('list', { name: 'What became of each member' })
+    expect(within(members).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'role `lead`: `alice` becomes `id(github:583231)`, from a signed record',
+      'role `lead`: `carol` is left: no record is signed under it; ticking the box asks GitHub',
+      'role `lead`: `frank` is left: the numbers disagree: the signed records name `id(github:7)`, and GitHub names `id(github:9)`',
+    ])
+    // The mark is text, on the member whose numbers disagree alone.
+    expect(within(members).getByText('the numbers disagree').tagName).toBe('STRONG')
+    const said = within(accounts()).getByRole('status', { name: 'What the conversion did' })
+    expect(said).toHaveTextContent('wrote `project.inkapolicy`: 1 converted, 2 left')
+    expect(said).toHaveTextContent(
+      'the version in the file is not formal until `role:lead` is accepted again: on this page, or with `inka review --policy`',
+    )
+    expect(within(said).getByRole('alert')).toHaveTextContent(
+      'the numbers disagree for `frank`: a name that passed to another account is not converted',
+    )
+  })
+
+  test('says that nothing was converted, and does not read the page again, when no member was', async () => {
+    // Arrange
+    const left: ConversionReport = {
+      file: 'project.inkapolicy',
+      written: false,
+      members: [{ role: 'lead', name: 'carol', outcome: { kind: 'no_record' } }],
+      changed_roles: [],
+    }
+    server(changed({ named_roles: ['lead'] }), [], () => Response.json(left))
+    const user = userEvent.setup()
+    const onReload = renderPage()
+    await screen.findByText('parts that changed: 2')
+
+    // Act
+    await user.click(within(accounts()).getByRole('button', { name: 'Convert names to accounts' }))
+
+    // Assert
+    const said = await within(accounts()).findByRole('status', { name: 'What the conversion did' })
+    expect(said).toHaveTextContent('nothing was converted: `project.inkapolicy` is not written')
+    expect(within(said).queryByRole('alert')).toBeNull()
+    expect(onReload).not.toHaveBeenCalled()
+  })
+
+  test('says that a policy changed since it was shown was not converted, and why a conversion failed', async () => {
+    // Arrange: first a change, then a GitHub that gave no answer.
+    const answers = [
+      () => Response.json({ message: 'project.inkapolicy changed after it was read' }, { status: 409 }),
+      () =>
+        Response.json(
+          { message: 'GitHub cannot be asked for the account of `alice`: it answered with the status 403; nothing is written' },
+          { status: 502 },
+        ),
+    ]
+    server(changed({ named_roles: ['lead'] }), [], () => answers.shift()!())
+    const user = userEvent.setup()
+    const onReload = renderPage()
+    await screen.findByText('parts that changed: 2')
+    const convert = () => user.click(within(accounts()).getByRole('button', { name: 'Convert names to accounts' }))
+
+    // Act and assert: a change reads the page again; a failure says the server's reason.
+    await convert()
+    expect(await within(accounts()).findByRole('alert')).toHaveTextContent(
+      'The project has changed since the policy was shown, so nothing was converted. What it says now is on screen.',
+    )
+    expect(onReload).toHaveBeenCalledTimes(1)
+    await convert()
+    await waitFor(() =>
+      expect(within(accounts()).getByRole('alert')).toHaveTextContent(
+        'Nothing was converted: GitHub cannot be asked for the account of `alice`: it answered with the status 403; nothing is written',
+      ),
+    )
+    expect(onReload).toHaveBeenCalledTimes(1)
+    expect(within(accounts()).queryByRole('list', { name: 'What became of each member' })).toBeNull()
+  })
+
+  test('offers no conversion on a read-only server, and none to make where no role names a member by name', async () => {
+    // Arrange and act: a page that records nothing.
+    const fetcher = server(changed({ named_roles: ['lead'] }))
+    const readOnly = render(<PolicySurface snapshot={shown()} reviewer={null} />)
+    await screen.findByText('parts that changed: 2')
+
+    // Assert
+    expect(screen.queryByRole('region', { name: 'Names and accounts' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Convert names to accounts' })).toBeNull()
+    readOnly.unmount()
+
+    // Arrange and act: a recording page of a policy whose roles hold accounts alone.
+    server(changed())
+    renderPage()
+    await screen.findByText('parts that changed: 2')
+
+    // Assert
+    expect(accounts()).toHaveTextContent('No role names a member by name: there is nothing to convert.')
+    expect(screen.queryByRole('button', { name: 'Convert names to accounts' })).toBeNull()
+    expect(conversions(fetcher)).toEqual([])
   })
 
   test('says why there is nothing to review when the project has no policy', async () => {

@@ -1137,8 +1137,10 @@ session registers no defeater and covers no hold: it writes only what the review
 
 `inka policy accounts [<role>...] [--path <dir>] [--online]` rewrites the names in the roles of the policy of a
 project as `id(<provider>:<number>)` (`policy-language.md`, Names and accounts). With roles, it converts those
-roles; with none, every role. The conversion is one function of the core, which the Web UI will call too, so
-both write the same file.
+roles; with none, every role. The conversion is one function of the core, and the whole of it on a project —
+reading the records, asking GitHub, converting, writing the file — is one function too, which the command and
+the policy page of a recording `inka serve` both run (`web-ui.md`, The policy page), so both write the same
+file.
 
 - The number of a name is that of the certificate of a record signed under it, on a node or on a part of the
   policy, in the record store of the project. Without `--online` nothing else is read, and the network is not
@@ -1166,6 +1168,9 @@ both write the same file.
   signed records name one account and GitHub another, or the records alone name two — the name has passed to
   another account: it is left, every number is shown, an `error:` line on standard error names it, and the
   command exits with 1 after writing the others. A name left for lack of a record does not fail the command.
+- The policy file is written as every file of a project is (`spec.md`, Project layout, Writes to a working
+  tree): under the project's lock, and only while it still holds what the command read. A file edited
+  meanwhile is left as it is, and the command exits with 1: `` error: … changed after it was read; nothing was written ``.
 - Only the policy file is written, and no record. A converted role is a part whose hash changed, so the version
   in the file is not formal until the role is accepted again ([Reviewing the policy](#reviewing-the-policy)).
   The last lines say so:

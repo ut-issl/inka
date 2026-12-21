@@ -12,6 +12,8 @@ import type { Asked } from '../generated/Asked'
 import type { BlameReason } from '../generated/BlameReason'
 import type { BlockedReason } from '../generated/BlockedReason'
 import type { Choice } from '../generated/Choice'
+import type { ConsideredMember } from '../generated/ConsideredMember'
+import type { ConversionReport } from '../generated/ConversionReport'
 import type { FailingHold } from '../generated/FailingHold'
 import type { Frontend } from '../generated/Frontend'
 import type { Judge } from '../generated/Judge'
@@ -307,6 +309,85 @@ export function memberSaid(member: AccountMember): string {
 export function memberLine(member: AccountMember): string {
   const marked = member.verdict === 'mismatch' ? `${MISMATCH}: ` : ''
   return `${memberAccount(member)}: ${marked}${memberSaid(member)}`
+}
+
+/**
+ * The words that mark a member left because its numbers disagree: the name
+ * has passed to another account. Said in text, which the page sets in bold,
+ * and not by colour.
+ */
+export const NUMBERS_DISAGREE = 'the numbers disagree'
+
+/**
+ * What became of a member named by name in a conversion to accounts, as
+ * `inka policy accounts` words its line: `before`, then `marked` — the words
+ * {@link NUMBERS_DISAGREE}, for a member left because its numbers disagree —
+ * then `after`. The three joined are the line of the terminal, but for one
+ * reason: where the terminal says `--online` asks GitHub, the page names the
+ * box that does.
+ */
+export function consideredParts(member: ConsideredMember): { before: string; marked: string | null; after: string } {
+  const place = `role \`${member.role}\`: \`${member.name}\``
+  const outcome = member.outcome
+  const plain = (said: string) => ({ before: `${place} ${said}`, marked: null, after: '' })
+  switch (outcome.kind) {
+    case 'converted':
+      return plain(
+        `becomes \`${outcome.account}\`, from ${outcome.source === 'records' ? 'a signed record' : 'GitHub'}`,
+      )
+    case 'no_record':
+      return plain('is left: no record is signed under it; ticking the box asks GitHub')
+    case 'no_record_and_not_asked':
+      return plain('is left: no record is signed under it, and Google gives no number for an address')
+    case 'unknown':
+      return plain('is left: no record is signed under it, and GitHub knows no such login')
+    case 'disagree': {
+      const records = outcome.records.map((account) => `\`${account}\``).join(' and ')
+      const provider = outcome.provider === null ? '' : `, and GitHub names \`${outcome.provider}\``
+      return {
+        before: `${place} is left: `,
+        marked: NUMBERS_DISAGREE,
+        after: `: the signed records name ${records}${provider}`,
+      }
+    }
+  }
+}
+
+/** The whole line of a member in a conversion to accounts ({@link consideredParts}). */
+export function consideredLine(member: ConsideredMember): string {
+  const { before, marked, after } = consideredParts(member)
+  return `${before}${marked ?? ''}${after}`
+}
+
+/**
+ * The last lines of a conversion to accounts, as `inka policy accounts`
+ * words them: that the policy file was written, with how many members were
+ * converted and how many left, and that the version in the file is not
+ * formal until the roles changed are accepted again; or that nothing was
+ * converted. Where the terminal names `inka review --policy`, the page names
+ * itself too.
+ */
+export function conversionSummary(report: ConversionReport): string[] {
+  if (!report.written) return [`nothing was converted: \`${report.file}\` is not written`]
+  const converted = report.members.filter((member) => member.outcome.kind === 'converted').length
+  const parts = report.changed_roles.map((role) => `\`role:${role}\``)
+  return [
+    `wrote \`${report.file}\`: ${converted} converted, ${report.members.length - converted} left`,
+    `the version in the file is not formal until ${parts.join(', ')} ${parts.length === 1 ? 'is' : 'are'} accepted again: on this page, or with \`inka review --policy\``,
+  ]
+}
+
+/**
+ * The names a conversion left because their numbers disagree, as the `error:`
+ * line of `inka policy accounts` says it; `null` when there is none.
+ */
+export function conversionDisagrees(report: ConversionReport): string | null {
+  const names = report.members
+    .filter((member) => member.outcome.kind === 'disagree')
+    .map((member) => `\`${member.name}\``)
+  return names.length === 0
+    ? null
+    : `the numbers disagree for ${names.join(', ')}: a name that passed to another account is not converted`
 }
 
 function nodeCount(count: number): string {

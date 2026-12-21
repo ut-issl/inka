@@ -65,7 +65,9 @@ pub struct Answered {
 }
 
 /// Where the number of a converted member came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
 pub enum Source {
     /// The certificate of a record signed under the name.
     Records,
@@ -146,6 +148,100 @@ impl Conversion {
             .iter()
             .any(|member| matches!(member.outcome, Outcome::Left(Left::Disagree { .. })))
     }
+
+    /// The conversion as a front end that draws it is told it: what became
+    /// of each member, for the policy file named `file`, which was written
+    /// or not.
+    #[must_use]
+    pub fn report(&self, file: &str, written: bool) -> ConversionReport {
+        let shown = |account: &Account| account.to_string();
+        ConversionReport {
+            file: file.to_owned(),
+            written,
+            members: self
+                .members
+                .iter()
+                .map(|member| ConsideredMember {
+                    role: member.role.clone(),
+                    name: member.name.clone(),
+                    outcome: match &member.outcome {
+                        Outcome::Converted { account, source } => MemberOutcome::Converted {
+                            account: shown(account),
+                            source: *source,
+                        },
+                        Outcome::Left(Left::NoRecord) => MemberOutcome::NoRecord,
+                        Outcome::Left(Left::NoRecordAndNotAsked) => {
+                            MemberOutcome::NoRecordAndNotAsked
+                        }
+                        Outcome::Left(Left::Unknown) => MemberOutcome::Unknown,
+                        Outcome::Left(Left::Disagree { records, provider }) => {
+                            MemberOutcome::Disagree {
+                                records: records.iter().map(shown).collect(),
+                                provider: provider.as_ref().map(shown),
+                            }
+                        }
+                    },
+                })
+                .collect(),
+            changed_roles: self
+                .changed_roles()
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        }
+    }
+}
+
+/// What a conversion did, as a front end that draws it is told it
+/// ([`Conversion::report`]): the data of the lines `inka policy accounts`
+/// prints, and no text of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ConversionReport {
+    /// The policy file, as the manifest names it.
+    pub file: String,
+    /// Whether the file was written: it is when a member was converted.
+    pub written: bool,
+    /// Every member named by name in the roles converted, in the order of
+    /// the file.
+    pub members: Vec<ConsideredMember>,
+    /// The roles in which a member was converted: the parts of the policy
+    /// to accept again before the version in the file is formal.
+    pub changed_roles: Vec<String>,
+}
+
+/// One member named by name in a role that was to be converted, in a
+/// [`ConversionReport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ConsideredMember {
+    pub role: String,
+    /// The name, as the policy wrote it.
+    pub name: String,
+    pub outcome: MemberOutcome,
+}
+
+/// What became of one member, in a [`ConversionReport`]: [`Outcome`], with
+/// each account written as `id(<provider>:<number>)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MemberOutcome {
+    /// The member is written as `account` now.
+    Converted { account: String, source: Source },
+    /// Left: [`Left::NoRecord`].
+    NoRecord,
+    /// Left: [`Left::NoRecordAndNotAsked`].
+    NoRecordAndNotAsked,
+    /// Left: [`Left::Unknown`].
+    Unknown,
+    /// Left: [`Left::Disagree`], with every number.
+    Disagree {
+        /// The accounts of the records signed under the name.
+        records: Vec<String>,
+        /// The account the provider names, when it was asked and knows one.
+        provider: Option<String>,
+    },
 }
 
 /// Why nothing was converted.
@@ -407,6 +503,19 @@ pub fn names(file_id: FileId, text: &str, roles: &[String]) -> Result<Vec<String
         }
     }
     Ok(names)
+}
+
+/// The roles of `policy` that name a member by name, in the order of the
+/// file: those in which [`convert`] has a member to consider.
+#[must_use]
+pub fn roles_with_names(policy: &Policy) -> Vec<String> {
+    let mut roles: Vec<String> = Vec::new();
+    for (role, _) in members(policy, &[]) {
+        if !roles.iter().any(|known| known == role) {
+            roles.push(role.to_owned());
+        }
+    }
+    roles
 }
 
 /// What the records hold under each of the names [`names`] gives: what
@@ -1012,5 +1121,100 @@ mod tests {
         );
         assert_eq!(asked_of(&chief), ["1"]);
         assert_eq!(none, []);
+    }
+
+    #[test]
+    fn the_roles_that_name_a_member_by_name_are_listed_once_in_the_order_of_the_file() {
+        // Arrange
+        let text = "role lead { bob, alice }\nrole crew { id(github:1) }\n\
+                    role chief {\n    // carol\n    id(github:2),\n    dana\n}\n";
+        let policy = parse(file(), text).policy;
+
+        // Act
+        let actual = roles_with_names(&policy);
+
+        // Assert
+        assert_eq!(actual, ["lead", "chief"]);
+    }
+
+    #[test]
+    fn the_report_of_a_conversion_is_its_members_with_each_account_as_the_policy_writes_it() {
+        // Arrange: alice converts from her record, bob from GitHub; carol
+        // has no record and no answer, the address is never asked, GitHub
+        // knows no erin, and the numbers of frank disagree.
+        let text = "role lead { alice, bob, carol, \"dana@example.com\", erin, frank }\n";
+        let asked = |names: &[&str]| -> Vec<Answered> {
+            names.iter().map(|name| answered(name, None)).collect()
+        };
+        let mut answers = asked(&["alice", "erin"]);
+        answers.push(answered("bob", Some("42")));
+        answers.push(answered("frank", Some("9")));
+        let conversion = convert(
+            file(),
+            text,
+            &[],
+            &[
+                recorded("alice", &[github("583231")]),
+                recorded("frank", &[github("7")]),
+            ],
+            &answers,
+        )
+        .expect("the policy converts");
+        let offline =
+            convert(file(), "role lead { carol }\n", &[], &[], &[]).expect("the policy converts");
+
+        // Act
+        let actual = conversion.report("project.inkapolicy", true);
+        let left = offline.report("project.inkapolicy", false);
+
+        // Assert
+        let member = |name: &str, outcome: MemberOutcome| ConsideredMember {
+            role: "lead".to_owned(),
+            name: name.to_owned(),
+            outcome,
+        };
+        assert_eq!(
+            actual,
+            ConversionReport {
+                file: "project.inkapolicy".to_owned(),
+                written: true,
+                members: vec![
+                    member(
+                        "alice",
+                        MemberOutcome::Converted {
+                            account: "id(github:583231)".to_owned(),
+                            source: Source::Records,
+                        },
+                    ),
+                    member(
+                        "bob",
+                        MemberOutcome::Converted {
+                            account: "id(github:42)".to_owned(),
+                            source: Source::Provider,
+                        },
+                    ),
+                    member("carol", MemberOutcome::NoRecord),
+                    member("dana@example.com", MemberOutcome::NoRecordAndNotAsked),
+                    member("erin", MemberOutcome::Unknown),
+                    member(
+                        "frank",
+                        MemberOutcome::Disagree {
+                            records: vec!["id(github:7)".to_owned()],
+                            provider: Some("id(github:9)".to_owned()),
+                        },
+                    ),
+                ],
+                changed_roles: vec!["lead".to_owned()],
+            }
+        );
+        assert_eq!(
+            left,
+            ConversionReport {
+                file: "project.inkapolicy".to_owned(),
+                written: false,
+                members: vec![member("carol", MemberOutcome::NoRecord)],
+                changed_roles: Vec::new(),
+            }
+        );
     }
 }

@@ -8,13 +8,20 @@ import { describe, expect, test } from 'vitest'
 
 import wording from '../../fixtures/wording.json'
 import type { AccountMember } from '../generated/AccountMember'
+import type { ConsideredMember } from '../generated/ConsideredMember'
+import type { ConversionReport } from '../generated/ConversionReport'
 import type { Judge } from '../generated/Judge'
 import type { LeftOutRecord } from '../generated/LeftOutRecord'
 import type { NotFormal } from '../generated/NotFormal'
 import { signed, unsigned } from '../test/factory'
 import {
   askedLines,
+  consideredLine,
+  consideredParts,
+  conversionDisagrees,
+  conversionSummary,
   memberLine,
+  NUMBERS_DISAGREE,
   blameReason,
   judge,
   judges,
@@ -140,6 +147,75 @@ describe('who each account of a role is', () => {
     expect(memberLine(member({ answer: { kind: 'no_such_account' } }))).toBe(
       'id(github:583231): `alice`, from a signed record; GitHub knows no such account',
     )
+  })
+})
+
+describe('what a conversion of names to accounts did', () => {
+  const considered = (name: string, outcome: ConsideredMember['outcome']): ConsideredMember => ({
+    role: 'lead',
+    name,
+    outcome,
+  })
+  const members: ConsideredMember[] = [
+    considered('alice', { kind: 'converted', account: 'id(github:583231)', source: 'records' }),
+    considered('bob', { kind: 'converted', account: 'id(github:42)', source: 'provider' }),
+    considered('carol', { kind: 'no_record' }),
+    considered('dana@example.com', { kind: 'no_record_and_not_asked' }),
+    considered('erin', { kind: 'unknown' }),
+    considered('frank', { kind: 'disagree', records: ['id(github:7)'], provider: 'id(github:9)' }),
+    considered('grace', { kind: 'disagree', records: ['id(github:7)', 'id(github:8)'], provider: null }),
+  ]
+  const report = (overrides: Partial<ConversionReport>): ConversionReport => ({
+    file: 'project.inkapolicy',
+    written: true,
+    members,
+    changed_roles: ['lead'],
+    ...overrides,
+  })
+
+  test('each member is said as `inka policy accounts` says it, but for the box that asks GitHub', () => {
+    // The lines of `cli.md`, Converting names to accounts.
+    expect(members.map(consideredLine)).toEqual([
+      'role `lead`: `alice` becomes `id(github:583231)`, from a signed record',
+      'role `lead`: `bob` becomes `id(github:42)`, from GitHub',
+      'role `lead`: `carol` is left: no record is signed under it; ticking the box asks GitHub',
+      'role `lead`: `dana@example.com` is left: no record is signed under it, and Google gives no number for an address',
+      'role `lead`: `erin` is left: no record is signed under it, and GitHub knows no such login',
+      'role `lead`: `frank` is left: the numbers disagree: the signed records name `id(github:7)`, and GitHub names `id(github:9)`',
+      'role `lead`: `grace` is left: the numbers disagree: the signed records name `id(github:7)` and `id(github:8)`',
+    ])
+  })
+
+  test('only a member whose numbers disagree carries the words that mark it', () => {
+    expect(members.map((member) => consideredParts(member).marked)).toEqual([
+      null,
+      null,
+      null,
+      null,
+      null,
+      NUMBERS_DISAGREE,
+      NUMBERS_DISAGREE,
+    ])
+  })
+
+  test('the last lines say what was written and which roles are to be accepted again', () => {
+    expect(conversionSummary(report({}))).toEqual([
+      'wrote `project.inkapolicy`: 2 converted, 5 left',
+      'the version in the file is not formal until `role:lead` is accepted again: on this page, or with `inka review --policy`',
+    ])
+    expect(conversionSummary(report({ changed_roles: ['chief', 'lead'] }))[1]).toBe(
+      'the version in the file is not formal until `role:chief`, `role:lead` are accepted again: on this page, or with `inka review --policy`',
+    )
+    expect(conversionSummary(report({ written: false, members: [members[2]!], changed_roles: [] }))).toEqual([
+      'nothing was converted: `project.inkapolicy` is not written',
+    ])
+  })
+
+  test('the names whose numbers disagree are named as the error of the terminal names them', () => {
+    expect(conversionDisagrees(report({}))).toBe(
+      'the numbers disagree for `frank`, `grace`: a name that passed to another account is not converted',
+    )
+    expect(conversionDisagrees(report({ members: members.slice(0, 5) }))).toBeNull()
   })
 })
 

@@ -548,10 +548,11 @@ fn run_policy(
         } => {
             let mut out = io::BufWriter::new(io::stdout().lock());
             let mut err = io::BufWriter::new(io::stderr().lock());
-            let api = auth::github_api_of_this_build();
-            let ask =
-                |login: &str| auth::github_account(api.as_deref().map_err(Clone::clone)?, login);
-            let ask: Option<policy::Ask<'_>> = if online { Some(&ask) } else { None };
+            let ask: Option<policy::Ask<'_>> = if online {
+                Some(&policy::ask_github)
+            } else {
+                None
+            };
             let outcome = policy::accounts(&path, &roles, ask, &mut out, &mut err, color)?;
             err.flush()?;
             out.flush()?;

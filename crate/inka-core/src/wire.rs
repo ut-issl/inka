@@ -1089,6 +1089,11 @@ pub struct PolicyData {
     /// offers no operation. `null` for a session that records on parts, and
     /// for no session.
     pub records_nothing: Option<String>,
+    /// The roles of the policy in the file that name a member by name, in
+    /// the order of the file: those the conversion of names to accounts has
+    /// something to convert in
+    /// ([`crate::policy::accounts::roles_with_names`]).
+    pub named_roles: Vec<String>,
 }
 
 /// One decision on a part of the policy, as a page asks for it to be
@@ -1194,6 +1199,11 @@ pub fn policy_page_with(
         refused,
         records_nothing: (reviewer.is_some() && certificate_alone)
             .then(|| DecideError::PartUnderCertificateAlone.to_string()),
+        named_roles: argument
+            .policy
+            .as_ref()
+            .map(crate::policy::accounts::roles_with_names)
+            .unwrap_or_default(),
     })
 }
 
@@ -3076,6 +3086,8 @@ mod tests {
         PolicyPage::export_all(&config).expect("the policy page types export");
         PartDecisionRequest::export_all(&config).expect("the part request types export");
         Preview::export_all(&config).expect("the preview types export");
+        crate::policy::accounts::ConversionReport::export_all(&config)
+            .expect("the conversion report types export");
         // The generator leaves spaces at line ends; the repository's hooks
         // would strip them and put the files out of date.
         let fresh: BTreeMap<String, String> = typescript_files(fresh_dir.path())
