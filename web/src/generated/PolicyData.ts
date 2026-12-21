@@ -31,4 +31,11 @@ refused: string | null,
  * offers no operation. `null` for a session that records on parts, and
  * for no session.
  */
-records_nothing: string | null, };
+records_nothing: string | null,
+/**
+ * The roles of the policy in the file that name a member by name, in
+ * the order of the file: those the conversion of names to accounts has
+ * something to convert in
+ * ([`crate::policy::accounts::roles_with_names`]).
+ */
+named_roles: Array<string>, };

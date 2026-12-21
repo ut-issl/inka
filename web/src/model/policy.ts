@@ -15,7 +15,9 @@ import type { PartDecisionData } from '../generated/PartDecisionData'
 import type { PolicyPage } from '../generated/PolicyPage'
 import type { ReviewerSession } from '../generated/ReviewerSession'
 import type { Snapshot } from '../generated/Snapshot'
-import { decideOnPart, policyPage } from './project'
+import { type AccountsOutcome, convertAccounts, convertsAccounts, decideOnPart, policyPage } from './project'
+
+export type { AccountsOutcome }
 
 /**
  * The review of the parts of the policy of the project `shown` was computed
@@ -41,4 +43,29 @@ export async function recordOnPart(
   decision: PartDecisionData,
 ): Promise<DecisionResponse> {
   return decideOnPart(reviewer, { version, replaced, decision }, shown)
+}
+
+/**
+ * Whether this page offers the conversion of the names in a role to accounts
+ * to a reviewer: the page of `inka serve` does, and the application opened
+ * directly in a browser does not yet.
+ */
+export function offersAccounts(): boolean {
+  return convertsAccounts()
+}
+
+/**
+ * Converts the names in `roles` of the policy `shown` shows to accounts, as
+ * `inka policy accounts` does, asking GitHub only when `online`. Never
+ * throws: a conversion that could not be made is a `failed` outcome with the
+ * reason, and one on a project that changed since is `changed`; neither
+ * wrote anything.
+ */
+export async function convertNames(
+  reviewer: ReviewerSession,
+  shown: Snapshot,
+  roles: readonly string[],
+  online: boolean,
+): Promise<AccountsOutcome> {
+  return convertAccounts(reviewer, shown, roles, online)
 }

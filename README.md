@@ -127,7 +127,9 @@ The review surface then takes each target as `inka review` does: first the judge
 Place hold, Abstain, Raise defeater on the pro side; Mark resolved, Not resolved, Answer defeater on the con
 side — then each hold in force on it, with Release hold, Abstain and Turn into defeater. A decision appends the
 same record `inka review --as iwata` would, to `records/iwata.jsonl`, and a defeater raised there is written
-into the argument with a hold on it. Those are the only things the server can change. Who decisions are
+into the argument with a hold on it. On the policy page, when the reviewer asks for it, a recording server also
+rewrites the names in the roles of the policy file as accounts, as `inka policy accounts` does. Those are the
+only things the server can change. Who decisions are
 recorded as is fixed when the server starts; the page of a recording server registers the defeaters no hold
 registers yet when it is opened, the server listens on a loopback address only and accepts a decision only from
 its own pages; and a decision is recorded only if the target still has the content that was on screen.

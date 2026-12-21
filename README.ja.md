@@ -126,7 +126,9 @@ inka serve tests/fixtures/dogfood --as iwata
 Place hold，Abstain，Raise defeater，反対の立場では Mark resolved，Not resolved，Answer defeater)を受け，
 次にノードに適用されている hold を 1 つずつ，Release hold，Abstain，Turn into defeater で扱います。判断は
 `inka review --as iwata` が書くのと同じレコードを `records/iwata.jsonl` に追記し，そこで書いた defeater は
-hold 付きで論証に書き込まれます。サーバが変更できるのはこれだけです。誰として記録するかはサーバ起動時に
+hold 付きで論証に書き込まれます。また，ポリシーのページでレビューする人が頼んだときには，記録するサーバは
+`inka policy accounts` と同じように，ポリシーファイルのロールの中の名前をアカウントに書き換えます。
+サーバが変更できるのはこれだけです。誰として記録するかはサーバ起動時に
 固定されます。記録するサーバのページは，開いたときにまだどの hold にも登録されていない defeater を登録し，サーバは
 ループバックアドレスでのみ待ち受け，自分のページからの判断だけを受け付けます。また，対象が画面に出ていた内容のままで
 ある場合にだけ記録します。

@@ -19,6 +19,8 @@ test('the policy page is reached from the top of the page and lists every part o
     /^\[1\/3\] role:lead added · acceptances missing$/,
     /^\[2\/3\] rule:accept fiat \* added · acceptances missing$/,
     /^\[3\/3\] list added · acceptances missing$/,
+    // The conversion of names to accounts, which a page that records offers.
+    'Names and accounts',
   ])
   // Nothing is offered on a part before the version replaced is confirmed.
   await expect(policy.getByRole('button', { name: 'Accept' })).toHaveCount(0)
@@ -111,4 +113,45 @@ test('a further record on the same part must say why, and a hold is listed until
     page.getByText(/^Recorded release of sha256:[0-9a-f]+ \(on role:lead\), replacing no version\.$/),
   ).toBeVisible()
   await expect(page.getByRole('region', { name: 'Holds in force on parts' })).toHaveCount(0)
+})
+
+test('the names in a role are converted from the page as the command converts them, and GitHub is asked only when told', async ({
+  page,
+}) => {
+  const conversions: Array<{ roles: string[]; online: boolean; state: unknown }> = []
+  const beyond: string[] = []
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (request.method() === 'POST' && url.pathname.endsWith('/api/accounts')) {
+      conversions.push(request.postDataJSON() as (typeof conversions)[number])
+    }
+    if (!['127.0.0.1', 'localhost'].includes(url.hostname)) beyond.push(request.url())
+  })
+  await page.goto('/#/policy')
+
+  // The role `lead` names `e2e` by name; GitHub is not asked unless the box is ticked.
+  const accounts = page.getByRole('region', { name: 'Names and accounts' })
+  await expect(accounts.getByRole('checkbox', { name: 'lead' })).toBeChecked()
+  await expect(accounts.getByRole('checkbox', { name: /^Ask GitHub for the account of each name/ })).not.toBeChecked()
+  await accounts.getByRole('button', { name: 'Convert names to accounts' }).click()
+
+  // No record of the fixture is signed, so the name is left, with the reason, and the file is not written:
+  // what `inka policy accounts` says of the same project.
+  await expect(accounts.getByRole('list', { name: 'What became of each member' }).getByRole('listitem')).toHaveText([
+    'role `lead`: `e2e` is left: no record is signed under it; ticking the box asks GitHub',
+  ])
+  await expect(accounts.getByRole('status', { name: 'What the conversion did' })).toContainText(
+    'nothing was converted: `project.inkapolicy` is not written',
+  )
+  // One request, to the server alone, with the state of the page and without the network.
+  expect(conversions).toHaveLength(1)
+  expect(conversions[0]).toMatchObject({ roles: ['lead'], online: false })
+  expect(conversions[0]!.state).toBeTruthy()
+  expect(beyond).toEqual([])
+
+  // The policy is as it was: the role still names its member by name on a fresh load.
+  await page.reload()
+  await expect(
+    page.getByRole('region', { name: 'Names and accounts' }).getByRole('checkbox', { name: 'lead' }),
+  ).toBeChecked()
 })

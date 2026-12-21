@@ -74,6 +74,7 @@ describe('App', () => {
       },
       refused: null,
       records_nothing: null,
+      named_roles: [],
     }
     const serving = (page: object) =>
       vi.fn((url: string) =>

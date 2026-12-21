@@ -21,6 +21,12 @@
  * of the policy it stores, in one write, for a session that records unsigned
  * ({@link decideOnPart}).
  *
+ * One thing the server computes itself: the names in the roles of the policy
+ * converted to accounts (`POST /api/accounts`, {@link convertAccounts}). It
+ * is the function `inka policy accounts` runs, which reads the network when
+ * asked to, so the page sends which roles and whether GitHub is asked, with
+ * the state of the snapshot, and is answered with what became of each member.
+ *
  * A session that records starts once, before its first page: the core places
  * the hold a session places on each defeater of the source that is not
  * registered and on each place a hold does not reach ({@link startSession}),
@@ -31,10 +37,11 @@
  * directly signs with the browser's key and holds the work in the browser.
  */
 
-import { FILES_URL, SESSION_URL, SIGN_URL, WRITE_URL } from '../config'
+import { ACCOUNTS_URL, FILES_URL, SESSION_URL, SIGN_URL, WRITE_URL } from '../config'
 import type { DecisionRequest } from '../generated/DecisionRequest'
 import type { DecisionResponse } from '../generated/DecisionResponse'
 import type { Choice } from '../generated/Choice'
+import type { ConversionReport } from '../generated/ConversionReport'
 import type { Page } from '../generated/Page'
 import type { PartDecisionRequest } from '../generated/PartDecisionRequest'
 import type { PolicyPage } from '../generated/PolicyPage'
@@ -460,6 +467,75 @@ export async function decideOnPart(
   if (reviewer.certificate !== null) return failed('a record on a part of the policy is not signed by the server')
   const written = await write(reviewer, read, decided.writes)
   return written ?? response
+}
+
+/** What came of a conversion of names to accounts. */
+export type AccountsOutcome =
+  /** The conversion was made: what became of each member, and whether the policy file was written. */
+  | { readonly outcome: 'converted'; readonly report: ConversionReport }
+  /** The project is not what the page on screen read; nothing was written. */
+  | { readonly outcome: 'changed' }
+  /**
+   * The conversion was not made; nothing was written, unless `partial`: the
+   * write failed after the policy file was replaced and could not be undone,
+   * so the file may be changed.
+   */
+  | { readonly outcome: 'failed'; readonly message: string; readonly partial?: true }
+
+/**
+ * Whether this page converts the names in a role to accounts: one served by
+ * `inka serve` does, where the server records, which writes the policy file.
+ * The application opened directly in a browser does not yet (#469).
+ */
+export function convertsAccounts(): boolean {
+  return source === null
+}
+
+/**
+ * Has the server convert the names in `roles` of the policy to accounts, as
+ * `inka policy accounts` does, on the state of the snapshot the page `shown`
+ * was computed from: the policy file is converted only while it is what that
+ * page read. GitHub is asked for the account of each GitHub name in those
+ * roles only when `online`, which sends it those names. Never throws: what
+ * could not be done is a `failed` outcome with the reason, and nothing was
+ * written, but for a failure the server marks `partial`.
+ */
+export async function convertAccounts(
+  reviewer: ReviewerSession,
+  shown: object,
+  roles: readonly string[],
+  online: boolean,
+): Promise<AccountsOutcome> {
+  const read = readOf.get(shown)
+  if (read === undefined) return failed('the page on screen was not read from the project')
+  if (source !== null) {
+    return failed('the names in a role are converted by `inka policy accounts`, or on the page of `inka serve`')
+  }
+  let response: Response
+  try {
+    response = await fetch(ACCOUNTS_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Inka-Session': reviewer.token },
+      body: JSON.stringify({ state: read.state, roles, online }),
+    })
+  } catch (error) {
+    // The request may have reached the server and its answer been lost: it is not known that nothing was written.
+    return { ...failed(`no answer came from the server: ${message(error)}`), partial: true }
+  }
+  if (response.status === 409) return { outcome: 'changed' }
+  const answer = (await response.json().catch(() => null)) as
+    | (Partial<ConversionReport> & { message?: string; partial?: boolean })
+    | null
+  if (!response.ok) {
+    const why = failed(answer?.message ?? `the server answered ${response.status} to the conversion`)
+    // A write that failed part-way did not put the file back: said so, not as one that wrote nothing.
+    return answer?.partial === true ? { ...why, partial: true } : why
+  }
+  if (answer === null || !Array.isArray(answer.members) || typeof answer.written !== 'boolean') {
+    // The server answered that it converted, and not what: the file may be written.
+    return { ...failed('the server did not answer with what became of each member'), partial: true }
+  }
+  return { outcome: 'converted', report: answer as ConversionReport }
 }
 
 /**

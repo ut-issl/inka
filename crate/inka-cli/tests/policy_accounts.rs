@@ -3,13 +3,17 @@
 //! names to accounts). GitHub is a stand-in on a port of this machine: the
 //! binary the tests run trusts the test issuer, and asks only the API
 //! `INKA_GITHUB_API_URL` names.
+//!
+//! The page of a recording `inka serve` offers the same conversion
+//! (`POST /api/accounts`): the tests at the end hold the file it writes to
+//! the one the command writes.
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
-use std::process::Output;
+use std::process::{Child, Output, Stdio};
 use std::sync::{Arc, Mutex};
 
 use assert_cmd::Command;
@@ -104,7 +108,12 @@ fn evaluated(dir: &Path) -> String {
         .arg(dir)
         .output()
         .expect("inka eval runs");
-    format!("{}{}", stdout(&output), stderr(&output))
+    let errors = stderr(&output);
+    assert!(
+        !errors.contains("error:"),
+        "inka eval reports and does not fail to read the project: {errors}"
+    );
+    format!("{}{errors}", stdout(&output))
 }
 
 /// GitHub's `GET /users/<login>`, on a port of this machine, until the test
@@ -545,4 +554,441 @@ fn a_project_without_a_policy_is_refused() {
         "error: the project has no policy: `inka policy accounts` converts the names in the \
          roles of the policy that [policy] names in a project of format 3\n"
     );
+}
+
+/// A running `inka serve` over a project, stopped when the test drops it.
+struct Server {
+    process: Child,
+    address: String,
+}
+
+impl Server {
+    /// Starts `inka serve <dir>` with `arguments`, GitHub's API being at
+    /// `api` when one is given, and waits for the address it bound.
+    fn start(dir: &Path, api: Option<&str>, arguments: &[&str]) -> Self {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_inka"));
+        command
+            .env(
+                "INKA_CONFIG_DIR",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/no-device"),
+            )
+            .env_remove("INKA_GITHUB_API_URL")
+            .arg("serve")
+            .arg(dir)
+            .args(["--port", "0"])
+            .args(arguments)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(api) = api {
+            command.env("INKA_GITHUB_API_URL", api);
+        }
+        let mut process = command.spawn().expect("the inka binary should start");
+        let stderr = process.stderr.take().expect("stderr should be piped");
+        let address = BufReader::new(stderr)
+            .lines()
+            .find_map(|line| {
+                line.expect("stderr should be readable")
+                    .strip_prefix("inka serve: http://")
+                    .map(str::to_owned)
+            })
+            .expect("the server should report its address");
+        Self { process, address }
+    }
+
+    /// A server that records as `carol`.
+    fn recording(dir: &Path, api: Option<&str>) -> Self {
+        Self::start(dir, api, &["--as", "carol"])
+    }
+
+    /// Sends one request as a page of this server sends it — addressed to
+    /// the server, from its own origin, with `token` when given — and
+    /// returns the status code and the body.
+    fn send(&self, method: &str, path: &str, token: Option<&str>, body: &str) -> (u16, String) {
+        let mut stream = TcpStream::connect(&self.address).expect("the server should accept");
+        let token = token.map_or(String::new(), |token| {
+            format!("X-Inka-Session: {token}\r\n")
+        });
+        write!(
+            stream,
+            "{method} {path} HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\n{token}\
+             Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len(),
+            address = self.address,
+        )
+        .expect("the request should send");
+        let mut response = String::new();
+        stream
+            .read_to_string(&mut response)
+            .expect("the response should read");
+        let (head, body) = response
+            .split_once("\r\n\r\n")
+            .expect("a response has a header section");
+        let code = head
+            .split_whitespace()
+            .nth(1)
+            .and_then(|code| code.parse().ok())
+            .expect("a status code");
+        (code, body.to_owned())
+    }
+
+    fn json(&self, path: &str) -> serde_json::Value {
+        let (code, body) = self.send("GET", path, None, "");
+        assert_eq!(code, 200, "{body}");
+        serde_json::from_str(&body).expect("JSON")
+    }
+
+    /// The token of the session, which a page of this server reads.
+    fn token(&self) -> String {
+        self.json("/api/session")["reviewer"]["token"]
+            .as_str()
+            .expect("a recording server")
+            .to_owned()
+    }
+
+    /// The state of the project as a page reads it now.
+    fn state(&self) -> serde_json::Value {
+        self.json("/api/files")["state"].clone()
+    }
+
+    /// What a page that read the project in `state` sends to convert
+    /// `roles`, asking GitHub when `online`; the status and the answer.
+    fn convert_on(
+        &self,
+        state: &serde_json::Value,
+        roles: &[&str],
+        online: bool,
+    ) -> (u16, serde_json::Value) {
+        let body = serde_json::json!({ "state": state, "roles": roles, "online": online });
+        let (code, answer) = self.send(
+            "POST",
+            "/api/accounts",
+            Some(&self.token()),
+            &body.to_string(),
+        );
+        (
+            code,
+            serde_json::from_str(&answer).unwrap_or(serde_json::Value::String(answer)),
+        )
+    }
+
+    /// As [`Server::convert_on`], on the project as it reads now.
+    fn convert(&self, roles: &[&str], online: bool) -> (u16, serde_json::Value) {
+        self.convert_on(&self.state(), roles, online)
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+/// A copy of the project at `from`, file for file: its records are the
+/// same bytes, signatures and instants included.
+fn copy_of(from: &Path) -> tempfile::TempDir {
+    fn copy(from: &Path, to: &Path) {
+        fs::create_dir_all(to).expect("the directory creates");
+        for entry in fs::read_dir(from).expect("the directory lists") {
+            let entry = entry.expect("an entry");
+            let target = to.join(entry.file_name());
+            if entry.file_type().expect("a file type").is_dir() {
+                copy(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), target).expect("the file copies");
+            }
+        }
+    }
+    let dir = tempfile::tempdir().expect("a temp dir creates");
+    copy(from, dir.path());
+    dir
+}
+
+/// Every file under the record store of `dir`, with its bytes.
+fn store(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    fn walk(dir: &Path, found: &mut Vec<(String, Vec<u8>)>) {
+        for entry in fs::read_dir(dir).expect("the store lists") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                walk(&path, found);
+            } else {
+                let bytes = fs::read(&path).expect("the file reads");
+                found.push((path.display().to_string(), bytes));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(&dir.join("records"), &mut found);
+    found.sort();
+    found
+}
+
+#[test]
+fn a_conversion_from_the_page_writes_the_file_the_command_writes_without_the_network() {
+    // Arrange: two copies of one project, in which alice has signed a
+    // record; no GitHub either could ask.
+    let dir = project();
+    accept_signed(dir.path(), "alice", Provider::GitHub, "583231", "leaf");
+    let copy = copy_of(dir.path());
+    let records = store(copy.path());
+    let server = Server::recording(copy.path(), None);
+
+    // Act: the command on one, the page on the other, every role.
+    let output = accounts(dir.path(), None, &[]);
+    let (code, answer) = server.convert(&[], false);
+
+    // Assert: the same bytes, and the data of the lines the command prints.
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(code, 200, "{answer}");
+    assert_eq!(
+        fs::read(copy.path().join("project.inkapolicy")).expect("the policy reads"),
+        fs::read(dir.path().join("project.inkapolicy")).expect("the policy reads"),
+    );
+    assert_eq!(
+        policy(copy.path()),
+        format!(
+            "role chief {{ carol }}\n\n\
+             role lead {{\n    // alice\n    id(github:583231),\n    bob,\n    \"dana@example.com\"\n}}\n\n\
+             {RULES}"
+        )
+    );
+    assert_eq!(
+        answer,
+        serde_json::json!({
+            "file": "project.inkapolicy",
+            "written": true,
+            "members": [
+                {"role": "chief", "name": "carol", "outcome": {"kind": "no_record"}},
+                {"role": "lead", "name": "alice", "outcome":
+                    {"kind": "converted", "account": "id(github:583231)", "source": "records"}},
+                {"role": "lead", "name": "bob", "outcome": {"kind": "no_record"}},
+                {"role": "lead", "name": "dana@example.com", "outcome":
+                    {"kind": "no_record_and_not_asked"}},
+            ],
+            "changed_roles": ["lead"],
+        })
+    );
+    // No record is written, from the page as from the command.
+    assert_eq!(store(copy.path()), records);
+}
+
+#[test]
+fn a_conversion_from_the_page_that_asks_github_writes_the_file_the_command_writes_online() {
+    // Arrange: alice has a record, and GitHub knows alice and bob.
+    let dir = project();
+    accept_signed(dir.path(), "alice", Provider::GitHub, "583231", "leaf");
+    let copy = copy_of(dir.path());
+    let records = store(copy.path());
+    let users = [
+        ("alice", 200, r#"{"id":583231}"#),
+        ("bob", 200, r#"{"id":42}"#),
+    ];
+    let (for_command, for_server) = (GitHub::start(&users), GitHub::start(&users));
+    let server = Server::recording(copy.path(), Some(&for_server.url));
+
+    // Act: one role, online, both ways.
+    let output = accounts(dir.path(), Some(&for_command.url), &["lead", "--online"]);
+    let (code, answer) = server.convert(&["lead"], true);
+
+    // Assert: the same bytes, from the same questions.
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(code, 200, "{answer}");
+    assert_eq!(
+        fs::read(copy.path().join("project.inkapolicy")).expect("the policy reads"),
+        fs::read(dir.path().join("project.inkapolicy")).expect("the policy reads"),
+    );
+    assert_eq!(
+        policy(copy.path()),
+        format!(
+            "role chief {{ carol }}\n\n\
+             role lead {{\n    // alice\n    id(github:583231),\n    // bob\n    id(github:42),\n    \
+             \"dana@example.com\"\n}}\n\n\
+             {RULES}"
+        )
+    );
+    assert_eq!(for_server.asked(), for_command.asked());
+    assert_eq!(for_server.asked(), ["GET /users/alice", "GET /users/bob"]);
+    assert_eq!(
+        answer["members"][1],
+        serde_json::json!({"role": "lead", "name": "bob", "outcome":
+            {"kind": "converted", "account": "id(github:42)", "source": "provider"}})
+    );
+    assert_eq!(store(copy.path()), records);
+}
+
+#[test]
+fn the_page_asks_github_only_when_it_says_so() {
+    // Arrange: a GitHub that knows bob, which the server could ask.
+    let dir = project();
+    let github = GitHub::start(&[("bob", 200, r#"{"id":42}"#)]);
+    let server = Server::recording(dir.path(), Some(&github.url));
+
+    // Act: a request that does not say `online`.
+    let body = serde_json::json!({ "state": server.state() }).to_string();
+    let (code, answer) = server.send("POST", "/api/accounts", Some(&server.token()), &body);
+
+    // Assert: nothing was asked, so nothing is converted or written.
+    assert_eq!(code, 200, "{answer}");
+    let answer: serde_json::Value = serde_json::from_str(&answer).expect("JSON");
+    assert_eq!(answer["written"], false);
+    assert_eq!(answer["changed_roles"], serde_json::json!([]));
+    assert_eq!(github.asked(), Vec::<String>::new());
+    assert_eq!(policy(dir.path()), POLICY);
+}
+
+#[test]
+fn a_name_whose_numbers_disagree_is_left_by_the_page_with_both_numbers() {
+    // Arrange: the records hold alice as one account, and GitHub names
+    // another under that login now.
+    let dir = project();
+    accept_signed(dir.path(), "alice", Provider::GitHub, "583231", "leaf");
+    let copy = copy_of(dir.path());
+    let users = [
+        ("alice", 200, r#"{"id":999}"#),
+        ("bob", 200, r#"{"id":42}"#),
+    ];
+    let (for_command, for_server) = (GitHub::start(&users), GitHub::start(&users));
+    let server = Server::recording(copy.path(), Some(&for_server.url));
+
+    // Act
+    let output = accounts(dir.path(), Some(&for_command.url), &["lead", "--online"]);
+    let (code, answer) = server.convert(&["lead"], true);
+
+    // Assert: alice is left with both numbers, and bob is converted, into
+    // the file the command wrote.
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(code, 200, "{answer}");
+    assert_eq!(
+        answer["members"][0],
+        serde_json::json!({"role": "lead", "name": "alice", "outcome": {
+            "kind": "disagree",
+            "records": ["id(github:583231)"],
+            "provider": "id(github:999)",
+        }})
+    );
+    assert_eq!(answer["written"], true);
+    assert_eq!(answer["changed_roles"], serde_json::json!(["lead"]));
+    assert_eq!(policy(copy.path()), policy(dir.path()));
+    assert_eq!(
+        policy(copy.path()),
+        format!(
+            "role chief {{ carol }}\n\n\
+             role lead {{\n    alice,\n    // bob\n    id(github:42),\n    \"dana@example.com\"\n}}\n\n\
+             {RULES}"
+        )
+    );
+}
+
+#[test]
+fn a_page_that_read_the_policy_before_it_changed_converts_nothing() {
+    // Arrange: a page reads the project, and the policy is edited after.
+    let dir = project();
+    let path = dir.path();
+    accept_signed(path, "alice", Provider::GitHub, "583231", "leaf");
+    let server = Server::recording(path, None);
+    let state = server.state();
+    let edited = POLICY.replace("role lead { alice, bob,", "role lead { alice, erin,");
+    fs::write(path.join("project.inkapolicy"), &edited).expect("the policy writes");
+
+    // Act
+    let (code, answer) = server.convert_on(&state, &[], false);
+    let left = policy(path);
+    let (again, _) = server.convert(&[], false);
+
+    // Assert: 409, with the file as the edit left it; a page that reads the
+    // project again converts.
+    assert_eq!(code, 409, "{answer}");
+    assert_eq!(
+        answer["message"],
+        "project.inkapolicy changed after it was read; nothing was written"
+    );
+    assert_eq!(left, edited);
+    assert_eq!(again, 200);
+    assert!(policy(path).contains("id(github:583231)"));
+    assert!(policy(path).contains("erin"));
+}
+
+#[test]
+fn a_read_only_server_converts_nothing() {
+    // Arrange: a server started without a reviewer, on a device without a
+    // certificate.
+    let dir = project();
+    let path = dir.path();
+    accept_signed(path, "alice", Provider::GitHub, "583231", "leaf");
+    let server = Server::start(path, None, &[]);
+    let body = serde_json::json!({ "state": server.state(), "roles": [], "online": false });
+
+    // Act
+    let (code, answer) = server.send(
+        "POST",
+        "/api/accounts",
+        Some("no-such-token"),
+        &body.to_string(),
+    );
+
+    // Assert: the route is not there to post to. What answers is whatever
+    // answers a path the server does not know, the viewer or the note that
+    // there is none, and no conversion.
+    assert!(
+        serde_json::from_str::<serde_json::Value>(&answer).is_err(),
+        "{code} {answer}"
+    );
+    assert_eq!(policy(path), POLICY);
+}
+
+#[test]
+fn a_conversion_that_does_not_come_from_the_server_s_own_page_is_refused() {
+    // Arrange
+    let dir = project();
+    let path = dir.path();
+    accept_signed(path, "alice", Provider::GitHub, "583231", "leaf");
+    let server = Server::recording(path, None);
+    let body = serde_json::json!({ "state": server.state(), "roles": [], "online": false });
+
+    // Act: without the token of the session, and with another.
+    let (without, _) = server.send("POST", "/api/accounts", None, &body.to_string());
+    let (wrong, _) = server.send("POST", "/api/accounts", Some("guessed"), &body.to_string());
+
+    // Assert
+    assert_eq!((without, wrong), (403, 403));
+    assert_eq!(policy(path), POLICY);
+}
+
+#[test]
+fn a_github_that_does_not_answer_the_server_is_said_and_nothing_is_written() {
+    // Arrange: a GitHub that limits the rate of requests.
+    let dir = project();
+    let path = dir.path();
+    accept_signed(path, "alice", Provider::GitHub, "583231", "leaf");
+    let limited = GitHub::start(&[("alice", 403, r#"{"message":"API rate limit exceeded"}"#)]);
+    let server = Server::recording(path, Some(&limited.url));
+
+    // Act
+    let (code, answer) = server.convert(&["lead"], true);
+
+    // Assert: in the words of the command.
+    assert_eq!(code, 502, "{answer}");
+    assert_eq!(
+        answer["message"],
+        "GitHub cannot be asked for the account of `alice`: it answered with the status 403; \
+         nothing is written"
+    );
+    assert_eq!(policy(path), POLICY);
+}
+
+#[test]
+fn a_role_the_policy_does_not_declare_is_refused_by_the_server() {
+    // Arrange
+    let dir = project();
+    let path = dir.path();
+    accept_signed(path, "alice", Provider::GitHub, "583231", "leaf");
+    let server = Server::recording(path, None);
+
+    // Act
+    let (code, answer) = server.convert(&["lead", "crew"], false);
+
+    // Assert
+    assert_eq!(code, 422, "{answer}");
+    assert_eq!(answer["message"], "the policy declares no role `crew`");
+    assert_eq!(policy(path), POLICY);
 }

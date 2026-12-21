@@ -168,6 +168,10 @@ fn the_accounts_under_a_name_are_those_of_its_signed_records_on_nodes_and_on_par
     );
     assert_eq!(accounts_under(&records, "bob"), []);
     assert_eq!(accounts_under(&records, "founder"), []);
+    // The other way round, a record on a part names its account as one on a
+    // node does.
+    assert_eq!(names_of(&records, "google", "1234567890"), ["carol"]);
+    assert_eq!(names_of(&records, "github", "583231"), ["alice"]);
 }
 
 #[test]

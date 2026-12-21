@@ -22,3 +22,6 @@ export const SIGN_URL = './api/sign'
 
 /** Endpoint the files a decision wrote are written to; present only on a recording server. */
 export const WRITE_URL = './api/write'
+
+/** Endpoint the names in the roles of the policy are converted to accounts at; present only on a recording server. */
+export const ACCOUNTS_URL = './api/accounts'

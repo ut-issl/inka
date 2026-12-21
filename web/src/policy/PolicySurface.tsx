@@ -14,11 +14,18 @@
  * records put forward, or stated another. A page that records nothing — a
  * read-only server, or a session whose records on parts cannot be signed —
  * shows everything and offers no operation.
+ *
+ * Beside the review, the page of a server that records offers the conversion
+ * of `inka policy accounts`: the names in the roles rewritten as accounts, by
+ * the server, which writes the policy file and no record. What became of
+ * each member is said in the words of the terminal, and the page is read
+ * again, so that a role that changed shows as a part to accept.
  */
 
 import { useCallback, useEffect, useId, useState } from 'react'
 
 import type { Choice } from '../generated/Choice'
+import type { ConversionReport } from '../generated/ConversionReport'
 import type { DecisionResponse } from '../generated/DecisionResponse'
 import type { PartDecisionData } from '../generated/PartDecisionData'
 import type { PartHold } from '../generated/PartHold'
@@ -30,9 +37,12 @@ import type { Proposal } from '../generated/Proposal'
 import type { ReviewerSession } from '../generated/ReviewerSession'
 import type { RuleEffect } from '../generated/RuleEffect'
 import type { Snapshot } from '../generated/Snapshot'
-import { loadPolicy, recordOnPart } from '../model/policy'
+import { convertNames, loadPolicy, offersAccounts, recordOnPart } from '../model/policy'
 import {
   askedLines,
+  consideredParts,
+  conversionDisagrees,
+  conversionSummary,
   effectLine,
   effectNode,
   memberAccount,
@@ -248,6 +258,163 @@ export function PolicySurface({ snapshot, reviewer = null, onReload }: Props) {
             </section>
           )}
         </>
+      )}
+      {reviewer !== null && offersAccounts() ? (
+        <Accounts
+          roles={data.named_roles ?? []}
+          reviewer={reviewer}
+          shown={shown}
+          fresh={fresh}
+          onReload={onReload}
+        />
+      ) : null}
+    </section>
+  )
+}
+
+/**
+ * The conversion of the names in the roles to accounts, as `inka policy
+ * accounts` makes it: the roles to convert, whether GitHub is asked, which
+ * sends it the names and is off until the reviewer says so, and, once made,
+ * what became of each member. The server converts and writes the policy
+ * file; this holds what the reviewer chose and what the server answered.
+ */
+function Accounts({
+  roles,
+  reviewer,
+  shown,
+  fresh,
+  onReload,
+}: {
+  /** The roles that name a member by name, in the order of the file. */
+  roles: readonly string[]
+  reviewer: ReviewerSession
+  /** The page the policy on screen was computed from: what is converted is the policy it read. */
+  shown: Snapshot
+  /** Whether the policy on screen is of the page in hand. */
+  fresh: boolean
+  onReload: (() => void) | undefined
+}) {
+  const headingId = useId()
+  // The roles the reviewer left out: every role is converted until one is.
+  const [leftOut, setLeftOut] = useState<readonly string[]>([])
+  const [online, setOnline] = useState(false)
+  const [converting, setConverting] = useState(false)
+  const [report, setReport] = useState<ConversionReport | null>(null)
+  const { outcome, setOutcome, say } = useOutcome()
+  const chosen = roles.filter((role) => !leftOut.includes(role))
+
+  const convert = async () => {
+    setConverting(true)
+    setOutcome(null)
+    const came = await convertNames(reviewer, shown, chosen, online)
+    setConverting(false)
+    switch (came.outcome) {
+      case 'converted':
+        setReport(came.report)
+        // The policy file changed: the page is read again, and the roles
+        // converted show as parts to accept.
+        if (came.report.written) onReload?.()
+        break
+      case 'changed':
+        setReport(null)
+        say(
+          'problem',
+          'The project has changed since the policy was shown, so nothing was converted. What it says now is on screen.',
+        )
+        onReload?.()
+        break
+      case 'failed':
+        setReport(null)
+        if (came.partial === true) {
+          // The file was replaced and could not be put back, or the answer
+          // was lost: it is not said that nothing was converted, and the
+          // page is read again.
+          say(
+            'problem',
+            `The conversion did not end: ${came.message}`,
+            'The policy file may have been changed. What it holds now is on screen: look at it before converting again.',
+          )
+          onReload?.()
+        } else say('problem', `Nothing was converted: ${came.message}`)
+        break
+    }
+  }
+
+  const disagrees = report === null ? null : conversionDisagrees(report)
+  return (
+    <section className="policy__accounts" aria-labelledby={headingId}>
+      <h3 id={headingId} className="policy__heading">
+        Names and accounts
+      </h3>
+      {roles.length === 0 ? (
+        <p className="policy__note">No role names a member by name: there is nothing to convert.</p>
+      ) : (
+        <>
+          <p className="policy__note">
+            A member written as a name is rewritten as the account that signed under it,{' '}
+            <span className="reference">id(…)</span>, in the policy file, as `inka policy accounts` does. No record is
+            written: a role that changes is accepted again before the version in the file is formal.
+          </p>
+          <fieldset className="policy__chooser">
+            <legend>roles to convert:</legend>
+            {roles.map((role) => (
+              <label key={role} className="policy__choice">
+                <input
+                  type="checkbox"
+                  checked={!leftOut.includes(role)}
+                  onChange={(event) =>
+                    setLeftOut((left) =>
+                      event.target.checked ? left.filter((other) => other !== role) : [...left, role],
+                    )
+                  }
+                />{' '}
+                <span className="reference">{neutralize(role)}</span>
+              </label>
+            ))}
+          </fieldset>
+          <label className="policy__choice">
+            <input type="checkbox" checked={online} onChange={(event) => setOnline(event.target.checked)} /> Ask
+            GitHub for the account of each name: this sends the login names in the roles chosen to GitHub
+          </label>
+          <div className="decision__actions">
+            <button
+              type="button"
+              className="button"
+              disabled={converting || !fresh || chosen.length === 0}
+              onClick={() => void convert()}
+            >
+              Convert names to accounts
+            </button>
+          </div>
+        </>
+      )}
+      <OutcomeLine outcome={outcome} />
+      {report === null ? null : (
+        <div role="status" aria-label="What the conversion did">
+          <ul className="policy__members" aria-label="What became of each member">
+            {report.members.map((member, index) => {
+              const { before, marked, after } = consideredParts(member)
+              return (
+                <li key={index} className="policy__line">
+                  {neutralize(before)}
+                  {marked === null ? null : <strong>{marked}</strong>}
+                  {neutralize(after)}
+                </li>
+              )
+            })}
+          </ul>
+          {conversionSummary(report).map((line, index) => (
+            <p key={index} className="policy__line">
+              {neutralize(line)}
+            </p>
+          ))}
+          {disagrees === null ? null : (
+            <p className="policy__line" role="alert">
+              {neutralize(disagrees)}
+            </p>
+          )}
+        </div>
       )}
     </section>
   )
@@ -468,6 +635,9 @@ function Part({
     after(await record(decision, `${label} of ${part.part}`), comment)
   }
   const needed = reason !== null
+  // A project may be computed by the core of an earlier version of inka,
+  // whose parts carry no members: nothing is said of the accounts then.
+  const members = (part.members as PartReview['members'] | undefined) ?? []
   return (
     <section className="policy__part" aria-labelledby={headingId}>
       <h3 id={headingId} className="policy__heading">
@@ -477,9 +647,9 @@ function Part({
       {part.missing !== null ? <p className="policy__line">{neutralize(missingPart(part.missing))}</p> : null}
       {part.own !== null ? <p className="policy__line">your last judgement on it: {part.own}</p> : null}
       <Lines difference={part.difference} />
-      {part.members.length > 0 ? (
+      {members.length > 0 ? (
         <ul className="policy__members" aria-label="Who each account is">
-          {part.members.map((member, index) => (
+          {members.map((member, index) => (
             <li key={index} className="policy__line">
               <span className="reference">{neutralize(memberAccount(member))}</span>:{' '}
               {member.verdict === 'mismatch' ? (

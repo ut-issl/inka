@@ -207,6 +207,9 @@ fn the_page_of_a_first_version_puts_no_version_forward_and_lists_every_part() {
     );
     assert_eq!(shown.refused, None);
     assert_eq!(shown.records_nothing, None);
+    // Both roles name their member by name: the conversion to accounts has
+    // something to convert in each.
+    assert_eq!(shown.named_roles, ["chief", "lead"]);
 }
 
 #[test]
@@ -241,10 +244,12 @@ fn the_page_lists_only_the_changed_part_with_the_node_whose_requirement_changes(
         review: Some(review),
         refused: None,
         records_nothing: None,
+        named_roles: shown.named_roles,
     }))
     .expect("JSON");
     assert_eq!(json["kind"], "policy");
     assert_eq!(json["proposal"]["proposed"]["kind"], "version");
+    assert_eq!(json["named_roles"], serde_json::json!(["chief", "lead"]));
     assert_eq!(
         json["review"]["parts"][0]["effects"][0]["changed"][0]["after"][0],
         serde_json::json!({"rule": "accept fiat *", "require": "any(2)"})
