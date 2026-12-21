@@ -8,8 +8,10 @@ use std::fs;
 
 use inka_core::identity::{Device, Issuers, Provider, test_issuer};
 use inka_core::policy::accounts::{
-    Account, Outcome, Recorded, Source, accounts_under, convert, in_records,
+    Account, Answer, Outcome, Recorded, Source, Verdict, accounts_under, convert, in_records,
+    names_of,
 };
+use inka_core::policy::review::{Answered, PolicyReview, review};
 use inka_core::recording::{PartOperation, Replaced};
 use inka_core::review::Operation;
 use inka_core::source::{FileId, SourceMap};
@@ -245,4 +247,111 @@ fn a_converted_role_is_not_formal_until_it_is_accepted_again() {
     assert_eq!(lacking.version, project.policy_version().to_string());
     assert_ne!(project.policy_version(), first);
     assert_eq!(accepted, None);
+}
+
+/// The members of the one part of `review`, the role `lead`, each on a
+/// line: its account, the name of its comment, the names of its records,
+/// what the provider said, and the verdict.
+fn shown(review: &PolicyReview) -> Vec<String> {
+    assert_eq!(review.parts.len(), 1);
+    assert_eq!(review.parts[0].part, "role:lead");
+    (review.parts[0].members.iter())
+        .map(|member| {
+            let answer = match &member.answer {
+                Answer::NotAsked => "not asked".to_owned(),
+                Answer::Named { name } => format!("named {name}"),
+                Answer::NoSuchAccount => "no such account".to_owned(),
+            };
+            let verdict = match member.verdict {
+                Verdict::Agrees => "agrees",
+                Verdict::Mismatch => "mismatch",
+                Verdict::Unknown => "unknown",
+            };
+            format!(
+                "{} // {}: [{}], {answer}: {verdict}",
+                member.account(),
+                member.comment.as_deref().unwrap_or("-"),
+                member.recorded.join(", ")
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_review_of_a_role_says_who_each_account_is_and_marks_a_comment_that_names_another() {
+    // Arrange: account 1 signed as `alice`, and as `alice2` after it changed
+    // its name; account 2 as `bob`. The lead is rewritten by account: 1 with
+    // its name, 2 under a comment that says `erin`, and 9 and a Google
+    // account that signed nothing.
+    let mut project = project();
+    let first = project.policy_version();
+    let alice = device("alice", Provider::GitHub, "1");
+    let renamed = device("alice2", Provider::GitHub, "1");
+    let bob = device("bob", Provider::GitHub, "2");
+    accept(&mut project, "alice", Some(&alice), "cell");
+    accept(&mut project, "alice2", Some(&renamed), "root");
+    accept(&mut project, "bob", Some(&bob), "cell");
+    accept(&mut project, "erin", None, "cell");
+    write(
+        &project,
+        &POLICY.replace(
+            "role lead { alice, bob }",
+            "role lead {\n    // alice\n    id(github:1),\n    // the second lead\n    // erin\n    \
+             id(github:2),\n    // dave\n    id(github:9),\n    id(google:7)\n}",
+        ),
+    );
+    let records = project.all_records();
+
+    // Act
+    let mut actual = review(
+        &project.argument(),
+        &records,
+        Replaced::Version(first),
+        None,
+    )
+    .expect("the parts are reviewed");
+    let offline = actual.clone();
+    let asked = actual.asked();
+    actual.answered(&[
+        Answered {
+            number: "1".to_owned(),
+            name: Some("alice2".to_owned()),
+        },
+        Answered {
+            number: "2".to_owned(),
+            name: Some("bob".to_owned()),
+        },
+        Answered {
+            number: "9".to_owned(),
+            name: None,
+        },
+        // Never read: Google is not asked.
+        Answered {
+            number: "7".to_owned(),
+            name: Some("someone".to_owned()),
+        },
+    ]);
+
+    // Assert: the one part that changed is the role, with its four members.
+    assert_eq!(names_of(&records, "github", "1"), ["alice", "alice2"]);
+    assert_eq!(names_of(&records, "google", "1"), [] as [&str; 0]);
+    assert_eq!(asked, ["1", "2", "9"]);
+    assert_eq!(
+        shown(&offline),
+        [
+            "id(github:1) // alice: [alice, alice2], not asked: agrees",
+            "id(github:2) // erin: [bob], not asked: mismatch",
+            "id(github:9) // dave: [], not asked: unknown",
+            "id(google:7) // -: [], not asked: unknown",
+        ]
+    );
+    assert_eq!(
+        shown(&actual),
+        [
+            "id(github:1) // alice: [alice, alice2], named alice2: agrees",
+            "id(github:2) // erin: [bob], named bob: mismatch",
+            "id(github:9) // dave: [], no such account: unknown",
+            "id(google:7) // -: [], not asked: unknown",
+        ]
+    );
 }

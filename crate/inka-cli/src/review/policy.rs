@@ -14,6 +14,12 @@
 //! interactive form asks to confirm before anything is written; where the
 //! store puts none forward, the interactive form asks, and the other two
 //! fail and list the choices. No history is read for it.
+//!
+//! A role is shown with who each member written as `id(...)` is: the names
+//! the signed records carry for the account, and, with `--online`, the name
+//! GitHub gives for it now, held against the name in the comment beside the
+//! member. The network is used with `--online` only, and before anything is
+//! recorded.
 
 use std::collections::HashSet;
 use std::io::{self, Write};
@@ -24,10 +30,12 @@ use inka_core::argument::{Argument, load_argument_with};
 use inka_core::hash::ViewHash;
 use inka_core::identity::Issuers;
 use inka_core::judge::Judge;
+use inka_core::policy::accounts::{AccountMember, Answer, Verdict};
 use inka_core::policy::effect::{Asked as AskedOf, RuleChange, RuleEffect};
 use inka_core::policy::formal::{self, PartHold};
 use inka_core::policy::review::{
-    self as core_policy, Choice, PartChange, PartReview, PolicyReview, Proposal, ReviewError,
+    self as core_policy, Answered, Choice, PartChange, PartReview, PolicyReview, Proposal,
+    ReviewError,
 };
 use inka_core::record::v2::{Frontend, Label, RecordId};
 use inka_core::record::v3::PartRecord;
@@ -66,12 +74,43 @@ pub enum PolicyForm {
     },
 }
 
+/// Asks GitHub for the login name of the account of a number now: `None`
+/// when it knows no such account, and the reason when it gave no answer.
+pub(super) type Ask<'a> = &'a dyn Fn(&str) -> Result<Option<String>, String>;
+
 /// What one `inka review --policy` was asked, beside its form.
 pub(super) struct Asked<'a> {
     pub(super) project_dir: &'a Path,
     pub(super) request: &'a Request,
     /// The version replaced, as `--replaces` states it.
     pub(super) replaces: Option<&'a str>,
+    /// How GitHub is asked who an account is, which `--online` gives;
+    /// without it nothing is asked.
+    pub(super) ask: Option<Ask<'a>>,
+}
+
+impl Asked<'_> {
+    /// Asks GitHub about each of the accounts `numbers` that `known` holds
+    /// no answer for, and adds what it said to `known`. Nothing is asked
+    /// without `--online`.
+    fn ask_about(&self, numbers: Vec<String>, known: &mut Vec<Answered>) -> Result<(), String> {
+        let Some(ask) = self.ask else {
+            return Ok(());
+        };
+        for number in numbers {
+            if known.iter().any(|answer| answer.number == number) {
+                continue;
+            }
+            let name = ask(&number).map_err(|reason| {
+                format!(
+                    "GitHub cannot be asked who `id(github:{number})` is: {reason}; nothing is \
+                     recorded"
+                )
+            })?;
+            known.push(Answered { number, name });
+        }
+        Ok(())
+    }
 }
 
 const YES: Offer = offer("", 'y', "es");
@@ -319,7 +358,10 @@ fn list(
     screen: Screen,
 ) -> Result<Vec<String>, String> {
     let replaced = settled(asked.replaces, proposal, &reading.records)?;
-    let review = reading.review(replaced, asked.request)?;
+    let mut review = reading.review(replaced, asked.request)?;
+    let mut answers = Vec::new();
+    asked.ask_about(review.asked(), &mut answers)?;
+    review.answered(&answers);
     let mut lines = vec![replaces_line(&review, proposal)];
     if review.formal && asked.replaces.is_some() {
         lines.push(REPLACES_NOT_READ.to_owned());
@@ -359,8 +401,8 @@ fn ruled(cells: &[String], screen: Screen) -> String {
 /// One part that changed, as the list and the session show it: a header
 /// with its place, its name, what became of it and whether acceptances are
 /// missing; what is missing, and the reviewer's own judgement; the
-/// difference of its canonical forms; and what it changes, with each node
-/// when `opened`.
+/// difference of its canonical forms; of a role, who each member written
+/// as `id(...)` is; and what it changes, with each node when `opened`.
 fn part_lines(
     part: &PartReview,
     (place, total): (usize, usize),
@@ -396,12 +438,83 @@ fn part_lines(
     }
     lines.push(String::new());
     lines.extend(printed(&part.difference).iter().map(|line| sanitize(line)));
+    if !part.members.is_empty() {
+        lines.push(String::new());
+        lines.extend((part.members.iter()).map(|member| member_line(member, screen)));
+    }
     let effects = effect_lines(part, opened);
     if !effects.is_empty() {
         lines.push(String::new());
         lines.extend(effects);
     }
     lines
+}
+
+/// `names`, each quoted, as a sentence lists them.
+fn listed(names: &[String]) -> String {
+    let quoted: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
+    match quoted.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+/// Who the account of `member`, a member of a role written as `id(...)`,
+/// is, on one line: the names the signed records carry for it and the one
+/// its provider gave, or that nothing is known of it. A comment beside the
+/// member that gives another name is a `MISMATCH`, said in words.
+fn member_line(member: &AccountMember, screen: Screen) -> String {
+    let records = match member.recorded.as_slice() {
+        [] => None,
+        [_] => Some("from a signed record"),
+        _ => Some("from signed records"),
+    };
+    let said = match member.verdict {
+        Verdict::Unknown => {
+            let provider = match &member.answer {
+                Answer::NoSuchAccount => ", and GitHub knows no such account",
+                Answer::NotAsked if member.is_asked() => "; `--online` asks GitHub",
+                Answer::NotAsked | Answer::Named { .. } => ", and its provider is not asked",
+            };
+            format!("nothing is known of this account: no record is signed by it{provider}")
+        }
+        Verdict::Mismatch => {
+            let mut found = Vec::new();
+            if records.is_some() {
+                found.push(format!(
+                    "the signed records name {}",
+                    listed(&member.recorded)
+                ));
+            }
+            match &member.answer {
+                Answer::Named { name } => found.push(format!("GitHub names `{name}`")),
+                Answer::NoSuchAccount => found.push("GitHub knows no such account".to_owned()),
+                Answer::NotAsked => {}
+            }
+            let comment = member.comment.as_deref().unwrap_or_default();
+            let mismatch = screen
+                .styled(console::Style::new().red().bold())
+                .apply_to("MISMATCH");
+            format!(
+                "{mismatch}: the comment says `{comment}`, {}",
+                found.join(", and ")
+            )
+        }
+        Verdict::Agrees => {
+            let mut found = Vec::new();
+            if let Some(records) = records {
+                found.push(format!("{}, {records}", listed(&member.recorded)));
+            }
+            match &member.answer {
+                Answer::Named { name } => found.push(format!("`{name}`, from GitHub")),
+                Answer::NoSuchAccount => found.push("GitHub knows no such account".to_owned()),
+                Answer::NotAsked => {}
+            }
+            found.join("; ")
+        }
+    };
+    sanitize(&format!("{}: {said}", member.account()))
 }
 
 /// What the rules shown with `part` change: for each, how many nodes it
@@ -653,6 +766,9 @@ struct Parts<'a, 's, 'i, O, E> {
     /// The holds this session has placed, by identifier: none of them is
     /// asked about as a hold that was already there.
     placed: HashSet<String>,
+    /// What GitHub said of the accounts of the roles walked, asked once
+    /// before the first part is shown: empty without `--online`.
+    answers: Vec<Answered>,
 }
 
 impl<'a, 's, 'i, O: Write, E: Write> Parts<'a, 's, 'i, O, E> {
@@ -679,6 +795,7 @@ impl<'a, 's, 'i, O: Write, E: Write> Parts<'a, 's, 'i, O, E> {
             failed: 0,
             lost: false,
             placed: HashSet::new(),
+            answers: Vec::new(),
         }
     }
 
@@ -719,7 +836,10 @@ impl<'a, 's, 'i, O: Write, E: Write> Parts<'a, 's, 'i, O, E> {
     /// ends the session, when it cannot be given.
     fn review(&mut self) -> io::Result<Option<PolicyReview>> {
         match self.reading.review(self.replaced, self.asked.request) {
-            Ok(review) => Ok(Some(review)),
+            Ok(mut review) => {
+                review.answered(&self.answers);
+                Ok(Some(review))
+            }
             Err(message) => {
                 self.failure(&message)?;
                 self.lost = true;
@@ -815,6 +935,17 @@ impl<'a, 's, 'i, O: Write, E: Write> Parts<'a, 's, 'i, O, E> {
             .filter(|part| self.all || part.own.is_none())
             .map(|part| part.part.clone())
             .collect();
+        // GitHub is asked about every account that will be shown before a
+        // part is, so that a failure of the network ends the session with
+        // nothing recorded.
+        let shown = (review.parts.iter())
+            .filter(|part| walked.contains(&part.part))
+            .flat_map(|part| &part.members);
+        let numbers = inka_core::policy::accounts::asked_of(shown);
+        if let Err(message) = self.asked.ask_about(numbers, &mut self.answers) {
+            self.failure(&message)?;
+            return Ok(Flow::Quit);
+        }
         let judged = review.parts.len() - walked.len();
         if judged > 0 {
             writeln!(
@@ -1180,6 +1311,7 @@ mod tests {
             action: Action::Policy {
                 replaces: replaces.map(str::to_owned),
                 form,
+                online: false,
             },
         };
         let mut input = Cursor::new(answers.as_bytes().to_owned());
@@ -1550,6 +1682,7 @@ mod tests {
             action: Action::Policy {
                 replaces: None,
                 form: PolicyForm::Interactive { all: false },
+                online: false,
             },
         };
         let mut input = Cursor::new(b"y\na\na\n".to_vec());
@@ -1596,6 +1729,7 @@ mod tests {
             action: Action::Policy {
                 replaces: None,
                 form,
+                online: false,
             },
         };
         let piped = |dir: &Path, request: &Request| {
@@ -1654,6 +1788,121 @@ mod tests {
         assert_eq!(
             lines,
             ["    after: `accept cell`: any(1); only: fresh (fresh: of phase cdr)"]
+        );
+    }
+
+    /// An interactive session of `carol` on `dir` through `ask`, as
+    /// `--online` gives it, that answers `answers`.
+    fn online(dir: &Path, ask: Ask<'_>, answers: &str) -> (Outcome, String, String) {
+        let request = Request {
+            approver: "carol".to_owned(),
+            device: None,
+            choice: QueueChoice::default(),
+            verbose: false,
+            action: Action::List,
+        };
+        let asked = Asked {
+            project_dir: dir,
+            request: &request,
+            replaces: None,
+            ask: Some(ask),
+        };
+        let mut input = Cursor::new(answers.as_bytes().to_owned());
+        let mut now = tick;
+        let mut session = Session {
+            input: &mut input,
+            input_is_tty: true,
+            now: &mut now,
+            screen: PLAIN,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let form = PolicyForm::Interactive { all: false };
+        let outcome = super::run(&asked, &form, &mut session, &mut out, &mut err, false)
+            .expect("writing to vecs succeeds");
+        (
+            outcome,
+            String::from_utf8(out).expect("UTF-8"),
+            String::from_utf8(err).expect("UTF-8"),
+        )
+    }
+
+    /// The lead is an account under a comment that says `erin`.
+    const BY_ACCOUNT: &str = "role chief { carol }\nrole lead {\n    // erin\n    \
+                              id(github:42)\n}\n\naccept policy {\n    require: role(chief)\n}\n";
+
+    #[test]
+    fn the_walk_says_who_each_account_of_a_role_is_before_it_asks() {
+        // Arrange
+        let dir = project(BY_ACCOUNT);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let ask = |number: &str| {
+            asked.borrow_mut().push(number.to_owned());
+            Ok(Some("bob".to_owned()))
+        };
+
+        // Act: without the network, and then with it; the first role is
+        // skipped and the second accepted.
+        let offline = session("carol", dir.path(), "y\ns\ns\nq\n");
+        let (outcome, out, err) = online(dir.path(), &ask, "y\ns\na\nq\n");
+
+        // Assert: GitHub is asked once, though the part is read again after
+        // the record, and the line stands before the prompt of its part.
+        assert!(
+            offline.contains(
+                "id(github:42): nothing is known of this account: no record is signed by it; \
+                 `--online` asks GitHub\n\n[a]ccept"
+            ),
+            "{offline}"
+        );
+        assert_eq!(outcome, Outcome::Ok, "{out}{err}");
+        assert!(
+            out.contains(
+                "id(github:42): MISMATCH: the comment says `erin`, GitHub names `bob`\n\n[a]ccept"
+            ),
+            "{out}"
+        );
+        assert_eq!(*asked.borrow(), ["42"]);
+        assert_eq!(records_of(dir.path(), "carol").len(), 1);
+    }
+
+    #[test]
+    fn a_github_that_does_not_answer_ends_the_walk_before_a_part_is_shown() {
+        // Arrange
+        let dir = project(BY_ACCOUNT);
+        let ask = |_: &str| Err("it could not be reached".to_owned());
+
+        // Act
+        let (outcome, out, err) = online(dir.path(), &ask, "y\na\na\na\na\n");
+
+        // Assert
+        assert_eq!(outcome, Outcome::Failed, "{out}{err}");
+        assert_eq!(
+            err,
+            "error: GitHub cannot be asked who `id(github:42)` is: it could not be reached; \
+             nothing is recorded\n"
+        );
+        assert!(!out.contains("role:chief"), "{out}");
+        assert!(out.contains("decisions recorded: 0\n"), "{out}");
+        assert_eq!(records_of(dir.path(), "carol"), [] as [Value; 0]);
+    }
+
+    #[test]
+    fn several_names_are_listed_as_a_sentence_lists_them() {
+        let names =
+            |names: &[&str]| -> Vec<String> { names.iter().map(|&name| name.to_owned()).collect() };
+        assert_eq!(listed(&names(&["a"])), "`a`");
+        assert_eq!(listed(&names(&["a", "b"])), "`a` and `b`");
+        assert_eq!(listed(&names(&["a", "b", "c"])), "`a`, `b` and `c`");
+        let renamed = AccountMember::new(
+            "github",
+            "1",
+            Some("alice"),
+            names(&["alice", "alice2"]),
+            Answer::NotAsked,
+        );
+        assert_eq!(
+            member_line(&renamed, PLAIN),
+            "id(github:1): `alice` and `alice2`, from signed records"
         );
     }
 }

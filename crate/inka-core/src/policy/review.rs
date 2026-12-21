@@ -27,6 +27,7 @@ use crate::record::v3::PartRecord;
 use crate::recording::Replaced;
 use crate::records::Records;
 
+use super::accounts::{self, AccountMember, Answer};
 use super::canonical::{self, Canonical, CanonicalPart};
 use super::effect::{self, EffectError, RuleChange, RuleEffect};
 use super::formal::{Formality, MissingPart, NotFormal, PartHold, Standing};
@@ -139,6 +140,23 @@ pub struct PartReview {
     /// whose text is the same and that ask something else of a node, since
     /// their `when` holds in one version only. Empty for any other part.
     pub effects: Vec<RuleEffect>,
+    /// Of a role, who each member written as `id(...)` is, in the order of
+    /// the canonical text, which is that of `after` and of the difference
+    /// ([`accounts::members_of`]): the names the signed records
+    /// carry for the account, held against the name in the comment beside
+    /// the member. Empty for any other part. The provider is not asked
+    /// here: [`PolicyReview::answered`] takes what it said.
+    pub members: Vec<AccountMember>,
+}
+
+/// What the provider said of one account it was asked about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answered {
+    /// The account's number at GitHub, the one provider that is asked.
+    pub number: String,
+    /// The name of the account now; `None` when GitHub knows no such
+    /// account.
+    pub name: Option<String>,
 }
 
 /// The review of the parts of the policy in the file, against the version
@@ -164,6 +182,32 @@ pub struct PolicyReview {
     /// What the version in the file lacks to be formal, as the evaluation
     /// reports it; `None` when it is formal.
     pub not_formal: Option<NotFormal>,
+}
+
+impl PolicyReview {
+    /// The numbers of the GitHub accounts the members of the roles shown
+    /// are written as, each once: what a caller that may use the network
+    /// asks GitHub the name of ([`accounts::asked_of`]).
+    #[must_use]
+    pub fn asked(&self) -> Vec<String> {
+        accounts::asked_of(self.parts.iter().flat_map(|part| &part.members))
+    }
+
+    /// Takes `answers` as what GitHub said of the accounts it was asked
+    /// about, and judges each member whose account is among them again.
+    pub fn answered(&mut self, answers: &[Answered]) {
+        for member in self.parts.iter_mut().flat_map(|part| &mut part.members) {
+            if !member.is_asked() {
+                continue;
+            }
+            if let Some(answer) = answers.iter().find(|answer| answer.number == member.number) {
+                member.answered(match &answer.name {
+                    Some(name) => Answer::Named { name: name.clone() },
+                    None => Answer::NoSuchAccount,
+                });
+            }
+        }
+    }
 }
 
 /// Why the parts of a policy could not be reviewed.
@@ -305,6 +349,9 @@ pub fn review(
     };
     let effects = effect::of_change(&argument.view, policy, records, named)?;
     review.replaced = Some(Choice::of(named.map(|version| version.to_string())));
+    // The members of a role are shown in the order its canonical text has
+    // them, under the difference of that text.
+    let sorted = canonical::sorted(policy);
     review.parts = changed(canonical, before.as_ref())
         .map(|(part, earlier)| PartReview {
             part: part.name.clone(),
@@ -321,6 +368,9 @@ pub fn review(
                 .cloned(),
             own: own_judgement(part, named, records.on_parts(), own),
             effects: Vec::new(),
+            members: (part.name.strip_prefix("role:"))
+                .map(|role| accounts::members_of(&sorted, role, records))
+                .unwrap_or_default(),
         })
         .collect();
     attach(&mut review.parts, effects);

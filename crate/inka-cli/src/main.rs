@@ -110,11 +110,12 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             order,
             policy,
             replaces,
+            online,
             decision,
         } => {
             let color = color_choice.resolve(no_color, io::stderr().is_terminal());
             let action = review_action(decision, list, all, sign_holds);
-            let action = policy_action(action, policy, replaces, all);
+            let action = policy_action(action, policy, replaces, all, online);
             let identity = match review_identity(approver.as_deref(), &action)? {
                 Ok(identity) => identity,
                 Err(outcome) => return Ok(outcome),
@@ -326,12 +327,13 @@ fn review_action(
 
 /// `action`, the form the flags of `inka review` ask for, as the review of
 /// the parts of the policy when `policy` is given: `--policy`, with what
-/// `--replaces` states.
+/// `--replaces` states, and with `--online`.
 fn policy_action(
     action: review::Action,
     policy: bool,
     replaces: Option<String>,
     all: bool,
+    online: bool,
 ) -> review::Action {
     if !policy {
         return action;
@@ -341,7 +343,11 @@ fn policy_action(
         review::Action::List => review::PolicyForm::List,
         _ => review::PolicyForm::Interactive { all },
     };
-    review::Action::Policy { replaces, form }
+    review::Action::Policy {
+        replaces,
+        form,
+        online,
+    }
 }
 
 /// Who `inka review` given `given` with `--as` records as, and signs as

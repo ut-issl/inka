@@ -538,6 +538,15 @@ Raise defeater・Answer defeater・Turn into defeater は、論証に書き込�
   位置、名前、`added` か `changed`、`acceptances missing` か `no acceptance missing` を示す。その下に、
   足りないものを `inka eval` と同じ言葉で示し、`your last judgement on it:` としてレビューする人自身の
   accept、hold、abstain を示し、正規形の差分を行ごとに示す。
+- **ロールのそれぞれのアカウントが誰かを示す。** ロールの差分の下に、`id(<provider>:<number>)` で書かれた
+  メンバーごとに 1 行で、そのアカウントが誰かを端末と同じ言葉で示す(`cli.md` の「それぞれのアカウントが誰か」)。
+  署名されたレコードがそのアカウントについて示す名前であり、
+  `` id(github:583231): `alice`, from a signed record `` のようになる。メンバーの横のコメントが別の名前を
+  示しているときは、`MISMATCH` という語を太字で付ける。色ではなく文字で示す。
+  `` id(github:42): MISMATCH: the comment says `erin`, the signed records name `bob` `` となる。ページは
+  レコードだけを読み、ここでは提供元に尋ねない。そのため、どのレコードにも署名していないアカウントは
+  `` nothing is known of this account: no record is signed by it; `inka review --policy --online` asks GitHub ``
+  となる。
 - **規則が変えるものは、ドロップダウンのように開く。** 規則については、
   `selects 3 nodes; the requirement of 1 changes` の行が、開閉できる項目の見出しになる。開くと、要件が変わる
   ノードを 1 つずつ並べる。ノードの id、モード、description の冒頭を示し、続いて、前に求められていたものと、

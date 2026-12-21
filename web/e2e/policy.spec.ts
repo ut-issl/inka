@@ -24,6 +24,22 @@ test('the policy page is reached from the top of the page and lists every part o
   await expect(policy.getByRole('button', { name: 'Accept' })).toHaveCount(0)
 })
 
+test('a role says who each member written as an account is, from the records alone', async ({ page }) => {
+  const asked: string[] = []
+  page.on('request', (request) => {
+    if (!['127.0.0.1', 'localhost'].includes(new URL(request.url()).hostname)) asked.push(request.url())
+  })
+  await page.goto('/#/policy')
+
+  // No record of the project is signed, so no name is known for the account
+  // beside the comment `erin`; the page says so, and asks no provider.
+  const role = page.getByRole('region', { name: /\] role:lead / })
+  await expect(role.getByRole('list', { name: 'Who each account is' }).getByRole('listitem')).toHaveText([
+    'id(github:42): nothing is known of this account: no record is signed by it; `inka review --policy --online` asks GitHub',
+  ])
+  expect(asked).toEqual([])
+})
+
 test('the effect of a rule opens to the node, the opening of its description and the requirement before and after', async ({
   page,
 }) => {

@@ -72,6 +72,7 @@ use inka_core::view::{ArgumentView, Mode, Property, ViewNode};
 use inka_core::wire::{FailingHold, NodeData, Status};
 use termtree::{GlyphPalette, Tree};
 
+use crate::auth;
 use crate::check::Outcome;
 use crate::load::load_project_view_with;
 use crate::render::render;
@@ -143,6 +144,9 @@ pub enum Action {
         replaces: Option<String>,
         /// The form of the review.
         form: PolicyForm,
+        /// `--online`: GitHub is asked for the name of each account a
+        /// member of a role shown is written as.
+        online: bool,
     },
 }
 
@@ -296,11 +300,22 @@ pub fn run(
     color: bool,
 ) -> io::Result<Outcome> {
     let screen = session.screen;
-    if let Action::Policy { replaces, form } = &request.action {
+    if let Action::Policy {
+        replaces,
+        form,
+        online,
+    } = &request.action
+    {
+        // GitHub is asked only with `--online`, and, in a build that trusts
+        // the test issuer, only where its variable says.
+        let api = auth::github_api_of_this_build();
+        let ask =
+            |number: &str| auth::github_name_of(api.as_deref().map_err(Clone::clone)?, number);
         let asked = policy::Asked {
             project_dir,
             request,
             replaces: replaces.as_deref(),
+            ask: if *online { Some(&ask) } else { None },
         };
         return policy::run(&asked, form, &mut session, out, err, color);
     }

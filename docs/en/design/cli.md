@@ -860,20 +860,21 @@ for a session that signs.
 
 | Form | Arguments |
 | --- | --- |
-| List the parts that changed | `--policy --list [--verbose] [--replaces <version>]` |
+| List the parts that changed | `--policy --list [--verbose] [--online] [--replaces <version>]` |
 | Accept a part | `--policy <part> --accept [--comment <text>] [--replaces <version>]` |
 | Place hold on a part | `--policy <part> --hold --comment <text> [--replaces <version>]` |
 | Abstain, on a part | `--policy <part> --abstain [--comment <text>] [--replaces <version>]` |
 | Abstain, on a hold | `--policy --abstain --on <hold> [--comment <text>] [--replaces <version>]` |
 | Release hold | `--policy --release <hold> --comment <text> [--replaces <version>]` |
-| Session | `--policy [--all] [--replaces <version>]` |
+| Session | `--policy [--all] [--online] [--replaces <version>]` |
 
 - A part is named as a record names it: `role:<name>`, `phases`, `current`, `list`, or `rule:<heading>` with the
   heading in its canonical text, such as `"rule:accept * #power"`. A part the policy does not have is refused:
   `` error: the policy has no part `role:nobody` ``.
 - `--policy` does not go with what is about nodes: `--tag`, `--state`, `--namespace`, `--order`, `--sign-holds`,
-  `--resolved`, `--dismiss` and `--reattach` with `--to`. `--replaces` goes with `--policy` only. Each is a usage
-  error, which exits with 2.
+  `--resolved`, `--dismiss` and `--reattach` with `--to`. `--replaces` and `--online` go with `--policy` only,
+  and `--online` with the forms that show the parts, the list and the session, not with a decision on the
+  command line. Each is a usage error, which exits with 2.
 - `--as` is taken as in the review of the nodes. The list and the session read the reviewer's own judgements
   with it.
 - In a project of format 2, and in one of format 3 that names no policy, every form fails with 1:
@@ -992,6 +993,68 @@ holds in force on parts: 1
 
 - The holds in force on the parts of the version in the file come last, each in the words of `inka eval` with
   its identifier under it. Nothing is said when there is none.
+
+### Who each account is
+
+A role is shown with one more block under its difference: one line for each member written as
+`id(<provider>:<number>)`, in the order of the canonical text above it, that says who the account is
+(`policy-language.md`, Names and accounts). The list shows it with and without `--verbose`, and the session
+before it asks about the part. A decision on the command line shows no part, and so no such line.
+
+```text
+── [1/1] role:lead ── changed ── acceptances missing ───────────────────────────
+   role:lead: no acceptance
+
+- role lead { alice, bob, gina }
++ role lead {
++     // erin
++     id(github:42),
++     // alice
++     id(github:583231),
++     // gina
++     id(github:9)
++ }
+
+id(github:42): MISMATCH: the comment says `erin`, the signed records name `bob`
+id(github:583231): `alice`, from a signed record
+id(github:9): nothing is known of this account: no record is signed by it; `--online` asks GitHub
+```
+
+- The names of an account are the reviewer names of the signed records, on nodes and on parts of the policy,
+  whose certificate names that provider and number. An account that changed its name has several, and all are
+  shown: `` id(github:1): `alice` and `alice2`, from signed records ``.
+- The name the comment gives is the last line of the comment on the member, which is where
+  `inka policy accounts` writes the name it converted. Names are compared as the counting compares reviewer
+  names.
+- A comment that gives a name is held against the names found. When it is none of them, the line says
+  `MISMATCH:` after the account, then what the comment says and what was found. The word is there with and
+  without colour, so `grep MISMATCH` finds every such member. A member without a comment has nothing to differ
+  from, and is shown plainly.
+- Without `--online` only the records are read, and the network is not used. An account no record is signed by
+  is `nothing is known of this account: no record is signed by it`, followed by `` ; `--online` asks GitHub ``
+  for a GitHub account and by `, and its provider is not asked` for any other.
+- With `--online`, each GitHub account shown is asked of GitHub once, with
+  `GET https://api.github.com/user/<number>` and no token: the request carries the number and nothing about who
+  asks. A Google account is never asked. The name GitHub gives is one more name the comment may give:
+
+  ```text
+  id(github:42): MISMATCH: the comment says `erin`, the signed records name `bob`, and GitHub names `bob`
+  id(github:583231): `alice`, from a signed record; `alice`, from GitHub
+  id(github:7): `gina`, from GitHub
+  id(github:8): `dave`, from a signed record; GitHub knows no such account
+  id(github:9): nothing is known of this account: no record is signed by it, and GitHub knows no such account
+  ```
+
+  A mismatch whose account has no signed record reads
+  `` MISMATCH: the comment says `erin`, GitHub names `bob` ``.
+- GitHub is asked before anything is shown or recorded: the list asks before it prints, and the session once,
+  after the version replaced is settled and before the first part. When GitHub gives no answer to read — it
+  cannot be reached, or answers with another status than 200 or 404, as when it limits the rate of requests —
+  the command exits with 1 with nothing recorded:
+  `` error: GitHub cannot be asked who `id(github:42)` is: it answered with the status 403; nothing is
+  recorded ``.
+- The lines inform and decide nothing: a mismatch does not change the exit status, and the part takes the same
+  decisions.
 
 ### One decision on a part
 

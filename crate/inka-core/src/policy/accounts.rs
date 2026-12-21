@@ -13,8 +13,17 @@
 //! name without a record is converted from. When the two differ, or the
 //! records alone name two accounts, the name has passed from one account to
 //! another: it is left as it is, with every number.
+//!
+//! The other way round, [`members_of`] says who each `id(...)` of a role is:
+//! the names the signed records carry for the account, held against the name
+//! in the comment beside the member, which anyone can write and which proves
+//! nothing. A caller that may use the network asks the provider for the
+//! accounts [`asked_of`] gives and hands the answers to
+//! [`AccountMember::answered`].
 
 use std::fmt;
+
+use serde::Serialize;
 
 use super::ast::{DeclarationKind, Member, Policy};
 use super::count::Counted;
@@ -200,6 +209,187 @@ pub fn accounts_under(records: &Records, name: &str) -> Vec<Account> {
     add(&mut accounts, name, records.on_nodes());
     add(&mut accounts, name, records.on_parts());
     accounts
+}
+
+/// The reviewer names of the signed and verified records whose certificate
+/// names the account `number` at `provider`, on nodes and on parts of the
+/// policy, each once in the order the records were read. Names are compared
+/// as the counting compares them ([`same_name`]). An account that changed
+/// its name has several.
+#[must_use]
+pub fn names_of(records: &Records, provider: &str, number: &str) -> Vec<String> {
+    fn add<R: Counted>(names: &mut Vec<String>, account: (&str, &str), records: &[R]) {
+        for record in records {
+            if record.account() == Some(account)
+                && !names.iter().any(|name| same_name(name, record.reviewer()))
+            {
+                names.push(record.reviewer().to_owned());
+            }
+        }
+    }
+    let mut names = Vec::new();
+    add(&mut names, (provider, number), records.on_nodes());
+    add(&mut names, (provider, number), records.on_parts());
+    names
+}
+
+/// What the provider said of the account of a member.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Answer {
+    /// The provider was not asked: the network was not used, or the provider
+    /// is one that is never asked.
+    NotAsked,
+    /// The name of the account now.
+    Named { name: String },
+    /// The provider knows no such account.
+    NoSuchAccount,
+}
+
+/// How what is known of the account of a member stands against the comment
+/// beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    /// A name was found for the account, and the comment, when the member
+    /// has one, gives that name or one of them.
+    Agrees,
+    /// Names were found for the account, and the comment gives none of
+    /// them: the account is someone other than the comment says.
+    Mismatch,
+    /// Nothing is known of the account: no record is signed by it, and the
+    /// provider was not asked or knows no such account.
+    Unknown,
+}
+
+/// One member of a role written as `id(<provider>:<number>)`, with who the
+/// account is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct AccountMember {
+    /// The provider, as the policy writes it: `github` or `google`.
+    pub provider: String,
+    /// The account's number at the provider.
+    pub number: String,
+    /// The name the comment beside the member gives: the last line of the
+    /// comment, trimmed, as [`convert`] writes it. `None` without a comment.
+    /// Anyone can write a comment: it is what is checked, and proves
+    /// nothing.
+    pub comment: Option<String>,
+    /// The reviewer names the signed records carry for the account
+    /// ([`names_of`]): several when it changed its name.
+    pub recorded: Vec<String>,
+    /// What the provider said of the account.
+    pub answer: Answer,
+    pub verdict: Verdict,
+}
+
+impl AccountMember {
+    /// The member `id(<provider>:<number>)` with the comment `comment`,
+    /// whose account the records carry the names `recorded` for and the
+    /// provider said `answer` of.
+    #[must_use]
+    pub fn new(
+        provider: &str,
+        number: &str,
+        comment: Option<&str>,
+        recorded: Vec<String>,
+        answer: Answer,
+    ) -> Self {
+        let comment = comment
+            .and_then(|comment| comment.lines().last())
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned);
+        let mut member = Self {
+            provider: provider.to_owned(),
+            number: number.to_owned(),
+            comment,
+            recorded,
+            answer: Answer::NotAsked,
+            verdict: Verdict::Unknown,
+        };
+        member.answered(answer);
+        member
+    }
+
+    /// Takes `answer` as what the provider said of the account, and judges
+    /// the member again. It is a mismatch only when the comment gives a
+    /// name that is none of those the records carry and is not the
+    /// provider's.
+    pub fn answered(&mut self, answer: Answer) {
+        self.answer = answer;
+        let provided = match &self.answer {
+            Answer::Named { name } => Some(name),
+            Answer::NotAsked | Answer::NoSuchAccount => None,
+        };
+        let mut found = self.recorded.iter().chain(provided).peekable();
+        self.verdict = if found.peek().is_none() {
+            Verdict::Unknown
+        } else {
+            match &self.comment {
+                Some(comment) if !found.any(|name| same_name(name, comment)) => Verdict::Mismatch,
+                _ => Verdict::Agrees,
+            }
+        };
+    }
+
+    /// The account, as the policy writes it: `id(<provider>:<number>)`.
+    #[must_use]
+    pub fn account(&self) -> String {
+        format!("id({}:{})", self.provider, self.number)
+    }
+
+    /// Whether a caller that may use the network asks the provider about
+    /// the account: GitHub gives the name of a number, and Google is never
+    /// asked.
+    #[must_use]
+    pub fn is_asked(&self) -> bool {
+        Provider::from_name(&self.provider) == Some(Provider::GitHub)
+    }
+}
+
+/// Who each member written as `id(...)` in the role `role` of `policy` is,
+/// in the order `policy` has them, as `records` have it. The provider is not
+/// asked here: every [`AccountMember::answer`] is [`Answer::NotAsked`].
+/// Empty for a role the policy does not declare.
+#[must_use]
+pub fn members_of(policy: &Policy, role: &str, records: &Records) -> Vec<AccountMember> {
+    policy
+        .declarations
+        .iter()
+        .find_map(|declaration| match &declaration.kind {
+            DeclarationKind::Role(declared) if declared.name.value == role => Some(declared),
+            _ => None,
+        })
+        .into_iter()
+        .flat_map(|role| &role.members)
+        .filter_map(|entry| match &entry.value {
+            Member::Account { provider, number } => Some(AccountMember::new(
+                provider,
+                number,
+                entry.comment.as_deref(),
+                names_of(records, provider, number),
+                Answer::NotAsked,
+            )),
+            Member::Name(_) => None,
+        })
+        .collect()
+}
+
+/// The numbers of the GitHub accounts among `members`, each once in their
+/// order: what a caller that may use the network asks GitHub the name of.
+#[must_use]
+pub fn asked_of<'a>(members: impl IntoIterator<Item = &'a AccountMember>) -> Vec<String> {
+    let mut numbers: Vec<String> = Vec::new();
+    for member in members {
+        if member.is_asked() && !numbers.contains(&member.number) {
+            numbers.push(member.number.clone());
+        }
+    }
+    numbers
 }
 
 /// The names [`convert`] would consider in `roles` of the policy `text`,
@@ -698,5 +888,129 @@ mod tests {
         assert_eq!(github("583231").to_string(), "id(github:583231)");
         assert_eq!(provider_of("alice"), Provider::GitHub);
         assert_eq!(provider_of("a@example.com"), Provider::Google);
+    }
+
+    fn member(comment: Option<&str>, recorded: &[&str], answer: Answer) -> AccountMember {
+        AccountMember::new(
+            "github",
+            "583231",
+            comment,
+            recorded.iter().map(|&name| name.to_owned()).collect(),
+            answer,
+        )
+    }
+
+    fn named(name: &str) -> Answer {
+        Answer::Named {
+            name: name.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_comment_that_gives_the_name_of_the_records_agrees() {
+        // Act: the name is the last line of the comment, compared as the
+        // counting compares names; a member without a comment has nothing
+        // to differ from.
+        let same = member(Some("since 2026\n  Alice "), &["alice"], Answer::NotAsked);
+        let bare = member(None, &["alice"], Answer::NotAsked);
+
+        // Assert
+        assert_eq!(same.comment.as_deref(), Some("Alice"));
+        assert_eq!(same.verdict, Verdict::Agrees);
+        assert_eq!(same.account(), "id(github:583231)");
+        assert_eq!(bare.comment, None);
+        assert_eq!(bare.verdict, Verdict::Agrees);
+    }
+
+    #[test]
+    fn a_comment_that_gives_another_name_than_the_records_is_a_mismatch() {
+        // Act
+        let actual = member(Some("erin"), &["alice"], Answer::NotAsked);
+
+        // Assert
+        assert_eq!(actual.verdict, Verdict::Mismatch);
+        assert_eq!(actual.recorded, ["alice"]);
+    }
+
+    #[test]
+    fn of_several_names_in_the_records_the_comment_may_give_any() {
+        // Act: the account changed its name from `alice` to `alice2`.
+        let old = member(Some("alice"), &["alice", "alice2"], Answer::NotAsked);
+        let new = member(Some("alice2"), &["alice", "alice2"], Answer::NotAsked);
+        let neither = member(Some("erin"), &["alice", "alice2"], Answer::NotAsked);
+
+        // Assert
+        assert_eq!(old.verdict, Verdict::Agrees);
+        assert_eq!(new.verdict, Verdict::Agrees);
+        assert_eq!(neither.verdict, Verdict::Mismatch);
+    }
+
+    #[test]
+    fn nothing_is_known_of_an_account_without_a_record_or_an_answer() {
+        // Act
+        let offline = member(Some("alice"), &[], Answer::NotAsked);
+        let online = member(Some("alice"), &[], Answer::NoSuchAccount);
+        let blank = member(Some(" \n"), &[], Answer::NotAsked);
+
+        // Assert
+        assert_eq!(offline.verdict, Verdict::Unknown);
+        assert_eq!(online.verdict, Verdict::Unknown);
+        assert_eq!(blank.comment, None);
+    }
+
+    #[test]
+    fn the_answer_of_the_provider_is_a_name_the_comment_may_give() {
+        // Arrange: no record, and then records under the old name.
+        let mut alone = member(Some("bob"), &[], Answer::NotAsked);
+        let mut renamed = member(Some("alice2"), &["alice"], Answer::NotAsked);
+        let mut other = member(Some("erin"), &["alice"], Answer::NotAsked);
+        let mut gone = member(Some("alice"), &["alice"], Answer::NotAsked);
+        assert_eq!(renamed.verdict, Verdict::Mismatch);
+
+        // Act
+        alone.answered(named("Bob"));
+        renamed.answered(named("alice2"));
+        other.answered(named("alice2"));
+        gone.answered(Answer::NoSuchAccount);
+
+        // Assert
+        assert_eq!(alone.verdict, Verdict::Agrees);
+        assert_eq!(alone.answer, named("Bob"));
+        assert_eq!(renamed.verdict, Verdict::Agrees);
+        assert_eq!(other.verdict, Verdict::Mismatch);
+        assert_eq!(gone.verdict, Verdict::Agrees);
+        assert_eq!(
+            member(Some("erin"), &[], named("bob")).verdict,
+            Verdict::Mismatch
+        );
+    }
+
+    #[test]
+    fn the_members_written_as_accounts_are_read_from_the_role_and_github_is_asked() {
+        // Arrange
+        let text = "role chief {\n    // alice\n    id(github:1),\n    bob,\n    \
+                    id(google:2),\n    id(github:1)\n}\nrole lead { id(github:3) }\n";
+        let policy = parse(file(), text).policy;
+        let records = Records::empty(crate::manifest::Format::V3);
+
+        // Act
+        let chief = members_of(&policy, "chief", &records);
+        let none = members_of(&policy, "crew", &records);
+
+        // Assert
+        let shown: Vec<(String, Option<&str>, Verdict)> = chief
+            .iter()
+            .map(|member| (member.account(), member.comment.as_deref(), member.verdict))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("id(github:1)".to_owned(), Some("alice"), Verdict::Unknown),
+                ("id(google:2)".to_owned(), None, Verdict::Unknown),
+                ("id(github:1)".to_owned(), None, Verdict::Unknown),
+            ]
+        );
+        assert_eq!(asked_of(&chief), ["1"]);
+        assert_eq!(none, []);
     }
 }

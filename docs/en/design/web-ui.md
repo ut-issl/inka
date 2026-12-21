@@ -547,6 +547,13 @@ the policy), in the same words, and writes the records it writes.
   its place, its name, `added` or `changed`, and `acceptances missing` or `no acceptance missing`; under it
   what is missing, in the words of `inka eval`; `your last judgement on it:` with the reviewer's own accept,
   hold or abstain; and the difference of the canonical forms, line by line.
+- **Who each account of a role is.** Under the difference of a role, one line for each member written as
+  `id(<provider>:<number>)` says who the account is, in the words of the terminal (`cli.md`, Who each account
+  is): the names the signed records carry for it, as in `` id(github:583231): `alice`, from a signed record ``.
+  A comment beside the member that gives another name is marked with the word `MISMATCH` in bold, in text and
+  not by colour: `` id(github:42): MISMATCH: the comment says `erin`, the signed records name `bob` ``. The
+  page reads the records only and asks no provider here, so an account no record is signed by reads
+  `` nothing is known of this account: no record is signed by it; `inka review --policy --online` asks GitHub ``.
 - **What a rule changes opens like a drop-down.** For a rule, the line
   `selects 3 nodes; the requirement of 1 changes` is the summary of a disclosure. Opened, it lists each node
   whose requirement changes: its id, its mode and the opening of its description, then what was asked of it
