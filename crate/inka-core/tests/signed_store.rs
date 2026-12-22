@@ -19,6 +19,8 @@ use inka_core::review::{self, DecideError, Expected, Operation, Raise, Reviewer}
 use inka_core::storage::{EntryKind, InMemory, ReadText};
 use inka_core::wire::{self, DecisionData, DecisionRequest, DecisionResponse};
 
+mod common;
+
 const PROJECT: &str = "project";
 
 /// `root` rests on `leaf` and is argued against by `doubt`.
@@ -30,7 +32,7 @@ fn project() -> InMemory {
     let storage = InMemory::new();
     storage.put(
         Path::new(PROJECT).join("inka.toml"),
-        "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\", \"M2\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n",
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n",
     );
     storage.put(Path::new(PROJECT).join("argument").join("a.inka"), ARGUMENT);
     storage
@@ -127,10 +129,10 @@ fn signed_accept(storage: &InMemory) -> Record {
     };
     let written = written.into_nodes().remove(0);
     test_issuer::signed(
-        RecordFields {
+        common::of_v3(RecordFields {
             approver: "carol".to_owned(),
             ..fields_of(&written)
-        },
+        }),
         "1001",
         1,
     )
@@ -148,10 +150,8 @@ fn fields_of(record: &Record) -> RecordFields {
         tags: record.tags().to_vec(),
         approver: record.approver().to_owned(),
         timestamp: record.timestamp().clone(),
-        phase: record
-            .phase()
-            .expect("a record v2 names its phase")
-            .to_owned(),
+        // Empty for a record that names no phase: see `common::of_v3`.
+        phase: record.phase().unwrap_or_default().to_owned(),
         until: record.until().map(str::to_owned),
         policy_hash: record.policy_hash().map(str::to_owned),
         frontend: record.frontend(),
@@ -161,11 +161,11 @@ fn fields_of(record: &Record) -> RecordFields {
 
 /// `record` with a comment added after it was signed.
 fn tampered(record: &Record) -> Record {
-    Record::new(RecordFields {
+    Record::new_v3(common::of_v3(RecordFields {
         comment: Some("added afterwards".to_owned()),
         signature: record.signature().cloned(),
         ..fields_of(record)
-    })
+    }))
     .expect("a valid record")
 }
 
@@ -247,7 +247,7 @@ fn a_store_with_a_signed_record_is_read_under_the_issuer_keys_given() {
         // Recorded where the test issuer keys are.
         let trusted = apply(&storage, "bob", operation, &test_issuer::issuers(), second);
         assert!(
-            matches!(trusted, Ok(Records::V2(_))),
+            matches!(trusted, Ok(Records::V3 { .. })),
             "{shown}: {trusted:?}"
         );
         assert_ne!(everything(&storage), before, "{shown}");

@@ -154,11 +154,7 @@ fn an_inlay_hint_follows_a_defeaters_entry_as_it_does_a_supporters_one() {
     // Arrange: a project of format 2 whose root lists `doubt` as a defeater.
     let temp = tempfile::tempdir().expect("temp dir");
     std::fs::create_dir_all(temp.path().join("argument")).expect("argument dir");
-    std::fs::write(
-        temp.path().join("inka.toml"),
-        MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
-    )
-    .expect("manifest");
+    std::fs::write(temp.path().join("inka.toml"), MANIFEST).expect("manifest");
     let a = temp.path().join("argument/a.inka");
     std::fs::write(
         &a,
@@ -274,11 +270,7 @@ fn inlay_hints_annotate_every_child_on_one_line() {
 fn project_v2(files: &[(&str, &str)]) -> (tempfile::TempDir, Vec<PathBuf>) {
     let temp = tempfile::tempdir().expect("temp dir");
     std::fs::create_dir_all(temp.path().join("argument")).expect("argument dir");
-    std::fs::write(
-        temp.path().join("inka.toml"),
-        MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
-    )
-    .expect("manifest");
+    std::fs::write(temp.path().join("inka.toml"), MANIFEST).expect("manifest");
     let paths = files
         .iter()
         .map(|(name, text)| {
@@ -675,17 +667,13 @@ fn argued(doubt: &str) -> String {
 }
 
 #[test]
-fn in_a_project_of_format_2_a_lens_follows_the_hash_that_covers_the_direct_defeaters() {
+fn a_lens_follows_the_hash_that_covers_the_direct_defeaters() {
     // Arrange: a project of format 2, every node accepted the way the served
     // page records an acceptance — through the core, so the record is whatever
     // this format's store takes and names the hash this format computes.
     let temp = tempfile::tempdir().expect("temp dir");
     std::fs::create_dir_all(temp.path().join("argument")).expect("argument dir");
-    std::fs::write(
-        temp.path().join("inka.toml"),
-        MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
-    )
-    .expect("manifest");
+    std::fs::write(temp.path().join("inka.toml"), MANIFEST).expect("manifest");
     let a = temp.path().join("argument/a.inka");
     std::fs::write(&a, argued("it was never given")).expect("a.inka");
     let argument = inka_core::argument::load_argument(temp.path()).expect("the project loads");
@@ -754,7 +742,7 @@ fn in_a_project_of_format_2_a_lens_follows_the_hash_that_covers_the_direct_defea
 
 /// Records `decision` on `target` by `approver` the way the served page
 /// does, in the project of format 2 at `root`.
-fn decide_v2(root: &Path, approver: &str, target: &str, decision: inka_core::wire::DecisionData) {
+fn decide(root: &Path, approver: &str, target: &str, decision: inka_core::wire::DecisionData) {
     let argument = inka_core::argument::load_argument(root).expect("the project loads");
     let node = argument.view.node(target).expect("the target is projected");
     let hash = LocalView::of_node(&argument.view, node, None)
@@ -780,19 +768,15 @@ fn decide_v2(root: &Path, approver: &str, target: &str, decision: inka_core::wir
 }
 
 #[test]
-fn in_a_project_of_format_2_a_lens_follows_a_hold_from_its_record_to_its_release() {
-    use inka_core::record::v2::{Label, Record as RecordV2, RecordFields as FieldsV2};
+fn a_lens_follows_a_hold_from_its_record_to_its_release() {
+    use inka_core::record::v2::{Label, Record as RecordV2};
     use inka_core::records;
     use inka_core::wire::DecisionData;
 
     // Arrange: a project of format 2 with every node accepted.
     let temp = tempfile::tempdir().expect("temp dir");
     std::fs::create_dir_all(temp.path().join("argument")).expect("argument dir");
-    std::fs::write(
-        temp.path().join("inka.toml"),
-        MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
-    )
-    .expect("manifest");
+    std::fs::write(temp.path().join("inka.toml"), MANIFEST).expect("manifest");
     let a = temp.path().join("argument/a.inka");
     std::fs::write(&a, argued("it was never given")).expect("a.inka");
     for id in ["root", "leaf", "doubt", "answer"] {
@@ -802,7 +786,7 @@ fn in_a_project_of_format_2_a_lens_follows_a_hold_from_its_record_to_its_release
         } else {
             DecisionData::Accept { comment: None }
         };
-        decide_v2(temp.path(), "alice", id, decision);
+        decide(temp.path(), "alice", id, decision);
     }
     let client = Client::start();
     let uri = uri_of(&a);
@@ -816,7 +800,7 @@ fn in_a_project_of_format_2_a_lens_follows_a_hold_from_its_record_to_its_release
     assert_eq!(titles(2), ["✓ established"; 4]);
 
     // Act: bob holds the root.
-    decide_v2(
+    decide(
         temp.path(),
         "bob",
         "root",
@@ -839,30 +823,24 @@ fn in_a_project_of_format_2_a_lens_follows_a_hold_from_its_record_to_its_release
 
     // Act: a release that names the hold, which no command writes yet.
     let store = temp.path().join(records::RECORDS_DIR);
-    let hold = records::load_dir(&store, inka_core::identity::Issuers::shipped())
-        .expect("the store loads")
-        .into_iter()
-        .find(|record| record.label() == Label::Hold)
-        .expect("the hold was written");
-    let release = RecordV2::new(FieldsV2 {
-        target: hold.target().clone(),
-        view_hash: hold.view_hash(),
-        side: hold.side(),
+    let hold = records::load(
+        &store,
+        inka_core::manifest::Format::V3,
+        inka_core::identity::Issuers::shipped(),
+    )
+    .map(inka_core::records::Records::into_nodes)
+    .expect("the store loads")
+    .into_iter()
+    .find(|record| record.label() == Label::Hold)
+    .expect("the hold was written");
+    let release = RecordV2::new_v3(inka_core::record::v3::NodeFields {
         label: Label::Release,
         comment: Some("the goal was narrowed in review".to_owned()),
         re: Some(hold.id()),
-        ancestors: hold.ancestors().to_vec(),
-        tags: hold.tags().to_vec(),
-        approver: "carol".to_owned(),
+        reviewer: "carol".to_owned(),
         timestamp: "2026-11-05T00:00:00Z".parse().expect("valid timestamp"),
-        phase: hold
-            .phase()
-            .expect("a record v2 names its phase")
-            .to_owned(),
-        until: None,
-        policy_hash: None,
-        frontend: hold.frontend(),
         signature: None,
+        ..hold.v3_fields().expect("a record v3")
     })
     .expect("a valid release");
     records::append(&WorkingTree::new(temp.path()), &store, &release).expect("the release appends");
@@ -879,7 +857,7 @@ fn a_policy_that_is_not_formal_is_one_lens_above_the_verdicts() {
     let (temp, a, _b) = marked_project();
     std::fs::write(
         temp.path().join("inka.toml"),
-        "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n\
          [policy]\nfile = \"project.inkapolicy\"\n",
     )
     .expect("manifest");
@@ -1003,7 +981,7 @@ fn a_version_named_as_replaced_that_is_not_formal_is_said_in_the_lens_of_the_pol
     let root = temp.path();
     std::fs::write(
         root.join("inka.toml"),
-        "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n\
          [policy]\nfile = \"project.inkapolicy\"\n",
     )
     .expect("manifest");
@@ -1096,20 +1074,16 @@ fn an_unreadable_records_file_is_one_loud_lens() {
 
 #[test]
 fn a_signed_record_that_does_not_verify_is_one_loud_lens_until_it_is_replaced() {
-    use inka_core::record::v2::{Record as RecordV2, RecordFields as FieldsV2};
+    use inka_core::record::v2::Record as RecordV2;
 
-    // Arrange: a project of format 2 whose one record is the acceptance of
+    // Arrange: a project whose one record is the acceptance of
     // `answer` by carol, signed, with a comment added after it was signed.
     let temp = tempfile::tempdir().expect("temp dir");
     std::fs::create_dir_all(temp.path().join("argument")).expect("argument dir");
-    std::fs::write(
-        temp.path().join("inka.toml"),
-        MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
-    )
-    .expect("manifest");
+    std::fs::write(temp.path().join("inka.toml"), MANIFEST).expect("manifest");
     let a = temp.path().join("argument/a.inka");
     std::fs::write(&a, argued("it was never given")).expect("a.inka");
-    decide_v2(
+    decide(
         temp.path(),
         "zed",
         "answer",
@@ -1118,29 +1092,16 @@ fn a_signed_record_that_does_not_verify_is_one_loud_lens_until_it_is_replaced() 
     let zed = temp.path().join("records/zed.jsonl");
     let unsigned = std::fs::read_to_string(&zed).expect("zed's file");
     std::fs::remove_file(&zed).expect("the file is removed");
-    let written = RecordV2::from_line(unsigned.trim_end()).expect("the record reads");
-    let fields = FieldsV2 {
-        target: written.target().clone(),
-        view_hash: written.view_hash(),
-        side: written.side(),
-        label: written.label(),
+    let written = serde_json::from_str::<RecordV2>(unsigned.trim_end()).expect("the record reads");
+    let fields = inka_core::record::v3::NodeFields {
         comment: None,
         re: None,
-        ancestors: written.ancestors().to_vec(),
-        tags: written.tags().to_vec(),
-        approver: "carol".to_owned(),
-        timestamp: written.timestamp().clone(),
-        phase: written
-            .phase()
-            .expect("a record v2 names its phase")
-            .to_owned(),
-        until: None,
-        policy_hash: None,
-        frontend: written.frontend(),
+        reviewer: "carol".to_owned(),
         signature: None,
+        ..written.v3_fields().expect("a record v3")
     };
     let signed = inka_core::identity::test_issuer::signed(fields.clone(), "1001", 1);
-    let tampered = RecordV2::new(FieldsV2 {
+    let tampered = RecordV2::new_v3(inka_core::record::v3::NodeFields {
         comment: Some("added afterwards".to_owned()),
         signature: signed.signature().cloned(),
         ..fields
@@ -1266,7 +1227,7 @@ fn in_a_project_of_format_3_a_lens_follows_the_rules_of_the_policy() {
     std::fs::create_dir_all(temp.path().join("argument")).expect("argument dir");
     std::fs::write(
         temp.path().join("inka.toml"),
-        "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n\
          [policy]\nfile = \"project.inkapolicy\"\n",
     )
     .expect("manifest");

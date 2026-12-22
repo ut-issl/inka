@@ -25,7 +25,9 @@ use inka_core::storage::{
 use inka_core::view::Mode;
 use inka_core::wire::{self, DecisionData, DecisionRequest, DecisionResponse};
 
-const MANIFEST: &str = "[project]\nname = \"t\"\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = [\"values.toml\"]\n";
+mod common;
+
+const MANIFEST: &str = "[project]\nname = \"t\"\n\n[values]\nfiles = [\"values.toml\"]\n";
 const VALUES: &str = "limit = 5\n";
 const ROOT: &str = "objective root {\n    ```\n    stays under {$limit}\n    ```\n    supporters:\n        leaf\n}\n";
 const LEAF: &str = "fiat leaf {\n    ```\n    taken as given\n    ```\n}\n";
@@ -86,7 +88,7 @@ fn leaf_hash(argument: &Argument) -> ViewHash {
 /// A line another approver's file would hold: here, an accept of the leaf,
 /// which stops no accept of iwata's by what it says.
 fn record_of(approver: &str, argument: &Argument) -> String {
-    let record = v2::Record::new(v2::RecordFields {
+    let record = v2::Record::new_v3(common::of_v3(v2::RecordFields {
         target: Target::new(Mode::Fiat, "leaf").expect("a valid target"),
         view_hash: leaf_hash(argument),
         side: Side::Pro,
@@ -97,12 +99,12 @@ fn record_of(approver: &str, argument: &Argument) -> String {
         tags: Vec::new(),
         approver: approver.to_owned(),
         timestamp: now(),
-        phase: "M1".to_owned(),
+        phase: String::new(),
         until: None,
         policy_hash: None,
         frontend: Frontend::Review,
         signature: None,
-    })
+    }))
     .expect("a valid record");
     serde_json::to_string(&record).expect("a record serializes") + "\n"
 }
@@ -117,11 +119,13 @@ fn accept_leaf_after<S: Storage>(
 ) -> Result<v2::Record, DecideError> {
     let argument = load_argument_with(dir, storage).expect("the project loads");
     let records_dir = dir.join(RECORDS_DIR);
-    records::load_dir_with(
+    records::load_with(
         &records_dir,
+        inka_core::manifest::Format::V3,
         storage,
         inka_core::identity::Issuers::shipped(),
     )
+    .map(inka_core::records::Records::into_nodes)
     .expect("the records load");
     let reviewer = Reviewer {
         storage,
@@ -180,11 +184,13 @@ fn the_core_loads_records_and_reads_back_a_project_held_in_memory() {
         storage.get(&records_dir.join("iwata.jsonl")),
         Some(format!("{line}\n").into_bytes())
     );
-    let stored = records::load_dir_with(
+    let stored = records::load_with(
         &records_dir,
+        inka_core::manifest::Format::V3,
         &storage,
         inka_core::identity::Issuers::shipped(),
     )
+    .map(inka_core::records::Records::into_nodes)
     .expect("the records load");
     assert_eq!(stored, [record]);
 }
@@ -827,11 +833,13 @@ fn a_decision_from_a_page_is_recorded_through_the_storage_it_is_given() {
 
     // Assert
     assert!(matches!(response, DecisionResponse::Recorded { .. }));
-    let stored = records::load_dir_with(
+    let stored = records::load_with(
         &project_dir().join(RECORDS_DIR),
+        inka_core::manifest::Format::V3,
         &storage,
         inka_core::identity::Issuers::shipped(),
     )
+    .map(inka_core::records::Records::into_nodes)
     .expect("the records load");
     assert_eq!(stored.len(), 1);
 }
@@ -1106,11 +1114,13 @@ fn decisions_from_a_page_one_after_another_through_one_storage_are_all_recorded(
     // Assert
     assert!(matches!(first, DecisionResponse::Recorded { .. }));
     assert!(matches!(second, DecisionResponse::Recorded { .. }));
-    let stored = records::load_dir_with(
+    let stored = records::load_with(
         &project_dir().join(RECORDS_DIR),
+        inka_core::manifest::Format::V3,
         &storage,
         inka_core::identity::Issuers::shipped(),
     )
+    .map(inka_core::records::Records::into_nodes)
     .expect("the records load");
     assert_eq!(stored.len(), 2);
 }

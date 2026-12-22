@@ -10,7 +10,7 @@ use inka_core::policy::{self, effect};
 use inka_core::source::SourceMap;
 
 mod common;
-use common::format2::Project;
+use common::format3::Project;
 
 /// `root` rests on `bus`, which rests on `cell`; `doubt` argues against
 /// `root`. `bus` and `cell` carry `#power`.
@@ -58,7 +58,7 @@ fn project(current: &str, rules: &str) -> Project {
     let project = Project::new(&[ARGUMENT.to_owned()]);
     fs::write(
         project.dir.path().join("inka.toml"),
-        "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n\
          [policy]\nfile = \"project.inkapolicy\"\n",
     )
     .expect("the manifest writes");

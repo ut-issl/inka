@@ -1653,7 +1653,7 @@ fn a_stored_view_that_does_not_recompute_is_reported_with_the_reason() {
     fs::write(&path, edited).expect("the edit writes");
 
     // Act
-    let findings = records::check(dir.path(), Format::V2);
+    let findings = records::check(dir.path(), Format::V3);
 
     // Assert
     assert_eq!(findings.errors.len(), 1, "{findings:?}");
@@ -1661,12 +1661,12 @@ fn a_stored_view_that_does_not_recompute_is_reported_with_the_reason() {
     assert!(message.contains("a fiat takes no supporters"), "{message}");
 }
 
-/// A project directory of format 2 with one stored view, returned with the
-/// path of the view's file.
+/// A project directory with one stored view, of the hash v3, returned with
+/// the path of the view's file.
 fn project_with_a_stored_view() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let records_dir = dir.path().join(RECORDS_DIR);
-    let local = LocalView::fiat("taken as given", None);
+    let local = LocalView::fiat("taken as given", None).in_v3([]);
     let hash = local.view_hash();
     store_view(&records_dir, hash, &local.stored()).expect("the view is stored");
     let path = view_path(&records_dir, hash);
@@ -1677,7 +1677,7 @@ fn project_with_a_stored_view() -> (tempfile::TempDir, PathBuf) {
 fn an_intact_store_has_nothing_to_report() {
     let (dir, _) = project_with_a_stored_view();
 
-    assert!(records::check(dir.path(), Format::V2).is_empty());
+    assert!(records::check(dir.path(), Format::V3).is_empty());
 }
 
 #[test]
@@ -1688,7 +1688,7 @@ fn an_edited_stored_view_is_reported_naming_the_file() {
     fs::write(&path, text.replace("taken as given", "taken as proven")).expect("the edit writes");
 
     // Act
-    let findings = records::check(dir.path(), Format::V2);
+    let findings = records::check(dir.path(), Format::V3);
 
     // Assert
     assert_eq!(findings.errors.len(), 1, "{findings:?}");
@@ -1712,7 +1712,7 @@ fn a_file_among_the_views_that_is_not_a_view_is_reported() {
     .expect("the file writes");
 
     // Act
-    let findings = records::check(dir.path(), Format::V2);
+    let findings = records::check(dir.path(), Format::V3);
 
     // Assert: both named; the intact one is not.
     let messages: Vec<&str> = findings
@@ -1736,15 +1736,15 @@ fn a_file_among_the_views_that_is_not_a_view_is_reported() {
 // --- The served page records through the same store ------------------------
 
 #[test]
-fn a_decision_from_the_served_page_is_a_v2_record_that_names_that_front_end() {
+fn a_decision_from_the_served_page_is_a_record_that_names_that_front_end() {
     use inka_core::argument::load_argument;
     use inka_core::wire::{self, DecisionData, DecisionRequest, DecisionResponse};
 
-    // Arrange: a project of format 2, and the hash its page shows for `leaf`.
+    // Arrange: a project, and the hash its page shows for `leaf`.
     let dir = tempfile::tempdir().expect("a temporary directory");
     fs::write(
         dir.path().join("inka.toml"),
-        "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n",
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n",
     )
     .expect("the manifest writes");
     fs::create_dir(dir.path().join("argument")).expect("the directory creates");
@@ -1779,8 +1779,7 @@ fn a_decision_from_the_served_page_is_a_v2_record_that_names_that_front_end() {
     // page that is read next.
     assert!(matches!(response, DecisionResponse::Recorded { .. }));
     let records_dir = dir.path().join(RECORDS_DIR);
-    let stored = records::load_dir(&records_dir, inka_core::identity::Issuers::shipped())
-        .expect("the store loads");
+    let stored = nodes_of(&records_dir);
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].label(), Label::Accept);
     assert_eq!(stored[0].frontend(), Frontend::Serve);
@@ -1800,19 +1799,24 @@ fn a_decision_from_the_served_page_is_a_v2_record_that_names_that_front_end() {
     );
 }
 
-/// A project of format `format` whose argument is `source`.
-fn project_of(format: u8, source: &str) -> tempfile::TempDir {
+/// The records on nodes of the store at `records_dir`, as a project reads
+/// them.
+fn nodes_of(records_dir: &Path) -> Vec<Record> {
+    records::load(
+        records_dir,
+        Format::V3,
+        inka_core::identity::Issuers::shipped(),
+    )
+    .expect("the store loads")
+    .into_nodes()
+}
+
+/// A project whose argument is `source`.
+fn project_of(source: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("a temporary directory");
-    let line = if format == 1 {
-        String::new()
-    } else {
-        format!("format = {format}\n")
-    };
     fs::write(
         dir.path().join("inka.toml"),
-        format!(
-            "[project]\nname = \"t\"\n{line}\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n"
-        ),
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n",
     )
     .expect("the manifest writes");
     fs::create_dir(dir.path().join("argument")).expect("the directory creates");
@@ -1863,18 +1867,14 @@ fn a_node_with_a_tag_that_is_no_identifier_takes_a_record() {
 
     // Arrange: tags the argument may write, one starting with a digit and
     // one with a hyphen.
-    let dir = project_of(2, TAGGED);
+    let dir = project_of(TAGGED);
 
     // Act
     let response = accept_from_the_page(dir.path(), "leaf");
 
     // Assert: recorded with both tags, and read back from the store.
     assert!(matches!(response, DecisionResponse::Recorded { .. }));
-    let stored = records::load_dir(
-        &dir.path().join(RECORDS_DIR),
-        inka_core::identity::Issuers::shipped(),
-    )
-    .expect("the store loads");
+    let stored = nodes_of(&dir.path().join(RECORDS_DIR));
     assert_eq!(stored.len(), 1);
     let mut tags = stored[0].tags().to_vec();
     tags.sort();
@@ -1887,7 +1887,7 @@ fn a_decision_whose_view_cannot_be_stored_appends_no_record() {
 
     // Arrange: a file under the name of the view `leaf` would store, cut
     // short as a write that failed would have left it.
-    let dir = project_of(2, TAGGED);
+    let dir = project_of(TAGGED);
     let argument = inka_core::argument::load_argument(dir.path()).expect("the project loads");
     let leaf = argument.view.node("leaf").expect("leaf is projected");
     let hash = LocalView::of_node(&argument.view, leaf, None)
@@ -1906,11 +1906,7 @@ fn a_decision_whose_view_cannot_be_stored_appends_no_record() {
         panic!("expected a failure to store, got {response:?}");
     };
     assert!(message.contains("does not match its name"), "{message}");
-    assert_eq!(
-        records::load_dir(&records_dir, inka_core::identity::Issuers::shipped())
-            .expect("the store loads"),
-        []
-    );
+    assert_eq!(nodes_of(&records_dir), []);
     assert_eq!(
         fs::read_to_string(&path).expect("still there"),
         "{\n  \"kind\": \"fi"
@@ -1922,12 +1918,7 @@ fn a_decision_whose_view_cannot_be_stored_appends_no_record() {
 
     // Assert
     assert!(matches!(response, DecisionResponse::Recorded { .. }));
-    assert_eq!(
-        records::load_dir(&records_dir, inka_core::identity::Issuers::shipped())
-            .expect("the store loads")
-            .len(),
-        1
-    );
+    assert_eq!(nodes_of(&records_dir).len(), 1);
     assert!(path.is_file());
 }
 
@@ -1970,7 +1961,6 @@ fn a_session_under_another_spelling_of_the_name_is_shown_its_own_judgements_as_i
 
     // Arrange: `leaf` accepted and `other` declined under one spelling.
     let dir = project_of(
-        2,
         "objective root {\n    ```\n    the claim\n    ```\n    supporters: leaf, other\n}\n\n\
          fiat leaf {\n    ```\n    given\n    ```\n}\n\n\
          fiat other {\n    ```\n    also given\n    ```\n}\n",
@@ -2081,7 +2071,7 @@ fn an_acceptance_made_on_the_other_side_is_not_shown_as_the_judgement_on_the_nod
     let supporter = "objective root {\n    ```\n    the claim\n    ```\n    supporters:\n        base,\n        leaf\n}\n\n\
                      fiat base {\n    ```\n    the base\n    ```\n}\n\n\
                      fiat leaf {\n    ```\n    given\n    ```\n}\n";
-    let dir = project_of(2, supporter);
+    let dir = project_of(supporter);
     assert!(matches!(
         accept_from_the_page_as(dir.path(), "alice", "leaf"),
         DecisionResponse::Recorded { .. }
@@ -2507,7 +2497,7 @@ fn project_in_memory() -> InMemory {
     let storage = InMemory::new();
     storage.put(
         "project/inka.toml",
-        "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n",
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n",
     );
     storage.put(
         "project/argument/a.inka",
@@ -2562,7 +2552,7 @@ fn accept_leaf_after(
 }
 
 #[test]
-fn a_decision_of_format_2_is_one_conditional_write_of_its_view_and_its_record() {
+fn a_decision_is_one_conditional_write_of_its_view_and_its_record() {
     use inka_core::review::DecideError;
 
     let store = in_memory_store();
@@ -2581,7 +2571,26 @@ fn a_decision_of_format_2_is_one_conditional_write_of_its_view_and_its_record() 
     // A record by someone else lands after the store was read: nothing is
     // written, neither the record nor the view it would have named.
     let storage = project_in_memory();
-    let theirs = line(&record(fields("tanaka")));
+    let theirs = line(
+        &Record::new_v3(inka_core::record::v3::NodeFields {
+            target: Target::new(Mode::Fiat, "mass_margin").expect("a valid target"),
+            view_hash: VIEW_HASH.parse().expect("a valid digest"),
+            side: Side::Pro,
+            label: Label::Accept,
+            comment: None,
+            re: None,
+            ancestors: vec![["root".to_owned(), "mass_margin".to_owned()]],
+            tags: Vec::new(),
+            reviewer: "tanaka".to_owned(),
+            timestamp: "2026-12-07T08:30:00Z".parse().expect("a valid timestamp"),
+            phase: None,
+            until: None,
+            policy_hash: None,
+            frontend: Frontend::Review,
+            signature: None,
+        })
+        .expect("a valid record"),
+    );
     let error = accept_leaf_after(&storage, || {
         storage.put(store.join("tanaka.jsonl"), theirs.clone());
     })

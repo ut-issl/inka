@@ -33,7 +33,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:bc79c287a8e64e5a69955f278e07c0ee68ed17d08f82ce5867ee42dfe9d1ca77",
+      "view_hash": "sha256:98874d2d5d45a404fe1f73533da5c7044a8136c0b996c07cd08324d11c6c017f",
       "local": {
         "id": "approvals_meaningful",
         "mode": "structure",
@@ -102,7 +102,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:b35bf0bb942ec171bf5d22d72dfdc73b36a318c2f119225894f6bf9d55d8040b",
+      "view_hash": "sha256:08546bfd598aba2eccc35c14b759d292faa01245869f47b1b6368b6eb914f190",
       "local": {
         "id": "approver_unforgeable",
         "mode": "fiat",
@@ -149,7 +149,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:db5ce776c59598365fb72786d29b625b024649d4c2445e42e6a2286171f2c687",
+      "view_hash": "sha256:f5b8da43f4c9fa4a14e993d45703fb01d52804e82dc3862de1e2cb0b0683d3ed",
       "local": {
         "id": "approvers_follow_norm",
         "mode": "fiat",
@@ -189,7 +189,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:ace27135878ee7cd9b54763184432b30751caa325dc0f0e4eef8ee5bcc92ad2b",
+      "view_hash": "sha256:f92d44588e1938df3bc21045a0a8c3a4f7b9a2fa8bfebef6595bc9f7f15ea8cd",
       "local": {
         "id": "assumptions_surfaced",
         "mode": "fiat",
@@ -236,7 +236,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:55ab506395eb8d909563b31b15dd136b50d2674166a3ff8d83971d2cc6b0b1ac",
+      "view_hash": "sha256:7b6cc2db59c8a56e5e980aa709f43d2cff1017527c474d937d83c35b8c809dbe",
       "local": {
         "id": "bind_validity_by_human",
         "mode": "fiat",
@@ -281,7 +281,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:d2dcaed6c5d00c182c4cf024f473a1bfa9368d8e801f01bc2b2c2278c4c4e021",
+      "view_hash": "sha256:40160225957206dcd5fc670942b41fa6b5f1e7cdf2cc396eaad30be568ecad40",
       "local": {
         "id": "browser_review_sound",
         "mode": "structure",
@@ -348,7 +348,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:e6cd9b671153e941da9a042d256a66d744fe9abc7264b854ca31c4bfe62d59c8",
+      "view_hash": "sha256:a2f8e7f6e128f41a6a57a364fb857bb1eb89724dcc767f87715b7ba1a6c60d73",
       "local": {
         "id": "description_is_contract",
         "mode": "structure",
@@ -405,7 +405,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:dc01f6ed70c362aa618ecfe057c44f871b7a47b1c7038508209fdbee69ebb0af",
+      "view_hash": "sha256:df0606cf41027acff8da1c1c92472846e280aa34137da5348fd7fabb7f8ff0dc",
       "local": {
         "id": "edit_cost_proportional",
         "mode": "structure",
@@ -459,7 +459,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:3ce150c257326674e427ad1e776390907873433534d54c51ff425f613b04e46b",
+      "view_hash": "sha256:1eb8613addc585688911c449b02be170f50be44e78ccf586056fd7a051b7d65b",
       "local": {
         "id": "eval_reproducible",
         "mode": "fiat",
@@ -506,7 +506,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:302d69dcfe333f47d75964ecacb6a98a80eb832598e8e3aa9867d59acc2627b1",
+      "view_hash": "sha256:3a8e52dc4b0a28e7d7e45926d224bc09e58d6e62391cc9244df9cd3d13aefa52",
       "local": {
         "id": "git_hosting_intact",
         "mode": "fiat",
@@ -539,7 +539,7 @@
         "state": "established"
       },
       "review": null,
-      "view_hash": "sha256:600fd4f9a86d398c5baf0ec32df572ee80bd35f21490fb08bea2eebe40b434c4",
+      "view_hash": "sha256:bb547dd6a162c8bb1e37dd1664af19cfa2fa4870ecf9e09f4d256b66d618664a",
       "local": {
         "id": "hash_vectors_replay",
         "mode": "bind",
@@ -584,7 +584,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:4a9b577b3e147674e9d1b3744f018c596eb433c607ddab8d9f00af25a5418982",
+      "view_hash": "sha256:e7fee15304ad9cbd3ea395e2d20071c02fdd275b03effba4b906da0ba52e3731",
       "local": {
         "id": "hold_survives_edits",
         "mode": "fiat",
@@ -624,7 +624,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:ec3a23497c74ddf352f7336ab2310724c9c2dffeb9b2511a6f8687cb551122c0",
+      "view_hash": "sha256:13dd6101fe0803535cc1c8bf527f02ca53680215ae769f41ccbe1cf62a86b47c",
       "local": {
         "id": "id_not_in_contract",
         "mode": "fiat",
@@ -667,7 +667,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:47095a54b940568f766347115366ee685996f3359f8eb193d1cc7768fe4f3a8f",
+      "view_hash": "sha256:de2235c7371cf13f11422e1e8a9f9b1f9d029e1422089da90ada24d8a3e4d2a4",
       "local": {
         "id": "inka_ok",
         "mode": "objective",
@@ -736,7 +736,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:9b67d66e3f181ccdc953c4af211febe914164da636d288f1cedec6ea9a240b52",
+      "view_hash": "sha256:5545eb00c168ae952f92dd92bd0a6b43bc143be7cc833bf517793823057b9c2b",
       "local": {
         "id": "invalidation_exact",
         "mode": "structure",
@@ -800,7 +800,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:30f93dd875fedaf5848291ebbe25392fb2655b111b477dfeb7b4db4431ed6237",
+      "view_hash": "sha256:3b785553bb8c5562f11e576ad5d7fae8371a6a8af878ad403236a63bc771bcaf",
       "local": {
         "id": "labels_cover_reality",
         "mode": "fiat",
@@ -840,7 +840,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:15304c92a900c45afc3294d31a61bc847c3afcdca7bf1dac95056f53302213ee",
+      "view_hash": "sha256:3f7f50d904d388da80d9fd8813b9efdbdd881f5179937ecde4956195d9dedd1f",
       "local": {
         "id": "lint_flags_leaky_contracts",
         "mode": "fiat",
@@ -887,7 +887,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:8df0d24128ba720a22a3bc3b3e1f5eca2f8154d2e1f5b89d2604932753753fad",
+      "view_hash": "sha256:7f3aab44e76fd15667bcefc25fbc93ffd018b34152877b9fd2c747d835fbd845",
       "local": {
         "id": "local_view_binding",
         "mode": "fiat",
@@ -936,7 +936,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:d8dfca6f9d5f563b66163691e47276270cf34acdabe60161ed85d64a22370782",
+      "view_hash": "sha256:d56124813887226d9ef6100b9eee0808a8963cc66f2a85f21763125218bff32e",
       "local": {
         "id": "local_view_hash_sound",
         "mode": "fiat",
@@ -983,7 +983,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:dafdd49efd9ec31efc77bc09c538f2663ce1278acad53f74bc10bb2ae866525c",
+      "view_hash": "sha256:a8bfe21aa82531a35b989c2d1433b920539e407ebbe02c627e94eb9849fa0165",
       "local": {
         "id": "log_tamper_evident",
         "mode": "fiat",
@@ -1030,7 +1030,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:5b0881777d97861d0728582163ecb041b8ee25c0ae6dd8a0d3180951d61d8fb8",
+      "view_hash": "sha256:bbe53dbd755d3c65ce876b768aa830c41f388f883e24d24e1f7039ef53d83011",
       "local": {
         "id": "policy_is_reviewable",
         "mode": "fiat",
@@ -1077,7 +1077,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:8b25a093c007bcfe4db30f6b311f520e8b317212678423b844ed14cd3acc28f5",
+      "view_hash": "sha256:b0aac4595e74358cdf868a35eb1766921fc3c9bf2974945d20497c06bb7c21b8",
       "local": {
         "id": "queue_minimizes_friction",
         "mode": "fiat",
@@ -1130,7 +1130,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:d8e254ccce08ef2a32485ce12a3db634c15e19f3c0dbd74c7de19d1a3fba2e8b",
+      "view_hash": "sha256:6bddd69154ff47c3f4af1560dc2ec63f6fd82e18d838a6b64e0e59bdf66b59b6",
       "local": {
         "id": "records_auditable",
         "mode": "structure",
@@ -1202,7 +1202,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:854957c1bdd081ec9ebac18a2680df196961b79dbdd964412eb2977f411dda3d",
+      "view_hash": "sha256:0fef958ffe717e0680c6a8dda81dc256e256e224575ee162bb46b0111304c290",
       "local": {
         "id": "surface_edits_free",
         "mode": "structure",
@@ -1258,7 +1258,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:c998b416e0904d800faff3b8fe6e3625b2880ebd3f069e5db2d60f30d9228e29",
+      "view_hash": "sha256:e0f2bfb64c11317877f9ccc55f09a26bef48119e145c81c77b36593cccda12da",
       "local": {
         "id": "target_unswappable",
         "mode": "structure",
@@ -1311,7 +1311,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:b3cb4d9e46bcb787c6d81ce61ae92e55395e7997c215b93c22d20962bc1a732d",
+      "view_hash": "sha256:c14e2b490c6c1e6506dcf62ca60815592c838aa1592127653bdf24f414dc1a81",
       "local": {
         "id": "truth_validity_separated",
         "mode": "structure",
@@ -1370,7 +1370,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:c3a1a0f515b3fc5d9057d8c7cc051ed5340e9bb83b8b31880aedf98f8b0b83eb",
+      "view_hash": "sha256:b2db29ff0419300e2eee4a2e1f515f124242550494f5a15dae4d14ebddd20ec9",
       "local": {
         "id": "verification_truth_by_machine",
         "mode": "fiat",
@@ -1417,7 +1417,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:53e741230a771643b6754f7870160fbebfd90396b9e2dbc2482f88b608b82f44",
+      "view_hash": "sha256:48d5e2a2e29f6c19d233a90eddc501a0ea34c1157db6dbf668f9fa6061017c41",
       "local": {
         "id": "web_binds_hash_on_screen",
         "mode": "fiat",
@@ -1464,7 +1464,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:d067114457a8a4851048e5361a764b640d9c3d354cafcee78ecb61fb83b6ca2b",
+      "view_hash": "sha256:3d4a46b94a5ef7de3c5493fb5f9b8946780864fbb746e070c8ed9227665f9b42",
       "local": {
         "id": "web_identity_is_servers",
         "mode": "fiat",
@@ -1511,7 +1511,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:a3cf4610643008a00ae3e3b44e0d5e222f935e3dc655ae614a52619dd8700810",
+      "view_hash": "sha256:9e280dca889f31273efa97a2c63c8e8fcc2d7f8512fe0cd81eea049c95d62fdc",
       "local": {
         "id": "web_only_own_pages_record",
         "mode": "fiat",
@@ -1558,7 +1558,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:16c722ebe07fd7bd6b5e075dcbfda151c2650584dbaedb1146cef8983e5ef4a7",
+      "view_hash": "sha256:0c6b3f3c588c4abd2676010ef778b363ca0460f4cd1280500eb473986627fb90",
       "local": {
         "id": "web_shows_whole_local_view",
         "mode": "fiat",
@@ -1695,6 +1695,7 @@
   "failing_holds": [],
   "left_out": [],
   "policy_not_formal": null,
+  "policy_version": "sha256:bde1864ceab22d65469688cc958ea31a82e03270dc66d9c42c6144bedd286887",
   "warnings": [],
   "deadlines": {
     "offered": [

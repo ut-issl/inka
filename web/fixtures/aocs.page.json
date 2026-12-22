@@ -28,7 +28,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:d355bfcc8214350e7ec5f5f838814cc4966b0cf06d7c6d690f29def37dd8e634",
+      "view_hash": "sha256:a325c22316de2a98b3233a0bb82c8516b0f67fe15326c7ce34165d21849ccafd",
       "local": {
         "id": "actuator_authority_ok",
         "mode": "bind",
@@ -79,7 +79,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:5e34d74eac137363db1b123b41c55b8bc763363aa9107b91a25b48a44f134c36",
+      "view_hash": "sha256:cd6dba5dfd739539af516619293a9d593a29efcd4191859c0a6b87e26fcdd6da",
       "local": {
         "id": "aocs_ok",
         "mode": "objective",
@@ -143,7 +143,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:7601497cd67d25cb2fac778c38af60e07ad969fdc1df6b7b001696d448daf60b",
+      "view_hash": "sha256:9c313552fa2a6e353a03005cfec7cfde9ab012045a2c0c0c46f1ff27546ccf6a",
       "local": {
         "id": "attitude_knowledge_ok",
         "mode": "bind",
@@ -191,7 +191,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:6e399341a4c43e81e001a06f6be47afe4bc50ea19e81b3b6bc9454ca05837086",
+      "view_hash": "sha256:fbc89627ee863e0df2f88822a31266fa60663bc5f1889be062d95e8acbb42408",
       "local": {
         "id": "control_law_ok",
         "mode": "bind",
@@ -239,7 +239,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:17b0b836b435cfc42fd3858642c3a8adbb64e5b0bc329782eacd31144d377d9f",
+      "view_hash": "sha256:fdaaa5f150a4a29483c5f23a74844f80888f53785aa71d0459c9d463e5ea4451",
       "local": {
         "id": "detumble_convergence_ok",
         "mode": "bind",
@@ -293,7 +293,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:d806e7528e6181be50f515ff33ea3010c9bab9ade1200dabd3d5f675a350c9fd",
+      "view_hash": "sha256:7b92c89d65c3d56623c3d4f19c9e37725f09053234effc393a7ca4797faaa5cb",
       "local": {
         "id": "detumble_ok",
         "mode": "structure",
@@ -353,7 +353,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:3f9d418cb255c3bc7e56bf7a72c00e28719e99f10c8a0690d2c00af16e9f7cd8",
+      "view_hash": "sha256:a3af0f6dbed420e22b21324b6d5a0aca3bd32fbdd002097df6653ebfd0111644",
       "local": {
         "id": "disturbance_model_valid",
         "mode": "fiat",
@@ -393,7 +393,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:27a7617a97bcd61d72c4db6ccef2532e9a6117e0878f08988ebb88942e3f5874",
+      "view_hash": "sha256:4f81ac70a9550d2c4a8d307ae9c9dbffb0d226abd0b7a82e8df490438375b742",
       "local": {
         "id": "fdir_transition_ok",
         "mode": "fiat",
@@ -440,7 +440,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:ff59976dedc525b2a7efc97f76c325d0f2f99ace9c04a2e2c57b5526ddcfd7f5",
+      "view_hash": "sha256:3d346506b6272ffc303585a84019fa56071c5156c034e0e883f35c7939ef6b9f",
       "local": {
         "id": "mass_properties_valid",
         "mode": "fiat",
@@ -491,7 +491,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:a68829c64cffa97906c444c0656e922a719d7385e68df1076c23354a60224e5b",
+      "view_hash": "sha256:1a8368ec1451fb6be257f6d7bc773d3fe9a24339b8daca025c43b02b53f1fd33",
       "local": {
         "id": "momentum_ok",
         "mode": "structure",
@@ -550,7 +550,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:c292a5ac5ef9da6590f3aee1ae20c14849af16f023e1af95ad93197b5e641c41",
+      "view_hash": "sha256:b0856f98225528b83062f445fbc726b0975bd54fe7f66548e64708acc8f21deb",
       "local": {
         "id": "mtq_authority_ok",
         "mode": "fiat",
@@ -605,7 +605,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:ac5469475f917f2550d9da2a2a9cf26e22cd8c60bbae200e96f812cc68b63ea0",
+      "view_hash": "sha256:0935f61dc13f231e7912f1e5250f45d17edf8bfe053204c5f9f14b7b7d0b006b",
       "local": {
         "id": "pointing_ok",
         "mode": "structure",
@@ -674,7 +674,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:1f93c1e16c074ff3a5f5211e2be8e42ab56df410a52431d8cb8aa1be493f7a16",
+      "view_hash": "sha256:824c1749667d5ead629d18fc7b63b0ec28fa82f27ab7cbfbf061979092ba2a52",
       "local": {
         "id": "rate_sensor_available",
         "mode": "fiat",
@@ -720,7 +720,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:26d4483daa7a17d2c6252fd277f00111b9bdc9c5f83cd6475bd12ca9944d210c",
+      "view_hash": "sha256:4776228f6bae15c4d9bbb37276ce95d76d0a490870e53d067fcb70275b034f42",
       "local": {
         "id": "safe_mode_ok",
         "mode": "structure",
@@ -779,7 +779,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:55882e844da04186476d9e02ed92e9c9059576c9a147125b78fc65a70f658b3e",
+      "view_hash": "sha256:4e111d725f9a2a5d78abccf9076f8138a9444aefb3ce1ac83fa15a01b3e60fc9",
       "local": {
         "id": "safemode_power_positive",
         "mode": "fiat",
@@ -819,7 +819,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:9ddc97d433ae73e641edfdc29feab9a3567582760ab1c82e7d36fa2055e38446",
+      "view_hash": "sha256:9d39b44593b7849583acc2409c4a5b812f1481979d267e191320bfde44129916",
       "local": {
         "id": "sun_pointing_stable",
         "mode": "bind",
@@ -867,7 +867,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:1a095ece0b4ed262cf362ebf7a787da7a2bc9c5c390d87c4b792cb44321ddee8",
+      "view_hash": "sha256:c646b787da6c41946d34810fba2a6ef885f22dd8fdab798b6611168abf31d90e",
       "local": {
         "id": "unloading_plan_ok",
         "mode": "fiat",
@@ -964,6 +964,7 @@
   "failing_holds": [],
   "left_out": [],
   "policy_not_formal": null,
+  "policy_version": "sha256:824df56b6408c73c77233e45afec536943eaf8f0067865f4b92f01933b48d0b6",
   "warnings": [],
   "deadlines": {
     "offered": [

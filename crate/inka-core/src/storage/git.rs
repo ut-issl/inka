@@ -972,7 +972,7 @@ mod tests {
         let root = tempfile::tempdir().expect("a directory");
         let repo = root.path().join("repo");
         git(root.path(), &["init", "--quiet", "repo"]);
-        let manifest = "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+        let manifest = "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n\
                         [policy]\nfile = \"project.inkapolicy\"\n";
         std::fs::write(repo.join("inka.toml"), manifest).expect("the file writes");
         std::fs::write(repo.join("project.inkapolicy"), "").expect("the file writes");

@@ -1,9 +1,5 @@
 [project]
 name = "mixed"
 
-[phases]
-order = ["P0"]
-current = "P0"
-
 [values]
 files = []

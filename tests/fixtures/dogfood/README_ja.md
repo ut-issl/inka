@@ -12,7 +12,8 @@ inka 自身の設計主張を inka DSL で書いたもの(ut-issl/inka#6)。
 
 | ファイル | 内容 |
 | --- | --- |
-| `inka.toml` | プロジェクト定義: フェーズの全順序と現在値、値ファイルの指定 |
+| `inka.toml` | プロジェクト定義: ポリシーのファイルと値ファイルの指定 |
+| `project.inkapolicy` | ポリシー: フェーズの全順序と現在値。`shimomura` が受け入れ済み |
 | `values.toml` | description の `{$var}` から参照される値 |
 | `argument/` | 論証本体。規約で配下の `*.inka` がすべて読まれる |
 | `argument/objective.inka` | ルート: 4本の枝への分解 |

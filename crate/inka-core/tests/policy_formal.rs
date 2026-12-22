@@ -23,7 +23,7 @@ use inka_core::review::{DecideError, Operation};
 use inka_core::storage::WorkingTree;
 
 mod common;
-use common::format2::{Project, good, reasons};
+use common::format3::{Project, good, reasons};
 
 /// `root` rests on `cell`, a `#power` node.
 const ARGUMENT: &str = "\
@@ -64,7 +64,7 @@ fn project(policy: &str) -> Project {
     let project = Project::new(&[ARGUMENT.to_owned()]);
     fs::write(
         project.dir.path().join("inka.toml"),
-        "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n\
          [policy]\nfile = \"project.inkapolicy\"\n",
     )
     .expect("the manifest writes");

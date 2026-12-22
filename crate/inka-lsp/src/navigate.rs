@@ -292,11 +292,7 @@ mod tests {
     use super::*;
     use inka_core::project::load_project;
 
-    const MANIFEST: &str = concat!(
-        "[project]\nname = \"t\"\n\n",
-        "[phases]\norder = [\"P0\", \"P1\"]\ncurrent = \"P0\"\n\n",
-        "[values]\nfiles = []\n",
-    );
+    const MANIFEST: &str = "[project]\nname = \"t\"\n\n[values]\nfiles = []\n";
 
     fn scenario() -> (tempfile::TempDir, Project) {
         let temp = tempfile::tempdir().expect("temp dir");
@@ -372,14 +368,10 @@ mod tests {
 
     #[test]
     fn an_entry_of_defeaters_is_a_reference_like_an_entry_of_supporters() {
-        // Arrange: the scenario as a project of format 2, with `leaf` also
+        // Arrange: the scenario, with `leaf` also
         // listed as a defeater of a counterclaim.
         let (temp, _) = scenario();
-        std::fs::write(
-            temp.path().join("inka.toml"),
-            MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
-        )
-        .expect("manifest");
+        std::fs::write(temp.path().join("inka.toml"), MANIFEST).expect("manifest");
         let doubt = "fiat doubt {\n  ```\n  no\n  ```\n  defeaters: leaf\n}\n";
         std::fs::write(temp.path().join("argument/c.inka"), doubt).expect("c.inka");
         let project = load_project(temp.path()).result.expect("the project loads");

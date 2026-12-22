@@ -81,8 +81,21 @@ fn an_unsaved_edit_is_diagnosed_and_a_fix_clears_it() {
 
 #[test]
 fn an_undeclared_until_phase_is_reported_at_the_phase_name() {
-    // Arrange: the manifest declares only `P0`.
-    let (_temp, argument) = scenario_project();
+    // Arrange: the policy declares only `P0`.
+    let (temp, argument) = scenario_project();
+    std::fs::write(
+        temp.path().join("inka.toml"),
+        format!(
+            "{}\n[policy]\nfile = \"project.inkapolicy\"\n",
+            common::MANIFEST
+        ),
+    )
+    .expect("manifest");
+    std::fs::write(
+        temp.path().join("project.inkapolicy"),
+        "phases { P0 }\ncurrent P0\n",
+    )
+    .expect("policy");
     let uri = uri_of(&argument);
     let client = Client::start();
     let typo = CLEAN_ARGUMENT.replace(
@@ -101,7 +114,7 @@ fn an_undeclared_until_phase_is_reported_at_the_phase_name() {
     assert_eq!(diagnostic.severity, Some(DiagnosticSeverity::ERROR));
     assert_eq!(
         diagnostic.message,
-        "unknown phase `P9` in `until:`; phases.order lists `P0`"
+        "unknown phase `P9` in `until:`; the `phases` of the policy lists `P0`"
     );
     assert_eq!(
         diagnostic.range,

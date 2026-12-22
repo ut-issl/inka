@@ -11,7 +11,8 @@ Japanese version: [README_ja.md](README_ja.md)
 
 | File | Content |
 | --- | --- |
-| `inka.toml` | Project definition; phases are satellite-development BBM / EM / FM (current = EM) |
+| `inka.toml` | Project definition; names the policy file |
+| `project.inkapolicy` | The policy: the phases BBM / EM / FM (current EM); accepted by `aocs-lead` |
 | `values.toml` | Eight requirement/condition values (pointing accuracy, tip-off rate, margins, …) |
 | `argument/objective.inka` | Root: control performance and vehicle safety |
 | `argument/pointing.inka` | Branch 1: pointing performance (#mission); three binds |

@@ -793,8 +793,8 @@ pub fn check_with(project: &Project, single_points: bool) -> Diagnostics {
         project.manifest.project.format,
     ));
     let mut warnings = [project.source_warnings.clone(), warnings].concat();
-    // The policy of a project of format 3 is checked against the argument
-    // it applies to. The sides are those the errors of the graph leave
+    // The policy of the project is checked against the argument it applies
+    // to. The sides are those the errors of the graph leave
     // certain: a block on both sides, on none, or with a duplicated id has
     // none.
     if let Some(policy) = &project.policy {
@@ -808,11 +808,6 @@ pub fn check_with(project: &Project, single_points: bool) -> Diagnostics {
         );
         errors.extend(found.errors);
         warnings.extend(found.warnings);
-    }
-    if project.manifest.project.format.is_experimental() {
-        warnings.push(Warning::unanchored(
-            "format 3 is experimental: it is built a piece at a time",
-        ));
     }
     Diagnostics { errors, warnings }
 }

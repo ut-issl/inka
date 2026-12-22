@@ -424,19 +424,11 @@ mod tests {
 
     /// Loads a one-file project around `argument` and hands back its tokens.
     fn tokens_of(argument: &str) -> SemanticTokens {
-        tokens_in("", argument)
-    }
-
-    /// As [`tokens_of`], in a project whose `[project]` table also holds
-    /// `project_keys`.
-    fn tokens_in(project_keys: &str, argument: &str) -> SemanticTokens {
         let temp = tempfile::tempdir().expect("temp dir");
         std::fs::create_dir_all(temp.path().join("argument")).expect("argument dir");
         std::fs::write(
             temp.path().join("inka.toml"),
-            format!(
-                "[project]\nname = \"t\"\n{project_keys}\n[phases]\norder = [\"P0\"]\ncurrent = \"P0\"\n\n[values]\nfiles = []\n"
-            ),
+            "[project]\nname = \"t\"\n\n[values]\nfiles = []\n",
         )
         .expect("manifest");
         std::fs::write(temp.path().join("argument/a.inka"), argument).expect("argument");
@@ -453,15 +445,12 @@ mod tests {
 
     #[test]
     fn a_defeaters_entry_is_a_type_reference_like_a_supporters_one() {
-        // Arrange & Act: a project of format 2; `doubt` is named on line 5.
-        let tokens = tokens_in(
-            "format = 2\n",
-            concat!(
-                "objective root {\n  ```\n  ok\n  ```\n  supporters: leaf\n  defeaters: doubt\n}\n",
-                "fiat leaf {\n  ```\n  ok\n  ```\n}\n",
-                "fiat doubt {\n  ```\n  no\n  ```\n}\n",
-            ),
-        );
+        // Arrange & Act: `doubt` is named on line 5.
+        let tokens = tokens_of(concat!(
+            "objective root {\n  ```\n  ok\n  ```\n  supporters: leaf\n  defeaters: doubt\n}\n",
+            "fiat leaf {\n  ```\n  ok\n  ```\n}\n",
+            "fiat doubt {\n  ```\n  no\n  ```\n}\n",
+        ));
 
         // Assert: the token after the `leaf` reference is on the next line,
         // at the column of `doubt`, five columns long, a type, and no

@@ -1,4 +1,4 @@
-//! Subprocess tests for the records of a project of format 2: what
+//! Subprocess tests for the records of a project: what
 //! `inka review` writes under `records/`, what `inka eval` reads back and
 //! says about what it does not count, and what `inka check` says about the
 //! store.
@@ -13,6 +13,7 @@ use assert_cmd::Command;
 use inka_core::identity::Provider;
 use inka_core::identity::test_issuer::{self, Grant};
 use inka_core::record::v2::{Record, RecordFields};
+use inka_core::record::v3::NodeFields;
 use predicates::prelude::*;
 use serde_json::Value;
 
@@ -30,14 +31,14 @@ fn inka() -> Command {
     command
 }
 
-/// A project of format 2: `root` rests on `leaf` and `twin`, which say the
-/// same thing and so have the same local view, and is argued against by
-/// `doubt`, which is answered by `answer`.
+/// A project without a policy: `root` rests on `leaf` and `twin`, which say the
+/// same thing under the same tags and so have the same local view, and is
+/// argued against by `doubt`, which is answered by `answer`.
 fn project() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("a temp dir creates");
     fs::write(
         dir.path().join("inka.toml"),
-        "[project]\nname = \"records-v2\"\nformat = 2\n\n[phases]\norder = [\"M0\", \"M1\"]\ncurrent = \"M0\"\n\n[values]\nfiles = []\n",
+        "[project]\nname = \"records\"\n\n[values]\nfiles = []\n",
     )
     .expect("the manifest writes");
     fs::create_dir(dir.path().join("argument")).expect("the argument directory creates");
@@ -45,7 +46,7 @@ fn project() -> tempfile::TempDir {
         dir.path().join("argument/arg.inka"),
         "objective root #mission {\n    ```\n    the root claim\n    ```\n    supporters:\n        leaf,\n        twin\n    defeaters: doubt\n}\n\n\
          fiat leaf #given #mass {\n    ```\n    taken as given\n    ```\n}\n\n\
-         fiat twin {\n    ```\n    taken as given\n    ```\n}\n\n\
+         fiat twin #mass #given {\n    ```\n    taken as given\n    ```\n}\n\n\
          fiat doubt {\n    ```\n    the claim is too strong\n    ```\n    defeaters: answer\n}\n\n\
          fiat answer {\n    ```\n    the claim is as strong as the evidence\n    ```\n}\n",
     )
@@ -110,12 +111,12 @@ fn an_acceptance_is_written_to_records_as_an_accept_or_a_resolved_by_the_side() 
         .success()
         .stdout("recorded resolved of fiat:doubt in records/alice.jsonl\n");
 
-    // Assert: v2 records, unsigned, under `records/` and nowhere else.
+    // Assert: records v3, unsigned, under `records/` and nowhere else.
     assert!(!dir.path().join("approvals").exists());
     let records = lines(dir.path(), "alice");
     assert_eq!(records.len(), 2);
     let leaf = &records[0];
-    assert_eq!(leaf["v"], 2);
+    assert_eq!(leaf["v"], 3);
     assert_eq!(leaf["target"], "fiat:leaf");
     assert_eq!(leaf["side"], "pro");
     assert_eq!(leaf["label"], "accept");
@@ -123,8 +124,9 @@ fn an_acceptance_is_written_to_records_as_an_accept_or_a_resolved_by_the_side() 
     assert_eq!(leaf["re"], Value::Null);
     assert_eq!(leaf["ancestors"], serde_json::json!([["root", "leaf"]]));
     assert_eq!(leaf["tags"], serde_json::json!(["given", "mass"]));
-    assert_eq!(leaf["approver"], "alice");
-    assert_eq!(leaf["phase"], "M0");
+    assert_eq!(leaf["reviewer"], "alice");
+    // The project has no policy, and so no phase.
+    assert_eq!(leaf["phase"], Value::Null);
     assert_eq!(leaf["frontend"], "review-args");
     for field in ["key_id", "sig", "cert", "until", "policy_hash"] {
         assert_eq!(leaf[field], Value::Null, "{field}");
@@ -149,7 +151,7 @@ fn an_email_address_given_with_as_is_an_approver() {
 
     // Assert: read back from that file, and counted.
     let records = lines(dir.path(), email);
-    assert_eq!(records[0]["approver"], email);
+    assert_eq!(records[0]["reviewer"], email);
     inka()
         .arg("eval")
         .arg(dir.path())
@@ -201,8 +203,8 @@ fn a_name_entered_in_another_case_is_the_same_approver_with_one_file_and_both_sp
     assert_eq!(files, ["alice@example.com.jsonl"]);
     let records = lines(dir.path(), "alice@example.com");
     assert_eq!(records.len(), 2);
-    assert_eq!(records[0]["approver"], "alice@example.com");
-    assert_eq!(records[1]["approver"], "Alice@Example.com");
+    assert_eq!(records[0]["reviewer"], "alice@example.com");
+    assert_eq!(records[1]["reviewer"], "Alice@Example.com");
     // And the store reads: a record under the other spelling sits in the
     // approver's file, and both are counted. The verdict is there, so a
     // store that could not be read does not pass for one that says nothing
@@ -301,10 +303,12 @@ fn a_hold_on_a_text_that_stands_under_two_parents_is_recorded_as_two_and_says_so
 
     // Each is a hold of its own: releasing one leaves the other in force.
     let written = fs::read_to_string(dir.path().join("records/bob.jsonl")).expect("reads");
-    let first = inka_core::record::v2::Record::from_line(written.lines().next().expect("a line"))
-        .expect("a record")
-        .id()
-        .to_string();
+    let first = serde_json::from_str::<inka_core::record::v2::Record>(
+        written.lines().next().expect("a line"),
+    )
+    .expect("a record")
+    .id()
+    .to_string();
     review(dir.path(), "bob")
         .args(["--release", &first, "--comment", "given after all"])
         .assert()
@@ -501,9 +505,11 @@ fn accepting_everything_is_read_back_and_a_hold_stops_every_node_with_the_held_t
         .args(["leaf", "--hold", "--comment", "not given at all"])
         .assert()
         .success();
-    let hold = inka_core::record::v2::Record::from_line(&lines(dir.path(), "bob")[0].to_string())
-        .expect("the hold reads")
-        .id();
+    let hold = serde_json::from_str::<inka_core::record::v2::Record>(
+        &lines(dir.path(), "bob")[0].to_string(),
+    )
+    .expect("the hold reads")
+    .id();
     inka()
         .arg("eval")
         .arg(dir.path())
@@ -594,8 +600,67 @@ fn a_directory_of_format_1_records_is_not_read_and_not_mentioned() {
 }
 
 #[test]
+fn a_record_v2_under_records_is_refused_and_told_how_to_move() {
+    // Arrange: an accept as `inka review` writes it, and the same judgement
+    // by bob as format 2 wrote it, in his file.
+    let dir = project();
+    accept(dir.path(), "alice", "leaf").success();
+    let written = serde_json::from_str::<Record>(&lines(dir.path(), "alice")[0].to_string())
+        .expect("the accept reads");
+    let fields = fields_of(&written);
+    let of_v2 = Record::new(RecordFields {
+        target: fields.target,
+        view_hash: fields.view_hash,
+        side: fields.side,
+        label: fields.label,
+        comment: fields.comment,
+        re: fields.re,
+        ancestors: fields.ancestors,
+        tags: fields.tags,
+        approver: "bob".to_owned(),
+        timestamp: fields.timestamp,
+        phase: "M0".to_owned(),
+        until: fields.until,
+        policy_hash: fields.policy_hash,
+        frontend: fields.frontend,
+        signature: None,
+    })
+    .expect("a record v2");
+    fs::write(
+        dir.path().join("records/bob.jsonl"),
+        format!("{}\n", serde_json::to_string(&of_v2).expect("JSON")),
+    )
+    .expect("the record writes");
+
+    // Act & Assert: every command that reads the store names the line and
+    // says how to move, and nothing more is recorded into it.
+    let refused = || {
+        predicate::str::contains("bob.jsonl:1:").and(predicate::str::contains(
+            inka_core::manifest::RECORD_V2_MOVED,
+        ))
+    };
+    inka()
+        .arg("eval")
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .code(1)
+        .stdout("")
+        .stderr(refused());
+    review(dir.path(), "carol")
+        .arg("--list")
+        .assert()
+        .failure()
+        .stderr(refused());
+    accept(dir.path(), "carol", "twin")
+        .failure()
+        .stderr(refused());
+    assert!(!dir.path().join("records/carol.jsonl").exists());
+}
+
+#[test]
 fn a_v1_record_under_records_is_rejected_naming_the_version() {
-    // Arrange: the same line, moved to where format 2 keeps its records.
+    // Arrange: the same line, moved to where the records are kept.
     let dir = project();
     fs::create_dir(dir.path().join("records")).expect("the directory creates");
     fs::write(
@@ -608,7 +673,7 @@ fn a_v1_record_under_records_is_rejected_naming_the_version() {
     // and nothing more is recorded into a store that does not read.
     let rejected = || {
         predicate::str::contains("alice.jsonl:1:").and(predicate::str::contains(
-            "record version 1 is not supported",
+            "record version 1 is not read: this inka reads the record v3",
         ))
     };
     inka()
@@ -637,7 +702,7 @@ fn a_hold_outlives_an_edit_and_a_removal_and_ends_with_a_release() {
         .assert()
         .success();
     let hold = lines(dir.path(), "bob").remove(0);
-    let id = inka_core::record::v2::Record::from_line(&hold.to_string())
+    let id = serde_json::from_str::<inka_core::record::v2::Record>(&hold.to_string())
         .expect("the hold reads")
         .id()
         .to_string();
@@ -695,7 +760,7 @@ fn a_hold_outlives_an_edit_and_a_removal_and_ends_with_a_release() {
     release["label"] = "release".into();
     release["comment"] = "the answer was withdrawn".into();
     release["re"] = id.into();
-    release["approver"] = "carol".into();
+    release["reviewer"] = "carol".into();
     release["timestamp"] = "2026-12-09T00:00:00Z".into();
     fs::write(
         dir.path().join("records/carol.jsonl"),
@@ -972,12 +1037,18 @@ fn review_lists_a_bind_past_its_until_without_evidence_with_both_reasons_one_to_
          bind tested {{\n    ```\n    the margin holds\n    ```\n    test: \"{test}\"\n    until: M0\n}}\n"
     ));
     let manifest = dir.path().join("inka.toml");
-    let in_m0 = fs::read_to_string(&manifest).expect("reads");
+    let without_a_policy = fs::read_to_string(&manifest).expect("reads");
     fs::write(
         &manifest,
-        in_m0.replace("current = \"M0\"", "current = \"M1\""),
+        format!("{without_a_policy}\n[policy]\nfile = \"project.inkapolicy\"\n"),
     )
     .expect("writes");
+    fs::write(
+        dir.path().join("project.inkapolicy"),
+        "phases { M0, M1 }\n\ncurrent M1\n",
+    )
+    .expect("writes");
+    common::found_policy(dir.path(), "founder");
 
     // Act / Assert: the deadline, then the evidence, as `inka eval` gives
     // them, each on a line of its own.
@@ -1095,26 +1166,10 @@ fn a_node_no_objective_reaches_takes_no_record() {
 }
 
 /// The fields of `record`, to build another from.
-fn fields_of(record: &Record) -> RecordFields {
-    RecordFields {
-        target: record.target().clone(),
-        view_hash: record.view_hash(),
-        side: record.side(),
-        label: record.label(),
-        comment: record.comment().map(str::to_owned),
-        re: record.re(),
-        ancestors: record.ancestors().to_vec(),
-        tags: record.tags().to_vec(),
-        approver: record.approver().to_owned(),
-        timestamp: record.timestamp().clone(),
-        phase: record
-            .phase()
-            .expect("a record v2 names its phase")
-            .to_owned(),
-        until: record.until().map(str::to_owned),
-        policy_hash: record.policy_hash().map(str::to_owned),
-        frontend: record.frontend(),
+fn fields_of(record: &Record) -> NodeFields {
+    NodeFields {
         signature: None,
+        ..record.v3_fields().expect("a record v3")
     }
 }
 
@@ -1123,11 +1178,12 @@ fn fields_of(record: &Record) -> RecordFields {
 /// acceptance `inka review` wrote, whose file is then removed.
 fn signed_accept(dir: &Path) -> Record {
     accept(dir, "zed", "leaf").success();
-    let written = Record::from_line(&lines(dir, "zed")[0].to_string()).expect("the accept reads");
+    let written = serde_json::from_str::<Record>(&lines(dir, "zed")[0].to_string())
+        .expect("the accept reads");
     fs::remove_file(dir.join("records/zed.jsonl")).expect("the file is removed");
     test_issuer::signed(
-        RecordFields {
-            approver: "carol".to_owned(),
+        NodeFields {
+            reviewer: "carol".to_owned(),
             ..fields_of(&written)
         },
         "1001",
@@ -1166,7 +1222,7 @@ fn a_signed_record_whose_signature_does_not_verify_is_rejected_with_the_file_and
     // Arrange: the signed accept with a comment added after it was signed.
     let dir = project();
     let record = signed_accept(dir.path());
-    let changed = Record::new(RecordFields {
+    let changed = Record::new_v3(NodeFields {
         comment: Some("added afterwards".to_owned()),
         signature: record.signature().cloned(),
         ..fields_of(&record)
@@ -1219,7 +1275,7 @@ fn read_back(dir: &Path, approver: &str) -> Vec<Record> {
     lines(dir, approver)
         .iter()
         .map(|line| {
-            Record::from_line(&line.to_string())
+            serde_json::from_str::<Record>(&line.to_string())
                 .expect("the line reads")
                 .verified(&test_issuer::issuers())
                 .expect("the line verifies")

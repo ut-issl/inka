@@ -1,9 +1,10 @@
 {
   "kind": "fiat",
-  "description": "a 34 m antenna is scheduled for every pass",
+  "description": "The ground is given.",
   "deadline": null,
   "comments": {},
   "supporters": [],
   "defeaters": [],
-  "interface_hash": null
+  "interface_hash": null,
+  "tags": []
 }

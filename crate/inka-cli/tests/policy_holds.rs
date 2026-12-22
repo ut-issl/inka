@@ -32,7 +32,7 @@ fn project(rules: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("a temp dir creates");
     fs::write(
         dir.path().join("inka.toml"),
-        "[project]\nname = \"holds\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+        "[project]\nname = \"holds\"\n\n[values]\nfiles = []\n\n\
          [policy]\nfile = \"project.inkapolicy\"\n",
     )
     .expect("the manifest writes");

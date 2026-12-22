@@ -31,18 +31,16 @@ const ARGUMENT: &str = "objective root {\n    ```\n    the claim\n    ```\n    s
      fiat leaf {\n    ```\n    taken as given\n    ```\n    until: M2\n}\n\n\
      fiat doubt {\n    ```\n    the claim is too strong\n    ```\n}\n";
 
-fn project(format: u8, argument: &str) -> InMemory {
+fn project(argument: &str) -> InMemory {
     let storage = InMemory::new();
-    let line = if format == 1 {
-        String::new()
-    } else {
-        format!("format = {format}\n")
-    };
     storage.put(
         Path::new(PROJECT).join("inka.toml"),
-        format!(
-            "[project]\nname = \"t\"\n{line}\n[phases]\norder = [\"M1\", \"M2\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n"
-        ),
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    );
+    storage.put(
+        Path::new(PROJECT).join("project.inkapolicy"),
+        "phases { M1, M2 }\ncurrent M1\n",
     );
     storage.put(source(), argument);
     storage
@@ -226,7 +224,7 @@ fn is_formatted(storage: &InMemory) -> bool {
 #[test]
 fn a_defeater_is_written_after_the_block_it_argues_against_with_the_reviewers_hold() {
     // Arrange
-    let storage = project(2, ARGUMENT);
+    let storage = project(ARGUMENT);
 
     // Act: one on a block that lists none yet and has a deadline, one on a
     // block that lists one already.
@@ -304,7 +302,7 @@ fn a_defeater_is_written_after_the_block_it_argues_against_with_the_reviewers_ho
 #[test]
 fn a_hold_is_turned_into_a_defeater_and_released_in_the_same_write() {
     // Arrange: bob holds the leaf.
-    let storage = project(2, ARGUMENT);
+    let storage = project(ARGUMENT);
     let held = hold(&storage, "bob", "leaf", "nothing shows that it is given", 1);
     assert_eq!(
         node(&page(&storage, "carol"), "leaf")["holds"][0]["by"]["reviewer"],
@@ -355,7 +353,7 @@ fn a_hold_is_turned_into_a_defeater_and_released_in_the_same_write() {
 #[test]
 fn a_text_with_a_line_of_three_backticks_is_written_under_a_longer_fence() {
     // Arrange: a text that quotes a fence of its own.
-    let storage = project(2, ARGUMENT);
+    let storage = project(ARGUMENT);
     let quoted = "the claim quotes this:\n```\nnot the end of the text\n```\nand goes on";
 
     // Act
@@ -396,12 +394,10 @@ fn a_text_with_a_line_of_three_backticks_is_written_under_a_longer_fence() {
 #[test]
 fn a_defeater_with_a_deadline_that_has_passed_is_written_and_is_blocked_at_once() {
     // Arrange: the project is at M2, past M1.
-    let storage = project(2, ARGUMENT);
-    let manifest = Path::new(PROJECT).join("inka.toml");
-    let toml = String::from_utf8(storage.get(&manifest).expect("the manifest")).expect("UTF-8");
+    let storage = project(ARGUMENT);
     storage.put(
-        &manifest,
-        toml.replace("current = \"M1\"", "current = \"M2\""),
+        Path::new(PROJECT).join("project.inkapolicy"),
+        "phases { M1, M2 }\ncurrent M2\n",
     );
     let mut passed = defeater("leaf", "late", "it was due earlier");
     passed.until = Some("M1".to_owned());
@@ -426,7 +422,7 @@ fn a_defeater_with_a_deadline_that_has_passed_is_written_and_is_blocked_at_once(
 
 #[test]
 fn a_defeater_that_cannot_be_written_as_asked_writes_nothing() {
-    let storage = project(2, ARGUMENT);
+    let storage = project(ARGUMENT);
     let held = hold(&storage, "bob", "leaf", "not given", 1);
     let before = everything(&storage);
     let invalid = |raised: &Raise| -> String {
@@ -518,7 +514,7 @@ fn a_defeater_that_cannot_be_written_as_asked_writes_nothing() {
 #[test]
 fn a_source_edited_after_it_was_read_stops_the_write_of_the_defeater_and_its_hold() {
     // Arrange: the project is read, and then the source gains a line.
-    let storage = project(2, ARGUMENT);
+    let storage = project(ARGUMENT);
     let argument = load_argument_with(Path::new(PROJECT), &storage).expect("the project loads");
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
     let reviewer = Reviewer {
@@ -560,7 +556,7 @@ fn a_source_edited_after_it_was_read_stops_the_write_of_the_defeater_and_its_hol
 #[test]
 fn a_defeater_handed_to_the_rules_without_the_project_is_refused_and_writes_nothing() {
     // Arrange
-    let storage = project(2, ARGUMENT);
+    let storage = project(ARGUMENT);
     let argument = load_argument_with(Path::new(PROJECT), &storage).expect("the project loads");
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
     let reviewer = Reviewer {
@@ -599,7 +595,7 @@ fn a_defeater_handed_to_the_rules_without_the_project_is_refused_and_writes_noth
 fn a_defeater_is_not_written_on_a_node_that_is_not_on_the_side_it_was_shown_on() {
     // Arrange: `doubt` is a counterclaim, on the con side; the reviewer was
     // shown a node of that name on the pro side.
-    let storage = project(2, ARGUMENT);
+    let storage = project(ARGUMENT);
     let argument = load_argument_with(Path::new(PROJECT), &storage).expect("the project loads");
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
     let reviewer = Reviewer {
@@ -669,7 +665,7 @@ fn a_defeater_is_not_written_on_a_node_that_is_not_on_the_side_it_was_shown_on()
 #[test]
 fn a_hold_is_turned_into_a_defeater_only_on_a_node_it_is_in_force_on() {
     // Arrange: bob holds the root, and nothing holds the leaf.
-    let storage = project(2, ARGUMENT);
+    let storage = project(ARGUMENT);
     let held = hold(&storage, "bob", "root", "too strong", 1);
     let before = everything(&storage);
     let from_the_hold = |on: &str| Raise {
@@ -736,17 +732,9 @@ fn a_hold_is_turned_into_a_defeater_only_on_a_node_it_is_in_force_on() {
 
 #[test]
 fn a_deadline_is_not_written_with_a_phase_name_the_grammar_does_not_take() {
-    // Arrange: a phase the manifest takes and an `until:` cannot name.
-    let storage = project(2, ARGUMENT);
-    let manifest = Path::new(PROJECT).join("inka.toml");
-    let text = String::from_utf8(storage.get(&manifest).expect("held")).expect("text");
-    storage.put(
-        &manifest,
-        text.replace(
-            "order = [\"M1\", \"M2\"]",
-            "order = [\"M1\", \"M2\", \"phase three\"]",
-        ),
-    );
+    // Arrange: a name an `until:` cannot be written with. No phase of a
+    // policy has such a name, so it is refused as naming no phase.
+    let storage = project(ARGUMENT);
     assert!(inka_core::format::names_a_deadline("M2"));
     assert!(!inka_core::format::names_a_deadline("phase three"));
     assert!(!inka_core::format::names_a_deadline("M2 // later"));
@@ -769,7 +757,8 @@ fn a_deadline_is_not_written_with_a_phase_name_the_grammar_does_not_take() {
     // Assert
     assert_eq!(
         error.to_string(),
-        "the defeater is not written: `until:` cannot be written with the phase name `phase three`"
+        "the defeater is not written: `until: phase three` names no phase of the project, which \
+         has M1, M2"
     );
     assert_eq!(everything(&storage), before);
 }
@@ -777,7 +766,7 @@ fn a_deadline_is_not_written_with_a_phase_name_the_grammar_does_not_take() {
 #[test]
 fn a_hold_turned_into_a_defeater_by_a_signed_session_is_signed_throughout() {
     // Arrange: bob holds the leaf; carol signs with her device.
-    let storage = project(2, ARGUMENT);
+    let storage = project(ARGUMENT);
     let held = hold(&storage, "bob", "leaf", "nothing shows that it is given", 1);
     let key = test_issuer::device_key(7);
     let certificate = Grant {
@@ -817,12 +806,14 @@ fn a_hold_turned_into_a_defeater_by_a_signed_session_is_signed_throughout() {
             .is_some_and(|signer| signer.same_reviewer(device.signer()))
     };
     assert!(written.iter().all(own));
-    let read = records::load_dir_to_record_with(
+    let read = records::load_to_record_with(
         &Path::new(PROJECT).join(records::RECORDS_DIR),
+        inka_core::manifest::Format::V3,
         &storage,
         Issuers::shipped(),
     )
-    .expect("the store reads");
+    .expect("the store reads")
+    .into_nodes();
     let carol: Vec<&Record> = read
         .iter()
         .filter(|record| record.approver() == "carol")
@@ -835,7 +826,6 @@ fn a_hold_turned_into_a_defeater_by_a_signed_session_is_signed_throughout() {
 fn a_defeater_is_written_in_the_namespace_of_the_block_it_argues_against() {
     // Arrange: the root lists a block of `power`, which is in its own file.
     let storage = project(
-        2,
         "objective root {\n    ```\n    the claim\n    ```\n    supporters: power::bus\n}\n",
     );
     let power = Path::new(PROJECT)

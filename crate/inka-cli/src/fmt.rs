@@ -200,7 +200,7 @@ mod tests {
 
     use inka_core::storage::{Entry, InMemory, ReadState, ReadText, WriteError};
 
-    const MANIFEST: &str = "[project]\nname = \"t\"\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n";
+    const MANIFEST: &str = "[project]\nname = \"t\"\n\n[values]\nfiles = []\n";
     const UNFORMATTED: &str = "fiat   leaf   {\n```\ntaken as given\n```\n}\n\n\n";
 
     /// A project in memory with one argument file that is not formatted.
@@ -316,10 +316,7 @@ mod tests {
     fn project_with_crlf_records() -> (InMemory, PathBuf) {
         let files = InMemory::new();
         let records = Path::new("project").join("records").join("alice.jsonl");
-        files.put(
-            Path::new("project").join("inka.toml"),
-            MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
-        );
+        files.put(Path::new("project").join("inka.toml"), MANIFEST);
         files.put(
             Path::new("project").join("argument").join("leaf.inka"),
             "fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",

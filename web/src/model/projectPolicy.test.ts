@@ -51,7 +51,7 @@ afterEach(() => {
   forgetProject()
 })
 
-const MANIFEST = '[project]\nname = "t"\nformat = 3\n\n[values]\nfiles = []\n\n[policy]\nfile = "project.inkapolicy"\n'
+const MANIFEST = '[project]\nname = "t"\n\n[values]\nfiles = []\n\n[policy]\nfile = "project.inkapolicy"\n'
 const ARGUMENT =
   'objective root {\n    ```\n    the claim\n    ```\n    supporters: cell\n}\n\n' +
   'fiat cell {\n    ```\n    the cell is charged\n    ```\n}\n'

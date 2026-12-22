@@ -38,7 +38,7 @@ fn project() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("a temp dir creates");
     fs::write(
         dir.path().join("inka.toml"),
-        "[project]\nname = \"parts\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+        "[project]\nname = \"parts\"\n\n[values]\nfiles = []\n\n\
          [policy]\nfile = \"project.inkapolicy\"\n",
     )
     .expect("the manifest writes");
@@ -413,7 +413,7 @@ fn a_project_without_a_policy_and_flags_of_the_nodes_are_refused() {
     let path = dir.path();
     fs::write(
         path.join("inka.toml"),
-        "[project]\nname = \"parts\"\nformat = 2\n\n[phases]\norder = [\"M0\"]\ncurrent = \"M0\"\n\n\
+        "[project]\nname = \"parts\"\n\n\
          [values]\nfiles = []\n",
     )
     .expect("the manifest writes");

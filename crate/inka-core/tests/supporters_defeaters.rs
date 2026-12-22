@@ -2,8 +2,8 @@
 //!
 //! The unit tests beside the parser, the formatter and the graph fix each
 //! piece. These fix what a project sees: `children:` is an error that names
-//! `supporters:`, `defeaters:` is there under format 2 only, and the edges of
-//! both lists reach the view.
+//! `supporters:`, `defeaters:` is read on every mode, and the edges of both
+//! lists reach the view.
 
 use std::fs;
 use std::path::Path;
@@ -12,18 +12,21 @@ use inka_core::argument::{RejectionCause, load_argument};
 use inka_core::graph::{self, EdgeKind, Graph, Side};
 use inka_core::project::{LoadError, Project, load_project};
 
-/// A manifest of the given format; `None` leaves the key out.
-fn manifest(format: Option<u8>) -> String {
-    let format = format.map_or_else(String::new, |format| format!("format = {format}\n"));
-    format!(
-        "[project]\nname = \"t\"\n{format}\n[phases]\norder = [\"M1\", \"M2\"]\ncurrent = \"M1\"\n\n\
-         [values]\nfiles = []\n"
-    )
-}
-
-fn project(format: Option<u8>, argument: &str) -> tempfile::TempDir {
+/// A project whose argument is `argument`, with the phases `M1`, `M2` in
+/// its policy.
+fn project(argument: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("a temporary directory");
-    fs::write(dir.path().join("inka.toml"), manifest(format)).expect("the manifest is written");
+    fs::write(
+        dir.path().join("inka.toml"),
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("the manifest is written");
+    fs::write(
+        dir.path().join("project.inkapolicy"),
+        "phases { M1, M2 }\ncurrent M1\n",
+    )
+    .expect("the policy is written");
     fs::create_dir(dir.path().join("argument")).expect("the argument directory is created");
     fs::write(dir.path().join("argument/a.inka"), argument).expect("the argument is written");
     dir
@@ -78,7 +81,7 @@ fn children_is_an_error_naming_supporters() {
     // Arrange: the argument with `children:`, the earlier name of the list.
     let with_children = WITH_SUPPORTERS.replace("supporters:", "children:");
     assert_ne!(with_children, WITH_SUPPORTERS);
-    let dir = project(None, &with_children);
+    let dir = project(&with_children);
 
     // Act
     let outcome = load_project(dir.path());
@@ -102,7 +105,7 @@ fn children_is_an_error_naming_supporters() {
 #[test]
 fn supporters_checks_clean() {
     // Arrange
-    let dir = project(None, WITH_SUPPORTERS);
+    let dir = project(WITH_SUPPORTERS);
 
     // Act
     let outcome = load_project(dir.path());
@@ -173,9 +176,9 @@ fiat flaky {
 ";
 
 #[test]
-fn defeaters_on_every_mode_check_clean_under_format_2() {
+fn defeaters_on_every_mode_check_clean() {
     // Arrange
-    let dir = project(Some(2), WITH_DEFEATERS);
+    let dir = project(WITH_DEFEATERS);
 
     // Act
     let project = loaded(dir.path());
@@ -218,8 +221,8 @@ fn an_unknown_defeater_is_rejected_the_way_an_unknown_supporter_is() {
     // replaces the list instead.
     let as_supporter =
         argument("defeaters").replace("supporters: leaf\n    defeaters", "supporters");
-    let supporter = project(Some(2), &as_supporter);
-    let defeater = project(Some(2), &argument("defeaters"));
+    let supporter = project(&as_supporter);
+    let defeater = project(&argument("defeaters"));
 
     // Act
     let supporter = load_argument(supporter.path()).expect_err("the reference dangles");
@@ -238,7 +241,6 @@ fn an_unknown_defeater_is_rejected_the_way_an_unknown_supporter_is() {
 fn a_node_on_both_sides_is_rejected_for_its_shape() {
     // Arrange: `shared` supports the root and argues against `leaf`.
     let dir = project(
-        Some(2),
         "objective root {\n    ```\n    the claim\n    ```\n    supporters: leaf, shared\n}\n\n\
          fiat leaf {\n    ```\n    given\n    ```\n    defeaters: shared\n}\n\n\
          fiat shared {\n    ```\n    shared\n    ```\n}\n",
@@ -261,7 +263,7 @@ fn a_node_on_both_sides_is_rejected_for_its_shape() {
 #[test]
 fn the_view_carries_the_edges_of_both_lists_with_their_kind() {
     // Arrange
-    let dir = project(Some(2), WITH_DEFEATERS);
+    let dir = project(WITH_DEFEATERS);
 
     // Act
     let argument = load_argument(dir.path()).expect("the argument is presentable");

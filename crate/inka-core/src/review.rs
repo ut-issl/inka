@@ -1478,7 +1478,6 @@ pub fn start_session_until<S: Storage>(
         issuers,
         pause,
         false,
-        None,
     )
     .map(written)
     .map_err(|failed| StartFailed {
@@ -1502,10 +1501,6 @@ pub enum StartNote {
 /// register ([`recording::unregistrable`]): after the registrations, and
 /// before what covers a place.
 ///
-/// With `expected`, the session is one of that format: a project that
-/// loads as one of another format is refused before anything is written,
-/// with [`format_changed`].
-///
 /// # Errors
 ///
 /// As [`start_session`]; what was said before the step that failed is
@@ -1519,7 +1514,6 @@ pub fn start_session_noting<S: Storage>(
     frontend: Frontend,
     timestamp: &Timestamp,
     issuers: &Issuers,
-    expected: Option<Format>,
 ) -> Result<Vec<StartNote>, StartFailed<StartNote>> {
     start_notes(
         storage,
@@ -1531,20 +1525,6 @@ pub fn start_session_noting<S: Storage>(
         issuers,
         false,
         true,
-        expected,
-    )
-}
-
-/// What a session says when it finds the project to be of another format
-/// than the one it started on: both are named. The records of one session
-/// are of one format.
-#[must_use]
-pub fn format_changed(started: Format, now: Format) -> String {
-    format!(
-        "the project was of format {} when the session started and is of format {} now: the \
-         session ends here; start `inka review` again to review it as it is now",
-        started.number(),
-        now.number()
     )
 }
 
@@ -1562,7 +1542,6 @@ fn start_notes<S: Storage>(
     issuers: &Issuers,
     pause: bool,
     noting: bool,
-    expected: Option<Format>,
 ) -> Result<Vec<StartNote>, StartFailed<StartNote>> {
     let before = |message: String| StartFailed {
         done: Vec::new(),
@@ -1573,10 +1552,6 @@ fn start_notes<S: Storage>(
         before("the project does not check; run `inka check` to see why".to_owned())
     })?;
     let format = argument.view.format;
-    // A session of one format writes nothing into a project of another.
-    if let Some(started) = expected.filter(|started| *started != format) {
-        return Err(before(format_changed(started, format)));
-    }
     let store = records::store_dir(project_dir, format);
     check_store(&store, format, storage, issuers).map_err(|error| before(error.to_string()))?;
     let reviewer = Reviewer {

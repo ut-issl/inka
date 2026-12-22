@@ -16,10 +16,6 @@
 //! project taken for it: the reading in hand, which is replaced after every
 //! write the session attempts. What is offered follows the words of the
 //! documents; which of them a node takes is the core's to say.
-//!
-//! The records of one walk are of one format, the one the project had when
-//! the session started: a project that reads as one of another format later
-//! ends the session.
 
 use std::collections::{HashSet, VecDeque};
 use std::io::{self, Write};
@@ -30,7 +26,6 @@ use inka_core::eval::BlameReason;
 use inka_core::graph::Side;
 use inka_core::hash::{StoredView, ViewHash};
 use inka_core::lines::{LineChange, LineDifference};
-use inka_core::manifest::Format;
 use inka_core::queue::{QueueChoice, StateFilter};
 use inka_core::record::v2::{Frontend, Label, Record, RecordId};
 use inka_core::recording::Refusal;
@@ -175,9 +170,6 @@ struct Walk<'a, 's, 'i, O, E> {
     /// state of the queue to be filtered by (`cli.md`).
     choice: QueueChoice,
     session: &'s mut Session<'i>,
-    /// The format the project had when the session started: every record
-    /// of the walk is of it.
-    format: Format,
     out: &'a mut O,
     err: &'a mut E,
     color: bool,
@@ -221,13 +213,6 @@ pub(super) fn run(
             color,
         );
     }
-    // The format the session starts on, read before anything is written:
-    // the holds it writes as it starts are of this format, and so is
-    // every record after them. A project that does not load has none, and
-    // the registration says what is wrong with it.
-    let started = inka_core::argument::load_argument(project_dir)
-        .ok()
-        .map(|argument| argument.view.format);
     // A session registers, when it starts, every defeater the source has
     // and the records do not.
     match register(
@@ -236,7 +221,6 @@ pub(super) fn run(
         request.device.as_ref(),
         Frontend::Review,
         &(session.now)(),
-        started,
     ) {
         Ok(lines) => {
             for line in lines {
@@ -256,16 +240,6 @@ pub(super) fn run(
     let Some(reading) = read_again(project_dir, request, err, color)? else {
         return Ok(Outcome::Failed);
     };
-    // The project may have become one of another format since the holds
-    // of the start were written: the session does not go on under it.
-    let format = started.unwrap_or(reading.argument.view.format);
-    if reading.argument.view.format != format {
-        return fail(
-            &core_review::format_changed(format, reading.argument.view.format),
-            err,
-            color,
-        );
-    }
     let choice = if all {
         QueueChoice {
             states: Vec::new(),
@@ -279,8 +253,6 @@ pub(super) fn run(
         request,
         choice,
         session,
-        // Every later reading is held to it.
-        format,
         out,
         err,
         color,
@@ -356,7 +328,6 @@ pub fn register(
     device: Option<&inka_core::identity::Device>,
     frontend: Frontend,
     timestamp: &inka_core::record::Timestamp,
-    expected: Option<Format>,
 ) -> Result<Vec<String>, StartFailed> {
     let storage = WorkingTree::new(project_dir);
     let line = |note: &core_review::StartNote| {
@@ -391,7 +362,6 @@ pub fn register(
         frontend,
         timestamp,
         inka_core::identity::Issuers::shipped(),
-        expected,
     )
     .map(|written| written.iter().map(line).collect())
     .map_err(|failed| StartFailed {
@@ -874,22 +844,11 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     /// review, that is said and the session is at its end.
     fn read(&mut self) -> io::Result<()> {
         self.readings += 1;
-        match read_again(self.project_dir, self.request, self.err, self.color)? {
-            // The project can become a valid one of another format under
-            // the session. Nothing of this walk is recorded on it: the
-            // records of one walk are of one format.
-            Some(reading) if reading.argument.view.format != self.format => {
-                let said = core_review::format_changed(self.format, reading.argument.view.format);
-                fail(&said, self.err, self.color)?;
-                self.err.flush()?;
-                self.failed += 1;
-                self.lost = true;
-            }
-            Some(reading) => self.reading = reading,
-            None => {
-                self.failed += 1;
-                self.lost = true;
-            }
+        if let Some(reading) = read_again(self.project_dir, self.request, self.err, self.color)? {
+            self.reading = reading;
+        } else {
+            self.failed += 1;
+            self.lost = true;
         }
         Ok(())
     }

@@ -559,7 +559,7 @@ fn project() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("a temp dir creates");
     std::fs::write(
         dir.path().join("inka.toml"),
-        "[project]\nname = \"auth\"\nformat = 2\n\n[phases]\norder = [\"M0\"]\ncurrent = \"M0\"\n\n\
+        "[project]\nname = \"auth\"\n\n\
          [values]\nfiles = []\n",
     )
     .expect("the manifest writes");
@@ -616,7 +616,7 @@ fn record_of(project: &Path, reviewer: &str) -> Record {
         .expect("the record is written");
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 1, "{text}");
-    Record::from_line(lines[0])
+    serde_json::from_str::<Record>(lines[0])
         .expect("the line reads")
         .verified(&test_issuer::issuers())
         .expect("the line verifies")
@@ -1176,7 +1176,7 @@ fn a_certificate_that_expires_while_its_renewal_fails_is_not_used() {
         );
     let text = std::fs::read_to_string(project.path().join(format!("records/{LOGIN}.jsonl")))
         .expect("the record is written");
-    let record = Record::from_line(text.trim_end()).expect("the line reads");
+    let record = serde_json::from_str::<Record>(text.trim_end()).expect("the line reads");
     assert!(record.signature().is_none(), "{text}");
 }
 

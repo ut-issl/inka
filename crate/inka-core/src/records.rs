@@ -1558,6 +1558,10 @@ fn check_view(path: &Path) -> Result<(), String> {
         .map_err(|error| format!("cannot be read: {error}"))?;
     let view: StoredView = serde_json::from_str(&text)
         .map_err(|error| format!("is not a stored local view: {error}"))?;
+    if view.tags.is_none() {
+        // A view of the hash v2: no record v3 names it.
+        return Err(crate::manifest::VIEW_V2_MOVED.to_owned());
+    }
     let hash = view
         .view_hash()
         .map_err(|error| format!("is not a stored local view: {error}"))?;

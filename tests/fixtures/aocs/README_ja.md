@@ -10,7 +10,8 @@ bind ノードの DAG 共有**——を意図的に使う。
 
 | ファイル | 内容 |
 | --- | --- |
-| `inka.toml` | プロジェクト定義。フェーズは衛星開発の BBM / EM / FM(current = EM) |
+| `inka.toml` | プロジェクト定義。ポリシーのファイルを示す |
+| `project.inkapolicy` | ポリシー。フェーズは衛星開発の BBM / EM / FM(current は EM)。`aocs-lead` が受け入れ済み |
 | `values.toml` | 要求値・条件値8変数(指向精度、分離レート、余裕率など) |
 | `argument/objective.inka` | ルート: 姿勢制御性能と衛星安全の維持 |
 | `argument/pointing.inka` | 枝1: 指向性能(#mission)。bind 3枚 |

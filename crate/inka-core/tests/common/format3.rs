@@ -1,5 +1,5 @@
-//! A project of format 2 in a temporary directory, for the tests that record
-//! on an argument, edit it, and evaluate.
+//! A project in a temporary directory, for the tests that record on an
+//! argument, edit it, and evaluate.
 
 use std::fs;
 use std::path::PathBuf;
@@ -75,6 +75,10 @@ const EVIDENCE: &str = r#"{
 }
 "#;
 
+/// The manifest of a project without a policy.
+const MANIFEST: &str = "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n[evidence]\n\
+                        files = [\"evidence.json\"]\n";
+
 pub struct Project {
     pub dir: tempfile::TempDir,
     /// A second for each record written, so that no two are the same record.
@@ -82,18 +86,25 @@ pub struct Project {
 }
 
 impl Project {
-    /// A project of format 2 whose current phase is the first of `M1`, `M2`.
+    /// A project without a policy: it has no phases, and every target needs
+    /// one acceptance from anyone.
     pub fn new(argument: &[String]) -> Self {
-        Self::in_phase("M1", argument)
-    }
-
-    pub fn in_phase(current: &str, argument: &[String]) -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory");
         fs::write(dir.path().join("evidence.json"), EVIDENCE).expect("the evidence writes");
         fs::create_dir(dir.path().join("argument")).expect("the directory creates");
+        fs::write(dir.path().join("inka.toml"), MANIFEST).expect("the manifest writes");
         let project = Self { dir, clock: 0 };
-        project.phase(current);
         project.write(argument);
+        project
+    }
+
+    /// A project whose policy declares the phases `M1`, `M2` and nothing
+    /// else, with `current` the current one: the policy is formal as a
+    /// first version, each of its parts accepted by `founder`.
+    #[allow(dead_code)]
+    pub fn in_phase(current: &str, argument: &[String]) -> Self {
+        let mut project = Self::new(argument);
+        project.phase(current);
         project
     }
 
@@ -159,17 +170,12 @@ impl Project {
         }
     }
 
-    /// Sets the current phase.
-    pub fn phase(&self, current: &str) {
-        fs::write(
-            self.dir.path().join("inka.toml"),
-            format!(
-                "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\", \"M2\"]\n\
-                 current = \"{current}\"\n\n[values]\nfiles = []\n\n[evidence]\n\
-                 files = [\"evidence.json\"]\n"
-            ),
-        )
-        .expect("the manifest writes");
+    /// Sets the current phase, of `M1`, `M2`, in a policy that declares
+    /// nothing else, and makes that policy formal ([`super::phases`]).
+    #[allow(dead_code)]
+    pub fn phase(&mut self, current: &str) {
+        super::phases(self.dir.path(), current);
+        assert_eq!(self.evaluate().policy_not_formal, None);
     }
 
     /// Replaces the whole argument.
@@ -324,57 +330,45 @@ impl Project {
         )
     }
 
-    /// Appends a record built in the test, past the rules, in the version
-    /// the project's format reads: in a project of format 3 the fields make
+    /// Appends a record built in the test, past the rules: the fields make
     /// a record v3 on a node, which names no phase when `phase` is empty.
     pub fn append(&mut self, fields: RecordFields) -> Record {
         let timestamp = self.now();
-        let format = load_argument(self.dir.path())
-            .map_or_else(|_| Format::V2, |argument| argument.view.format);
-        let record = match format {
-            Format::V2 => Record::new(RecordFields {
-                timestamp,
-                ..fields
-            }),
-            Format::V3 => Record::new_v3(NodeFields {
-                target: fields.target,
-                view_hash: fields.view_hash,
-                side: fields.side,
-                label: fields.label,
-                comment: fields.comment,
-                re: fields.re,
-                ancestors: fields.ancestors,
-                tags: fields.tags,
-                reviewer: fields.approver,
-                timestamp,
-                phase: (!fields.phase.is_empty()).then_some(fields.phase),
-                until: fields.until,
-                policy_hash: fields.policy_hash,
-                frontend: fields.frontend,
-                signature: fields.signature,
-            }),
-        }
+        let record = Record::new_v3(NodeFields {
+            target: fields.target,
+            view_hash: fields.view_hash,
+            side: fields.side,
+            label: fields.label,
+            comment: fields.comment,
+            re: fields.re,
+            ancestors: fields.ancestors,
+            tags: fields.tags,
+            reviewer: fields.approver,
+            timestamp,
+            phase: (!fields.phase.is_empty()).then_some(fields.phase),
+            until: fields.until,
+            policy_hash: fields.policy_hash,
+            frontend: fields.frontend,
+            signature: fields.signature,
+        })
         .expect("a valid record");
         let storage = inka_core::storage::WorkingTree::new(self.dir.path());
         records::append(&storage, &self.store(), &record).expect("the record appends");
         record
     }
 
-    /// The records on nodes, in the version the project's format reads.
+    /// The records on nodes.
     pub fn records(&self) -> Vec<Record> {
         self.all_records().into_nodes()
     }
 
-    /// The records of the store, in the version the project's format
-    /// reads: those on nodes, and in format 3 those on parts of the policy
-    /// and the stored versions they name.
+    /// The records of the store: those on nodes, those on parts of the
+    /// policy, and the stored versions they name.
     #[allow(dead_code)]
     pub fn all_records(&self) -> inka_core::records::Records {
-        let format = load_argument(self.dir.path())
-            .map_or_else(|_| Format::V2, |argument| argument.view.format);
         records::load(
             &self.store(),
-            format,
+            Format::V3,
             inka_core::identity::Issuers::shipped(),
         )
         .expect("the store loads")

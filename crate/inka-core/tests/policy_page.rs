@@ -21,7 +21,7 @@ use inka_core::wire::{
 };
 
 mod common;
-use common::format2::Project;
+use common::format3::Project;
 
 /// `root` rests on `cell`, a `#power` node.
 const ARGUMENT: &str = "\
@@ -56,7 +56,7 @@ accept fiat * {
 }
 ";
 
-const MANIFEST: &str = "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+const MANIFEST: &str = "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n\
                         [policy]\nfile = \"project.inkapolicy\"\n";
 
 /// A project of format 3 with `ARGUMENT` and the policy `policy`, which no
@@ -348,7 +348,7 @@ fn a_project_without_a_policy_has_no_policy_page_and_its_page_names_no_version()
     let project = Project::new(&[ARGUMENT.to_owned()]);
     fs::write(
         project.dir.path().join("inka.toml"),
-        "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n",
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n",
     )
     .expect("the manifest writes");
 

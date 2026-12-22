@@ -16,7 +16,8 @@ use std::process::Command as Process;
 
 use assert_cmd::Command;
 use inka_core::identity::test_issuer;
-use inka_core::record::v2::{Record, RecordFields};
+use inka_core::record::v2::Record;
+use inka_core::record::v3::NodeFields;
 use serde_json::Value;
 
 use common::with_native_separators;
@@ -213,24 +214,31 @@ impl Evaluated {
     /// Asserts that the evaluation stopped on exactly `errors`, each a line
     /// written with `/`, and printed no report.
     fn stopped_on(&self, errors: &[String]) {
-        let errors: Vec<String> = errors
+        self.stopped_on_with(errors, &[]);
+    }
+
+    /// As [`Evaluated::stopped_on`], with `warnings` said after the errors.
+    fn stopped_on_with(&self, errors: &[String], warnings: &[&str]) {
+        let errors = errors
             .iter()
-            .map(|error| format!("error: {}\n", with_native_separators(error)))
-            .collect();
-        let errors = errors.concat();
-        assert_eq!(self.stderr, errors);
+            .map(|error| format!("error: {}\n", with_native_separators(error)));
+        let warnings = warnings
+            .iter()
+            .map(|warning| format!("warning: {}\n", with_native_separators(warning)));
+        let said: String = errors.chain(warnings).collect();
+        assert_eq!(self.stderr, said);
         assert_eq!(self.stdout, "");
         assert_eq!(self.code, Some(1));
     }
 }
 
-/// Writes a project of format 2 at `project`: `root` rests on `leaf` and
+/// Writes a project without a policy at `project`: `root` rests on `leaf` and
 /// `other`.
 fn write_project(project: &Path) {
     fs::create_dir_all(project.join("argument")).expect("the directories create");
     fs::write(
         project.join("inka.toml"),
-        "[project]\nname = \"argued\"\nformat = 2\n\n[phases]\norder = [\"M0\", \"M1\"]\ncurrent = \"M0\"\n\n[values]\nfiles = []\n",
+        "[project]\nname = \"argued\"\n\n[values]\nfiles = []\n",
     )
     .expect("the manifest writes");
     fs::write(
@@ -1029,14 +1037,22 @@ fn a_project_under_a_directory_whose_name_is_not_utf8_is_checked() {
         .stopped_on(&[of_head("alice.jsonl", 1)]);
 }
 
+/// What `inka eval .` says besides, of a commit whose records it cannot
+/// read for a link: the records on parts of the policy are read from them,
+/// whether the project has a policy or not.
+const RECORDS_OF_HEAD_UNREAD: &str = "./records: the records of HEAD cannot be read, so the \
+                                      versions of the policy they name were not checked against \
+                                      the history";
+
 /// What `inka eval .` says once after the errors when every one of them is
 /// of line endings.
 const LINE_ENDINGS_HELP: &str = "\
 help: nothing is missing from these files. They have CRLF line endings in the working tree where HEAD has LF, which git's line-ending conversion writes.
   Run `inka fmt .` to give the record files LF line endings again, in place. Do not stage or commit a record before that, and do not delete `records/`.
-  So that git does not convert them again, add these two lines to `.gitattributes` in the project directory:
+  So that git does not convert them again, add these three lines to `.gitattributes` in the project directory:
       records/*.jsonl -text
       records/views/** -text
+      records/policies/** -text
 ";
 
 /// What it says instead when something else is reported too.
@@ -1324,11 +1340,11 @@ fn a_converting_clone_without_the_attributes_stops_with_one_error_a_file_and_wha
             .stdout("")
             .stderr("");
 
-        // Act: the two lines are put in `.gitattributes`, as the help says,
-        // and now the records are committed, whatever git is set to.
+        // Act: the three lines are put in `.gitattributes`, as the help
+        // says, and now the records are committed, whatever git is set to.
         fs::write(
             clone.join(".gitattributes"),
-            "records/*.jsonl -text\nrecords/views/** -text\n",
+            "records/*.jsonl -text\nrecords/views/** -text\nrecords/policies/** -text\n",
         )
         .expect("the attributes write");
         sandbox.git_converting(&clone, at_the_commit, &["add", "--all"]);
@@ -1524,9 +1540,12 @@ fn a_record_file_committed_as_a_symbolic_link_stops_the_evaluation() {
     let linking = commit_a_link_at(&sandbox, "argued/records/bob.jsonl");
 
     // Act / Assert: the path and the commit are named.
-    sandbox.evaluated().stopped_on(&[format!(
-        "./records/bob.jsonl: a symbolic link in HEAD: {LINKED_FILE}"
-    )]);
+    sandbox.evaluated().stopped_on_with(
+        &[format!(
+            "./records/bob.jsonl: a symbolic link in HEAD: {LINKED_FILE}"
+        )],
+        &[RECORDS_OF_HEAD_UNREAD],
+    );
 
     // Act / Assert: a commit later, it is the parent that has the link.
     sandbox.git(
@@ -1534,9 +1553,15 @@ fn a_record_file_committed_as_a_symbolic_link_stops_the_evaluation() {
         &["rm", "--quiet", "--cached", "argued/records/bob.jsonl"],
     );
     sandbox.git(&sandbox.repo(), &["commit", "--quiet", "-m", "no link"]);
-    sandbox.evaluated().stopped_on(&[format!(
-        "./records/bob.jsonl: a symbolic link in parent commit {linking}: {LINKED_FILE}"
-    )]);
+    sandbox.evaluated().stopped_on_with(
+        &[format!(
+            "./records/bob.jsonl: a symbolic link in parent commit {linking}: {LINKED_FILE}"
+        )],
+        &[
+            "./records: the records of a parent commit of HEAD cannot be read, so the versions \
+             of the policy of HEAD were not checked against the history",
+        ],
+    );
 
     // Act / Assert: and one more, no commit that is compared has it.
     sandbox.commit("nothing new");
@@ -1555,11 +1580,14 @@ fn a_records_directory_committed_as_a_symbolic_link_stops_the_evaluation() {
     commit_a_link_at(&sandbox, "argued/records");
 
     // Act / Assert
-    sandbox.evaluated().stopped_on(&[
-        "./records: a symbolic link in HEAD: a directory of records committed as a symbolic link \
-         cannot be checked against the history; commit the directory itself"
-            .to_owned(),
-    ]);
+    sandbox.evaluated().stopped_on_with(
+        &[
+            "./records: a symbolic link in HEAD: a directory of records committed as a symbolic \
+             link cannot be checked against the history; commit the directory itself"
+                .to_owned(),
+        ],
+        &[RECORDS_OF_HEAD_UNREAD],
+    );
 }
 
 #[cfg(unix)]
@@ -1587,11 +1615,14 @@ fn a_record_file_that_is_a_link_in_the_working_tree_alone_is_compared_by_what_it
     write_lines(&moved, &lines);
     let parent = sandbox.head_id();
     sandbox.commit("the record file as a link");
-    sandbox.evaluated().stopped_on(&[
-        of_parent("alice.jsonl", 1, &parent, FROM_HEAD),
-        of_parent("alice.jsonl", 2, &parent, FROM_HEAD),
-        format!("./records/alice.jsonl: a symbolic link in HEAD: {LINKED_FILE}"),
-    ]);
+    sandbox.evaluated().stopped_on_with(
+        &[
+            of_parent("alice.jsonl", 1, &parent, FROM_HEAD),
+            of_parent("alice.jsonl", 2, &parent, FROM_HEAD),
+            format!("./records/alice.jsonl: a symbolic link in HEAD: {LINKED_FILE}"),
+        ],
+        &[RECORDS_OF_HEAD_UNREAD],
+    );
 }
 
 /// Takes the object `id` out of the sandbox's repository.
@@ -2042,12 +2073,24 @@ fn since_names_a_commit_of_the_range_that_has_a_record_file_as_a_symbolic_link()
     let plain = sandbox.evaluated();
     assert!(plain.completed(), "{plain:?}");
 
-    // Act / Assert: the check of the range names the commit.
-    sandbox.refused_since(
-        &sandbox.project(),
-        &base,
-        &format!("./records/bob.jsonl: a symbolic link in commit {linking}: {LINKED_FILE}"),
-    );
+    // Act / Assert: the check of the range names the commit, and says of
+    // it, and of the step after it, that the records on parts of the policy
+    // were not read.
+    let next = sandbox.git(&sandbox.repo(), &["rev-parse", "--short", "HEAD~1"]);
+    sandbox
+        .evaluated_with(&sandbox.project(), &["--since", &base])
+        .stopped_on(&[
+            format!(
+                "./records: the records of commit {linking} cannot be read, so the versions of \
+                 the policy they name were not checked against the history"
+            ),
+            format!("./records/bob.jsonl: a symbolic link in commit {linking}: {LINKED_FILE}"),
+            format!(
+                "./records: the records of its parent commit {linking} cannot be read, so the \
+                 versions of the policy of commit {} were not checked against the history",
+                next.trim()
+            ),
+        ]);
 }
 
 #[test]
@@ -2176,27 +2219,13 @@ impl Sandbox {
         let scratch = self.records("scratch");
         let written = lines_of(&scratch).pop().expect("the accept is written");
         fs::remove_file(&scratch).expect("the file is removed");
-        let written = Record::from_line(&written).expect("the accept reads");
+        let written = serde_json::from_str::<Record>(&written).expect("the accept reads");
         let signed = test_issuer::signed(
-            RecordFields {
-                target: written.target().clone(),
-                view_hash: written.view_hash(),
-                side: written.side(),
-                label: written.label(),
-                comment: written.comment().map(str::to_owned),
-                re: written.re(),
-                ancestors: written.ancestors().to_vec(),
-                tags: written.tags().to_vec(),
-                approver: approver.to_owned(),
+            NodeFields {
+                reviewer: approver.to_owned(),
                 timestamp: timestamp.parse().expect("a timestamp"),
-                phase: written
-                    .phase()
-                    .expect("a record v2 names its phase")
-                    .to_owned(),
-                until: written.until().map(str::to_owned),
-                policy_hash: written.policy_hash().map(str::to_owned),
-                frontend: written.frontend(),
                 signature: None,
+                ..written.v3_fields().expect("a record v3")
             },
             "1001",
             device,
@@ -2526,7 +2555,11 @@ fn signed_by_lists_nothing_for_a_project_that_is_refused() {
     let (sandbox, _, _) = signed_records();
     let manifest = sandbox.project().join("inka.toml");
     let text = fs::read_to_string(&manifest).expect("the manifest reads");
-    fs::write(&manifest, text.replace("format = 2", "format = 1")).expect("the manifest writes");
+    fs::write(
+        &manifest,
+        text.replace("name = \"argued\"\n", "name = \"argued\"\nformat = 1\n"),
+    )
+    .expect("the manifest writes");
 
     // Act / Assert
     refused_listing(&sandbox, "format 1 is no longer read");
@@ -2599,7 +2632,7 @@ fn committed_with_a_policy() -> Sandbox {
     write_project(&project);
     fs::write(
         project.join("inka.toml"),
-        "[project]\nname = \"argued\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+        "[project]\nname = \"argued\"\n\n[values]\nfiles = []\n\n\
          [policy]\nfile = \"project.inkapolicy\"\n",
     )
     .expect("the manifest writes");
@@ -2838,112 +2871,6 @@ fn a_manifest_committed_as_a_submodule_is_a_manifest_that_is_not_read_and_not_on
 }
 
 #[test]
-fn a_stored_version_head_cannot_read_is_said_when_the_working_tree_goes_back_to_format_2() {
-    // Arrange: one commit of format 3 that holds, as a stored version of
-    // the policy, a file whose text does not hash to its name, and no
-    // record. The working tree keeps the file and changes the manifest to
-    // format 2, whose evaluation does not read the stored versions.
-    let sandbox = Sandbox::new();
-    let project = sandbox.project();
-    write_project(&project);
-    let of_format_2 = fs::read_to_string(project.join("inka.toml")).expect("the manifest reads");
-    fs::write(
-        project.join("inka.toml"),
-        "[project]\nname = \"argued\"\nformat = 3\n\n[values]\nfiles = []\n\n\
-         [policy]\nfile = \"project.inkapolicy\"\n",
-    )
-    .expect("the manifest writes");
-    write_policy(&project, FIRST_POLICY);
-    let stored = project.join("records/policies");
-    fs::create_dir_all(&stored).expect("the directory creates");
-    fs::write(
-        stored.join(format!("{}.inkapolicy", "0".repeat(64))),
-        FIRST_POLICY,
-    )
-    .expect("the stored version writes");
-    sandbox.commit("format 3, with a stored version that is not the one its name says");
-    fs::write(project.join("inka.toml"), of_format_2).expect("the manifest writes");
-
-    // Act
-    let evaluated = sandbox.evaluated();
-
-    // Assert: nothing else reports it, so the check says that the versions
-    // of HEAD were not checked, and the evaluation goes on.
-    assert_eq!(
-        evaluated.stderr,
-        with_native_separators(
-            "warning: ./records/policies: the stored versions of the policy of HEAD cannot be \
-             read, so the versions of the policy were not checked against the history\n"
-        )
-    );
-    assert!(evaluated.completed(), "{evaluated:?}");
-}
-
-#[test]
-fn the_help_for_a_stored_version_with_crlf_is_true_in_a_working_tree_back_at_format_2() {
-    // Arrange: HEAD is of format 3 and holds a stored version of the
-    // policy. The working tree goes back to format 2, and has the stored
-    // version with CRLF line endings, as git's conversion writes it.
-    let sandbox = committed_with_a_policy();
-    let project = sandbox.project();
-    let of_format_3 = fs::read_to_string(project.join("inka.toml")).expect("the manifest reads");
-    let stored = fs::read_dir(project.join("records/policies"))
-        .expect("the stored versions are there")
-        .map(|entry| entry.expect("an entry").path())
-        .next()
-        .expect("a stored version");
-    let with_lf = fs::read_to_string(&stored).expect("the stored version reads");
-    let with_crlf = with_lf.replace('\n', "\r\n");
-    write_project(&project);
-    fs::write(&stored, &with_crlf).expect("the stored version writes");
-
-    // Act
-    let evaluated = sandbox.evaluated();
-    sandbox.inka(&project).args(["fmt", "."]).assert().success();
-    let after_fmt = fs::read_to_string(&stored).expect("the stored version reads");
-    fs::write(project.join("inka.toml"), of_format_3).expect("the manifest writes");
-    sandbox.inka(&project).args(["fmt", "."]).assert().success();
-    let with_the_manifest_of_head = fs::read_to_string(&stored).expect("the stored version reads");
-
-    // Assert: the file is named with its line endings, and the help does
-    // not promise that `inka fmt` repairs it here: it says that `inka fmt`
-    // leaves it, which it does, and what brings it back, which does.
-    assert_eq!(evaluated.code, Some(1), "{evaluated:?}");
-    assert_eq!(evaluated.stdout, "");
-    let name = stored
-        .file_name()
-        .and_then(|name| name.to_str())
-        .expect("a name");
-    assert!(
-        evaluated
-            .stderr
-            .starts_with(&with_native_separators(&format!(
-                "error: ./records/policies/{name}: the working tree has CRLF line endings where \
-             HEAD has LF"
-            ))),
-        "{evaluated:?}"
-    );
-    assert!(
-        evaluated.stderr.contains(
-            "\n  `inka fmt` gives the stored versions of the policy under `records/policies/` \
-             LF line endings only in a project of format 3. HEAD is of format 3 and this \
-             working tree is not, so `inka fmt` leaves those files as they are: put the \
-             manifest back as HEAD has it and run `inka fmt` then, or give those files LF line \
-             endings by another means.\n"
-        ),
-        "{evaluated:?}"
-    );
-    assert!(
-        evaluated
-            .stderr
-            .ends_with("      records/policies/** -text\n"),
-        "{evaluated:?}"
-    );
-    assert_eq!(after_fmt, with_crlf);
-    assert_eq!(with_the_manifest_of_head, with_lf);
-}
-
-#[test]
 fn since_head_in_a_clone_that_ends_at_head_reads_no_parent_for_the_empty_range() {
     // Arrange: two commits, and a clone of depth 1: HEAD names a parent
     // the clone does not have.
@@ -3123,23 +3050,127 @@ fn a_policy_path_that_steps_back_over_a_committed_link_is_said_not_to_be_checked
 }
 
 #[test]
-fn a_range_of_format_2_that_starts_at_a_manifest_of_format_1_says_nothing_of_versions() {
-    // Arrange: a history of format 2 whose first commit has a manifest of
-    // format 1, which this inka does not parse, and whose second names
-    // format 2 with a key of another inka, before the manifest of today.
+fn the_commit_that_moves_a_project_to_format_3_fails_the_check_once_and_no_step_after_it() {
+    // Arrange: a commit of format 2 with a record v2 and its stored view,
+    // as format 2 wrote them; the commit that moves the project, which
+    // takes both away and has the manifest of today; and a commit that
+    // records under format 3.
+    let sandbox = Sandbox::new();
+    let project = sandbox.project();
+    write_project(&project);
+    let of_today = fs::read_to_string(project.join("inka.toml")).expect("the manifest reads");
+    sandbox.accept(&project, "scratch", "leaf");
+    let written = lines_of(&sandbox.records("scratch"))
+        .pop()
+        .expect("the accept is written");
+    let fields = serde_json::from_str::<Record>(&written)
+        .expect("the accept reads")
+        .v3_fields()
+        .expect("a record v3");
+    fs::remove_dir_all(project.join("records")).expect("the store is removed");
+    let of_v2 = Record::new(inka_core::record::v2::RecordFields {
+        target: fields.target,
+        // Any hash: the view it names is the one stored beside it.
+        view_hash: fields.view_hash,
+        side: fields.side,
+        label: fields.label,
+        comment: fields.comment,
+        re: fields.re,
+        ancestors: fields.ancestors,
+        tags: fields.tags,
+        approver: "alice".to_owned(),
+        timestamp: fields.timestamp,
+        phase: "M0".to_owned(),
+        until: fields.until,
+        policy_hash: None,
+        frontend: fields.frontend,
+        signature: None,
+    })
+    .expect("a record v2");
+    fs::create_dir_all(project.join("records/views")).expect("the store creates");
+    write_lines(
+        &sandbox.records("alice"),
+        &[serde_json::to_string(&of_v2).expect("JSON")],
+    );
+    fs::write(
+        project.join("records/views/old.json"),
+        "{\"kind\":\"fiat\"}\n",
+    )
+    .expect("the view writes");
+    fs::write(
+        project.join("inka.toml"),
+        "[project]\nname = \"argued\"\nformat = 2\n\n[phases]\norder = [\"M0\", \"M1\"]\n\
+         current = \"M0\"\n\n[values]\nfiles = []\n",
+    )
+    .expect("the manifest writes");
+    let before = sandbox.commit("format 2, with a record v2");
+
+    // The move: the manifest of today, and the old records removed.
+    fs::write(project.join("inka.toml"), &of_today).expect("the manifest writes");
+    fs::remove_dir_all(project.join("records")).expect("the old records are removed");
+    let moved = sandbox.commit("the project moves to format 3");
+    let at_the_move = sandbox.evaluated();
+    sandbox.accept(&project, "alice", "leaf");
+    sandbox.commit("a record v3");
+
+    // Act
+    let after_the_move = sandbox.evaluated();
+    let from_before = sandbox.evaluated_with(&project, &["--since", &before]);
+    let from_the_move = sandbox.evaluated_with(&project, &["--since", &moved]);
+
+    // Assert: the commit of the move takes a record and a stored view of
+    // its parent away, which the check of that step says, and no other
+    // step does; so a range checked from the move passes, and one that
+    // starts before it fails on the move alone.
+    at_the_move.stopped_on(&[
+        format!(
+            "./records/alice.jsonl: line 1 of parent commit {before} is missing from HEAD and \
+             from the working tree"
+        ),
+        format!(
+            "./records/views/old.json: the stored view of parent commit {before} is removed or \
+             changed in HEAD and in the working tree"
+        ),
+    ]);
+    assert_eq!(after_the_move.stderr, "");
+    assert!(after_the_move.completed(), "{after_the_move:?}");
+    assert_eq!(from_the_move.stderr, "");
+    assert!(from_the_move.completed(), "{from_the_move:?}");
+    assert_eq!(from_before.code, Some(1), "{from_before:?}");
+    assert_eq!(from_before.stdout, "");
+    assert!(
+        from_before
+            .stderr
+            .contains(&with_native_separators(&format!(
+                "./records/alice.jsonl: line 1 of parent commit {before} is missing from commit \
+             {moved}"
+            ))),
+        "{from_before:?}"
+    );
+    assert!(!from_before.stderr.contains("policy"), "{from_before:?}");
+}
+
+#[test]
+fn a_range_that_starts_at_manifests_of_format_1_and_format_2_says_nothing_of_versions() {
+    // Arrange: the history of a project that moved: its first commit has a
+    // manifest of format 1, and its second names format 2 with a key of
+    // another inka, neither of which this inka reads, before the manifest
+    // of today.
     let sandbox = Sandbox::new();
     let project = sandbox.project();
     write_project(&project);
     let manifest = fs::read_to_string(project.join("inka.toml")).expect("the manifest reads");
-    fs::write(
-        project.join("inka.toml"),
-        manifest.replace("format = 2", "format = 1"),
-    )
-    .expect("the manifest writes");
+    let of_format = |format: u8, more: &str| {
+        format!(
+            "[project]\nname = \"argued\"\nformat = {format}\n\n[phases]\norder = [\"M0\", \
+             \"M1\"]\ncurrent = \"M0\"\n\n[values]\nfiles = []\n{more}"
+        )
+    };
+    fs::write(project.join("inka.toml"), of_format(1, "")).expect("the manifest writes");
     let base = sandbox.commit("the project, in format 1");
     fs::write(
         project.join("inka.toml"),
-        format!("{manifest}\n[later]\nkey = 1\n"),
+        of_format(2, "\n[later]\nkey = 1\n"),
     )
     .expect("the manifest writes");
     sandbox.commit("format 2, with a key of another inka");
@@ -3322,7 +3353,7 @@ fn a_stored_version_committed_with_crlf_is_not_said_to_be_repaired_by_fmt() {
     }
     fs::write(
         project.join("inka.toml"),
-        "[project]\nname = \"argued\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+        "[project]\nname = \"argued\"\n\n[values]\nfiles = []\n\n\
          [policy]\nfile = \"project.inkapolicy\"\n",
     )
     .expect("the manifest writes");

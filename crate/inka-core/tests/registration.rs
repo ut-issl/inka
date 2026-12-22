@@ -16,13 +16,13 @@ use inka_core::storage::{EntryKind, InMemory, ReadText};
 
 const PROJECT: &str = "project";
 
-/// A project of format 2 whose root is argued against by `first` and
+/// A project whose root is argued against by `first` and
 /// `second`, which say `first` and `second`.
 fn project(first: &str, second: &str) -> InMemory {
     let storage = InMemory::new();
     storage.put(
         Path::new(PROJECT).join("inka.toml"),
-        "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n",
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n",
     );
     storage.put(
         Path::new(PROJECT).join("argument").join("a.inka"),

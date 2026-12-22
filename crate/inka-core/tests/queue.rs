@@ -12,7 +12,7 @@ use inka_core::view::Mode;
 
 const PROJECT: &str = "project";
 
-const MANIFEST: &str = "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n";
+const MANIFEST: &str = "[project]\nname = \"t\"\n\n[values]\nfiles = []\n";
 
 /// `root` rests on `power::bus` and `zeta`; `power::bus` on `power::cell`,
 /// which its file declares before it. `zeta` carries `#mass`.

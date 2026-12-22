@@ -22,7 +22,7 @@ fn project() -> InMemory {
     let storage = InMemory::new();
     storage.put(
         Path::new(PROJECT).join("inka.toml"),
-        "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n",
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n",
     );
     storage.put(
         Path::new(PROJECT).join("argument").join("a.inka"),
@@ -135,11 +135,13 @@ fn refusal(result: Result<Vec<Record>, DecideError>) -> Refusal {
 fn a_hold_signed_again_says_what_it_says_and_the_store_keeps_every_line() {
     let storage = project();
     let id = held(&storage);
-    let hold = records::load_dir_with(
+    let hold = records::load_with(
         &Path::new(PROJECT).join("records"),
+        inka_core::manifest::Format::V3,
         &storage,
         Issuers::shipped(),
     )
+    .map(inka_core::records::Records::into_nodes)
     .expect("the store reads")
     .remove(0);
     let before = everything(&storage);

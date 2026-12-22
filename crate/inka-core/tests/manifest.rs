@@ -18,13 +18,13 @@ fn dogfood_manifest_deserializes_into_manifest() {
 
     // Assert
     assert_eq!(manifest.project.name, "inka-dogfood");
+    // The phases are those of the policy the manifest names, which the
+    // loader reads: the manifest holds none.
+    assert!(manifest.phases.is_empty());
     assert_eq!(
-        manifest.phases.order,
-        [
-            "M0", "M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10"
-        ]
+        manifest.policy.map(|policy| policy.file),
+        Some(Path::new("project.inkapolicy").to_path_buf())
     );
-    assert_eq!(manifest.phases.current, "M0");
     assert_eq!(manifest.values.files, [Path::new("values.toml")]);
     let evidence = manifest
         .evidence
@@ -33,7 +33,7 @@ fn dogfood_manifest_deserializes_into_manifest() {
 }
 
 /// A minimal manifest body the evidence tests extend.
-const MINIMAL: &str = "[project]\nname = \"p\"\n\n[phases]\norder = [\"M0\"]\ncurrent = \"M0\"\n\n[values]\nfiles = []\n";
+const MINIMAL: &str = "[project]\nname = \"p\"\n\n[values]\nfiles = []\n";
 
 #[test]
 fn parses_an_evidence_section_with_manifest_relative_files() {

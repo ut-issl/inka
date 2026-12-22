@@ -1,6 +1,6 @@
 //! Subprocess tests for the form of `inka review` that records one decision
-//! given on the command line, in a project of format 2: the five labels, the
-//! holds they name, what the rules refuse, and the flags of each format.
+//! given on the command line: the five labels, the holds they name, and
+//! what the rules refuse.
 //!
 //! The projects are written to a temporary directory: each test writes
 //! records into its own.
@@ -27,15 +27,12 @@ const ROOT: &str = "objective root {\n    ```\n    the root claim\n    ```\n    
 const LEAF: &str = "fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n";
 const DOUBT: &str = "fiat doubt {\n    ```\n    the claim is too strong\n    ```\n}\n\n";
 
-/// A project of `format` with `argument` as its one file.
-fn project_of(format: u8, argument: &str) -> tempfile::TempDir {
+/// A project with `argument` as its one file.
+fn project_of(argument: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("a temp dir creates");
-    let format = if format == 2 { "format = 2\n" } else { "" };
     fs::write(
         dir.path().join("inka.toml"),
-        format!(
-            "[project]\nname = \"labels\"\n{format}\n[phases]\norder = [\"M0\"]\ncurrent = \"M0\"\n\n[values]\nfiles = []\n"
-        ),
+        "[project]\nname = \"labels\"\n\n[values]\nfiles = []\n",
     )
     .expect("the manifest writes");
     fs::create_dir(dir.path().join("argument")).expect("the argument directory creates");
@@ -47,10 +44,10 @@ fn write_argument(dir: &Path, argument: &str) {
     fs::write(dir.join("argument").join("arg.inka"), argument).expect("the argument writes");
 }
 
-/// A project of format 2: `root` rests on `leaf` and is argued against by
+/// A project without a policy: `root` rests on `leaf` and is argued against by
 /// `doubt`, which lists nothing.
 fn project() -> tempfile::TempDir {
-    project_of(2, &format!("{ROOT}{LEAF}{DOUBT}"))
+    project_of(&format!("{ROOT}{LEAF}{DOUBT}"))
 }
 
 fn review(dir: &Path, approver: &str) -> Command {
@@ -215,7 +212,7 @@ fn each_of_the_five_labels_is_recorded_from_the_command_line() {
     assert_eq!(dave["comment"], "it is given");
     for approver in ["alice", "bob", "carol", "dave"] {
         for record in lines(path, approver) {
-            assert_eq!(record["v"], 2, "{record}");
+            assert_eq!(record["v"], 3, "{record}");
             assert_eq!(record["frontend"], "review-args", "{record}");
             // Signing is not built yet: a record is written unsigned.
             assert_eq!(record["sig"], Value::Null, "{record}");
@@ -308,12 +305,9 @@ fn a_hold_is_named_in_full_or_by_the_first_digits_of_its_identifier() {
 #[test]
 fn what_the_rules_refuse_exits_with_1_says_what_is_missing_and_writes_nothing() {
     // Arrange: alice has accepted the leaf; bob holds the root.
-    let dir = project_of(
-        2,
-        &format!(
-            "{ROOT}{LEAF}{DOUBT}fiat orphan {{\n    ```\n    reached by nothing\n    ```\n}}\n"
-        ),
-    );
+    let dir = project_of(&format!(
+        "{ROOT}{LEAF}{DOUBT}fiat orphan {{\n    ```\n    reached by nothing\n    ```\n}}\n"
+    ));
     let path = dir.path();
     review(path, "alice")
         .args(["leaf", "--accept"])

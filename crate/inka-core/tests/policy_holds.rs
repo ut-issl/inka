@@ -16,7 +16,7 @@ use inka_core::sign_again;
 use inka_core::storage::WorkingTree;
 
 mod common;
-use common::format2::{Project, on_hold};
+use common::format3::{Project, on_hold};
 
 /// `root` rests on `cell`, a `#power` node.
 const ARGUMENT: &str = "\
@@ -90,7 +90,7 @@ fn project(argument: &str, rules: &str) -> Project {
     let mut project = Project::new(&[argument.to_owned()]);
     fs::write(
         project.dir.path().join("inka.toml"),
-        "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n\
          [policy]\nfile = \"project.inkapolicy\"\n",
     )
     .expect("the manifest writes");
@@ -435,7 +435,7 @@ fn blame_names_the_release_rules_the_releases_of_a_hold_do_not_meet() {
 
     // Assert: nothing is named while no release refers to the hold.
     let unmet = |evaluation: &Evaluation| -> Vec<Vec<String>> {
-        common::format2::reasons(evaluation, "cell")
+        common::format3::reasons(evaluation, "cell")
             .into_iter()
             .filter_map(|reason| match reason {
                 inka_core::eval::BlameReason::OnHold { unmet, .. } => Some(unmet),
@@ -458,7 +458,7 @@ fn a_hold_left_out_is_listed_with_the_nodes_and_rules_that_leave_it_out() {
     let evaluation = project.evaluate();
 
     // Assert: listed, in force on `cell`, left out there; not failing.
-    let standing = common::format2::the_hold(&evaluation);
+    let standing = common::format3::the_hold(&evaluation);
     assert_eq!(standing.in_force_on, ["cell"]);
     assert_eq!(
         standing.left_out_on,

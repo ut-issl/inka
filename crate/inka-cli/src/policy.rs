@@ -487,7 +487,7 @@ mod tests {
         );
     }
 
-    const MANIFEST: &str = "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+    const MANIFEST: &str = "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n\
                             [policy]\nfile = \"project.inkapolicy\"\n";
     const ROLE: &str = "role lead { bob }\n";
     const CONVERTED: &str = "role lead {\n    // bob\n    id(github:42)\n}\n";

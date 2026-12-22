@@ -8,11 +8,7 @@ use lsp_types::{CompletionItem, CompletionTextEdit, Position, Range, Uri};
 mod common;
 use common::{Client, scenario_project, uri_of};
 
-const MANIFEST: &str = concat!(
-    "[project]\nname = \"t\"\n\n",
-    "[phases]\norder = [\"PDR\", \"CDR\"]\ncurrent = \"PDR\"\n\n",
-    "[values]\nfiles = [\"values.toml\"]\n",
-);
+const MANIFEST: &str = "[project]\nname = \"t\"\n\n[values]\nfiles = [\"values.toml\"]\n";
 
 /// A sibling file declaring a block that is still missing its `supporters:`,
 /// so it does not parse — it is a child to offer all the same.
@@ -102,31 +98,6 @@ fn a_typed_prefix_is_what_the_completion_replaces() {
 }
 
 #[test]
-fn until_offers_the_phases_in_order() {
-    // Arrange
-    let (_temp, uri) = project();
-    let client = Client::start();
-    client.open(
-        &uri,
-        "fiat leaf {\n    ```\n    ok\n    ```\n    until: \n}\n",
-    );
-
-    // Act
-    let items = complete(&client, 2, &uri, Position::new(4, 11));
-
-    // Assert
-    let phases: Vec<(&str, Option<&str>)> = items
-        .iter()
-        .map(|item| (item.label.as_str(), item.detail.as_deref()))
-        .collect();
-    assert_eq!(
-        phases,
-        [("PDR", Some("phase (current)")), ("CDR", Some("phase"))]
-    );
-    client.shutdown();
-}
-
-#[test]
 fn a_block_body_offers_the_properties_its_mode_still_lacks() {
     // Arrange
     let (_temp, uri) = project();
@@ -187,14 +158,10 @@ fn a_block_that_has_its_supporters_is_not_offered_them_again() {
 }
 
 #[test]
-fn a_project_of_format_2_is_offered_defeaters_on_every_mode() {
+fn defeaters_are_offered_on_every_mode() {
     // Arrange
     let (temp, uri) = project();
-    std::fs::write(
-        temp.path().join("inka.toml"),
-        MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
-    )
-    .expect("manifest");
+    std::fs::write(temp.path().join("inka.toml"), MANIFEST).expect("manifest");
     let client = Client::start();
     let bodies = [
         (
@@ -440,7 +407,7 @@ fn until_in_a_project_of_format_3_offers_the_phases_of_its_policy_in_order() {
     let (temp, uri) = project();
     std::fs::write(
         temp.path().join("inka.toml"),
-        "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = [\"values.toml\"]\n\n\
+        "[project]\nname = \"t\"\n\n[values]\nfiles = [\"values.toml\"]\n\n\
          [policy]\nfile = \"review.inkapolicy\"\n",
     )
     .expect("manifest");

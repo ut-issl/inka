@@ -121,27 +121,72 @@ fn errors_and_warnings_interleave_in_source_order() {
 }
 
 #[test]
-fn a_project_naming_format_1_is_refused_and_told_how_to_move() {
-    // Arrange: a project that names format 1, which is no longer read.
-    let dir = scratch(Some(1), &two_blocks("supporters"));
+fn a_project_naming_a_format_is_refused_and_told_what_to_do() {
+    for (format, said) in [
+        (1, inka_core::manifest::FORMAT_1_MOVED),
+        (2, inka_core::manifest::FORMAT_2_MOVED),
+        (3, inka_core::manifest::FORMAT_3_NAMED),
+    ] {
+        // Arrange: a project that names a format. Format 3 is the only one,
+        // and a manifest does not name it.
+        let dir = scratch(Some(format), &two_blocks("supporters"));
 
-    // Act & Assert: one error, which says what to do.
-    inka()
-        .arg("check")
-        .arg(dir.path())
-        .assert()
-        .failure()
-        .code(1)
-        .stdout("")
-        .stderr(predicate::str::contains(
-            inka_core::manifest::FORMAT_1_MOVED,
-        ));
+        // Act & Assert: one error, which says what to do, from every
+        // command that reads the manifest.
+        for command in ["check", "eval", "fmt"] {
+            inka()
+                .arg(command)
+                .arg(dir.path())
+                .assert()
+                .failure()
+                .code(1)
+                .stdout("")
+                .stderr(predicate::str::contains(said))
+                .stderr(predicate::str::contains(
+                    "https://www.space.t.u-tokyo.ac.jp/inka/migrating-to-format-3/",
+                ));
+        }
+        inka()
+            .args(["review", "--list", "--as", "alice", "--path"])
+            .arg(dir.path())
+            .assert()
+            .failure()
+            .stdout("")
+            .stderr(predicate::str::contains(said));
+    }
 }
 
 #[test]
-fn a_project_of_format_2_checks_clean_with_no_output() {
+fn phases_in_the_manifest_are_refused_and_told_how_to_move() {
+    // Arrange: `[phases]`, where a project of format 2 declared its phases.
+    let dir = scratch(None, &two_blocks("supporters"));
+    let manifest = dir.path().join("inka.toml");
+    let text = std::fs::read_to_string(&manifest).expect("read inka.toml");
+    std::fs::write(
+        &manifest,
+        format!("{text}\n[phases]\norder = [\"P0\"]\ncurrent = \"P0\"\n"),
+    )
+    .expect("write inka.toml");
+
+    // Act & Assert: one error, which says where the phases are declared
+    // now and that the policy is to be accepted.
+    for command in ["check", "eval", "fmt"] {
+        inka()
+            .arg(command)
+            .arg(dir.path())
+            .assert()
+            .failure()
+            .code(1)
+            .stdout("")
+            .stderr(predicate::str::contains(inka_core::manifest::PHASES_MOVED))
+            .stderr(predicate::str::contains("`inka review --policy`"));
+    }
+}
+
+#[test]
+fn a_project_checks_clean_with_no_output() {
     inka()
-        .current_dir(local_fixture("format-2"))
+        .current_dir(local_fixture("clean"))
         .args(["check", "."])
         .assert()
         .success()
@@ -150,13 +195,13 @@ fn a_project_of_format_2_checks_clean_with_no_output() {
 }
 
 #[test]
-fn a_project_of_format_3_checks_with_a_warning_that_it_is_experimental() {
+fn a_project_whose_phases_are_in_its_policy_checks_with_no_word_of_its_format() {
     // Arrange: written to a temporary directory, as CI formats every tracked
     // project; the phases come from the policy.
     let dir = tempfile::TempDir::new().expect("create a temp dir");
     std::fs::write(
         dir.path().join("inka.toml"),
-        "[project]\nname = \"demo\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+        "[project]\nname = \"demo\"\n\n[values]\nfiles = []\n\n\
          [policy]\nfile = \"project.inkapolicy\"\n",
     )
     .expect("write inka.toml");
@@ -173,15 +218,15 @@ fn a_project_of_format_3_checks_with_a_warning_that_it_is_experimental() {
     )
     .expect("write the argument");
 
-    // Act & Assert: the `until:` names a phase of the policy, so the only
-    // finding is the warning.
+    // Act & Assert: the `until:` names a phase of the policy, so there is
+    // no finding, and nothing says that the format is experimental.
     inka()
         .arg("check")
         .arg(dir.path())
         .assert()
         .success()
-        .stderr(predicate::str::contains("format 3 is experimental"))
-        .stderr(predicate::str::contains("error").not());
+        .stdout("")
+        .stderr("");
 }
 
 #[test]
@@ -191,7 +236,7 @@ fn a_project_of_format_3_reports_its_policy_findings_at_their_places_in_the_poli
     let dir = tempfile::TempDir::new().expect("create a temp dir");
     std::fs::write(
         dir.path().join("inka.toml"),
-        "[project]\nname = \"demo\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+        "[project]\nname = \"demo\"\n\n[values]\nfiles = []\n\n\
          [policy]\nfile = \"project.inkapolicy\"\n",
     )
     .expect("write inka.toml");
@@ -260,7 +305,7 @@ fn a_policy_part_no_one_could_replace_fails_the_check_at_its_rule() {
     let dir = tempfile::TempDir::new().expect("create a temp dir");
     std::fs::write(
         dir.path().join("inka.toml"),
-        "[project]\nname = \"demo\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+        "[project]\nname = \"demo\"\n\n[values]\nfiles = []\n\n\
          [policy]\nfile = \"project.inkapolicy\"\n",
     )
     .expect("write inka.toml");
@@ -300,7 +345,7 @@ fn single_points_warns_of_a_policy_part_that_hangs_on_one_person() {
     let dir = tempfile::TempDir::new().expect("create a temp dir");
     std::fs::write(
         dir.path().join("inka.toml"),
-        "[project]\nname = \"demo\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+        "[project]\nname = \"demo\"\n\n[values]\nfiles = []\n\n\
          [policy]\nfile = \"project.inkapolicy\"\n",
     )
     .expect("write inka.toml");
@@ -346,7 +391,7 @@ fn single_points_reads_a_rule_on_nodes_for_the_nodes_of_its_side() {
     let dir = tempfile::TempDir::new().expect("create a temp dir");
     std::fs::write(
         dir.path().join("inka.toml"),
-        "[project]\nname = \"demo\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+        "[project]\nname = \"demo\"\n\n[values]\nfiles = []\n\n\
          [policy]\nfile = \"project.inkapolicy\"\n",
     )
     .expect("write inka.toml");
@@ -394,7 +439,7 @@ fn scratch(format: Option<u8>, argument: &str) -> tempfile::TempDir {
         dir.path().join("inka.toml"),
         format!(
             "[project]\nname = \"demo\"\n{format}\n\
-             [phases]\norder = [\"P0\"]\ncurrent = \"P0\"\n\n[values]\nfiles = []\n"
+             [values]\nfiles = []\n"
         ),
     )
     .expect("write inka.toml");
@@ -434,20 +479,18 @@ fn an_argument_written_with_children_fails_the_check_naming_supporters() {
 }
 
 #[test]
-fn an_argument_written_with_supporters_checks_clean_whether_the_manifest_names_the_format_or_not() {
-    // Arrange: a manifest without the key reads as format 2.
-    for format in [None, Some(2)] {
-        let dir = scratch(format, &two_blocks("supporters"));
+fn an_argument_written_with_supporters_checks_clean() {
+    // Arrange: a manifest names no format.
+    let dir = scratch(None, &two_blocks("supporters"));
 
-        // Act & Assert
-        inka()
-            .arg("check")
-            .arg(dir.path())
-            .assert()
-            .success()
-            .stdout("")
-            .stderr("");
-    }
+    // Act & Assert
+    inka()
+        .arg("check")
+        .arg(dir.path())
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("");
 }
 
 #[test]
@@ -523,7 +566,7 @@ fn deliver(dir: &std::path::Path, tests: &[&str]) {
 #[test]
 fn a_bind_without_evidence_is_no_error_on_the_con_side_nor_under_defeaters() {
     // Arrange: no evidence is imported for any of the four binds.
-    let dir = scratch(Some(2), BINDS);
+    let dir = scratch(None, BINDS);
 
     // Act
     let output = inka()
@@ -619,7 +662,7 @@ fn a_bind_without_evidence_is_no_error_on_the_con_side_nor_under_defeaters() {
 fn a_bind_whose_evidence_is_imported_is_left_to_the_registration_check() {
     // Arrange: evidence for the three binds the rule is about; the bind
     // that supports the root still has none.
-    let dir = scratch(Some(2), BINDS);
+    let dir = scratch(None, BINDS);
     deliver(dir.path(), &["t::contrary", "t::ground", "t::answer"]);
 
     // Act & Assert: no bind is unfinished any more. Those listed under
@@ -671,28 +714,26 @@ fn a_bind_whose_evidence_is_imported_is_left_to_the_registration_check() {
 }
 
 #[test]
-fn a_bind_without_evidence_that_only_supports_a_claim_checks_under_either_format() {
+fn a_bind_without_evidence_that_only_supports_a_claim_checks() {
     let supported = "objective root {\n    ```\n    the root claim\n    ```\n    supporters: shown\n}\n\n\
                      bind shown {\n    ```\n    a test shows it\n    ```\n    test: \"t::shown\"\n}\n";
-    for format in [Some(2), None] {
-        // Arrange & Act & Assert: the check passes, and it is the
-        // evaluation that says the bind is not established.
-        let dir = scratch(format, supported);
-        inka()
-            .current_dir(dir.path())
-            .args(["check", "."])
-            .assert()
-            .success()
-            .stderr(predicate::str::contains("cannot be reviewed yet").not());
-        inka()
-            .current_dir(dir.path())
-            .args(["eval", "."])
-            .assert()
-            .code(1)
-            .stdout(predicate::str::contains(
-                "bind:shown: the project imports no test evidence: nothing provides `t::shown`",
-            ));
-    }
+    // Arrange & Act & Assert: the check passes, and it is the evaluation
+    // that says the bind is not established.
+    let dir = scratch(None, supported);
+    inka()
+        .current_dir(dir.path())
+        .args(["check", "."])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("cannot be reviewed yet").not());
+    inka()
+        .current_dir(dir.path())
+        .args(["eval", "."])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains(
+            "bind:shown: the project imports no test evidence: nothing provides `t::shown`",
+        ));
 }
 
 #[test]
@@ -717,7 +758,7 @@ fn a_side_conflict_beside_an_undefined_reference_reports_both_and_does_not_panic
     // Arrange: `root` names `x` in both lists and, before it, `ghost`,
     // which no block defines.
     let dir = scratch(
-        Some(2),
+        None,
         "objective root {\n    ```\n    the root claim\n    ```\n    supporters:\n        x,\n        \
          ghost\n    defeaters: x\n}\n\n\
          fiat x {\n    ```\n    named twice\n    ```\n}\n",
@@ -780,7 +821,7 @@ fn an_unknown_format_fails_the_check_naming_the_value() {
     std::fs::write(
         dir.path().join("inka.toml"),
         "[project]\nname = \"demo\"\nformat = 4\n\n\
-         [phases]\norder = [\"P0\"]\ncurrent = \"P0\"\n\n[values]\nfiles = []\n",
+         [values]\nfiles = []\n",
     )
     .expect("write inka.toml");
 
@@ -792,7 +833,9 @@ fn an_unknown_format_fails_the_check_naming_the_value() {
         .failure()
         .code(1)
         .stderr(predicate::str::contains("unknown project format 4"))
-        .stderr(predicate::str::contains("this inka knows formats 2 and 3"));
+        .stderr(predicate::str::contains(
+            "format 3 is the only format, and inka.toml does not name it",
+        ));
 }
 
 #[test]

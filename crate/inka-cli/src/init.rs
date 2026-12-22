@@ -1,6 +1,7 @@
 //! The `inka init` command: lay out a new project — a manifest, a values file,
 //! and a starter argument — that `inka check` and `inka fmt --check` accept as
-//! it stands.
+//! it stands. With `--phases` it has a policy file too, which declares the
+//! phases and is to be accepted before the argument can be established.
 //!
 //! It also writes the one git rule inka needs: a `.gitattributes` that keeps
 //! git from converting the line endings of the records, which are compared
@@ -26,6 +27,8 @@ use crate::render::render;
 const MANIFEST: &str = "inka.toml";
 /// The values file the manifest lists.
 const VALUES: &str = "values.toml";
+/// The policy file the manifest names, when the project has phases.
+const POLICY: &str = "project.inkapolicy";
 /// The directory the argument is read from by convention.
 const ARGUMENT_DIR: &str = "argument";
 /// The starter argument file, inside [`ARGUMENT_DIR`].
@@ -39,16 +42,20 @@ const ATTRIBUTES: &str = ".gitattributes";
 pub struct Options {
     /// `project.name`; defaults to the project directory's name.
     pub name: Option<String>,
-    /// `phases.order`; the first phase becomes `phases.current`.
+    /// The phases in their order, which a policy file declares with the
+    /// first as the current one; empty for a project without phases, which
+    /// has no policy.
     pub phases: Vec<String>,
 }
 
 /// Runs `inka init` in `project_dir`, creating the directory if it is missing.
 ///
-/// Every created path is listed on `out`. The run fails, writing nothing,
-/// when the directory already holds a manifest or any other file init would
-/// write, when no name is given and none can be derived from the directory,
-/// or when the name or a phase is not one a manifest accepts.
+/// Every created path is listed on `out`. When a policy file is among them,
+/// `err` is told that the policy is to be accepted. The run fails, writing
+/// nothing, when the directory already holds a manifest or any other file
+/// init would write, when no name is given and none can be derived from the
+/// directory, or when the name is not one a manifest accepts or the phases
+/// are not ones a policy declares.
 ///
 /// # Errors
 ///
@@ -63,20 +70,29 @@ pub fn run(
 ) -> io::Result<Outcome> {
     match scaffold(project_dir, options) {
         Ok((created, attributes_left)) => {
-            for path in created {
+            for path in &created {
                 writeln!(out, "{}", path.display())?;
             }
             if let Some(existing) = attributes_left {
                 let diagnostics = Diagnostics {
                     errors: Vec::new(),
                     warnings: vec![Warning::unanchored(format!(
-                        "{} already exists and is left as it is; add `{RECORDS_ATTRIBUTE}` and \
-                         `{VIEWS_ATTRIBUTE}` to it, so that git does not convert the line endings \
-                         of the records",
+                        "{} already exists and is left as it is; add `{RECORDS_ATTRIBUTE}`, \
+                         `{VIEWS_ATTRIBUTE}` and `{POLICIES_ATTRIBUTE}` to it, so that git does \
+                         not convert the line endings of the records",
                         existing.display()
                     ))],
                 };
                 render(&SourceMap::new(), &diagnostics, err, color)?;
+            }
+            if let Some(policy) = created.iter().find(|path| path.ends_with(POLICY)) {
+                writeln!(
+                    err,
+                    "note: {} declares the phases, and no one has accepted it yet: accept its \
+                     parts with `inka review --policy --as <reviewer>`, since the argument is \
+                     not established while its policy is not formal",
+                    policy.display()
+                )?;
             }
             Ok(Outcome::Ok)
         }
@@ -108,17 +124,23 @@ fn scaffold(
         Some(name) => name.clone(),
         None => derive_name(project_dir)?,
     };
-    let manifest = manifest_text(&name, &options.phases);
-    // The manifest is generated, so a rejection here is a bad name or phase
-    // list, reported in the words `inka check` would use.
+    let policy = (!options.phases.is_empty())
+        .then(|| policy_text(&options.phases))
+        .transpose()?;
+    let manifest = manifest_text(&name, policy.is_some());
+    // The manifest is generated, so a rejection here is a bad name, reported
+    // in the words `inka check` would use.
     parse_manifest(&manifest).map_err(|error| error.to_string())?;
 
     let argument_dir = project_dir.join(ARGUMENT_DIR);
     let mut files = vec![
         (project_dir.join(MANIFEST), manifest),
         (project_dir.join(VALUES), VALUES_TEXT.to_owned()),
-        (argument_dir.join(STARTER), STARTER_TEXT.to_owned()),
     ];
+    if let Some(policy) = policy {
+        files.push((project_dir.join(POLICY), policy));
+    }
+    files.push((argument_dir.join(STARTER), STARTER_TEXT.to_owned()));
     if let Some((existing, _)) = files.iter().find(|(path, _)| path.exists()) {
         return Err(format!(
             "{} already exists; `inka init` never overwrites a file",
@@ -137,16 +159,16 @@ fn scaffold(
             files.push((attributes, attributes_text()));
             None
         }
-        // There, of whatever kind: said, unless it is text that has the two
-        // lines already that the project made here, of format 2, needs. The
-        // line of the stored versions of the policy is not asked for: such a
-        // project stores none.
+        // There, of whatever kind: said, unless it is text that has the
+        // three lines already: those of the records, of the stored views and
+        // of the stored versions of the policy, which the project keeps from
+        // the day it has a policy.
         _ => {
-            let has_both = fs::read_to_string(&attributes).is_ok_and(|text| {
+            let has_all = fs::read_to_string(&attributes).is_ok_and(|text| {
                 let has = |rule: &str| text.lines().any(|line| line.trim() == rule);
-                has(RECORDS_ATTRIBUTE) && has(VIEWS_ATTRIBUTE)
+                has(RECORDS_ATTRIBUTE) && has(VIEWS_ATTRIBUTE) && has(POLICIES_ATTRIBUTE)
             });
-            (!has_both).then_some(attributes)
+            (!has_all).then_some(attributes)
         }
     };
 
@@ -211,15 +233,24 @@ fn create_new(path: &Path, text: &str) -> io::Result<()> {
     file.sync_all()
 }
 
-/// The manifest for a project called `name` with phases `phases`.
-fn manifest_text(name: &str, phases: &[String]) -> String {
+/// The manifest for a project called `name`, which names the policy file
+/// when the project has one.
+fn manifest_text(name: &str, policy: bool) -> String {
     let quote = |text: &str| toml::Value::String(text.to_owned()).to_string();
-    let order: Vec<String> = phases.iter().map(|phase| quote(phase)).collect();
-    // clap guarantees at least one phase; an empty list still yields a
-    // manifest, which `parse_manifest` then rejects.
-    let current = phases
-        .first()
-        .map_or_else(|| quote(""), |phase| quote(phase));
+    let policy = if policy {
+        format!(
+            "
+[policy]
+# The policy: the phases of the project, and whose agreement the argument
+# needs. It is not formal until its parts are accepted
+# (`inka review --policy`).
+file = {}
+",
+            quote(POLICY)
+        )
+    } else {
+        String::new()
+    };
     format!(
         "\
 # inka project definition.
@@ -227,26 +258,52 @@ fn manifest_text(name: &str, phases: &[String]) -> String {
 
 [project]
 name = {name}
-# How the project's hashes and records are laid out.
-format = 2
 # The version of inka this project uses. An inka of another version stops
 # instead of computing; change this when the project moves to another one.
 inka-version = {version}
-
-[phases]
-# The total order of the project's phases, and the phase it is in now.
-order = [{order}]
-current = {current}
-
+{policy}
 [values]
 # Values files resolving {{$var}} in descriptions.
 files = [{values}]
 ",
         name = quote(name),
         version = quote(RUNNING_VERSION),
-        order = order.join(", "),
         values = quote(VALUES),
     )
+}
+
+/// The policy file of a new project whose phases are `phases`, the first of
+/// them the current one: as `inka fmt` lays it out.
+///
+/// The text is generated, so a rejection here is a bad list of phases,
+/// reported in the words `inka check` would use.
+fn policy_text(phases: &[String]) -> Result<String, String> {
+    let text = format!(
+        "\
+// The phases of the project, in their order, and the phase it is in now.
+// Advancing the phase is an edit of `current`, accepted like every part of
+// this policy: `inka review --policy`.
+phases {{ {} }}
+current {}
+",
+        phases.join(", "),
+        phases.first().map_or("", String::as_str),
+    );
+    let mut sources = SourceMap::new();
+    let file_id = sources.add_file(PathBuf::from(POLICY), text.clone());
+    let parse = inka_core::policy::parse(file_id, &text);
+    let errors = match inka_core::policy::phases(&parse.policy) {
+        Ok(_) => parse.errors,
+        Err(errors) => [parse.errors, errors].concat(),
+    };
+    if let Some(error) = errors.first() {
+        return Err(error.message.clone());
+    }
+    inka_core::policy::format(file_id, &text).map_err(|errors| {
+        errors
+            .first()
+            .map_or_else(String::new, |error| error.message.clone())
+    })
 }
 
 /// The attribute that keeps git from converting the line endings of the
@@ -254,8 +311,8 @@ files = [{values}]
 const RECORDS_ATTRIBUTE: &str = "records/*.jsonl -text";
 /// The same for the stored views.
 const VIEWS_ATTRIBUTE: &str = "records/views/** -text";
-/// The same for the stored versions of the policy, which a project of
-/// format 3 keeps: the line is there before the project has any.
+/// The same for the stored versions of the policy: the line is there before
+/// the project has any.
 const POLICIES_ATTRIBUTE: &str = "records/policies/** -text";
 
 /// The git attributes of a new project.
@@ -318,18 +375,36 @@ mod tests {
 
     #[test]
     fn the_manifest_quotes_names_that_need_it() {
+        for policy in [false, true] {
+            // Act
+            let manifest = parse_manifest(&manifest_text("say \"hi\"", policy))
+                .expect("a generated manifest should parse");
+
+            // Assert
+            assert_eq!(manifest.project.name, "say \"hi\"");
+            assert_eq!(
+                manifest.policy.map(|section| section.file),
+                policy.then(|| PathBuf::from(POLICY))
+            );
+            assert_eq!(manifest.values.files, [PathBuf::from(VALUES)]);
+        }
+    }
+
+    #[test]
+    fn the_policy_declares_the_phases_with_the_first_as_the_current_one() {
         // Arrange
         let phases = ["BBM".to_owned(), "EM".to_owned()];
 
         // Act
-        let manifest = parse_manifest(&manifest_text("say \"hi\"", &phases))
-            .expect("a generated manifest should parse");
+        let text = policy_text(&phases).expect("the phases are ones a policy declares");
 
         // Assert
-        assert_eq!(manifest.project.name, "say \"hi\"");
-        assert_eq!(manifest.phases.order, phases);
-        assert_eq!(manifest.phases.current, "BBM");
-        assert_eq!(manifest.values.files, [PathBuf::from(VALUES)]);
+        let mut sources = SourceMap::new();
+        let file_id = sources.add_file(PathBuf::from(POLICY), text.clone());
+        let declared = inka_core::policy::phases(&inka_core::policy::parse(file_id, &text).policy)
+            .expect("the phases read");
+        assert_eq!(declared.order, phases);
+        assert_eq!(declared.current, "BBM");
     }
 
     #[test]
