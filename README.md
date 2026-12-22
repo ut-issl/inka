@@ -155,8 +155,9 @@ create already exists.
 Such a project has no phases and no policy: every target needs one acceptance, from anyone. With
 `--phases BBM,EM,FM`, `init` also writes a policy file, `project.inkapolicy`, which declares the phases with
 the first as the current one, and names it under `[policy]` in `inka.toml`. A policy is reviewed like the
-argument: accept its parts with `inka review --policy --as <reviewer>`, since the argument is not established
-while its policy is not formal. The policy is also where a project says whose acceptance a node needs; see
+argument: accept its parts with `inka review --policy --as <reviewer>`, run in the project directory, since the
+argument is not established while its policy is not formal. The policy is also where a project says whose
+acceptance a node needs; see
 [Policy language](docs/en/design/policy-language.md). A project made by an earlier inka, with `format = 2`
 and `[phases]` in its `inka.toml`, is moved as [Moving to format 3](docs/en/migrating-to-format-3.md) says.
 

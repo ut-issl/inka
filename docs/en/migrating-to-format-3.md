@@ -39,6 +39,9 @@ The examples are from a project with the phase `M1` and the reviewer `alice`.
 1. **Write down the holds in force.**
    Run `inka eval` with the inka the project has used so far, and keep what it says: the holds are removed with
    the records in step 5, and whoever placed one places it again in step 9.
+   Take the list at the commit whose records step 5 removes. When the branch of the move takes in later commits
+   of format 2 before it is merged, take it again: a hold placed after the list was written is in no list, and
+   nothing in format 3 reads the old records to find it.
 2. **Update the version, if the manifest names one.**
    A manifest that names an older release as `[project] inka-version` is refused for that before anything else is
    read: `the project uses inka <old>, and this is inka <new>: …`.
@@ -263,6 +266,12 @@ Keep it to the move and to what follows from it, have its diff read by a person 
 with the check failing, as the hosting service lets an administrator do.
 Do not take the check out of the CI: every pull request after that one starts at a base that has the move, and
 passes as before.
+
+The check stops at the removed lines before it reads anything else, so in that pull request it checks no record
+added with the move, and with `--online` asks the issuer about none. Leave the acceptances of the policy and the
+new review of the argument to pull requests after the move, which pass the check as usual. Where they are in the
+same pull request, run `inka eval --since <the commit of the move>` on its branch, with `--online` when the
+records are signed, before it is merged.
 
 If the pull request is merged as one commit, by a squash or as a merge commit, that commit is the move, and
 `inka eval` on the branch reports the removed lines until the next commit lands.
