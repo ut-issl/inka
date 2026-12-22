@@ -1,6 +1,6 @@
 //! Signed records: who signed one, and whether its signature holds.
 //!
-//! A signed record carries three fields (`spec.md` → *Records (v2)* and
+//! A signed record carries three fields (`spec.md` → *Records (v3)* and
 //! *Identity*):
 //!
 //! - `cert`, an OpenSSH user certificate of an ed25519 key, as a public-key

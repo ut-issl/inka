@@ -140,18 +140,26 @@ embedded one. The cytoscape JSON of step 2 comes from `inka export` only; the se
 
 ### 5. Start your own project
 
-`init` lays out a new project: an `inka.toml` that names `format = 2`, an empty `values.toml`, and a starter
+`init` lays out a new project: an `inka.toml`, an empty `values.toml`, and a starter
 argument in `argument/objective.inka` — an objective resting on one fiat, which `check` and `fmt --check` accept
 as it stands.
 
 ```console
-inka init my-argument --phases BBM,EM,FM
+inka init my-argument
 ```
 
 The directory is created if it is missing. The name defaults to the directory's name (`--name`
-overrides it), and the first of `--phases` becomes the current phase (`M0` alone by default).
-`init` only ever adds files: it fails without writing anything when any file it would create already
-exists.
+overrides it). `init` only ever adds files: it fails without writing anything when any file it would
+create already exists.
+
+Such a project has no phases and no policy: every target needs one acceptance, from anyone. With
+`--phases BBM,EM,FM`, `init` also writes a policy file, `project.inkapolicy`, which declares the phases with
+the first as the current one, and names it under `[policy]` in `inka.toml`. A policy is reviewed like the
+argument: accept its parts with `inka review --policy --as <reviewer>`, run in the project directory, since the
+argument is not established while its policy is not formal. The policy is also where a project says whose
+acceptance a node needs; see
+[Policy language](docs/en/design/policy-language.md). A project made by an earlier inka, with `format = 2`
+and `[phases]` in its `inka.toml`, is moved as [Moving to format 3](docs/en/migrating-to-format-3.md) says.
 
 `init` also writes a `.gitattributes` with three lines, `records/*.jsonl -text`,
 `records/views/** -text` and `records/policies/** -text`. Records are compared with the git history

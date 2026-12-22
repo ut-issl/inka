@@ -50,7 +50,14 @@ This README does not restate the design. See [docs/en/design/](../../docs/en/des
 ## Test evidence
 
 `evidence/test-evidence.json` is real adapter output: the hash v1
-golden-vector replay test run through `capsula run` (#75). To regenerate
+golden-vector replay test,
+`inka-core::golden::every_recorded_vector_still_hashes_to_its_recorded_value`,
+run through `capsula run` (#75). That test went with format 1 (#432), and the
+file is kept as it was recorded, so the bind still rests on it.
+
+The same replay of the v3 vectors is
+`inka-core::golden_v3::every_recorded_vector_still_hashes_to_its_recorded_value`,
+and it is the one test the filter below selects now. To make evidence of it
 from the repository root (build the adapter once with
 `cargo build -p inka-evidence-rust`):
 
@@ -62,6 +69,9 @@ cp "$(capsula run-dir <RUN_NAME>)/post-0-capture-file/evidence.json" \
     tests/fixtures/dogfood/evidence/test-evidence.json
 ```
 
-Editing the referenced test changes its contract body, so the acceptance in
-`records/shimomura.jsonl` no longer covers it, and `bind:hash_vectors_replay`
-needs a fresh acceptance against the regenerated evidence.
+The evidence made this way is of another test id, with another contract body.
+For the bind to rest on it, `test:` of `hash_vectors_replay` in
+`argument/editing.inka` names the new id, and the acceptance in
+`records/shimomura.jsonl` no longer covers the bind: `bind:hash_vectors_replay`
+needs a fresh acceptance against the new evidence. Editing the referenced
+test has the same effect, since it changes the contract body.

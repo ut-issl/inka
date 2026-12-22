@@ -551,9 +551,9 @@ impl Evaluation {
 /// verdict — however bad — is an [`Evaluation`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EvalError {
-    #[error("phases.current `{current}` is not listed in phases.order")]
+    #[error("`current {current}` of the policy names a phase its `phases` does not list")]
     CurrentPhaseNotInOrder { current: String },
-    #[error("`{id}` names until:{until}, which phases.order does not list")]
+    #[error("`{id}` names until:{until}, which the `phases` of the policy does not list")]
     UnknownUntilPhase { id: String, until: String },
     #[error("a rule of the policy names the phase `{phase}`, which its `phases` does not list")]
     UnknownPolicyPhase { phase: String },

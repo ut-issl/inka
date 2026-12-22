@@ -46,8 +46,15 @@ bind は CI provider(対象は `local_view_hash_sound`)で入る。
 ## テスト証拠
 
 `evidence/test-evidence.json` はアダプターの実出力(hash v1ゴールデンベクタ
-再生テストを `capsula run` で実行したもの、#75)。リポジトリルートから再生成
-する(アダプターは先に `cargo build -p inka-evidence-rust` でビルドする):
+再生テスト
+`inka-core::golden::every_recorded_vector_still_hashes_to_its_recorded_value`
+を `capsula run` で実行したもの、#75)。このテストは形式 1 とともになくなった
+(#432)。ファイルは記録されたときのまま残してあり、bind はいまもこれに基づく。
+
+v3 のベクタに対する同じ再生テストは
+`inka-core::golden_v3::every_recorded_vector_still_hashes_to_its_recorded_value`
+で、下のフィルタがいま選ぶテストはこれ 1 つである。その証拠をリポジトリルート
+から作る(アダプターは先に `cargo build -p inka-evidence-rust` でビルドする):
 
 ```console
 capsula run -- target/debug/inka-evidence-rust --output evidence.json \
@@ -57,6 +64,8 @@ cp "$(capsula run-dir <RUN_NAME>)/post-0-capture-file/evidence.json" \
     tests/fixtures/dogfood/evidence/test-evidence.json
 ```
 
-参照先テストを編集すると契約本文が変わるため、`records/shimomura.jsonl`
-の受け入れはそれを覆わなくなり、`bind:hash_vectors_replay` は再生成した証拠に対する
-受け入れのやり直しが必要になる。
+こうして作った証拠は、テスト ID も契約本文も別のものである。bind をこの証拠に
+基づかせるには、`argument/editing.inka` の `hash_vectors_replay` の `test:` を
+新しい ID に書き換える。すると `records/shimomura.jsonl` の受け入れは bind を
+覆わなくなり、`bind:hash_vectors_replay` は新しい証拠に対する受け入れのやり直しが
+必要になる。参照先テストを編集したときも、契約本文が変わるので同じである。

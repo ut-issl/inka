@@ -313,10 +313,22 @@ fn a_single_decision_is_recorded_though_another_node_names_an_undeclared_phase()
 
 #[test]
 fn a_single_decision_is_recorded_when_another_node_names_a_declared_phase() {
-    // Arrange
+    // Arrange: the policy declares M0 and M1, and is accepted.
     let dir = tempfile::tempdir().expect("a temp dir creates");
     scenario_project(dir.path());
+    fs::write(
+        dir.path().join("inka.toml"),
+        "[project]\nname = \"review-scenario\"\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("the manifest writes");
+    fs::write(
+        dir.path().join("project.inkapolicy"),
+        "phases { M0, M1 }\n\ncurrent M0\n",
+    )
+    .expect("the policy writes");
     write_argument_with_deadline(dir.path(), "M1");
+    common::found_policy(dir.path(), "founder");
 
     // Act & Assert
     accept_root(dir.path())
