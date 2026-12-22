@@ -11,7 +11,7 @@ use inka_core::graph;
 use inka_core::project::load_project;
 
 mod common;
-use common::format3::{Project, fiat, good};
+use common::project::{Project, fiat, good};
 
 /// The manifest of a project, with `[policy]` when `policy` is given.
 fn manifest(policy: Option<&str>) -> String {

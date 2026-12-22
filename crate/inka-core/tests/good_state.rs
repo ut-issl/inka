@@ -12,7 +12,7 @@ use inka_core::eval::BlameReason;
 use inka_core::recording::Operation;
 
 mod common;
-use common::format3::{
+use common::project::{
     Project, bind, blamed, block, block_with, fiat, good, on_hold, reasons, the_hold,
 };
 

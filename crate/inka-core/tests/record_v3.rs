@@ -25,8 +25,8 @@ use inka_core::storage::{Entry, FileWrite, Read, ReadText, Storage, WorkingTree,
 use serde::Deserialize;
 
 mod common;
-use common::format3::{Project, fiat};
 use common::golden_dir;
+use common::project::{Project, fiat};
 
 /// A policy with a part of every kind: a role, `phases`, `current`, rules,
 /// and the list.

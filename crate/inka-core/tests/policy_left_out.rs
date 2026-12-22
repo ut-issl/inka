@@ -11,7 +11,7 @@ use inka_core::eval::{Evaluation, LeftOutRecord};
 use inka_core::record::node::Label;
 
 mod common;
-use common::format3::Project;
+use common::project::Project;
 
 /// `root` rests on `cell`, a `#power` node.
 const ARGUMENT: &str = "\

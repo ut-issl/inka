@@ -27,7 +27,7 @@ use inka_core::records;
 use inka_core::storage::{Committed, InMemory, Parent, Range, Step, WorkingTree};
 
 mod common;
-use common::format3::Project;
+use common::project::Project;
 
 /// `root` rests on `cell`.
 const ARGUMENT: &str = "\

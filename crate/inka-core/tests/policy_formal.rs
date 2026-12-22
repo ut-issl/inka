@@ -23,7 +23,7 @@ use inka_core::review::{DecideError, Operation};
 use inka_core::storage::WorkingTree;
 
 mod common;
-use common::format3::{Project, good, reasons};
+use common::project::{Project, good, reasons};
 
 /// `root` rests on `cell`, a `#power` node.
 const ARGUMENT: &str = "\

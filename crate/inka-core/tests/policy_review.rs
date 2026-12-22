@@ -17,7 +17,7 @@ use inka_core::record::node::Label;
 use inka_core::recording::{PartOperation, Replaced};
 
 mod common;
-use common::format3::Project;
+use common::project::Project;
 
 /// `root` rests on `cell`, a `#power` node.
 const ARGUMENT: &str = "\

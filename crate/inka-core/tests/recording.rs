@@ -17,7 +17,7 @@ use inka_core::review::{DecideError, Reviewer};
 use inka_core::wire::{self, DecisionData, DecisionRequest, DecisionResponse};
 
 mod common;
-use common::format3::{Project, block, fiat, good, the_hold};
+use common::project::{Project, block, fiat, good, the_hold};
 
 /// `root` rests on `leaf` and `twin`, which say the same thing, and is
 /// argued against by `doubt`, which is answered by `answer`.

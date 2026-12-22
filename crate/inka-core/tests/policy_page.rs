@@ -21,7 +21,7 @@ use inka_core::wire::{
 };
 
 mod common;
-use common::format3::Project;
+use common::project::Project;
 
 /// `root` rests on `cell`, a `#power` node.
 const ARGUMENT: &str = "\

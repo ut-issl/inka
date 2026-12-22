@@ -21,7 +21,7 @@ pub fn golden_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden")
 }
 
-pub mod format3;
+pub mod project;
 
 /// The policy file [`phases`] writes.
 pub const PHASES_POLICY: &str = "project.inkapolicy";

@@ -10,7 +10,7 @@ use inka_core::policy::{self, effect};
 use inka_core::source::SourceMap;
 
 mod common;
-use common::format3::Project;
+use common::project::Project;
 
 /// `root` rests on `bus`, which rests on `cell`; `doubt` argues against
 /// `root`. `bus` and `cell` carry `#power`.

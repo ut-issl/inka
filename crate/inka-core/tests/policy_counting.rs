@@ -13,7 +13,7 @@ use inka_core::records;
 use inka_core::review::{Operation, QueueState, ReviewQueue, derive_queue};
 
 mod common;
-use common::format3::{Project, good, reasons};
+use common::project::{Project, good, reasons};
 
 /// `root` rests on `bus`, which rests on `cell`; `refuted` and `doubt` argue
 /// against `root`. `refuted` is a bind whose test fails, so a `resolved`
