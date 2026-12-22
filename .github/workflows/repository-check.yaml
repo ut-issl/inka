@@ -358,30 +358,56 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # A recorded vector is the frozen meaning of every approval hashed under
-      # it, so the directory only ever grows. A layout that must change ships
-      # as a parallel version with its own vectors instead.
+      # A recorded vector is the frozen meaning of every acceptance hashed
+      # under it, so the recorded vectors are frozen: a directory of vectors
+      # only ever grows. A change of a layout is a major version of inka, and
+      # never an edit of a recorded vector.
+      #
+      # The vectors are every file of the directories below but their
+      # README.md, which describes them. A rename is compared as a deletion
+      # and an addition, so that a vector moved or renamed fails as one that
+      # is deleted does.
       - name: Verify no recorded vector was changed
         env:
           BASE_SHA: >-
             ${{ github.event_name == 'pull_request'
             && github.event.pull_request.base.sha
             || github.event.before }}
+          VECTORS: >-
+            tests/golden/hash/view
+            tests/golden/hash/test-evidence-v1
+            tests/golden/record/v3
+            tests/golden/policy/canonical
         run: |
+          read -r -a vectors <<< "${VECTORS}"
+          # Every file under tests/golden is a vector of a protected
+          # directory, or a README.md.
+          excluded=(':(exclude,glob)tests/golden/**/README.md')
+          for directory in "${vectors[@]}"; do
+            excluded+=(":(exclude)${directory}")
+          done
+          stray=$(git ls-files -- tests/golden "${excluded[@]}")
+          if [ -n "${stray}" ]; then
+            echo "::error title=Golden vectors::The files below are in no\
+             directory this check protects; add their directory to VECTORS."
+            printf '%s\n' "${stray}"
+            exit 1
+          fi
           empty_tree='0000000000000000000000000000000000000000'
           if [ -z "${BASE_SHA}" ] || [ "${BASE_SHA}" = "${empty_tree}" ]; then
             echo 'No base commit to compare against; nothing to verify.'
             exit 0
           fi
-          touched=$(git diff --name-status --diff-filter=MDRT \
-            "${BASE_SHA}" HEAD -- tests/golden)
+          touched=$(git diff --no-renames --name-status --diff-filter=MDT \
+            "${BASE_SHA}" HEAD -- "${vectors[@]}" \
+            ':(exclude,glob)tests/golden/**/README.md')
           if [ -n "${touched}" ]; then
-            echo "::error title=Golden vectors::tests/golden is append-only;\
-             the entries below were modified, renamed, or deleted."
+            echo "::error title=Golden vectors::The golden vectors are\
+             append-only; the entries below were modified, renamed, or deleted."
             printf '%s\n' "${touched}"
             exit 1
           fi
-          echo 'tests/golden only gained entries.'
+          echo 'The golden vectors only gained entries.'
 
   check-versions:
     name: Check package versions agree
