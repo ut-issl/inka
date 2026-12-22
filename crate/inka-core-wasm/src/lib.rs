@@ -616,7 +616,7 @@ pub fn replay_view_hash(text: &str) -> Result<(), JsValue> {
     inka_core::golden::replay_view_hash(text).map_err(|failure| error(&failure))
 }
 
-/// Replays one vector of `tests/golden/record/v3/`, given as its text.
+/// Replays one vector of `tests/golden/record/version-3/`, given as its text.
 ///
 /// # Errors
 ///

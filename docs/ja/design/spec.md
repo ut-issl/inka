@@ -505,7 +505,7 @@ bind actuator_authority_ok {
   書いたものである。そのときは改行の問題として報告し、直し方として `inka fmt` と、`.gitattributes` の行
   `records/policies/** -text` を示す。HEAD 自体が CRLF で持っているバージョンは、CRLF のままコミットされた
   ものであり、`inka fmt` はそれをそのままにする。報告はそのことを伝え、直し方として `inka fmt` を示さない。
-- レコードのバージョン 3 のベクタは `tests/golden/record/v3/` に置く。
+- レコードのバージョン 3 のベクタは `tests/golden/record/version-3/` に置く。
 
 ## 記録
 

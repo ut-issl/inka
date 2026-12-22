@@ -78,7 +78,7 @@ The vitest suites (`tests/`):
   `tests/native/`. Beside the fixtures it makes
   `holds-new-defeater`, `holds` with a defeater no record registers, so that a start places a hold. The Wasm
   build is handed the same files and requests and must answer the same bytes.
-- `golden.test.ts`: every vector of `tests/golden/hash/view`, `tests/golden/record/v3` and
+- `golden.test.ts`: every vector of `tests/golden/hash/view`, `tests/golden/record/version-3` and
   `tests/golden/policy/canonical` replays under the Wasm build, through the replays the native build runs too
   (`inka_core::golden`).
 - `api.test.ts`: what is refused.

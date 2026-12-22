@@ -39,7 +39,7 @@ fn every_view_hash_vector_replays() {
 
 #[test]
 fn every_record_vector_replays() {
-    let vectors = vectors("record/v3");
+    let vectors = vectors("record/version-3");
     assert_ne!(vectors.len(), 0);
     for (path, text) in vectors {
         replay_record(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
@@ -50,7 +50,7 @@ fn every_record_vector_replays() {
 fn the_record_vectors_replayed_are_on_nodes_and_on_parts() {
     // The replay reads a record of either kind, so both are among what it
     // is handed.
-    let vectors = vectors("record/v3");
+    let vectors = vectors("record/version-3");
     for kind in ["node-", "part-"] {
         assert!(
             vectors.iter().any(|(path, _)| {
@@ -80,7 +80,7 @@ fn a_vector_whose_recorded_value_is_changed_fails() {
     let error = replay_view_hash(&changed).expect_err("the changed vector fails");
     assert!(error.contains("hashes to"), "{error}");
 
-    let (_, record) = &vectors("record/v3")[0];
+    let (_, record) = &vectors("record/version-3")[0];
     let changed = record.replacen("id = \"sha256:", "id = \"sha256:f", 1);
     assert_ne!(&changed, record);
     let error = replay_record(&changed).expect_err("the changed vector fails");
@@ -98,7 +98,7 @@ fn a_vector_whose_normalized_description_alone_is_changed_fails() {
 
 #[test]
 fn a_vector_whose_canonical_bytes_alone_are_changed_fails() {
-    let (_, record) = &vectors("record/v3")[0];
+    let (_, record) = &vectors("record/version-3")[0];
     let changed = record.replacen("canonical = \"{", "canonical = \"{ ", 1);
     assert_ne!(&changed, record);
     let error = replay_record(&changed).expect_err("the changed vector fails");

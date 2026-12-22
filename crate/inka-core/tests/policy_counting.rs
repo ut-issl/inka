@@ -671,7 +671,7 @@ fn an_id_after_except_is_outside_the_rule() {
     assert_eq!(unmet(&evaluation, "bus"), ["accept * #power except cell"]);
 }
 
-/// A project of format 3 whose nodes are in namespaces: `root` and `power`
+/// A project whose nodes are in namespaces: `root` and `power`
 /// at the root, `power::bus` and `power::panel` under `power`,
 /// `power::heritage::cell` and `power::heritage::old::tab` nested under it,
 /// and `powerful::motor` under a namespace whose name starts as `power`

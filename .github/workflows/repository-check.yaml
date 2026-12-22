@@ -376,7 +376,7 @@ jobs:
           VECTORS: >-
             tests/golden/hash/view
             tests/golden/hash/test-evidence-v1
-            tests/golden/record/v3
+            tests/golden/record/version-3
             tests/golden/policy/canonical
         run: |
           read -r -a vectors <<< "${VECTORS}"

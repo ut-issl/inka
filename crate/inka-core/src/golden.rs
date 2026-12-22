@@ -223,7 +223,7 @@ fn check_hash(vector: &HashVector, local: &LocalView<'_>) -> Result<(), String> 
     Ok(())
 }
 
-/// A vector of `tests/golden/record/v3/`: a
+/// A vector of `tests/golden/record/version-3/`: a
 /// stored line, its canonical bytes and its identifier.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -233,7 +233,7 @@ struct RecordVector {
     id: String,
 }
 
-/// Replays one vector of `tests/golden/record/v3/`, given as its text: the
+/// Replays one vector of `tests/golden/record/version-3/`, given as its text: the
 /// line, a record on a node or on a part of the policy, reads, is written
 /// back as it was stored, and reduces to the recorded canonical bytes and
 /// identifier.

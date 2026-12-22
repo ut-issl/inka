@@ -50,8 +50,8 @@ describe("hash/view", () => {
   });
 });
 
-describe("record/v3", () => {
-  const all = vectors("record/v3");
+describe("record/version-3", () => {
+  const all = vectors("record/version-3");
 
   test("there are vectors on nodes and on parts", () => {
     expect(all.some(([name]) => name.startsWith("node-"))).toBe(true);

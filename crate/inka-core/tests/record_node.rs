@@ -1,7 +1,7 @@
 //! The record on a node, its store under `records/`, and the local views
 //! stored beside the records.
 //!
-//! The frozen vectors of the record under `tests/golden/record/v3/` are
+//! The frozen vectors of the record under `tests/golden/record/version-3/` are
 //! replayed in `records.rs`, with the tests of the records on parts of the
 //! policy.
 

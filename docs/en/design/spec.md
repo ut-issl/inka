@@ -652,7 +652,7 @@ Whenever the record is changed, this version is incremented.
   `records/policies/** -text` in `.gitattributes`. A version that HEAD itself
   holds with CRLF was committed so, and `inka fmt` leaves it as it is: the
   report says that, and does not name `inka fmt` as what repairs it.
-- The vectors of record version 3 live in `tests/golden/record/v3/`.
+- The vectors of record version 3 live in `tests/golden/record/version-3/`.
 
 ## Recording
 

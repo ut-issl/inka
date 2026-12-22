@@ -1,5 +1,5 @@
 # A structure with one tag, its supporters and defeaters written out of
-# order. Each list of entries is sorted on its own, as in v2; the tags of
+# order. Each list of entries is sorted on its own; the tags of
 # the listed nodes are not in the entries.
 kind = "structure"
 description = "the pointing error stays within budget"

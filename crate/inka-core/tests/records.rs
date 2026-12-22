@@ -2,7 +2,7 @@
 //! and read back, the versions of the policy stored
 //! beside them, and the frozen record vectors.
 //!
-//! The golden half replays `tests/golden/record/v3/`: each vector freezes
+//! The golden half replays `tests/golden/record/version-3/`: each vector freezes
 //! one stored line, the canonical bytes it reduces to and its identifier,
 //! all three computed from the text of the specification by a program other
 //! than inka. The directory is append-only, guarded in CI, and a failure is
@@ -1250,7 +1250,7 @@ struct Vector {
 }
 
 fn vectors() -> Vec<(PathBuf, Vector)> {
-    let dir = golden_dir().join("record/v3");
+    let dir = golden_dir().join("record/version-3");
     let mut files: Vec<PathBuf> = fs::read_dir(&dir)
         .unwrap_or_else(|error| panic!("{} should be readable: {error}", dir.display()))
         .map(|entry| entry.expect("a directory entry should be readable").path())

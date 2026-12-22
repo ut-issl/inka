@@ -22,7 +22,7 @@ edited, renamed, or removed.
 ```text
 hash/view/              // view hashes (`spec.md` → Hashing)
 hash/test-evidence-v1/  // interface hashes of test evidence v1 (`test-evidence.md`)
-record/v3/              // records of record version 3 (`spec.md` → Records)
+record/version-3/              // records of record version 3 (`spec.md` → Records)
 policy/canonical/       // the canonical form and the hashes of a policy (`policy-language.md`)
 ```
 
