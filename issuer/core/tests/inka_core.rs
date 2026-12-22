@@ -8,7 +8,7 @@ mod support;
 use inka_core::graph::Side;
 use inka_core::identity::{self, Device, Issuers, Provider, SignatureError};
 use inka_core::record::Target;
-use inka_core::record::node::{Frontend, Label, reviewer_name, NodeFields};
+use inka_core::record::node::{Frontend, Label, NodeFields, reviewer_name};
 use inka_core::view::Mode;
 use inka_issuer::provider::Account;
 use inka_issuer::service::handle;
