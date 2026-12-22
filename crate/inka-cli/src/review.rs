@@ -941,7 +941,7 @@ fn write_failing_hold(
     Ok(())
 }
 
-/// The state a bind of a project of format 2 whose evidence is not imported
+/// The state a bind of a project whose evidence is not imported
 /// is in, beside its place in the queue: it takes a hold, an abstain and, on
 /// the con side, a dismissal, and no accept or resolved.
 const EVIDENCE_NOT_THERE: &str = "evidence not there";
@@ -1061,7 +1061,7 @@ fn section_rows(queue: &ReviewQueue, group: Group, prelude: bool, screen: Screen
 
 /// What the header of a target says beside its place and its name.
 struct Heading {
-    /// The side of the node, which a project of format 2 names: what an
+    /// The side of the node, which a project names: what an
     /// accept, a resolved and a hold mean depends on it.
     side: Option<Side>,
     /// The state, in words.
@@ -1074,7 +1074,7 @@ struct Heading {
     /// acceptances do not meet, as `inka eval` says it: said under the
     /// state, one to a line.
     rules_not_met: Vec<String>,
-    /// Why the evidence of a bind of a project of format 2 is not there:
+    /// Why the evidence of a bind of a project is not there:
     /// said as a state of its own after the queue's, with why under it.
     without_evidence: Option<BlockedReason>,
 }
@@ -2777,7 +2777,7 @@ fiat leaf {
         assert_eq!(record_lines(dir.path()).len(), 1);
     }
 
-    // --- The walk of a project of format 2 -------------------------------
+    // --- The walk -------------------------------------------------------
 
     /// A clock that never gives the same instant twice, in any session of
     /// the test run: two records that say the same thing are two records.
@@ -3020,7 +3020,7 @@ fiat leaf {
 
     #[test]
     fn a_session_whose_registration_hold_a_hold_rule_leaves_out_writes_none_and_says_why() {
-        // Arrange: a project of format 3 whose policy keeps only signed
+        // Arrange: a project whose policy keeps only signed
         // holds on `doubt`.
         let dir = project_with(ARGUED);
         fs::write(
@@ -3746,7 +3746,7 @@ fiat leaf {
             alice.contains("fiat:leaf ── pro ── changed since accepted ─"),
             "{alice}"
         );
-        // The list names the state as the walk does, by the name of format 2.
+        // The list names the state as the walk does.
         let (_, list) = tagged_as(Action::List, "alice", dir.path(), &[], "");
         assert!(list.contains("Changed since accepted (1)\n"), "{list}");
         assert!(!list.contains("Stale"), "{list}");
@@ -5074,7 +5074,7 @@ fiat leaf {
 
     // --- Findings of the review of the defeater operations --------------------
 
-    /// A project of format 2 holding [`CLAIM`], in which bob holds the leaf.
+    /// A project holding [`CLAIM`], in which bob holds the leaf.
     fn held_leaf() -> tempfile::TempDir {
         let dir = project_with(CLAIM);
         phases(dir.path(), &["M0"], "M0");
@@ -5752,7 +5752,7 @@ fiat leaf {
     fn a_write_that_fails_part_way_fails_that_decision_and_no_later_one() {
         use std::os::unix::fs::PermissionsExt;
 
-        // Arrange: a project of format 2 whose views can be stored and
+        // Arrange: a project whose views can be stored and
         // whose records cannot be written, until the second decision.
         let dir = project_with(THREE);
         let store = dir.path().join("records");
@@ -7218,19 +7218,19 @@ fiat leaf {
         assert!(source.contains("    until: M1\n"), "{source}");
     }
 
-    // --- The walk in a project of format 3 (#752) ----------------------------------
+    // --- The walk without a policy and under one (#752) ------------------
 
-    /// The manifest of a project of format 3 that names no policy.
-    const FORMAT_3: &str = "[project]\nname = \"review-scenario\"\n\n[values]\nfiles = []\n";
+    /// The manifest of a project that names no policy.
+    const NO_POLICY: &str = "[project]\nname = \"review-scenario\"\n\n[values]\nfiles = []\n";
 
-    /// A one-file project of format 3 holding `argument`, with no policy.
-    fn project_of_format_3(argument: &str) -> tempfile::TempDir {
+    /// A one-file project holding `argument`, with no policy.
+    fn project_without_a_policy(argument: &str) -> tempfile::TempDir {
         let dir = project_with(argument);
-        fs::write(dir.path().join("inka.toml"), FORMAT_3).expect("the manifest writes");
+        fs::write(dir.path().join("inka.toml"), NO_POLICY).expect("the manifest writes");
         dir
     }
 
-    /// A one-file project of format 3 holding `argument` under a policy of
+    /// A one-file project holding `argument` under a policy of
     /// `rules`, which `founder` has accepted every part of under no policy:
     /// it is formal as a first version.
     fn project_under(argument: &str, rules: &str) -> tempfile::TempDir {
@@ -7310,14 +7310,14 @@ fiat leaf {
     }
 
     #[test]
-    fn the_walk_runs_on_a_project_of_format_3_without_a_policy_and_writes_records_v3() {
-        // Arrange: a project of format 3 that names no policy.
-        let dir = project_of_format_3(CLAIM);
+    fn the_walk_runs_on_a_project_without_a_policy_and_writes_its_records() {
+        // Arrange: a project that names no policy.
+        let dir = project_without_a_policy(CLAIM);
 
         // Act: alice accepts both targets.
         let transcript = walked("alice", dir.path(), "a\na\n");
 
-        // Assert: both are recorded, as records v3, made in the walk; no
+        // Assert: both are recorded, made in the walk; no
         // policy leaves anything out, and nothing is said of one.
         assert!(
             transcript.contains("recorded accept of fiat:leaf\n"),
@@ -7378,7 +7378,7 @@ fiat leaf {
             ),
             "{transcript}"
         );
-        // The record is a record v3 that names the version of the policy.
+        // The record names the version of the policy.
         let records = records_of(dir.path(), "alice");
         assert_eq!(records.len(), 1, "{records:?}");
         assert_eq!(records[0]["v"], 3, "{records:?}");
@@ -7412,10 +7412,10 @@ fiat leaf {
     #[test]
     fn the_walk_says_at_its_end_that_the_policy_is_not_accepted() {
         // Arrange: a policy no one has accepted a part of.
-        let dir = project_of_format_3(CLAIM);
+        let dir = project_without_a_policy(CLAIM);
         fs::write(
             dir.path().join("inka.toml"),
-            format!("{FORMAT_3}\n[policy]\nfile = \"project.inkapolicy\"\n"),
+            format!("{NO_POLICY}\n[policy]\nfile = \"project.inkapolicy\"\n"),
         )
         .expect("the manifest writes");
         fs::write(

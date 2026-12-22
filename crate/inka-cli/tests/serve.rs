@@ -528,7 +528,7 @@ fn a_recording_server_refuses_to_listen_beyond_loopback() {
 fn a_recording_server_that_cannot_listen_registers_no_defeater() {
     use std::time::{Duration, Instant};
 
-    // Arrange: a project of format 2 with a defeater no record registers,
+    // Arrange: a project with a defeater no record registers,
     // and a port something else is listening on.
     let dir = tempfile::tempdir().expect("a temp dir creates");
     std::fs::write(
@@ -627,7 +627,7 @@ fn a_recording_server_says_who_it_records_as() {
 
 #[test]
 fn a_recording_server_names_the_record_file_the_reviewer_has() {
-    // Arrange: a project of format 2 in which `alice` has a record file.
+    // Arrange: a project in which `alice` has a record file.
     let dir = tempfile::tempdir().expect("a temp dir creates");
     std::fs::write(
         dir.path().join("inka.toml"),
@@ -698,7 +698,7 @@ fn an_assets_directory_that_is_not_there_is_reported() {
     );
 }
 
-/// A project of format 2 with a defeater no record registers.
+/// A project with a defeater no record registers.
 fn with_a_defeater() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("a temp dir creates");
     std::fs::write(

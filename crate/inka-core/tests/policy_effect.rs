@@ -52,7 +52,7 @@ role chief { carol }
 phases { draft, pdr, cdr }
 ";
 
-/// A project of format 3 with `ARGUMENT` under the policy of `DECLARATIONS`,
+/// A project with `ARGUMENT` under the policy of `DECLARATIONS`,
 /// `current` and `rules`, not accepted yet.
 fn project(current: &str, rules: &str) -> Project {
     let project = Project::new(&[ARGUMENT.to_owned()]);

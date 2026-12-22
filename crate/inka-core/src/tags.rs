@@ -1,6 +1,6 @@
 //! Tags written twice on one block, which a project rejects.
 //!
-//! The tags of a node are part of its hash v3, as a list sorted
+//! The tags of a node are part of its hash, as a list sorted
 //! bytewise. A policy reads the tags of a node as a set, so `#eps #eps` asks
 //! of a node what `#eps` does; were both accepted, the two spellings would
 //! still be two contracts with two hashes. `inka check` rejects the
@@ -89,7 +89,7 @@ fiat once #eps #safety {
     }
 
     #[test]
-    fn reports_each_repetition_of_a_tag_at_the_repetition_in_format_3() {
+    fn reports_each_repetition_of_a_tag_at_the_repetition() {
         // Arrange
         let blocks = blocks(SOURCE);
 

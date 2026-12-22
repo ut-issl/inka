@@ -570,7 +570,7 @@ mod tests {
     }
 
     #[test]
-    fn a_project_of_format_2_keys_the_list_comments_by_the_names_it_writes() {
+    fn the_list_comments_are_keyed_by_the_names_a_project_writes() {
         // Arrange: the comments on both list properties of the objective.
         let mut view = view();
         view.nodes[0]

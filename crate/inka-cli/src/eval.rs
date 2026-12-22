@@ -547,8 +547,7 @@ pub(crate) fn left_out_lines(left_out: &[&LeftOutRecord], verbose: bool) -> Vec<
         .collect()
 }
 
-/// The holds that have not been released, which only a project of format 2
-/// has: each with where it is in force, and the ones that fail the overall
+/// The holds that have not been released: each with where it is in force, and the ones that fail the overall
 /// result apart, since no node's blame names those.
 ///
 /// A hold whose own node is gone is named a hold without a target, with the
@@ -893,19 +892,19 @@ mod tests {
     }
 
     #[test]
-    fn the_help_of_a_project_of_format_3_has_the_line_of_the_stored_versions_too() {
+    fn the_help_has_the_line_of_the_stored_versions_too() {
         // Act
-        let of_format_3 = line_endings_help(Path::new("p"));
+        let help = line_endings_help(Path::new("p"));
 
         // Assert: the lines of the records and the views, and that of the
         // versions of the policy.
         assert!(
-            of_format_3.ends_with(
+            help.ends_with(
                 "add these three lines to `.gitattributes` in the project directory:\n      \
                  records/*.jsonl -text\n      records/views/** -text\n      \
                  records/policies/** -text\n"
             ),
-            "{of_format_3}"
+            "{help}"
         );
     }
 

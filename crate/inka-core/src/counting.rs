@@ -1,5 +1,5 @@
-//! Which v2 records count, and for which nodes: the counting rule of a
-//! project of format 2.
+//! Which records count, and for which nodes: the counting rule of a
+//! project.
 //!
 //! Two things are decided here, and nowhere else.
 //!
@@ -22,7 +22,7 @@
 //! shake it off. Of those, it stops each whose `hold` rules it passes.
 //!
 //! Whether the acceptances that count are enough is asked of the policy, in
-//! a project of format 3 that has one ([`crate::policy::count`]): they must
+//! a project that has one ([`crate::policy::count`]): they must
 //! meet every rule that applies to the node. Without a policy, or with no
 //! rule applying, one acceptance from anyone is.
 //!
@@ -754,7 +754,7 @@ struct InForce<'a> {
     releases_left_out: Vec<(&'a Record, Vec<LeftOut>)>,
 }
 
-/// The counting rule of format 2 over one argument and one set of records.
+/// The counting rule over one argument and one set of records.
 pub(crate) struct Counting<'a> {
     records: &'a [Record],
     phases: &'a PhaseOrder,
@@ -766,7 +766,7 @@ pub(crate) struct Counting<'a> {
     /// The holds that stop each node, as indices into `holds`: those in
     /// force on it that pass its `hold` rules.
     on: HashMap<String, Vec<usize>>,
-    /// The binds of a project of format 2 whose evidence is not imported:
+    /// The binds of a project whose evidence is not imported:
     /// hashed with their reference, they take no accept and no resolved,
     /// and only a dismissal agrees to one of them, on the con side.
     without_evidence: HashSet<String>,

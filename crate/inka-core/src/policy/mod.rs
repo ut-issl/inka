@@ -1,7 +1,7 @@
 //! The policy language: who must agree to what, written as a file of its own
 //! (`docs/en/design/policy-language.md`).
 //!
-//! A project of format 3 names a `.inkapolicy` file in `inka.toml`. This
+//! A project names a `.inkapolicy` file in `inka.toml`. This
 //! module reads such a file into a syntax tree, prints it back, computes its
 //! canonical form and hashes, gives the loader the phases it declares,
 //! tells the counting what its rules ask of the acceptances of a node,

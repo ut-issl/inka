@@ -32,7 +32,7 @@ pub struct Argument {
     pub manifest: Manifest,
     pub evidence: EvidenceSet,
     pub view: ArgumentView,
-    /// The policy of a project of format 3 that names one: what the
+    /// The policy of a project that names one: what the
     /// acceptances of a node must meet. `None` asks for one acceptance from
     /// anyone.
     pub policy: Option<Policy>,

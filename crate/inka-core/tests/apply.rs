@@ -91,12 +91,12 @@ fn apply(
     )
 }
 
-/// The v2 records an operation that must be taken writes.
+/// The records on nodes an operation that must be taken writes.
 fn taken(storage: &InMemory, approver: &str, operation: Operation, second: u32) -> Vec<Record> {
     let shown = format!("{operation:?}");
     match apply(storage, approver, None, operation, second) {
         Ok(written) => written.into_nodes(),
-        other => panic!("{shown} writes v2 records, got {other:?}"),
+        other => panic!("{shown} writes records, got {other:?}"),
     }
 }
 
@@ -525,12 +525,10 @@ fn send(
 fn records_of(storage: &InMemory, approver: &str) -> Vec<Record> {
     lines(storage, approver)
         .iter()
-        .map(
-            |line| match Recorded::from_line(line).expect("a record v3") {
-                Recorded::Node(record) => record,
-                Recorded::Part(record) => panic!("a record on a node, got {record:?}"),
-            },
-        )
+        .map(|line| match Recorded::from_line(line).expect("a record") {
+            Recorded::Node(record) => record,
+            Recorded::Part(record) => panic!("a record on a node, got {record:?}"),
+        })
         .collect()
 }
 

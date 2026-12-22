@@ -320,7 +320,7 @@ fn accepted_project() -> tempfile::TempDir {
 
 #[test]
 fn a_node_whose_acceptances_do_not_meet_a_rule_of_the_policy_is_blamed_for_the_rule() {
-    // Arrange: a project of format 3 whose policy, formal as a first
+    // Arrange: a project whose policy, formal as a first
     // version, asks for two reviewers of every fiat; iwata alone accepts
     // both nodes.
     let temp = tempfile::tempdir().expect("a temporary directory");
@@ -378,7 +378,7 @@ fn a_node_whose_acceptances_do_not_meet_a_rule_of_the_policy_is_blamed_for_the_r
 
 #[test]
 fn a_policy_that_is_not_formal_is_reported_and_the_argument_is_not_established() {
-    // Arrange: a project of format 3 whose every node is accepted, under a
+    // Arrange: a project whose every node is accepted, under a
     // policy that asks for nothing more and that no one has accepted.
     let temp = tempfile::tempdir().expect("a temporary directory");
     let dir = temp.path();

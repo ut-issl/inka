@@ -1,7 +1,7 @@
-//! What an edit of the tags does to a v3 view hash, end to end from a
+//! What an edit of the tags does to a view hash, end to end from a
 //! project directory.
 //!
-//! A policy selects nodes by tag, so in format 3 the tags of a node are part
+//! A policy selects nodes by tag, so the tags of a node are part
 //! of what an acceptance of it covers. These fix the promises that come with
 //! that: retagging a node asks for that node to be accepted again and no
 //! other, and two nodes that differ in their tags only are two contracts.

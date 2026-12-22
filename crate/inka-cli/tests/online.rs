@@ -685,10 +685,10 @@ fn certified(reviewer: &str, device: u8) -> (ssh_key::PrivateKey, ssh_key::Certi
     (key, certificate)
 }
 
-/// The line of a record v3 by `reviewer`, signed with `key` under
+/// The line of a record by `reviewer`, signed with `key` under
 /// `certificate` a minute ago: on the node `fiat:<on>`, or, when `on` is the
 /// name of a part of the policy, on that part.
-fn line_v3(
+fn signed_line_on(
     reviewer: &str,
     on: &str,
     (key, certificate): &(ssh_key::PrivateKey, ssh_key::Certificate),
@@ -740,8 +740,8 @@ fn line_v3(
 }
 
 #[test]
-fn in_a_project_of_format_3_the_records_added_on_nodes_and_on_parts_are_checked() {
-    // Arrange: a project of format 3. Before the range, alice has a record
+fn the_records_added_on_nodes_and_on_parts_are_checked() {
+    // Arrange: a project. Before the range, alice has a record
     // on a node and one on a part under a certificate the issuer never
     // logged. The range adds, under that certificate, a record on a node;
     // under certificates the issuer logged, a record on a part and one on a
@@ -777,15 +777,15 @@ fn in_a_project_of_format_3_the_records_added_on_nodes_and_on_parts_are_checked(
         );
     }
     let before = [
-        line_v3("alice", "leaf", &never_logged),
-        line_v3("alice", "phases", &never_logged),
+        signed_line_on("alice", "leaf", &never_logged),
+        signed_line_on("alice", "phases", &never_logged),
     ];
     fs::write(sandbox.records("alice"), format!("{}\n", before.join("\n")))
         .expect("the records write");
-    let base = sandbox.commit("a project of format 3 with two signed records");
+    let base = sandbox.commit("a project with two signed records");
     let added = [
-        line_v3("alice", "current", &logged),
-        line_v3("alice", "other", &never_logged),
+        signed_line_on("alice", "current", &logged),
+        signed_line_on("alice", "other", &never_logged),
     ];
     fs::write(
         sandbox.records("alice"),
@@ -796,8 +796,8 @@ fn in_a_project_of_format_3_the_records_added_on_nodes_and_on_parts_are_checked(
         sandbox.records("bob"),
         format!(
             "{}\n{}\n",
-            line_v3("bob", "leaf", &bob_s),
-            line_v3("bob", "list", &bob_s_never_logged)
+            signed_line_on("bob", "leaf", &bob_s),
+            signed_line_on("bob", "list", &bob_s_never_logged)
         ),
     )
     .expect("the records write");

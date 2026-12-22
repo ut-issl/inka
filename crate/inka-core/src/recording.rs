@@ -1,6 +1,6 @@
 //! What may be recorded, and when: the rules every front end records
-//! through, in the one place they are applied. A project writes the record
-//! v3, which on a node names the version of the policy in the file; a record
+//! through, in the one place they are applied. A record on a
+//! node names the version of the policy in the file; a record
 //! on a part of the policy is written by [`apply_on_part`].
 //!
 //! [`apply`] takes an [`Operation`] and either writes the records it stands
@@ -1785,14 +1785,14 @@ where
     })
 }
 
-/// The phase a record v3 of `reviewer` names: the current phase, or none in
+/// The phase a record of `reviewer` names: the current phase, or none in
 /// a project without phases.
 fn phase_of<S>(reviewer: &Reviewer<'_, S>) -> Option<String> {
     (!reviewer.phase.is_empty()).then(|| reviewer.phase.to_owned())
 }
 
 /// One thing a reviewer does to a part of the policy (`policy-language.md`
-/// → Reviewing the policy), in a project of format 3.
+/// → Reviewing the policy).
 ///
 /// A part is named as a record names it: `role:<name>`, `phases`,
 /// `current`, `list`, or `rule:<heading>` with the heading in its canonical

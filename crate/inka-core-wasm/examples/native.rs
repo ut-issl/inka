@@ -40,7 +40,7 @@
 //! valid at [`TIMESTAMP`]: a record drafted under either must not be
 //! completed, though the key's signature over it verifies.
 //!
-//! `<out>/files/record-v3/` holds records v3, which no fixture of
+//! `<out>/files/record-v3/` holds records, which no fixture of
 //! [`FIXTURES`] has: `draft`, a record on a node drafted under
 //! [`certificate`] by the session that holds the certificate alone;
 //! `signed`, the same record signed by the session that holds the key; and
@@ -294,7 +294,7 @@ fn refused_certificates(out: &Path) {
     );
 }
 
-/// Writes the records v3 of `<out>/files/record-v3/`: a record on a node as
+/// Writes the records of `<out>/files/record-v3/`: a record on a node as
 /// the session that holds the certificate alone drafts it and as the
 /// session that holds the key signs it, and the draft of a record on a part.
 fn records_v3(out: &Path) {

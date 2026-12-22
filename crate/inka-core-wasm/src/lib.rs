@@ -544,7 +544,7 @@ pub fn record_to_sign(line: &str) -> Result<Vec<u8>, JsValue> {
     outside::record_signed_data(&record).map_err(|failure| error(&failure.to_string()))
 }
 
-/// The record on a node `line` holds: the record v3 on a node a project
+/// The record on a node `line` holds: the record on a node a project
 /// keeps.
 fn drafted(line: &str) -> Result<Record, JsValue> {
     inka_core::record::node_from_line(line)

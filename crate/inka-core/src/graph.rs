@@ -764,7 +764,7 @@ fn reach(graph: &DiGraph<&Block<RenderedDescription>, EdgeKind>) -> Vec<Reached>
 /// ids, duplicate or undefined references) and shape problems (a missing
 /// objective, cycles, a node on both sides, unreachable nodes) come back as
 /// one [`Diagnostics`] either way, together with every `until:` naming a
-/// phase the manifest does not declare, every tag a block of format 3 writes
+/// phase the manifest does not declare, every tag a block writes
 /// twice, every warning the sources raised when they were read, and, for a
 /// project with a policy, what the policy check finds. A project with no
 /// blocks has no objective, so an empty

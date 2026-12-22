@@ -59,7 +59,7 @@ fiat twin #power {
 }
 ";
 
-/// A project of format 3 with `ARGUMENT` and the policy of `DECLARATIONS`
+/// A project with `ARGUMENT` and the policy of `DECLARATIONS`
 /// and `rules`, every node accepted by `bob` in `inka review`.
 fn accepted(rules: &str) -> Project {
     let mut project = under(ARGUMENT, rules);
@@ -67,7 +67,7 @@ fn accepted(rules: &str) -> Project {
     project
 }
 
-/// A project of format 3 with `argument` and the policy of `DECLARATIONS`
+/// A project with `argument` and the policy of `DECLARATIONS`
 /// and `rules`, with no record yet.
 fn under(argument: &str, rules: &str) -> Project {
     let project = Project::new(&[argument.to_owned()]);

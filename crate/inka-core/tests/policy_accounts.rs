@@ -52,7 +52,7 @@ accept fiat * {
 }
 ";
 
-/// A project of format 3 with `ARGUMENT` whose policy `POLICY` is formal as
+/// A project with `ARGUMENT` whose policy `POLICY` is formal as
 /// a first version.
 fn project() -> Project {
     let mut project = Project::new(&[ARGUMENT.to_owned()]);

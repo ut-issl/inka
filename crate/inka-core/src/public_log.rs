@@ -148,7 +148,7 @@ impl PublicLog {
     }
 
     /// [`PublicLog::findings`] for the signature of a record of any kind:
-    /// on a node, or, in a project of format 3, on a part of the policy.
+    /// on a node or on a part of the policy.
     #[must_use]
     pub fn findings_of(&self, signature: Option<&Signature>, now: u64) -> Vec<Finding> {
         let Some(signature) = signature else {

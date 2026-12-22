@@ -586,7 +586,7 @@ fn a_policy_file_that_does_not_parse_is_reported_and_left_alone() {
 }
 
 #[test]
-fn the_policy_a_project_of_format_3_names_is_formatted_where_it_is() {
+fn the_policy_a_project_names_is_formatted_where_it_is() {
     // Arrange: the policy lies under `config/`, where the walk of the root
     // does not look.
     let dir = project(&[("done.inka", FORMATTED)]);
@@ -619,7 +619,7 @@ fn the_policy_a_project_of_format_3_names_is_formatted_where_it_is() {
 }
 
 #[test]
-fn the_policy_a_project_of_format_3_names_in_the_root_is_formatted_once() {
+fn the_policy_a_project_names_in_the_root_is_formatted_once() {
     // Arrange
     let dir = project(&[("done.inka", FORMATTED)]);
     fs::write(
@@ -641,7 +641,7 @@ fn the_policy_a_project_of_format_3_names_in_the_root_is_formatted_once() {
 
 #[test]
 fn a_stored_version_of_the_policy_with_crlf_is_reported_by_check_and_repaired_by_fmt() {
-    // Arrange: a project of format 3 with a stored version of its policy
+    // Arrange: a project with a stored version of its policy
     // that a checkout gave CRLF line endings.
     let dir = project(&[(
         "main.inka",

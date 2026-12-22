@@ -144,7 +144,7 @@ fn edges(elements: &[Value]) -> Vec<(&str, &str, Option<&str>)> {
 
 #[test]
 fn a_defeater_edge_is_exported_with_its_kind() {
-    // Act: the fixture of format 2 with `defeaters:` on every mode.
+    // Act: the fixture with `defeaters:` on every mode.
     let assert = inka()
         .current_dir(local_fixture("defeaters"))
         .args(["export", "."])

@@ -110,7 +110,7 @@ fn an_acceptance_is_written_to_records_as_an_accept_or_a_resolved_by_the_side() 
         .success()
         .stdout("recorded resolved of fiat:doubt in records/alice.jsonl\n");
 
-    // Assert: records v3, unsigned, under `records/` and nowhere else.
+    // Assert: records, unsigned, under `records/` and nowhere else.
     assert!(!dir.path().join("approvals").exists());
     let records = lines(dir.path(), "alice");
     assert_eq!(records.len(), 2);
@@ -903,7 +903,7 @@ fn eval_and_review_show_each_name_as_it_was_entered_and_count_the_two_as_one_app
         ));
 }
 
-/// A project of format 2 whose argument is `argument`.
+/// A project whose argument is `argument`.
 fn project_with(argument: &str) -> tempfile::TempDir {
     let dir = project();
     fs::write(dir.path().join("argument/arg.inka"), argument).expect("writes");

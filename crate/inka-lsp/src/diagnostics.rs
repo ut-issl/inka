@@ -77,7 +77,7 @@ pub fn analyze(root: &Path, reader: &dyn ReadText) -> HashMap<PathBuf, Vec<Diagn
 }
 
 /// The syntax errors of each policy file in the project root, at their
-/// positions. The policy a project of format 3 names is also read and
+/// positions. The policy a project names is also read and
 /// checked with the project; this pass finds the syntax errors of every
 /// policy file, named or not, and a broken argument does not hide them.
 fn policy_syntax(
@@ -120,7 +120,7 @@ fn policy_syntax(
                 DiagnosticSeverity::ERROR,
                 &error.message,
             );
-            // The policy a project of format 3 names is read when it loads,
+            // The policy a project names is read when it loads,
             // and its syntax errors may be among the load's already.
             let on_file = found.entry(path.clone()).or_default();
             if !on_file.contains(&diagnostic) {
@@ -284,7 +284,7 @@ mod tests {
 
     #[test]
     fn a_policy_part_no_one_could_replace_is_an_error_on_the_policy_file() {
-        // Arrange: a project of format 3 whose policy asks for a member of an
+        // Arrange: a project whose policy asks for a member of an
         // empty role before any part can change.
         let temp = project_with(&[(
             "argument/a.inka",
@@ -295,7 +295,7 @@ mod tests {
             "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n\
              [policy]\nfile = \"project.inkapolicy\"\n",
         )
-        .expect("manifest of format 3");
+        .expect("the manifest");
         let policy = temp.path().join("project.inkapolicy");
         std::fs::write(
             &policy,
@@ -322,7 +322,7 @@ mod tests {
     }
 
     #[test]
-    fn the_policy_a_project_of_format_3_names_is_reported_once() {
+    fn the_policy_a_project_names_is_reported_once() {
         // Arrange: the load reads the policy and reports its error, which the
         // pass over the root's policy files finds again.
         let temp = project_with(&[(
@@ -348,7 +348,7 @@ mod tests {
 
     #[test]
     fn a_finding_of_the_policy_check_is_published_on_the_policy_at_its_range() {
-        // Arrange: a project of format 3 whose policy parses, and asks for a
+        // Arrange: a project whose policy parses, and asks for a
         // role it does not declare.
         let temp = project_with(&[(
             "argument/a.inka",

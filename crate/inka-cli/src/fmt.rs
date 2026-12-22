@@ -6,7 +6,7 @@
 //! snippets as `inka check` and left untouched, while the others are still
 //! formatted, so one broken file never holds the rest back.
 //!
-//! In a project of format 2 the record files get their LF line endings back
+//! In a project the record files get their LF line endings back
 //! as well: a carriage return before a line feed, which git's conversion of
 //! line endings writes on checkout, is taken away, and nothing else of them
 //! is changed (`inka_core::records::with_crlf`). A file that `HEAD` holds
@@ -307,7 +307,7 @@ mod tests {
         );
     }
 
-    /// A project of format 2 in memory, formatted, whose record file of
+    /// A project in memory, formatted, whose record file of
     /// alice has CRLF line endings.
     fn project_with_crlf_records() -> (InMemory, PathBuf) {
         let files = InMemory::new();

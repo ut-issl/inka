@@ -48,7 +48,7 @@ const POLICY: &str = "role chief { carol }\nrole lead { alice, bob, \"dana@examp
 const RULES: &str = "accept policy {\n    require: role(chief)\n}\n\n\
      accept * #power {\n    require: role(lead)\n}\n";
 
-/// A project of format 3 with `ARGUMENT` under `POLICY`, formal as a first
+/// A project with `ARGUMENT` under `POLICY`, formal as a first
 /// version by unsigned records.
 fn project() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("a temp dir creates");

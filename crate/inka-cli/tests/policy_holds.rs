@@ -26,7 +26,7 @@ fn inka() -> Command {
 const ARGUMENT: &str = "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
      fiat leaf #power {\n    ```\n    the leaf is given\n    ```\n}\n";
 
-/// A project of format 3 with `ARGUMENT` under a policy of `rules`, formal
+/// A project with `ARGUMENT` under a policy of `rules`, formal
 /// as a first version.
 fn project(rules: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("a temp dir creates");

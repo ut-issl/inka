@@ -27,7 +27,7 @@
 //!   defeater written into it, held to that by the two texts
 //!   (`inka_core::format::adds_one_defeater`); and, with a record on a part
 //!   of the policy, which a session that records unsigned writes in a
-//!   project of format 3, the version of the policy stored under
+//!   project, the version of the policy stored under
 //!   `records/policies/`, held to the hash its name is. Every file is
 //!   written where its path leads inside the project, through no link.
 //!
@@ -359,7 +359,7 @@ const PART_NOT_SIGNED: &str = "a record on a part of the policy is not signed he
                                one only for a session that records unsigned, and `inka review \
                                --policy` writes one signed with the key on this device";
 
-/// The record `line` holds: the record v3 a project keeps, on a node or on
+/// The record `line` holds: the record a project keeps, on a node or on
 /// a part of the policy.
 fn read_line(line: &str) -> Result<Recorded, String> {
     Recorded::from_line(line).map_err(|failure| format!("not a record: {failure}"))
@@ -779,8 +779,8 @@ fn appended(
         }
         let record = match held_line(recording, line, now)? {
             Recorded::Node(record) => record,
-            // A record on a part is a record v3, which a session that
-            // records unsigned writes as the core built it. One that signs
+            // A record on a part is written as the core built it by a
+            // session that records unsigned. One that signs
             // has its records signed where the key is kept, and no record
             // on a part is signed there.
             Recorded::Part(record) => {
@@ -1282,11 +1282,9 @@ mod tests {
         }
     }
 
-    /// A request that appends one record v3 of `iwata` on `leaf`.
+    /// A request that appends one record of `iwata` on `leaf`.
     fn appending_a_record() -> WriteRequest {
-        appending(
-            &serde_json::to_string(&Record::new(fields()).expect("a record v3")).expect("JSON"),
-        )
+        appending(&serde_json::to_string(&Record::new(fields()).expect("a record")).expect("JSON"))
     }
 
     #[test]
@@ -1356,7 +1354,7 @@ mod tests {
 
     #[test]
     fn the_version_a_record_on_a_part_stores_is_written_before_the_record() {
-        // Arrange: a project of format 3 with a policy, read as a page
+        // Arrange: a project with a policy, read as a page
         // reads it, and an accept of a part decided on that reading.
         let dir = tempfile::tempdir().expect("a temporary directory");
         std::fs::write(
@@ -1478,7 +1476,7 @@ mod tests {
         );
     }
 
-    /// A project of format 3 whose policy names `bob` as its lead.
+    /// A project whose policy names `bob` as its lead.
     fn project_with_a_role() -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("a temporary directory");
         std::fs::write(

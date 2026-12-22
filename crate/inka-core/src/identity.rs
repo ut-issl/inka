@@ -44,8 +44,7 @@ use crate::record::part::{PartFields, PartRecord};
 pub trait Signable {
     /// The bytes the signature is over.
     fn canonical_bytes(&self) -> Vec<u8>;
-    /// The reviewer the certificate must name: the `approver` of a record
-    /// v2, the `reviewer` of a record v3.
+    /// The reviewer the certificate must name: the `reviewer` of a record.
     fn reviewer(&self) -> &str;
     /// The instant held against the certificate's validity.
     fn timestamp(&self) -> &Timestamp;

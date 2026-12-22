@@ -65,7 +65,7 @@ accept fiat * {
 /// The files of one commit, each by the path the core forms for it.
 type Files = BTreeMap<PathBuf, Vec<u8>>;
 
-/// A project of format 3 with `ARGUMENT`, whose policy `FIRST` is formal as
+/// A project with `ARGUMENT`, whose policy `FIRST` is formal as
 /// a first version.
 fn founded() -> Project {
     let mut project = Project::new(&[ARGUMENT.to_owned()]);

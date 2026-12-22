@@ -364,8 +364,8 @@ mod tests {
     }
 
     #[test]
-    fn a_record_v3_signed_outside_is_the_record_v3_the_key_signs_natively() {
-        // Arrange: the fields of a record v3 on a node, in a project without
+    fn a_record_without_a_phase_signed_outside_is_the_record_the_key_signs_natively() {
+        // Arrange: the fields of a record on a node, in a project without
         // phases, drafted by a certificate-only device.
         let key = device_key(12);
         let certificate = Grant {
@@ -377,34 +377,20 @@ mod tests {
             valid_before: AT + 86_400,
         }
         .issue(key.public_key(), &test_issuer::current());
-        let v2 = fields();
-        let v3 = crate::record::node::NodeFields {
-            target: v2.target,
-            view_hash: v2.view_hash,
-            side: v2.side,
-            label: v2.label,
-            comment: v2.comment,
-            re: v2.re,
-            ancestors: v2.ancestors,
-            tags: v2.tags,
-            reviewer: v2.reviewer,
-            timestamp: v2.timestamp,
+        let fields = NodeFields {
             phase: None,
-            until: None,
-            policy_hash: None,
-            frontend: v2.frontend,
-            signature: None,
+            ..fields()
         };
-        let native = sign(v3.clone(), &key, &certificate).expect("signed natively");
+        let native = sign(fields.clone(), &key, &certificate).expect("signed natively");
         let device = Device::certified(certificate, &test_issuer::issuers(), AT)
             .expect("a certificate-only device");
-        let drafted = device.sign(v3).expect("drafted");
+        let drafted = device.sign(fields).expect("drafted");
 
         // Act
         let signed = with_signature(&drafted, &raw(&key, NAMESPACE, &drafted.canonical_bytes()))
             .expect("signed");
 
-        // Assert: the draft is a record v3 that waits for its signature, and
+        // Assert: the draft is a record that waits for its signature, and
         // signed it is the line the key writes, in the same layout.
         assert_eq!(drafted.signature().expect("a signature").sig, UNSIGNED_SIG);
         let line = serde_json::to_string(&signed).unwrap();

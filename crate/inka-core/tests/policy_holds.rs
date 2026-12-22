@@ -83,7 +83,7 @@ phases { draft, pdr }
 current pdr
 ";
 
-/// A project of format 3 with `argument` and the policy of `DECLARATIONS`
+/// A project with `argument` and the policy of `DECLARATIONS`
 /// and `rules`, made formal as a first version. Nothing is recorded on a
 /// node.
 fn project(argument: &str, rules: &str) -> Project {

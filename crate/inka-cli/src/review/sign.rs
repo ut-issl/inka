@@ -479,7 +479,7 @@ mod tests {
         dir
     }
 
-    /// A project of format 3 whose argument is `ARGUMENT`, under a policy
+    /// A project whose argument is `ARGUMENT`, under a policy
     /// with the phase `M0` and `rules`.
     fn project_under(rules: &str) -> tempfile::TempDir {
         let dir = project();
@@ -912,9 +912,9 @@ mod tests {
         assert_ne!(last_id(dir.path(), "iwata"), id);
     }
 
-    /// A project of format 3 whose argument is [`ARGUMENT`] and whose
+    /// A project whose argument is [`ARGUMENT`] and whose
     /// policy is `policy`, when there is one.
-    fn project_of_format_3(policy: Option<&str>) -> tempfile::TempDir {
+    fn project_with_policy(policy: Option<&str>) -> tempfile::TempDir {
         let dir = project();
         let section = match policy {
             Some(text) => {
@@ -932,14 +932,14 @@ mod tests {
     }
 
     #[test]
-    fn in_a_project_of_format_3_a_hold_is_signed_as_a_record_v3_and_not_offered_again() {
+    fn a_hold_is_signed_under_a_policy_or_none_and_not_offered_again() {
         use inka_core::record::node::Label;
 
         const WITH_PHASES: &str = "phases { pdr, cdr }\ncurrent pdr\n\naccept fiat * {\n    \
                                    require: any(1)\n}\n";
         for (policy, phase) in [(Some(WITH_PHASES), Some("pdr")), (None, None)] {
-            // Arrange: an unsigned hold of sato, a record v3.
-            let dir = project_of_format_3(policy);
+            // Arrange: an unsigned hold of sato.
+            let dir = project_with_policy(policy);
             decide(
                 dir.path(),
                 "sato",
@@ -972,7 +972,7 @@ mod tests {
                 "{out}"
             );
             // The store reads, with the signature verified: one signed hold
-            // of iwata more, a record v3 that names the policy in the file
+            // of iwata more, a record that names the policy in the file
             // and its phase, or neither where there is none.
             let records = inka_core::records::load(&dir.path().join("records"), Issuers::shipped())
                 .expect("the store reads, and the signature verifies");

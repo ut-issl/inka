@@ -32,7 +32,7 @@ const FIRST: &str = "role chief { carol }\nrole lead { alice }\n\n\
      accept policy {\n    require: role(chief)\n}\n\n\
      accept * #power {\n    require: role(lead)\n}\n";
 
-/// A project of format 3 with `ARGUMENT` under the policy `FIRST`, formal
+/// A project with `ARGUMENT` under the policy `FIRST`, formal
 /// as a first version.
 fn project() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("a temp dir creates");
@@ -408,7 +408,7 @@ fn several_versions_in_force_are_listed_and_none_is_chosen() {
 
 #[test]
 fn a_project_without_a_policy_and_flags_of_the_nodes_are_refused() {
-    // Arrange: a project of format 2.
+    // Arrange: a project that names no policy.
     let dir = tempfile::tempdir().expect("a temp dir creates");
     let path = dir.path();
     fs::write(

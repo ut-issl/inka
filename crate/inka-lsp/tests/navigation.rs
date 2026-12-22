@@ -333,7 +333,7 @@ const CHAIN: &str = concat!(
 /// The line of `fiat leaf {` in [`CHAIN`].
 const LEAF_LINE: u32 = 14;
 
-/// A project of format 2 with [`CHAIN`] in one file.
+/// A project with [`CHAIN`] in one file.
 fn chain_project() -> (tempfile::TempDir, PathBuf) {
     let temp = tempfile::tempdir().expect("temp dir");
     std::fs::create_dir_all(temp.path().join("argument")).expect("argument dir");
@@ -387,7 +387,7 @@ fn hold(root: &Path, approver: &str, id: &str) {
     decide(root, approver, id, decision);
 }
 
-/// The evaluation of the project of format 2 on disk, straight through the
+/// The evaluation of the project on disk, straight through the
 /// core.
 fn evaluation(root: &Path) -> inka_core::eval::Evaluation {
     evaluation_of(root, None)

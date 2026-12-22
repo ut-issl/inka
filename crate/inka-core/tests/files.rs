@@ -566,7 +566,7 @@ fn a_session_under_a_certificate_alone_started_once_returns_its_registrations() 
 
 #[test]
 fn a_certificate_alone_registers_a_defeater_whose_hold_rule_keeps_signed_holds() {
-    // Arrange: a project of format 3 whose policy keeps only signed holds
+    // Arrange: a project whose policy keeps only signed holds
     // on its defeater, which no record registers.
     let files: Files = [
         (
@@ -624,7 +624,7 @@ fn a_certificate_alone_registers_a_defeater_whose_hold_rule_keeps_signed_holds()
     assert_eq!(drafted.holds, signed.holds);
     assert!(drafted.more);
 
-    // What is drafted is the record v3 of the project's format, waiting
+    // What is drafted is the record, waiting
     // for its signature; signed by the key, it is the line the device
     // writes.
     let lines = |started: &files::Started| -> Vec<String> {
@@ -1606,7 +1606,7 @@ fn the_check_of_one_step_finds_a_line_a_parent_holds_and_the_tip_lacks() {
 
 #[test]
 fn the_check_of_one_step_is_of_the_records_alone_and_says_nothing_of_the_versions_of_a_policy() {
-    // Arrange: a project of format 3 as a page reads it, with the store of
+    // Arrange: a project as a page reads it, with the store of
     // its tip and of the parent of the tip, which holds a line the tip
     // lacks. A page hands over what the commits hold under the store of
     // records alone: no manifest, no policy file.

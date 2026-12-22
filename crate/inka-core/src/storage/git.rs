@@ -966,7 +966,7 @@ mod tests {
 
     #[test]
     fn a_short_id_of_another_length_at_a_later_reading_is_of_the_same_commit() {
-        // Arrange: two commits of a project of format 3 whose manifest
+        // Arrange: two commits of a project whose manifest
         // names a policy file, so that the check reads the history again
         // for the manifests and for the policy files.
         let root = tempfile::tempdir().expect("a directory");

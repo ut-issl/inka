@@ -554,7 +554,7 @@ fn certificate_in(config: &Path) -> Certificate {
     Certificate::from_openssh(line.trim()).expect("a certificate")
 }
 
-/// A project of format 2 with the nodes `leaf` and `other`.
+/// A project with the nodes `leaf` and `other`.
 fn project() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("a temp dir creates");
     std::fs::write(

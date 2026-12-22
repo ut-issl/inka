@@ -52,7 +52,7 @@ pub struct Project {
     /// the warnings of [`LoadOutcome`], which every command prints:
     /// [`crate::graph::check`] reports them.
     pub source_warnings: Vec<Warning>,
-    /// The policy of a project of format 3 that names one, as read; its
+    /// The policy of a project that names one, as read; its
     /// phases are in [`Manifest::phases`].
     pub policy: Option<Policy>,
 }
@@ -353,7 +353,7 @@ pub fn format_project(
             .map(|formatted| (formatted != text).then_some(formatted));
         files.push(FormattedFile { path, result });
     }
-    // The policy a project of format 3 names may lie outside the root; it is
+    // The policy a project names may lie outside the root; it is
     // formatted with the others, once.
     let mut policies = policy_files(project_dir, reader)?;
     if let Some(section) = &manifest.policy {

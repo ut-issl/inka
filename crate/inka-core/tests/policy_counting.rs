@@ -64,7 +64,7 @@ role chief { carol }
 phases { draft, pdr, cdr }
 ";
 
-/// A project of format 3 with `ARGUMENT` and the policy of `DECLARATIONS`,
+/// A project with `ARGUMENT` and the policy of `DECLARATIONS`,
 /// `current pdr` and `rules`, its counterclaims registered and their
 /// registration holds released.
 fn project(rules: &str) -> Project {

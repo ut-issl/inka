@@ -571,7 +571,7 @@ fn keeps<R: Counted>(rule: &Rule, record: &R, phases: &PhaseOrder) -> bool {
 fn filter_keeps<R: Counted>(filter: &Filter, record: &R, phases: &PhaseOrder) -> bool {
     match filter {
         // Recorded in the current phase. A project without phases has no
-        // current phase, and keeps nothing by it. A record v3 that names no
+        // current phase, and keeps nothing by it. A record that names no
         // phase was recorded in none: neither `fresh` nor `fresh(p)` keeps
         // it.
         Filter::Fresh(None) => record

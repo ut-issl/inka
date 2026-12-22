@@ -230,7 +230,7 @@ fn a_project_whose_phases_are_in_its_policy_checks_with_no_word_of_its_format() 
 }
 
 #[test]
-fn a_project_of_format_3_reports_its_policy_findings_at_their_places_in_the_policy() {
+fn a_project_reports_its_policy_findings_at_their_places_in_the_policy() {
     // Arrange: the policy asks for a role it does not declare, and selects
     // nodes by a tag no node carries.
     let dir = tempfile::TempDir::new().expect("create a temp dir");

@@ -1276,7 +1276,7 @@ mod tests {
         .expect("an instant")
     }
 
-    /// A project of format 3 with `ARGUMENT` under `policy`, which no one
+    /// A project with `ARGUMENT` under `policy`, which no one
     /// has accepted.
     fn project(policy: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("a temp dir creates");

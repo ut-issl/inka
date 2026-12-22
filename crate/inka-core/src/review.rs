@@ -146,7 +146,7 @@ pub struct QueueItem {
     /// Why the target is queued.
     pub state: QueueState,
     /// Why the evidence the target rests on is not there, for a bind of a
-    /// project of format 2 whose evidence is not imported: it takes a hold,
+    /// project whose evidence is not imported: it takes a hold,
     /// an abstain and, on the con side, a dismissal, and no accept or
     /// resolved. `None` for every other target.
     pub without_evidence: Option<BlockedReason>,
@@ -322,7 +322,7 @@ fn derive_queue_by(
             });
             continue;
         }
-        // A bind of format 2 whose evidence is not imported is hashed with
+        // A bind whose evidence is not imported is hashed with
         // its reference: a target like any other, which says why its
         // evidence is not there.
         let (interface, without_evidence) = match resolution {
@@ -509,7 +509,7 @@ fn listed_by(node: &ViewNode) -> impl Iterator<Item = &str> {
 /// Whether a node's current hash can be computed, and with which interface.
 enum Resolution {
     Hashable(Option<InterfaceHash>),
-    /// A bind of a project of format 2 whose evidence is not imported, for
+    /// A bind of a project whose evidence is not imported, for
     /// the reason given: hashed with its reference, it takes a hold, an
     /// abstain and a dismissal, and no acceptance.
     WithoutEvidence(BlockedReason),
@@ -1000,10 +1000,10 @@ pub struct Reviewer<'a, S = WorkingTree> {
     /// Who is reviewing.
     pub approver: &'a str,
     /// The project's current phase, which every record carries; empty in a
-    /// project of format 3 without phases, whose records v3 then name none.
+    /// project without phases, whose records then name none.
     pub phase: &'a str,
-    /// The policy in the file of a project of format 3, as the argument was
-    /// read with it ([`crate::argument::Argument::policy_canonical`]): a record v3 on
+    /// The policy in the file of a project, as the argument was
+    /// read with it ([`crate::argument::Argument::policy_canonical`]): a record on
     /// a node names its version, and a record on a part names one of its
     /// parts and stores it. `None` in a project without a policy.
     pub policy_canonical: Option<&'a Canonical>,
@@ -1083,7 +1083,7 @@ pub enum DecideError {
     /// A rule for what may be recorded refuses the operation.
     #[error(transparent)]
     Refused(#[from] Refusal),
-    /// No objective reaches the target, so it is on neither side, and a v2
+    /// No objective reaches the target, so it is on neither side, and a
     /// record says which side its target is on.
     #[error("`{id}` is on neither side: no objective reaches it, so nothing can be recorded on it")]
     NoSide { id: String },
@@ -2144,7 +2144,7 @@ mod tests {
             ]
         );
         assert_eq!(reasons("given"), [BlockedReason::OnNeitherSide, expired()]);
-        // A bind on veriq evidence takes records in format 2: its deadline
+        // A bind on veriq evidence takes records: its deadline
         // is what takes them away, and is said before the evidence.
         assert_eq!(
             reasons("orphan_calc"),
@@ -2175,7 +2175,7 @@ mod tests {
         let queue = derive_queue(&view, &phases("M2"), &[], &EvidenceSet::default(), None)
             .expect("the queue derives");
 
-        // Assert: a bind on veriq evidence takes records in format 2, so
+        // Assert: a bind on veriq evidence takes records, so
         // its deadline is what blocks it, said first, then the evidence.
         // `inka eval` gives the two in the same order.
         assert_eq!(

@@ -2,7 +2,7 @@
 //!
 //! A project keeps its records under `records/` — one `<name>.jsonl` per
 //! approver, append-only — and, beside them, the local view each record
-//! refers to, under `records/views/`. The records are records v3, on nodes
+//! refers to, under `records/views/`. The records are on nodes
 //! and on parts of the policy, and the versions of the policy those on parts
 //! were written under are kept under `records/policies/`. Append-only is the storage-side shape
 //! of accountability: a judgement, once written, is never edited in place;
@@ -12,7 +12,7 @@
 //! ([`crate::storage`]): a write is conditional on what was read, and
 //! nothing here touches the file system itself.
 //!
-//! Loading is loud on purpose: a line that is not a well-formed record v3
+//! Loading is loud on purpose: a line that is not a well-formed record
 //! fails with the file and the line,
 //! never a skip, since a silently dropped
 //! record would change what the argument appears to have agreed without
@@ -681,7 +681,7 @@ pub struct PlacedLine {
 ///
 /// Returns [`StoreError::Read`] when the directory or a file in it cannot be
 /// read, [`StoreError::MalformedLine`] when a line is not a well-formed
-/// record v3 — a blank line, an unknown or missing field, a release without
+/// record — a blank line, an unknown or missing field, a release without
 /// `re`, a record of another version, which the error names, a record v2
 /// among them — [`StoreError::ApproverMismatch`] when a record names an
 /// approver other than the one whose file it sits in, and
@@ -1407,7 +1407,7 @@ fn check_view(path: &Path) -> Result<(), String> {
     let view: StoredView = serde_json::from_str(&text)
         .map_err(|error| format!("is not a stored local view: {error}"))?;
     if view.tags.is_none() {
-        // A view of the hash v2: no record v3 names it.
+        // A view of the hash v2: no record names it.
         return Err(crate::manifest::VIEW_V2_MOVED.to_owned());
     }
     let hash = view

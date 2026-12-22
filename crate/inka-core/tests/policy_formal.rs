@@ -58,7 +58,7 @@ accept fiat * {
 }
 ";
 
-/// A project of format 3 with `ARGUMENT` and the policy `policy`, which no
+/// A project with `ARGUMENT` and the policy `policy`, which no
 /// one has accepted.
 fn project(policy: &str) -> Project {
     let project = Project::new(&[ARGUMENT.to_owned()]);

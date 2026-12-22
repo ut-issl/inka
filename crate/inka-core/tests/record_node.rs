@@ -1,12 +1,10 @@
 //! The record on a node, its store under `records/`, and the local views
 //! stored beside the records.
 //!
-//! The file is named after the record v2, whose tests these were: the rules
-//! of a record on a node, of the store and of the stored views are those the
-//! record v3 on a node keeps, and are tested here on it. The frozen vectors
-//! of the record v2 under `tests/golden/record/v2/` are no longer replayed:
-//! the record v2 is not read. Those of the record v3 are replayed in
-//! `record_v3.rs`.
+//! The frozen vectors of the record under `tests/golden/record/v3/` are
+//! replayed in `record_v3.rs`, with the tests of the records on parts of the
+//! policy. Those of the record v2 under `tests/golden/record/v2/` are no
+//! longer replayed: the record v2 is not read.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -629,11 +627,11 @@ fn a_record_of_another_version_says_so_however_it_is_read() {
             "{message}"
         );
     }
-    // A record v3 still reads either way, and what is wrong with one is
+    // A record still reads either way, and what is wrong with one is
     // still said.
     let good = line_of(fields("iwata"));
     assert_eq!(
-        serde_json::from_str::<Record>(&good).expect("a record v3 deserializes"),
+        serde_json::from_str::<Record>(&good).expect("a record deserializes"),
         read_line(&good).expect("and reads as a line")
     );
     let unknown = good.replace("\"v\":3,", "\"v\":3,\"note\":1,");
@@ -1657,7 +1655,7 @@ fn a_stored_view_that_does_not_recompute_is_reported_with_the_reason() {
     assert!(message.contains("a fiat takes no supporters"), "{message}");
 }
 
-/// A project directory with one stored view, of the hash v3, returned with
+/// A project directory with one stored view, returned with
 /// the path of the view's file.
 fn project_with_a_stored_view() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().expect("a temporary directory");

@@ -49,7 +49,7 @@ const BY_ACCOUNT: &str = "role chief { carol }\n\nrole lead {\n    // alice\n   
 const RULES: &str = "accept policy {\n    require: role(chief)\n}\n\n\
      accept * #power {\n    require: role(lead)\n}\n";
 
-/// A project of format 3 with `ARGUMENT` under `FIRST`, formal as a first
+/// A project with `ARGUMENT` under `FIRST`, formal as a first
 /// version, whose leaf `alice` and `bob` accepted signed, and whose policy
 /// in the file then names the leads by account.
 fn project() -> tempfile::TempDir {

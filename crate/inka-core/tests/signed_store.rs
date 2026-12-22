@@ -150,7 +150,7 @@ fn fields_of(record: &Record) -> NodeFields {
         tags: record.tags().to_vec(),
         reviewer: record.approver().to_owned(),
         timestamp: record.timestamp().clone(),
-        // Empty for a record that names no phase: see `common::of_v3`.
+        // `None` for a record that names no phase.
         phase: record.phase().map(str::to_owned),
         until: record.until().map(str::to_owned),
         policy_hash: record.policy_hash().map(str::to_owned),
