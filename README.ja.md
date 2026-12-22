@@ -151,13 +151,13 @@ inka init my-argument --phases BBM,EM,FM
 `--phases` の先頭が現在のフェーズになります(既定は `M0` のみ)。`init` はファイルを追加するだけで，
 作成するファイルのどれかが既にあれば何も書かずに失敗します。
 
-`init` は `.gitattributes` も書きます。中身は `records/*.jsonl -text` と `records/views/** -text` の
-2 行です。レコードは git の履歴とバイト単位で比べるので，checkout のときに git が改行を変換しては
+`init` は `.gitattributes` も書きます。中身は `records/*.jsonl -text`，`records/views/** -text`，
+`records/policies/** -text` の 3 行です。レコードは git の履歴とバイト単位で比べるので，checkout のときに git が改行を変換しては
 いけません。`core.autocrlf` を設定したマシンでは，git はこの変換をします。すでに `.gitattributes` が
 ある場合は手を加えず，追加すべき行を表示します。inka が書く git のルールはこれだけです。`.inka.lock` を
 無視する設定は書きません。
 
-この 2 行なしで作られ，CRLF で checkout されたプロジェクトでは，`inka eval` が止まり，該当する
+これらの行なしで作られ，CRLF で checkout されたプロジェクトでは，`inka eval` が止まり，該当する
 ファイルを表示します。ファイルから欠けているものはありません。改行を LF に戻す必要があります。
 
 ```console
@@ -167,7 +167,7 @@ inka fmt my-argument
 `fmt` は，レコードのファイルで LF の直前にある CR を取り除き，ほかは何も変えません。CRLF のまま
 コミットされたファイルには手を加えません。git を実行するのは HEAD を読むためだけで，ステージも
 コミットもしません。まだコミットしていないレコードは，ファイルに残ります。そのあと，git が再び変換
-しないように，プロジェクトのディレクトリの `.gitattributes` に上の 2 行を書きます。
+しないように，プロジェクトのディレクトリの `.gitattributes` に `inka eval` が示す行を書きます。
 
 - CRLF のファイルがあるうちは，レコードをステージもコミットもしないでください。変換が無効だと，git は
   CRLF の行をそのまま保存し，コミット済みのすべての行が書き換わります。checkout し直すために

@@ -31,14 +31,16 @@ fn init_creates_a_project_that_checks_and_is_formatted() {
         .stderr("");
 
     let project = dir.path().join("demo");
-    // The one git rule inka writes: no conversion of the records' line
-    // endings.
+    // The one git rule inka writes: no conversion of the line endings of
+    // the records, of the stored views and of the stored versions of the
+    // policy.
     assert_eq!(
         fs::read_to_string(project.join(".gitattributes")).expect(".gitattributes is written"),
         "# Written by inka init. The records are compared with the git history byte\n\
          # for byte, so git must not convert their line endings.\n\
          records/*.jsonl -text\n\
-         records/views/** -text\n"
+         records/views/** -text\n\
+         records/policies/** -text\n"
     );
     // The new project names the running version, so the commands below, run
     // by the same binary, compute it.
