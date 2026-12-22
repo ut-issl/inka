@@ -7,7 +7,13 @@ language server. The server provides:
 - diagnostics that follow every edit, saved or not;
 - hover, go to definition, find references, and rename (which touches no
   record and loses no acceptance: an acceptance counts for the content it was
-  given on, whatever the block is called);
+  given on, whatever the block is called). A rename changes the last segment
+  of an id, so a block in a namespace stays in it: `power::bus` renamed to
+  `rail` is `power::rail`, and each reference keeps the form it was written
+  in (`bus` becomes `rail`, `power::bus` becomes `power::rail`). A new name
+  with `::`, or one another block of the namespace has, is refused. A rename
+  edits the argument files only: an id written in the policy file is changed
+  by hand;
 - semantic tokens — ids read as type names (teal in the default dark theme),
   and the CommonMark inside fenced descriptions is highlighted the way the
   current theme styles Markdown;

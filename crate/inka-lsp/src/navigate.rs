@@ -38,6 +38,38 @@ impl Symbol<'_> {
             Symbol::Reference(reference) => reference.span,
         }
     }
+
+    /// The span of the part a rename changes: the last segment of the name
+    /// as written. A definition is written as that segment alone; of a
+    /// reference written `power::bus` or `::shared` it is what follows the
+    /// last `::`.
+    pub fn rename_span(&self) -> Span {
+        last_segment_span(self.span(), self.name())
+    }
+}
+
+/// The last segment of an id: the name a block has in its own namespace
+/// (`bus` of `power::eps::bus`), which is the whole id at the root.
+pub fn last_segment(id: &str) -> &str {
+    id.rsplit_once("::").map_or(id, |(_, last)| last)
+}
+
+/// The id of the block named `name` in the namespace of `id`.
+fn sibling(id: &str, name: &str) -> String {
+    match id.rsplit_once("::") {
+        Some((namespace, _)) => format!("{namespace}::{name}"),
+        None => name.to_owned(),
+    }
+}
+
+/// The end of `span` that holds the last segment of `id`. The span is that
+/// of the id as written, qualified or not, and either way it ends with the
+/// last segment.
+fn last_segment_span(span: Span, id: &str) -> Span {
+    Span {
+        start: span.end - last_segment(id).len(),
+        ..span
+    }
 }
 
 /// The identifier at `offset` in `file`, if any.
@@ -173,19 +205,21 @@ fn promote_of(block: &Block<RenderedDescription>) -> Option<&'static str> {
     }
 }
 
-/// Checks that renaming `old` to `new` is possible in this project.
+/// Checks that the block `old`, named by its full id, can take `new` as the
+/// last segment of its id in this project. A rename keeps the block in its
+/// namespace: `power::bus` renamed to `rail` is `power::rail`.
+///
+/// No reference that resolves changes what it names: a reference is one full
+/// id, with no search through enclosing namespaces, so the only id whose
+/// meaning changes is the new one, and that is free once no block has it.
 ///
 /// # Errors
 ///
 /// Returns the user-facing reason the rename cannot proceed: `old` has no
-/// definition (a dangling reference is fixed by editing it, not renaming),
-/// `new` is not a valid identifier, or `new` is already taken.
+/// definition (a dangling reference is fixed by editing it, not renaming) or
+/// more than one, `new` is not a single valid identifier, or another block
+/// of the namespace already has the name.
 pub fn validate_rename(project: &Project, old: &str, new: &str) -> Result<(), String> {
-    if old.contains("::") {
-        return Err(format!(
-            "`{old}` is a namespaced reference; it is renamed at its definition, outside this project"
-        ));
-    }
     match definitions(project, old).len() {
         0 => {
             return Err(format!(
@@ -201,13 +235,20 @@ pub fn validate_rename(project: &Project, old: &str, new: &str) -> Result<(), St
             ));
         }
     }
+    if new.contains("::") {
+        return Err(format!(
+            "`{new}` names a namespace; a rename changes the last segment of an id (`{}`) and does not move a block between namespaces",
+            last_segment(old)
+        ));
+    }
     if !is_valid_id(new) {
         return Err(format!(
             "`{new}` is not a valid id: ids match [A-Za-z_][A-Za-z0-9_-]*"
         ));
     }
-    if new != old && definition(project, new).is_some() {
-        return Err(format!("`{new}` is already defined"));
+    let renamed = sibling(old, new);
+    if renamed != old && definition(project, &renamed).is_some() {
+        return Err(format!("`{renamed}` is already defined"));
     }
     Ok(())
 }
@@ -228,21 +269,20 @@ fn is_valid_id(name: &str) -> bool {
         && !matches!(name, "objective" | "structure" | "bind" | "fiat")
 }
 
-/// Every span a rename of `old` must rewrite in the argument files: the
-/// definition id and all references, in no particular order.
+/// Every span a rename of the block `old`, named by its full id, must
+/// rewrite in the argument files: the definition id and all references, in
+/// no particular order. Each is replaced by the new last segment.
 pub fn rename_spans(project: &Project, old: &str) -> Vec<Span> {
-    // A reference is rewritten in its last segment only, so a prefix written
-    // before it (`::shared` from inside a namespace) stays as written. `old`
-    // has no `::` here: a namespaced block is not renamed.
+    // A reference is rewritten in its last segment only, so what is written
+    // before it stays as written: nothing for a reference from the block's
+    // own namespace, `power::` for one by the full name, and `::` for one to
+    // a block at the root from inside a namespace.
     let mut spans: Vec<Span> = references(project, old)
         .into_iter()
-        .map(|span| Span {
-            start: span.end - old.len(),
-            ..span
-        })
+        .map(|span| last_segment_span(span, old))
         .collect();
     if let Some(block) = definition(project, old) {
-        spans.push(block.common().id.span);
+        spans.push(last_segment_span(block.common().id.span, old));
     }
     spans
 }
@@ -403,8 +443,13 @@ mod tests {
         );
         assert!(
             validate_rename(&project, "ns::leaf", "sheet")
-                .expect_err("namespaced")
-                .contains("namespaced reference")
+                .expect_err("dangling in a namespace")
+                .contains("no definition")
+        );
+        assert!(
+            validate_rename(&project, "leaf", "ns::leaf")
+                .expect_err("another namespace")
+                .contains("does not move a block between namespaces")
         );
     }
 
