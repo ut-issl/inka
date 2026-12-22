@@ -204,8 +204,8 @@ pub fn replay_hash_v3(text: &str) -> Result<(), String> {
     };
     let deadline = vector.annotations.deadline()?;
     let comments = vector.comments.node_comments();
-    let local =
-        local_view(&vector, deadline.as_ref(), &comments)?.in_v3(tags.iter().map(String::as_str));
+    let local = local_view(&vector, deadline.as_ref(), &comments)?
+        .with_tags(tags.iter().map(String::as_str));
     check_hash(&vector, &local)
 }
 

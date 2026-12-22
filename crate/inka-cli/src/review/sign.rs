@@ -24,7 +24,7 @@ use inka_core::sign_again;
 use inka_core::storage::WorkingTree;
 use inka_core::view::Property;
 
-use super::single::line_v2;
+use super::single::record_line;
 use super::walk::{Offer, QUIT, SKIP, choose, offer};
 use super::{
     Frame, Request, Screen, Session, comment_lines, fail, frame, has_changed, sanitize, wrap,
@@ -243,7 +243,7 @@ fn sign(
                 records::file_stem(&reading.store, &request.approver)
             );
             for record in &written {
-                writeln!(out, "{} in {file}", line_v2(record, session.screen))?;
+                writeln!(out, "{} in {file}", record_line(record, session.screen))?;
             }
             Ok(Signed::Yes)
         }

@@ -217,7 +217,7 @@ fn local_view<'a>(
     local
         .with_comments(comments)
         .with_defeaters(contracts(&vector.defeaters))
-        .in_v3(vector.tags.iter().map(String::as_str))
+        .with_tags(vector.tags.iter().map(String::as_str))
 }
 
 #[test]

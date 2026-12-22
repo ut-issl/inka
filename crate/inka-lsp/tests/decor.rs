@@ -769,7 +769,7 @@ fn decide(root: &Path, approver: &str, target: &str, decision: inka_core::wire::
 
 #[test]
 fn a_lens_follows_a_hold_from_its_record_to_its_release() {
-    use inka_core::record::node::{Label, Record as RecordV2};
+    use inka_core::record::node::{Label, Record};
     use inka_core::records;
     use inka_core::wire::DecisionData;
 
@@ -829,7 +829,7 @@ fn a_lens_follows_a_hold_from_its_record_to_its_release() {
         .into_iter()
         .find(|record| record.label() == Label::Hold)
         .expect("the hold was written");
-    let release = RecordV2::new(inka_core::record::node::NodeFields {
+    let release = Record::new(inka_core::record::node::NodeFields {
         label: Label::Release,
         comment: Some("the goal was narrowed in review".to_owned()),
         re: Some(hold.id()),
@@ -1070,7 +1070,7 @@ fn an_unreadable_records_file_is_one_loud_lens() {
 
 #[test]
 fn a_signed_record_that_does_not_verify_is_one_loud_lens_until_it_is_replaced() {
-    use inka_core::record::node::Record as RecordV2;
+    use inka_core::record::node::Record;
 
     // Arrange: a project whose one record is the acceptance of
     // `answer` by carol, signed, with a comment added after it was signed.
@@ -1088,7 +1088,7 @@ fn a_signed_record_that_does_not_verify_is_one_loud_lens_until_it_is_replaced() 
     let zed = temp.path().join("records/zed.jsonl");
     let unsigned = std::fs::read_to_string(&zed).expect("zed's file");
     std::fs::remove_file(&zed).expect("the file is removed");
-    let written = serde_json::from_str::<RecordV2>(unsigned.trim_end()).expect("the record reads");
+    let written = serde_json::from_str::<Record>(unsigned.trim_end()).expect("the record reads");
     let fields = inka_core::record::node::NodeFields {
         comment: None,
         re: None,
@@ -1097,7 +1097,7 @@ fn a_signed_record_that_does_not_verify_is_one_loud_lens_until_it_is_replaced() 
         ..written.fields()
     };
     let signed = inka_core::identity::test_issuer::signed(fields.clone(), "1001", 1);
-    let tampered = RecordV2::new(inka_core::record::node::NodeFields {
+    let tampered = Record::new(inka_core::record::node::NodeFields {
         comment: Some("added afterwards".to_owned()),
         signature: signed.signature().cloned(),
         ..fields

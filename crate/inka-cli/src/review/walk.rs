@@ -35,7 +35,7 @@ use inka_core::storage::WorkingTree;
 use inka_core::view::Mode;
 use inka_core::wire::{Deadlines, FailingHold, HoldData, NodeData, Status, ViewDifference};
 
-use super::single::{covering_on, line_v2, places_line, remaining_on, stays_in_force};
+use super::single::{covering_on, places_line, record_line, remaining_on, stays_in_force};
 use super::{
     Frame, Group, Heading, Reading, Request, Screen, Session, blocked_line, every_hold, fail,
     filter_line, frame, has_changed, holds_in_force as holds_of_the_page, left_out_shown, listed,
@@ -883,7 +883,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                     let records = records.into_nodes();
                     let screen = self.screen();
                     for record in &records {
-                        writeln!(self.out, "{}", line_v2(record, screen))?;
+                        writeln!(self.out, "{}", record_line(record, screen))?;
                     }
                     // A hold on a text that stands in several places is a
                     // hold for each: that is said, and they are the
@@ -1143,7 +1143,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                     screen.target(Mode::Fiat, &raise.id)
                 )?;
                 for record in &records {
-                    writeln!(self.out, "{}", line_v2(record, screen))?;
+                    writeln!(self.out, "{}", record_line(record, screen))?;
                 }
                 self.recorded += 1;
                 // The hold on the new defeater is the reviewer's own, just

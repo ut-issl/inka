@@ -117,7 +117,7 @@ pub(super) fn run(
     let records = written.on_nodes();
     let mut lines: Vec<String> = records
         .iter()
-        .map(|record| format!("{} in {file}", line_v2(record, session.screen)))
+        .map(|record| format!("{} in {file}", record_line(record, session.screen)))
         .chain(places_line(records))
         .collect();
     lines.extend(remaining_holds(
@@ -496,7 +496,7 @@ pub(super) fn remaining_on(nodes: &[NodeData], released_on: &[String]) -> Vec<St
 /// The confirmation of one record: the label and what it is on.
 /// A record about a hold — a release, an abstain on a hold — names the hold,
 /// and in brackets what the hold was placed on.
-pub(super) fn line_v2(record: &Record, screen: Screen) -> String {
+pub(super) fn record_line(record: &Record, screen: Screen) -> String {
     let style = screen.styled(match record.label() {
         Label::Accept | Label::Resolved | Label::Release | Label::Dismiss => {
             console::Style::new().green()

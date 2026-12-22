@@ -1662,7 +1662,7 @@ fn a_stored_view_that_does_not_recompute_is_reported_with_the_reason() {
 fn project_with_a_stored_view() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let records_dir = dir.path().join(RECORDS_DIR);
-    let local = LocalView::fiat("taken as given", None).in_v3([]);
+    let local = LocalView::fiat("taken as given", None).with_tags([]);
     let hash = local.view_hash();
     store_view(&records_dir, hash, &local.stored()).expect("the view is stored");
     let path = view_path(&records_dir, hash);

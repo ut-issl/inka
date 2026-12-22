@@ -1079,7 +1079,7 @@ pub enum DecideError {
     #[error(transparent)]
     Target(#[from] InvalidTarget),
     #[error(transparent)]
-    RecordV2(#[from] node::RecordError),
+    Record(#[from] node::RecordError),
     /// A rule for what may be recorded refuses the operation.
     #[error(transparent)]
     Refused(#[from] Refusal),
