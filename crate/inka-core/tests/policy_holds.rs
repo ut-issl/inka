@@ -667,7 +667,7 @@ fn a_session_covers_a_twin_of_a_hold_released_only_in_part() {
     assert_eq!(written.len(), 1, "{written:?}");
     let cover = &written[0];
     assert_eq!(cover.label(), Label::Hold);
-    assert_eq!(cover.approver(), "erin");
+    assert_eq!(cover.reviewer(), "erin");
     assert_eq!(cover.target().to_string(), "fiat:twin");
     assert_eq!(
         cover.comment(),
@@ -733,7 +733,7 @@ fn a_reattachment_whose_release_does_not_end_the_old_hold_leaves_it_beside_the_n
     assert_eq!(written.len(), 2, "{written:?}");
     let (new, release) = (&written[0], &written[1]);
     assert_eq!(new.label(), Label::Hold);
-    assert_eq!(new.approver(), "dave");
+    assert_eq!(new.reviewer(), "dave");
     assert_eq!(new.target().to_string(), "fiat:pack");
     assert_eq!(
         new.comment(),
@@ -819,7 +819,7 @@ fn a_hold_turned_into_a_defeater_stays_in_force_until_its_releases_meet_the_rule
     // that names the defeater.
     assert_eq!(written.len(), 2, "{written:?}");
     assert_eq!(written[0].label(), Label::Hold);
-    assert_eq!(written[0].approver(), "dave");
+    assert_eq!(written[0].reviewer(), "dave");
     assert_eq!(written[0].target().to_string(), "fiat:cell_not_shown");
     assert_eq!(written[0].comment(), Some("raised in review"));
     assert_eq!(written[1].label(), Label::Release);
@@ -881,7 +881,7 @@ fn a_hold_whose_only_signed_release_the_rules_do_not_allow_is_signed_again() {
     // Assert: one signed hold of iwata's that says what the unsigned one
     // says, appended to the records as they were.
     assert_eq!(again.label(), Label::Hold);
-    assert_eq!(again.approver(), "iwata");
+    assert_eq!(again.reviewer(), "iwata");
     assert!(again.signature().is_some());
     assert_eq!(again.target(), hold.target());
     assert_eq!(again.view_hash(), hold.view_hash());

@@ -273,7 +273,7 @@ fn a_defeater_is_written_after_the_block_it_argues_against_with_the_reviewers_ho
         assert_eq!(written[0].label(), Label::Hold);
         assert_eq!(written[0].target().to_string(), target);
         assert_eq!(written[0].comment(), Some("raised in review"));
-        assert_eq!(written[0].approver(), "alice");
+        assert_eq!(written[0].reviewer(), "alice");
     }
     let sent = page(&storage, "bob");
     let raised = node(&sent, "leaf_is_assumed");
@@ -814,7 +814,7 @@ fn a_hold_turned_into_a_defeater_by_a_signed_session_is_signed_throughout() {
     .into_nodes();
     let carol: Vec<&Record> = read
         .iter()
-        .filter(|record| record.approver() == "carol")
+        .filter(|record| record.reviewer() == "carol")
         .collect();
     assert_eq!(carol.len(), 2);
     assert!(carol.into_iter().all(own));

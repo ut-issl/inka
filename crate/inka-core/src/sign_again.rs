@@ -39,7 +39,7 @@ pub fn effective_release(release: &Record, hold: &Record) -> bool {
 }
 
 /// Whether `again` is `hold` signed again by `signer`: a signed hold of
-/// the same reviewer, by the rule of [`crate::counting::same_approver`],
+/// the same reviewer, by the rule of [`crate::counting::same_reviewer`],
 /// that says what `hold` says — the same `target`, `view_hash`, `side`,
 /// `comment`, `ancestors` and `tags`.
 #[must_use]

@@ -559,9 +559,9 @@ impl<'a> HoldRuling<'a> {
 /// been verified is of no approver another record is of, which errs toward
 /// two approvers, so no judgement is replaced that should have stood.
 #[must_use]
-pub fn same_approver(one: &Record, other: &Record) -> bool {
+pub fn same_reviewer(one: &Record, other: &Record) -> bool {
     match (one.signature(), other.signature()) {
-        (None, None) => same_name(one.approver(), other.approver()),
+        (None, None) => same_name(one.reviewer(), other.reviewer()),
         (Some(_), None) | (None, Some(_)) => false,
         (Some(_), Some(_)) => match (one.signer(), other.signer()) {
             (Some(a), Some(b)) => a.same_reviewer(b),
@@ -573,7 +573,7 @@ pub fn same_approver(one: &Record, other: &Record) -> bool {
 /// Who a review session is: the name it records under, and, when it signs
 /// what it records, who signs.
 ///
-/// A record is the session's own by the rule of [`same_approver`]: an
+/// A record is the session's own by the rule of [`same_reviewer`]: an
 /// unsigned session owns the unsigned records under its name, and a signed
 /// one the signed records whose certificate names the same reviewer, the
 /// same provider and the same account. A signed record is never an unsigned
@@ -611,7 +611,7 @@ impl<'a> Reviewing<'a> {
     #[must_use]
     pub fn owns(&self, record: &Record) -> bool {
         self.is(
-            record.approver(),
+            record.reviewer(),
             record.signature().is_some(),
             record.signer(),
         )
@@ -884,7 +884,7 @@ impl<'a> Counting<'a> {
         for record in on_target {
             match last
                 .iter_mut()
-                .find(|earlier| same_approver(earlier, record))
+                .find(|earlier| same_reviewer(earlier, record))
             {
                 Some(earlier) => *earlier = record,
                 None => last.push(record),
@@ -899,7 +899,7 @@ fn acceptors(acceptances: &[&Record]) -> Vec<Acceptor> {
     acceptances
         .iter()
         .map(|record| Acceptor {
-            name: record.approver().to_owned(),
+            name: record.reviewer().to_owned(),
             signed: record.signature().is_some(),
             signer: record.signer().cloned(),
         })

@@ -20,7 +20,7 @@ use crate::deadline::listing;
 use crate::graph::Side;
 use crate::identity::Provider;
 use crate::manifest::PhasesSection;
-use crate::record::node::{Frontend, approver_name, same_name};
+use crate::record::node::{Frontend, reviewer_name, same_name};
 use crate::source::{Diagnostics, Error, Span, Spanned, Warning};
 
 use super::ast::{
@@ -132,12 +132,12 @@ impl<'a, D> Checker<'a, D> {
 
     /// The error of a member named by a name that no record can carry as
     /// its reviewer, by the rules a record holds its reviewer name to
-    /// ([`approver_name`]): no record matches such a member, so it names no
+    /// ([`reviewer_name`]): no record matches such a member, so it names no
     /// one.
     fn member(&mut self, member: &Member, span: Span) {
         match member {
             Member::Name(name) => {
-                if let Err(reason) = approver_name(name) {
+                if let Err(reason) = reviewer_name(name) {
                     self.error(
                         span,
                         format!(
@@ -909,7 +909,7 @@ impl Reading<'_> {
 /// and a name can when a record accepts it as its reviewer name.
 fn can_be_carried(member: &Member) -> bool {
     match member {
-        Member::Name(name) => approver_name(name).is_ok(),
+        Member::Name(name) => reviewer_name(name).is_ok(),
         Member::Account { provider, .. } => Provider::from_name(provider).is_some(),
     }
 }

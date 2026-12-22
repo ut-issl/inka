@@ -1121,7 +1121,7 @@ impl<S> State<'_, S> {
         if again && record.comment().is_none() {
             return Err(Refusal::CommentRequiredAgain {
                 id: record.target().id().to_owned(),
-                approver: record.approver().to_owned(),
+                approver: record.reviewer().to_owned(),
             });
         }
         Ok(())
@@ -1165,7 +1165,7 @@ impl<S> State<'_, S> {
         // The new hold quotes the old one: whose it was, and why.
         let quoted = format!(
             "reattached from the hold of {} on {}: {}",
-            old.approver(),
+            old.reviewer(),
             old.target(),
             old.comment().unwrap_or_default()
         );

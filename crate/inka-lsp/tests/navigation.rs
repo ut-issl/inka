@@ -403,7 +403,7 @@ fn evaluation_of(root: &Path, approver: Option<&str>) -> inka_core::eval::Evalua
     )
     .expect("the records load");
     if let Some(approver) = approver {
-        records.nodes.retain(|record| record.approver() == approver);
+        records.nodes.retain(|record| record.reviewer() == approver);
         assert!(!records.nodes.is_empty(), "{approver} has records");
     }
     inka_core::eval::evaluate(

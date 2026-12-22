@@ -6,7 +6,7 @@ import type { Frontend } from "./Frontend";
  */
 export type Judge = {
 /**
- * The reviewer name the record was made under: its `approver`.
+ * The reviewer name the record was made under: its `reviewer`.
  */
 reviewer: string,
 /**

@@ -31,7 +31,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use crate::counting::same_approver;
+use crate::counting::same_reviewer;
 use crate::eval::{EvalError, PhaseOrder};
 use crate::graph::Side;
 use crate::hash::ViewHash;
@@ -111,7 +111,7 @@ pub(crate) trait Counted {
 
 impl Counted for Record {
     fn reviewer(&self) -> &str {
-        self.approver()
+        Record::reviewer(self)
     }
 
     fn phase(&self) -> Option<&str> {
@@ -133,11 +133,11 @@ impl Counted for Record {
     }
 
     fn placed(&self, hold: &Record) -> bool {
-        same_approver(self, hold)
+        same_reviewer(self, hold)
     }
 
     fn same_reviewer(&self, other: &Self) -> bool {
-        same_approver(self, other)
+        same_reviewer(self, other)
     }
 }
 

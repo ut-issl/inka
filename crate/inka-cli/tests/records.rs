@@ -1176,7 +1176,7 @@ fn signed_accept(dir: &Path) -> Record {
 /// Writes `record` as the one line of its approver's file.
 fn write_alone(dir: &Path, record: &Record) {
     fs::write(
-        dir.join(format!("records/{}.jsonl", record.approver())),
+        dir.join(format!("records/{}.jsonl", record.reviewer())),
         format!("{}\n", serde_json::to_string(record).expect("JSON")),
     )
     .expect("the record writes");
@@ -1309,7 +1309,7 @@ fn as_may_repeat_the_name_of_the_certificate_and_names_no_one_else() {
         .success()
         .stderr("");
     let read = read_back(dir.path(), "iwata");
-    assert_eq!(read[0].approver(), "iwata");
+    assert_eq!(read[0].reviewer(), "iwata");
     assert!(read[0].signer().is_some());
 
     // Another name writes nothing.
@@ -1372,7 +1372,7 @@ fn with_no_certificate_as_writes_an_unsigned_record_and_says_nothing() {
         .stderr("");
 
     let read = read_back(dir.path(), "sato");
-    assert_eq!(read[0].approver(), "sato");
+    assert_eq!(read[0].reviewer(), "sato");
     assert!(read[0].signature().is_none());
 }
 

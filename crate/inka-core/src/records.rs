@@ -421,7 +421,7 @@ pub fn record_beside<S: Storage>(
     let lines: Vec<Line<'_>> = records
         .iter()
         .map(|record| Line {
-            reviewer: record.approver(),
+            reviewer: record.reviewer(),
             json: serde_json::to_vec(record).expect("a record serializes to JSON"),
         })
         .collect();
@@ -683,7 +683,7 @@ pub struct PlacedLine {
 /// read, [`StoreError::MalformedLine`] when a line is not a well-formed
 /// record — a blank line, an unknown or missing field, a release without
 /// `re`, a record of another version, which the error names, a record v2
-/// among them — [`StoreError::ApproverMismatch`] when a record names an
+/// among them — [`StoreError::ReviewerMismatch`] when a record names an
 /// approver other than the one whose file it sits in, and
 /// [`StoreError::Unverified`] when a signed record does not verify under
 /// `issuers`.
@@ -817,7 +817,7 @@ fn parse_file(
             let record = Recorded::from_line(line).map_err(|error| malformed(error.to_string()))?;
             // The file is the approver's whatever the case either is in.
             if !node::same_name(record.reviewer(), &owner) {
-                return Err(StoreError::ApproverMismatch {
+                return Err(StoreError::ReviewerMismatch {
                     path: path.to_owned(),
                     line: line_number,
                     found: record.reviewer().to_owned(),
@@ -1520,7 +1520,7 @@ pub enum StoreError {
         "{}:{line}: record names reviewer `{found}` but the file belongs to `{expected}`",
         path.display()
     )]
-    ApproverMismatch {
+    ReviewerMismatch {
         path: PathBuf,
         line: usize,
         found: String,

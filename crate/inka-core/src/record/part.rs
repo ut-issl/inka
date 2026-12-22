@@ -239,7 +239,7 @@ impl PartRecord {
             return Err(RecordError::MissingComment { label });
         }
         validate_common(&Common {
-            approver: &self.reviewer,
+            reviewer: &self.reviewer,
             comment: self.comment.as_deref(),
             phase: self.phase.as_deref(),
             until: self.until.as_deref(),

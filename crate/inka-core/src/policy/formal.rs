@@ -784,7 +784,7 @@ fn is_judgement(record: &PartRecord) -> bool {
 
 /// Whether two records on parts are from the same reviewer, as the counting
 /// tells the reviewers of records on nodes apart
-/// ([`crate::counting::same_approver`]).
+/// ([`crate::counting::same_reviewer`]).
 pub(super) fn same_reviewer(one: &PartRecord, other: &PartRecord) -> bool {
     match (one.signature(), other.signature()) {
         (None, None) => same_name(one.reviewer(), other.reviewer()),

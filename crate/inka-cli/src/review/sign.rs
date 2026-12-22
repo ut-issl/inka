@@ -979,8 +979,8 @@ mod tests {
             let [signed, unsigned] = records.on_nodes() else {
                 panic!("the hold and its signed one: {records:?}");
             };
-            assert_eq!(unsigned.approver(), "sato");
-            assert_eq!(signed.approver(), "iwata");
+            assert_eq!(unsigned.reviewer(), "sato");
+            assert_eq!(signed.reviewer(), "iwata");
             assert_eq!(signed.label(), Label::Hold);
             assert_eq!(signed.policy_hash(), version.as_deref());
             assert_eq!(signed.phase(), phase);

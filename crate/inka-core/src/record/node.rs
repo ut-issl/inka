@@ -22,7 +22,7 @@
 //! it has been verified ([`Record::verified`]), as every record loaded from
 //! a store has.
 //!
-//! A reviewer may be named by an email address: see [`approver_name`] for
+//! A reviewer may be named by an email address: see [`reviewer_name`] for
 //! what a name may be.
 //!
 //! The struct's fields are private and every way in validates, so a
@@ -274,8 +274,7 @@ pub struct Record {
     re: Option<RecordId>,
     ancestors: Vec<[String; 2]>,
     tags: Vec<String>,
-    /// Written as `reviewer`.
-    approver: String,
+    reviewer: String,
     timestamp: Timestamp,
     /// `null` in a project without phases.
     phase: Option<String>,
@@ -301,7 +300,7 @@ impl Serialize for Record {
         map.serialize_entry("re", &self.re)?;
         map.serialize_entry("ancestors", &self.ancestors)?;
         map.serialize_entry("tags", &self.tags)?;
-        map.serialize_entry("reviewer", &self.approver)?;
+        map.serialize_entry("reviewer", &self.reviewer)?;
         map.serialize_entry("timestamp", &self.timestamp)?;
         map.serialize_entry("phase", &self.phase)?;
         map.serialize_entry("until", &self.until)?;
@@ -331,7 +330,7 @@ impl Record {
             re: fields.re,
             ancestors: fields.ancestors,
             tags: fields.tags,
-            approver: fields.reviewer,
+            reviewer: fields.reviewer,
             timestamp: fields.timestamp,
             phase: fields.phase,
             until: fields.until,
@@ -358,7 +357,7 @@ impl Record {
             re: self.re,
             ancestors: self.ancestors.clone(),
             tags: self.tags.clone(),
-            reviewer: self.approver.clone(),
+            reviewer: self.reviewer.clone(),
             timestamp: self.timestamp.clone(),
             phase: self.phase.clone(),
             until: self.until.clone(),
@@ -402,7 +401,7 @@ impl Record {
     fn validate(&self) -> Result<(), RecordError> {
         self.validate_label()?;
         validate_common(&Common {
-            approver: &self.approver,
+            reviewer: &self.reviewer,
             comment: self.comment.as_deref(),
             phase: self.phase.as_deref(),
             until: self.until.as_deref(),
@@ -522,8 +521,8 @@ impl Record {
     /// Who made the record; also names the storage file: the `reviewer` of
     /// the record.
     #[must_use]
-    pub fn approver(&self) -> &str {
-        &self.approver
+    pub fn reviewer(&self) -> &str {
+        &self.reviewer
     }
 
     #[must_use]
@@ -538,7 +537,7 @@ impl Record {
         self.phase.as_deref()
     }
 
-    /// The approver-side reservation, if one was placed.
+    /// The reviewer-side reservation, if one was placed.
     #[must_use]
     pub fn until(&self) -> Option<&str> {
         self.until.as_deref()
@@ -598,7 +597,7 @@ impl Record {
 
 /// Why a name cannot be the reviewer of a record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum ApproverNameError {
+pub enum ReviewerNameError {
     #[error("it is empty")]
     Empty,
     #[error(
@@ -616,11 +615,11 @@ pub enum ApproverNameError {
 
 /// Checks that `name` can be the reviewer of a record.
 ///
-/// An approver names the file its records are kept in,
+/// A reviewer names the file its records are kept in,
 /// `records/<name>.jsonl`, so a name is held to an allow-list a file name
 /// tolerates on Linux, macOS and Windows alike — rather than to a list of
 /// characters known to be bad — and wide enough for an email address, which
-/// is the approver of a person who logs in with one: ASCII letters, digits,
+/// is the reviewer a person who logs in with one is: ASCII letters, digits,
 /// and `.`, `_`, `-`, `+`, `@`. That leaves out every path separator, all
 /// whitespace, every control character, and everything Windows forbids in a
 /// file name. A name may not start with `.`, which rules out `.` and `..`
@@ -629,40 +628,40 @@ pub enum ApproverNameError {
 ///
 /// A name is kept as it was entered, in the record and wherever it is shown,
 /// and two names that differ only in the case of their letters are the same
-/// approver: see [`same_name`].
+/// reviewer: see [`same_name`].
 ///
 /// # Errors
 ///
-/// Returns the [`ApproverNameError`] that says which rule the name breaks.
-pub fn approver_name(name: &str) -> Result<(), ApproverNameError> {
+/// Returns the [`ReviewerNameError`] that says which rule the name breaks.
+pub fn reviewer_name(name: &str) -> Result<(), ReviewerNameError> {
     if name.is_empty() {
-        return Err(ApproverNameError::Empty);
+        return Err(ReviewerNameError::Empty);
     }
     if let Some(other) = name
         .chars()
         .find(|c| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | '@')))
     {
-        return Err(ApproverNameError::Character(other));
+        return Err(ReviewerNameError::Character(other));
     }
     if name.starts_with('.') {
-        return Err(ApproverNameError::LeadingDot);
+        return Err(ReviewerNameError::LeadingDot);
     }
     if name.ends_with('.') {
-        return Err(ApproverNameError::TrailingDot);
+        return Err(ReviewerNameError::TrailingDot);
     }
     if is_windows_reserved(name) {
-        return Err(ApproverNameError::Device);
+        return Err(ReviewerNameError::Device);
     }
     Ok(())
 }
 
-/// Whether two reviewer names of records are the name of one approver:
+/// Whether two reviewer names of records are the name of one reviewer:
 /// they are equal, the case of ASCII letters apart. `Alice@Example.com` and
-/// `alice@example.com` are one approver, as they are one mailbox and, on a
+/// `alice@example.com` are one reviewer, as they are one mailbox and, on a
 /// file system that does not tell case apart, one file.
 ///
 /// The one place two such names are compared. Nothing is folded when a name
-/// is stored: a record keeps its approver as entered, and its identifier
+/// is stored: a record keeps its reviewer as entered, and its identifier
 /// covers the name as written.
 #[must_use]
 pub fn same_name(one: &str, other: &str) -> bool {
@@ -773,9 +772,9 @@ pub enum RecordError {
     #[error("{field} must not be blank")]
     Blank { field: &'static str },
     #[error("reviewer `{name}` cannot name a record file: {reason}")]
-    InvalidApprover {
+    InvalidReviewer {
         name: String,
-        reason: ApproverNameError,
+        reason: ReviewerNameError,
     },
     #[error("{field} must not contain control characters")]
     ControlCharacters { field: &'static str },
@@ -812,7 +811,7 @@ pub enum RecordError {
 
 /// The fields every record holds to the same rules, on a node or on a part.
 pub(super) struct Common<'a> {
-    pub(super) approver: &'a str,
+    pub(super) reviewer: &'a str,
     pub(super) comment: Option<&'a str>,
     pub(super) phase: Option<&'a str>,
     pub(super) until: Option<&'a str>,
@@ -825,9 +824,9 @@ pub(super) struct Common<'a> {
 /// breaks of a comment, a comment on a hold and a release, and a
 /// `policy_hash` spelled as a digest.
 pub(super) fn validate_common(common: &Common<'_>) -> Result<(), RecordError> {
-    if let Err(reason) = approver_name(common.approver) {
-        return Err(RecordError::InvalidApprover {
-            name: common.approver.to_owned(),
+    if let Err(reason) = reviewer_name(common.reviewer) {
+        return Err(RecordError::InvalidReviewer {
+            name: common.reviewer.to_owned(),
             reason,
         });
     }

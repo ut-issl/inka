@@ -362,7 +362,7 @@ impl Recorded {
     #[must_use]
     pub fn reviewer(&self) -> &str {
         match self {
-            Recorded::Node(record) => record.approver(),
+            Recorded::Node(record) => record.reviewer(),
             Recorded::Part(record) => record.reviewer(),
         }
     }

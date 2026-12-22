@@ -281,7 +281,7 @@ fn each_of_the_five_labels_is_recorded_through_the_function_that_applies_an_oper
         ("dave", &release),
     ] {
         assert_eq!(record.frontend(), Frontend::ReviewArgs, "{record:?}");
-        assert_eq!(record.approver(), approver);
+        assert_eq!(record.reviewer(), approver);
         assert_eq!(record.phase(), None);
         assert_eq!(record.signature(), None);
         assert!(
@@ -1206,7 +1206,7 @@ fn a_hold_is_recorded_for_each_place_its_text_stands_so_that_no_parent_can_drop_
     );
     for record in &written {
         assert_eq!(record.label(), Label::Hold);
-        assert_eq!(record.approver(), "bob");
+        assert_eq!(record.reviewer(), "bob");
         assert_eq!(record.comment(), Some("not given"));
         assert_eq!(record.view_hash(), written[0].view_hash());
         assert_eq!(record.timestamp(), written[0].timestamp());

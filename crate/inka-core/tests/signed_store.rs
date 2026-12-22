@@ -148,7 +148,7 @@ fn fields_of(record: &Record) -> NodeFields {
         re: record.re(),
         ancestors: record.ancestors().to_vec(),
         tags: record.tags().to_vec(),
-        reviewer: record.approver().to_owned(),
+        reviewer: record.reviewer().to_owned(),
         timestamp: record.timestamp().clone(),
         // `None` for a record that names no phase.
         phase: record.phase().map(str::to_owned),

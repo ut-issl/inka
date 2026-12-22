@@ -300,7 +300,7 @@ fn records_on_nodes_and_on_every_kind_of_part_are_written_and_read_back_unchange
         ..
     } = &read;
     let mut expected_nodes = nodes.clone();
-    expected_nodes.sort_by_key(|record| record.approver() != "iwata");
+    expected_nodes.sort_by_key(|record| record.reviewer() != "iwata");
     assert_eq!(read_nodes, &expected_nodes);
     let mut expected_parts = on_parts.clone();
     expected_parts.sort_by_key(|record| record.reviewer() != "iwata");

@@ -2855,7 +2855,7 @@ mod tests {
         .expect("the store reads")
         .into_nodes();
         assert_eq!(records.len(), 1);
-        assert_eq!(records[0].approver(), "iwata");
+        assert_eq!(records[0].reviewer(), "iwata");
         assert_eq!(records[0].label(), crate::record::node::Label::Accept);
         assert_eq!(node(&snapshot_of(dir.path()), "lonely").review, None);
     }

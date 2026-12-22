@@ -881,7 +881,7 @@ fn a_record_must_sit_in_the_file_of_its_approver() {
     // Assert
     assert!(matches!(
         error,
-        StoreError::ApproverMismatch { line: 1, .. }
+        StoreError::ReviewerMismatch { line: 1, .. }
     ));
 }
 
@@ -1007,93 +1007,93 @@ fn an_email_address_is_an_approver_and_its_records_are_read_back_from_its_file()
     // Assert: one file, named after the address as it is written.
     assert!(dir.path().join(format!("{email}.jsonl")).is_file());
     assert_eq!(loaded, vec![accept, hold]);
-    assert_eq!(loaded[0].approver(), email);
+    assert_eq!(loaded[0].reviewer(), email);
 }
 
 #[test]
 fn a_name_a_record_file_cannot_carry_is_refused_with_the_reason() {
-    use inka_core::record::node::{ApproverNameError, approver_name};
+    use inka_core::record::node::{ReviewerNameError, reviewer_name};
 
-    let cases: [(&str, ApproverNameError, &str); 22] = [
-        ("", ApproverNameError::Empty, "it is empty"),
-        (".", ApproverNameError::LeadingDot, "it starts with `.`"),
-        ("..", ApproverNameError::LeadingDot, "it starts with `.`"),
+    let cases: [(&str, ReviewerNameError, &str); 22] = [
+        ("", ReviewerNameError::Empty, "it is empty"),
+        (".", ReviewerNameError::LeadingDot, "it starts with `.`"),
+        ("..", ReviewerNameError::LeadingDot, "it starts with `.`"),
         (
             ".hidden",
-            ApproverNameError::LeadingDot,
+            ReviewerNameError::LeadingDot,
             "it starts with `.`",
         ),
         (
             ".staging@example.com",
-            ApproverNameError::LeadingDot,
+            ReviewerNameError::LeadingDot,
             "it starts with `.`",
         ),
-        ("iwata.", ApproverNameError::TrailingDot, "it ends with `.`"),
-        ("a/b", ApproverNameError::Character('/'), "it contains `/`"),
+        ("iwata.", ReviewerNameError::TrailingDot, "it ends with `.`"),
+        ("a/b", ReviewerNameError::Character('/'), "it contains `/`"),
         (
             "a\\b",
-            ApproverNameError::Character('\\'),
+            ReviewerNameError::Character('\\'),
             "it contains `\\\\`",
         ),
         (
             "../etc",
-            ApproverNameError::Character('/'),
+            ReviewerNameError::Character('/'),
             "it contains `/`",
         ),
         (
             "shun iwata",
-            ApproverNameError::Character(' '),
+            ReviewerNameError::Character(' '),
             "it contains ` `",
         ),
         (
             "iwata ",
-            ApproverNameError::Character(' '),
+            ReviewerNameError::Character(' '),
             "it contains ` `",
         ),
         (
             "iwata\n",
-            ApproverNameError::Character('\n'),
+            ReviewerNameError::Character('\n'),
             "it contains `\\n`",
         ),
         (
             "iwata\u{7}",
-            ApproverNameError::Character('\u{7}'),
+            ReviewerNameError::Character('\u{7}'),
             "it contains `\\u{7}`",
         ),
         (
             "c:iwata",
-            ApproverNameError::Character(':'),
+            ReviewerNameError::Character(':'),
             "it contains `:`",
         ),
-        ("a<b", ApproverNameError::Character('<'), "it contains `<`"),
-        ("a>b", ApproverNameError::Character('>'), "it contains `>`"),
+        ("a<b", ReviewerNameError::Character('<'), "it contains `<`"),
+        ("a>b", ReviewerNameError::Character('>'), "it contains `>`"),
         (
             "a\"b",
-            ApproverNameError::Character('"'),
+            ReviewerNameError::Character('"'),
             "it contains `\\\"`",
         ),
-        ("a|b", ApproverNameError::Character('|'), "it contains `|`"),
-        ("a?b", ApproverNameError::Character('?'), "it contains `?`"),
-        ("a*b", ApproverNameError::Character('*'), "it contains `*`"),
+        ("a|b", ReviewerNameError::Character('|'), "it contains `|`"),
+        ("a?b", ReviewerNameError::Character('?'), "it contains `?`"),
+        ("a*b", ReviewerNameError::Character('*'), "it contains `*`"),
         (
             "岩田@example.com",
-            ApproverNameError::Character('岩'),
+            ReviewerNameError::Character('岩'),
             "it contains `\\u{5ca9}`",
         ),
         (
             "NUL",
-            ApproverNameError::Device,
+            ReviewerNameError::Device,
             "the name of a device on Windows",
         ),
     ];
 
     for (name, expected, said) in cases {
         // The rule itself, and a record built or read under the name.
-        assert_eq!(approver_name(name), Err(expected), "{name:?}");
+        assert_eq!(reviewer_name(name), Err(expected), "{name:?}");
         let error = error(fields(name));
         assert_eq!(
             error,
-            RecordError::InvalidApprover {
+            RecordError::InvalidReviewer {
                 name: name.to_owned(),
                 reason: expected
             },
@@ -1111,8 +1111,8 @@ fn a_name_a_record_file_cannot_carry_is_refused_with_the_reason() {
         "aux.x@y",
     ] {
         assert_eq!(
-            approver_name(name),
-            Err(ApproverNameError::Device),
+            reviewer_name(name),
+            Err(ReviewerNameError::Device),
             "{name}"
         );
     }
@@ -1120,7 +1120,7 @@ fn a_name_a_record_file_cannot_carry_is_refused_with_the_reason() {
 
 #[test]
 fn every_name_the_rule_takes_is_a_name_and_case_is_kept_as_written() {
-    use inka_core::record::node::{approver_name, same_name};
+    use inka_core::record::node::{reviewer_name, same_name};
 
     for name in [
         "iwata",
@@ -1135,7 +1135,7 @@ fn every_name_the_rule_takes_is_a_name_and_case_is_kept_as_written() {
         "+a",
         "@a",
     ] {
-        assert_eq!(approver_name(name), Ok(()), "{name}");
+        assert_eq!(reviewer_name(name), Ok(()), "{name}");
     }
 
     // Two names that differ only in case are one approver, and each record
@@ -1143,9 +1143,9 @@ fn every_name_the_rule_takes_is_a_name_and_case_is_kept_as_written() {
     // identifier covers the name as written.
     let lower = record(fields("iwata@example.com"));
     let upper = record(fields("Iwata@Example.com"));
-    assert!(same_name(lower.approver(), upper.approver()));
-    assert_eq!(lower.approver(), "iwata@example.com");
-    assert_eq!(upper.approver(), "Iwata@Example.com");
+    assert!(same_name(lower.reviewer(), upper.reviewer()));
+    assert_eq!(lower.reviewer(), "iwata@example.com");
+    assert_eq!(upper.reviewer(), "Iwata@Example.com");
     assert_ne!(lower.id(), upper.id());
     // Only the case of ASCII letters is set aside.
     assert!(same_name("IWATA", "iwata"));
@@ -1179,7 +1179,7 @@ fn a_second_spelling_of_a_name_is_appended_to_the_file_the_approver_has() {
     let loaded =
         load_dir(dir.path(), inka_core::identity::Issuers::shipped()).expect("the store loads");
     assert_eq!(loaded, vec![first, second, third]);
-    let spelled: Vec<&str> = loaded.iter().map(Record::approver).collect();
+    let spelled: Vec<&str> = loaded.iter().map(Record::reviewer).collect();
     assert_eq!(
         spelled,
         [
@@ -1274,7 +1274,7 @@ fn a_record_in_a_file_of_another_name_is_still_refused() {
     .expect("the file writes");
     assert!(matches!(
         load_dir(dir.path(), inka_core::identity::Issuers::shipped()).expect_err("the wrong file"),
-        StoreError::ApproverMismatch { line: 1, .. }
+        StoreError::ReviewerMismatch { line: 1, .. }
     ));
 }
 

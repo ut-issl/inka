@@ -34,7 +34,7 @@ use ssh_key::{Algorithm, Certificate, Fingerprint, HashAlg, PrivateKey, PublicKe
 
 use crate::record::Timestamp;
 use crate::record::node::{
-    ApproverNameError, NodeFields, Record, RecordError, Signature, approver_name, same_name,
+    NodeFields, Record, RecordError, ReviewerNameError, Signature, reviewer_name, same_name,
 };
 use crate::record::part::{PartFields, PartRecord};
 
@@ -66,7 +66,7 @@ impl Signable for Record {
         Record::canonical_bytes(self)
     }
     fn reviewer(&self) -> &str {
-        self.approver()
+        Record::reviewer(self)
     }
     fn timestamp(&self) -> &Timestamp {
         Record::timestamp(self)
@@ -395,7 +395,7 @@ pub enum SignatureError {
 /// - it verifies under one of `issuers`;
 /// - the record's `timestamp` is an instant that can be compared, and lies
 ///   within its validity, `valid after` included and `valid before` not;
-/// - its one principal is the record's `approver`, its key id is
+/// - its one principal is the record's `reviewer`, its key id is
 ///   `<provider>:<account number>` with the provider `github` or `google`,
 ///   and it has the extension [`DISPLAY_NAME_EXTENSION`];
 /// - `key_id` is the SHA-256 fingerprint of the certified key;
@@ -704,7 +704,7 @@ pub enum DeviceError {
     #[error("the certificate's reviewer `{name}` is not a reviewer name: {reason}")]
     ReviewerName {
         name: String,
-        reason: ApproverNameError,
+        reason: ReviewerNameError,
     },
     #[error(transparent)]
     Certificate(SignatureError),
@@ -776,7 +776,7 @@ impl Device {
         };
         // A record under the name could not be written: inka refuses it as
         // the approver of a record.
-        approver_name(&reviewer).map_err(|reason| DeviceError::ReviewerName {
+        reviewer_name(&reviewer).map_err(|reason| DeviceError::ReviewerName {
             name: reviewer.clone(),
             reason,
         })?;
@@ -2024,7 +2024,7 @@ mod tests {
             device_under(bad).map(|_| ()),
             Err(DeviceError::ReviewerName {
                 name: "bad/name".to_owned(),
-                reason: crate::record::node::ApproverNameError::Character('/'),
+                reason: crate::record::node::ReviewerNameError::Character('/'),
             })
         );
     }
