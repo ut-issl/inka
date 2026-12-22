@@ -59,12 +59,26 @@ pub fn selects_part(part: Option<&Part>, of: PolicyPart<'_>) -> bool {
     }
 }
 
-/// Whether every node `inner` can match, `outer` matches too.
+/// Whether every node `inner` can match, `outer` matches too. Within a
+/// namespace lie the ids under it, the namespace itself and those nested in
+/// it; `*` lies within `*` only.
 fn lies_within(inner: &Pattern, outer: &Pattern) -> bool {
-    match outer {
-        Pattern::All => true,
-        Pattern::Id(_) => inner == outer,
+    match (outer, inner) {
+        (Pattern::All, _) => true,
+        (Pattern::Id(_), _) => inner == outer,
+        (Pattern::Namespace(_), Pattern::All) => false,
+        (Pattern::Namespace(_), Pattern::Id(id)) => matches(outer, id),
+        (Pattern::Namespace(namespace), Pattern::Namespace(nested)) => {
+            nested == namespace || under(nested, namespace)
+        }
     }
+}
+
+/// Whether the id or namespace `name` is under `namespace`: it starts with
+/// the segments of `namespace` and has at least one more.
+fn under(name: &str, namespace: &str) -> bool {
+    name.strip_prefix(namespace)
+        .is_some_and(|rest| rest.starts_with("::"))
 }
 
 /// Whether `selector` selects `block`. The block's id is its full,
@@ -129,15 +143,18 @@ fn selects_by(selector: &Selector, mode: Mode, id: &str, carries: impl Fn(&str) 
 }
 
 /// Whether `pattern` matches the node with the full id `id`: `*` matches
-/// every node, and a full id the node with that id only.
+/// every node, a full id the node with that id only, and a namespace
+/// (`power::*`) the nodes under it, nested ones included.
 ///
-/// A pattern that names a namespace (`power::*`) will match the nodes under
-/// it, nested ones included; the parser does not accept one yet.
+/// A namespace is compared by whole segments, as the ids are resolved:
+/// `power::*` matches `power::bus` and `power::heritage::cell`, and neither
+/// `powerful::bus` nor a node `power` at the root.
 #[must_use]
 pub fn matches(pattern: &Pattern, id: &str) -> bool {
     match pattern {
         Pattern::All => true,
         Pattern::Id(pattern) => pattern == id,
+        Pattern::Namespace(namespace) => under(id, namespace),
     }
 }
 
@@ -278,6 +295,130 @@ accept policy role * { require: any(1) }
         // Assert: a rule on the policy has no pattern, the rule under test
         // included.
         assert_eq!(selected, ["accept cell", "accept *", "accept other"]);
+    }
+
+    #[test]
+    fn a_part_with_a_namespace_selects_the_rules_on_what_lies_within_it() {
+        // Arrange, Act: an id under the namespace, the namespace itself and
+        // one nested in it lie within; `*`, a node `power` at the root,
+        // an enclosing namespace and one whose name only starts alike do not.
+        let selected = parts_selected(
+            "\
+accept power::eps::bus { require: any(1) }
+accept power::eps::* #eps { require: any(1) }
+accept power::eps::heritage::* { require: any(1) }
+accept * { require: any(1) }
+accept power::eps { require: any(1) }
+accept power::* { require: any(1) }
+accept power::epsilon::* { require: any(1) }
+accept policy { require: any(1) }
+accept policy rule power::eps::* { require: any(1) }
+",
+        );
+
+        // Assert
+        assert_eq!(
+            selected,
+            [
+                "accept power::eps::bus",
+                "accept power::eps::* #eps",
+                "accept power::eps::heritage::*"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_part_with_an_id_does_not_select_the_rule_on_its_namespace() {
+        // Arrange, Act
+        let selected = parts_selected(
+            "\
+accept power::* { require: any(1) }
+accept power::bus { require: any(1) }
+accept policy rule power::bus { require: any(1) }
+",
+        );
+
+        // Assert
+        assert_eq!(selected, ["accept power::bus"]);
+    }
+
+    /// The ids `pattern` matches among nodes at the root, under `power`,
+    /// nested under it, and under a namespace whose name starts alike.
+    fn matched(pattern: &str) -> Vec<&'static str> {
+        let selector = selector(&format!("accept {pattern} {{ require: any(1) }}"));
+        [
+            "power",
+            "bus",
+            "power::bus",
+            "power::heritage::cell",
+            "power::heritage::old::cell",
+            "powerful::bus",
+            "eps::power::bus",
+        ]
+        .into_iter()
+        .filter(|id| matches(&selector.pattern.value, id))
+        .collect()
+    }
+
+    #[test]
+    fn a_namespace_matches_every_node_under_it_and_no_other() {
+        // Arrange, Act
+        let ids = matched("power::*");
+
+        // Assert: nested ones included; not the node `power` at the root,
+        // nor a namespace that only starts with or ends in `power`.
+        assert_eq!(
+            ids,
+            [
+                "power::bus",
+                "power::heritage::cell",
+                "power::heritage::old::cell"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_nested_namespace_matches_the_nodes_under_it_only() {
+        // Arrange, Act
+        let ids = matched("power::heritage::*");
+
+        // Assert
+        assert_eq!(ids, ["power::heritage::cell", "power::heritage::old::cell"]);
+    }
+
+    #[test]
+    fn a_namespace_selects_with_a_mode_and_tags_as_a_star_does() {
+        // Arrange, Act: the ids are under `power::eps`.
+        let all = selected("accept power::* { require: any(1) }", "power::eps");
+        let narrowed = selected(
+            "accept structure power::* #power { require: any(1) }",
+            "power::eps",
+        );
+        let other = selected("accept thermal::* { require: any(1) }", "power::eps");
+
+        // Assert
+        assert_eq!(
+            all,
+            ["power::eps::root", "power::eps::bus", "power::eps::cell"]
+        );
+        assert_eq!(narrowed, ["power::eps::bus"]);
+        assert!(other.is_empty(), "{other:?}");
+    }
+
+    #[test]
+    fn except_a_namespace_takes_out_the_nodes_under_it() {
+        // Arrange, Act: every node is under `power::heritage`, so nothing
+        // is left; under `power::eps` nothing is taken out.
+        let rule = "accept power::* except power::heritage::* { require: any(1) }";
+        let heritage = selected(rule, "power::heritage");
+        let eps = selected(rule, "power::eps");
+
+        // Assert
+        assert!(heritage.is_empty(), "{heritage:?}");
+        assert_eq!(
+            eps,
+            ["power::eps::root", "power::eps::bus", "power::eps::cell"]
+        );
     }
 
     #[test]

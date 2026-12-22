@@ -671,6 +671,125 @@ fn an_id_after_except_is_outside_the_rule() {
     assert_eq!(unmet(&evaluation, "bus"), ["accept * #power except cell"]);
 }
 
+/// A project of format 3 whose nodes are in namespaces: `root` and `power`
+/// at the root, `power::bus` and `power::panel` under `power`,
+/// `power::heritage::cell` and `power::heritage::old::tab` nested under it,
+/// and `powerful::motor` under a namespace whose name starts as `power`
+/// does. Its policy is that of `DECLARATIONS`, `current pdr` and `rules`.
+fn namespaced_project(rules: &str) -> Project {
+    let fiat = |id: &str| format!("fiat {id} {{\n    ```\n    {id}\n    ```\n}}\n");
+    let mut project = Project::new(&[
+        "objective root {\n    ```\n    the claim\n    ```\n    \
+         supporters: power::bus, powerful::motor, power\n}\n\n"
+            .to_owned(),
+        fiat("power"),
+    ]);
+    let argument = project.dir.path().join("argument");
+    let files = [
+        (
+            "power",
+            "structure bus {\n    ```\n    the bus\n    ```\n    \
+             supporters: panel, power::heritage::cell\n}\n\n"
+                .to_owned()
+                + &fiat("panel"),
+        ),
+        (
+            "power/heritage",
+            "structure cell {\n    ```\n    the cell\n    ```\n    \
+             supporters: power::heritage::old::tab\n}\n"
+                .to_owned(),
+        ),
+        ("power/heritage/old", fiat("tab")),
+        ("powerful", fiat("motor")),
+    ];
+    for (directory, text) in files {
+        fs::create_dir_all(argument.join(directory)).expect("the directory creates");
+        fs::write(argument.join(directory).join("a.inka"), text).expect("the argument writes");
+    }
+    fs::write(
+        project.dir.path().join("inka.toml"),
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n[evidence]\n\
+         files = [\"evidence.json\"]\n\n[policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("the manifest writes");
+    policy(&project, "pdr", rules);
+    project.found_policy("founder");
+    project
+}
+
+/// The ids of the nodes of `project` that `rule`, which no one can meet,
+/// applies to: `bob` accepts every node, and blame names the rule on those.
+fn nodes_under_the_rule(project: &mut Project, rule: &str) -> Vec<String> {
+    project.accept_all("bob");
+    let evaluation = project.evaluate();
+    let mut ids: Vec<String> = project
+        .argument()
+        .view
+        .nodes
+        .iter()
+        .map(|node| node.id.clone())
+        .filter(|id| unmet(&evaluation, id) == [rule])
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+#[test]
+fn a_rule_on_a_namespace_applies_to_every_node_under_it_and_to_no_other() {
+    // Arrange
+    let mut project = namespaced_project("accept power::* {\n    require: forbidden\n}\n");
+
+    // Act
+    let under = nodes_under_the_rule(&mut project, "accept power::*");
+
+    // Assert: nested ones included; not the node `power` at the root, nor
+    // `powerful::motor`, which one acceptance is enough for.
+    assert_eq!(
+        under,
+        [
+            "power::bus",
+            "power::heritage::cell",
+            "power::heritage::old::tab",
+            "power::panel"
+        ]
+    );
+    let evaluation = project.evaluate();
+    assert!(is_good(&evaluation, "power"));
+    assert!(is_good(&evaluation, "powerful::motor"));
+}
+
+#[test]
+fn a_namespace_after_except_is_outside_the_rule() {
+    // Arrange
+    let mut project = namespaced_project(
+        "accept power::* except power::heritage::* {\n    require: forbidden\n}\n",
+    );
+
+    // Act
+    let under = nodes_under_the_rule(&mut project, "accept power::* except power::heritage::*");
+
+    // Assert: the nodes under `power::heritage`, nested ones included, are
+    // taken out, and one acceptance is enough for them.
+    assert_eq!(under, ["power::bus", "power::panel"]);
+    let evaluation = project.evaluate();
+    assert!(is_good(&evaluation, "power::heritage::cell"));
+    assert!(is_good(&evaluation, "power::heritage::old::tab"));
+}
+
+#[test]
+fn a_namespace_after_except_narrows_a_rule_on_every_node() {
+    // Arrange
+    let mut project = namespaced_project(
+        "accept fiat * except power::heritage::* {\n    require: forbidden\n}\n",
+    );
+
+    // Act
+    let under = nodes_under_the_rule(&mut project, "accept fiat * except power::heritage::*");
+
+    // Assert: of the fiats, `power::heritage::old::tab` is the one taken out.
+    assert_eq!(under, ["power", "power::panel", "powerful::motor"]);
+}
+
 #[test]
 fn a_rule_applies_only_while_its_when_holds() {
     // Arrange: from CDR on, no fiat is accepted.

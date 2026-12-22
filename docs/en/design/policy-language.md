@@ -157,11 +157,14 @@ else (`spec.md`, Project layout).
   a node. `accept policy <part>` rules apply to the parts of the policy (see
   [Reviewing the policy](#reviewing-the-policy)).
 - **Selector.** An optional mode (`objective`, `structure`, `bind`, `fiat`), then a pattern, then any number of
-  tags, then an optional `except` with patterns. A pattern is `*`, every node, or a full id. A node matches when
-  the mode and the pattern match, it carries every tag listed, and it matches no pattern after `except`.
-  Patterns that name a namespace, such as `power::*` for every node under `power` (nested ones included), follow
-  the resolution of namespaces.
-- **Exemption.** An exemption is written on the rule it narrows, with `except`, and only by pattern. Each rule
+  tags, then an optional `except` with patterns. A pattern is `*`, every node, a full id, or a namespace followed
+  by `::*`: `power::*` is every node under the namespace `power`, nested ones included. A namespace is written in
+  full from the root and compared by whole segments, as the ids of the argument are: `power::*` matches
+  `power::bus` and `power::heritage::cell`, and neither `powerful::bus` nor a node `power` at the root. A node
+  matches when the mode and the pattern match, it carries every tag listed, and it matches no pattern after
+  `except`.
+- **Exemption.** An exemption is written on the rule it narrows, with `except`, and only by pattern: an id takes
+  out that node, and a namespace, as in `except power::heritage::*`, every node under it. Each rule
   states its whole scope by itself: what a rule asks of a node is read from that rule alone. An exemption by tag
   is not offered, since adding a tag would then take a node out of a rule.
 - **`held`.** In a `release` rule, `held #tag ...` selects holds whose record carries every tag listed — the tags
@@ -292,8 +295,9 @@ acceptance of the whole file would invite accepting without reading.
 - **Who accepts which part.** `accept policy [<part>] { ... }`, where `<part>` is `role <name>`, `role *`,
   `phases`, `current`, `list`, or `rule` with an optional pattern and tags. `rule` alone selects every rule;
   with a pattern or tags it selects the rules whose pattern lies within it and whose selector names every tag
-  given. With no part, the rule applies to every part. Rules on the policy combine as all rules do, and with none
-  applying, `any(1)` applies.
+  given. Every pattern lies within `*`, an id within itself, and within a namespace the ids under it, the
+  namespace itself and the namespaces nested in it. With no part, the rule applies to every part. Rules on the
+  policy combine as all rules do, and with none applying, `any(1)` applies.
 - **Versions.** Each canonical form is a *version* of the policy, named by its hash. Recording on a part stores
   the canonical text of the version under `records/policies/`, so every version that was ever accepted can be
   read without the history.
@@ -560,8 +564,10 @@ Errors, each with its position in the file:
 
 Warnings:
 
-- A selector that matches no node.
-- An `except` pattern that takes out nothing: no node has that id, or the rest of the selector does not select it.
+- A selector that matches no node. An id that no node has and a namespace that no node is under are reported at
+  the pattern.
+- An `except` pattern that takes out nothing: no node has that id or is under that namespace, or the rest of the
+  selector selects no node it names.
 - A tag that no node carries, in a selector or after `for` in a role (the tag-typo detector), and a tag in
   `accept policy rule ... #tag` that no rule's selector names. The tags after `held` are those of the node when
   the hold was recorded, so they are not checked.
@@ -630,8 +636,11 @@ and carry the same comments.
 - Declarations are ordered: roles by name, then `phases` and `current`, then rules by their canonical text,
   bytewise.
 - Every list whose order carries no meaning is sorted bytewise: the tags and members of a role, the tags of a
-  selector, the patterns of `except`, the tags of `held`, the filters and the front ends. The order of `phases`
-  carries meaning and is kept.
+  selector, the patterns of `except`, the tags of `held`, the filters and the front ends. A pattern is sorted
+  by its text as written, so `*` comes first and `power::*` before `power::bus`. The order of `phases` carries
+  meaning and is kept.
+- A pattern is printed as written: a namespace keeps its `::*`, and a pattern that another one of the same
+  selector covers is kept.
 - Defaults are written out: `role(r, 1)`.
 - Expressions are flattened and sorted: `and` inside `and` and `or` inside `or` become one list, the operands are
   sorted bytewise by their canonical text, and only the parentheses the precedence needs are kept.
