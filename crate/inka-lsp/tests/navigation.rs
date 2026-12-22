@@ -1055,6 +1055,34 @@ fn renaming_onto_another_block_of_the_same_namespace_is_refused() {
 }
 
 #[test]
+fn renaming_a_namespaced_block_to_the_name_it_has_changes_nothing() {
+    // Arrange
+    let temp = namespaced_project();
+    let client = Client::start();
+    let definition = segment("power/bus.inka", "structure bus", "bus");
+    let reference = segment("thermal/heater.inka", "supporters: power::bus", "bus");
+
+    // Act: the last segment it has already, from the definition and from a
+    // qualified reference.
+    let at_definition =
+        request_rename(&client, 2, temp.path(), "power/bus.inka", definition, "bus");
+    let at_reference = request_rename(
+        &client,
+        3,
+        temp.path(),
+        "thermal/heater.inka",
+        reference,
+        "bus",
+    );
+
+    // Assert: a success with no edit, and no refusal.
+    for response in [at_definition, at_reference] {
+        let result = response.response_result.expect("the rename is not refused");
+        assert_eq!(result, serde_json::Value::Null);
+    }
+}
+
+#[test]
 fn a_new_name_with_a_namespace_is_refused() {
     // Arrange
     let temp = namespaced_project();
