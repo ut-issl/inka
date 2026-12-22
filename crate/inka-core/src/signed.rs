@@ -15,8 +15,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::identity::Issuers;
+use crate::record::Recorded;
 use crate::record::Timestamp;
-use crate::record::v3::Recorded;
 use crate::records::{RECORDS_DIR, StoreError, load_lines_with, placed_in, store_dir};
 use crate::storage::{AddedLine, ReadText, Unread};
 
@@ -35,7 +35,7 @@ pub enum Commit {
 /// One record a key signed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signed {
-    /// The record: on a node, or, in a project of format 3, on a part of
+    /// The record: on a node or on a part of
     /// the policy.
     pub record: Recorded,
     /// Its file, by the path the core forms for it.
@@ -252,8 +252,8 @@ mod tests {
     use super::*;
     use crate::graph::Side;
     use crate::identity::test_issuer;
-    use crate::record::v2::{Frontend, Label, Record};
-    use crate::record::v3::{NodeFields, Part, PartFields, PartRecord};
+    use crate::record::node::{Frontend, Label, NodeFields, Record};
+    use crate::record::part::{Part, PartFields, PartRecord};
     use crate::storage::{AddedLine, InMemory};
 
     const PROJECT: &str = "proj";
@@ -372,7 +372,7 @@ mod tests {
             "2026-12-07T08:30:00.5Z",
             1,
         );
-        let unsigned = Record::new_v3(fields(
+        let unsigned = Record::new(fields(
             "noda",
             "fiat:plain",
             Label::Accept,
@@ -426,25 +426,12 @@ mod tests {
         assert_eq!(listed.records[0].record.label(), Label::Hold);
     }
 
-    /// The fields of a record v3 on the node `target` by `reviewer`.
+    /// The fields of an accept of the node `target` by `reviewer`, in a
+    /// project without phases.
     fn on_a_node(reviewer: &str, target: &str, timestamp: &str) -> NodeFields {
-        let v2 = fields(reviewer, target, Label::Accept, timestamp);
         NodeFields {
-            target: v2.target,
-            view_hash: v2.view_hash,
-            side: v2.side,
-            label: v2.label,
-            comment: None,
-            re: None,
-            ancestors: Vec::new(),
-            tags: Vec::new(),
-            reviewer: v2.reviewer,
-            timestamp: v2.timestamp,
             phase: None,
-            until: None,
-            policy_hash: None,
-            frontend: v2.frontend,
-            signature: None,
+            ..fields(reviewer, target, Label::Accept, timestamp)
         }
     }
 
@@ -467,35 +454,36 @@ mod tests {
         }
     }
 
-    fn line_v3(record: &Recorded) -> String {
+    fn recorded_line(record: &Recorded) -> String {
         serde_json::to_string(record).expect("JSON")
     }
 
-    /// A store of format 3 with the lines given for each reviewer.
-    fn store_v3(files: &[(&str, &[&Recorded])]) -> InMemory {
+    /// A store with the lines given for each reviewer, on nodes and on
+    /// parts.
+    fn recorded_store(files: &[(&str, &[&Recorded])]) -> InMemory {
         let storage = InMemory::new();
         for (reviewer, records) in files {
             let content: String = records
                 .iter()
-                .flat_map(|record| [line_v3(record), "\n".to_owned()])
+                .flat_map(|record| [recorded_line(record), "\n".to_owned()])
                 .collect();
             storage.put(file(reviewer), content);
         }
         storage
     }
 
-    fn added_v3(lines: &[(&Recorded, &str)]) -> Vec<AddedLine> {
+    fn added_recorded(lines: &[(&Recorded, &str)]) -> Vec<AddedLine> {
         lines
             .iter()
             .map(|(record, commit)| AddedLine {
-                line: line_v3(record).into_bytes(),
+                line: recorded_line(record).into_bytes(),
                 commit: (*commit).to_owned(),
             })
             .collect()
     }
 
     #[test]
-    fn in_a_project_of_format_3_the_records_of_the_key_on_nodes_and_on_parts_are_listed() {
+    fn the_records_of_the_key_on_nodes_and_on_parts_are_listed() {
         // Arrange: a key with a record on a node and records on parts, in
         // two files and out of time order; beside them a record on a part
         // of another key and an unsigned one. HEAD has every line but the
@@ -529,16 +517,16 @@ mod tests {
             PartRecord::new(on_a_part("noda", Part::Current, "2026-12-01T00:00:00Z"))
                 .expect("a record"),
         );
-        let storage = store_v3(&[
+        let storage = recorded_store(&[
             ("iwata", &[&node, &other, &role]),
             ("noda", &[&unsigned, &list]),
         ]);
         storage.set_added_lines(Ok(BTreeMap::from([
             (
                 file("iwata"),
-                added_v3(&[(&node, "1a2b3c4"), (&other, "1a2b3c4"), (&role, "5d6e7f8")]),
+                added_recorded(&[(&node, "1a2b3c4"), (&other, "1a2b3c4"), (&role, "5d6e7f8")]),
             ),
-            (file("noda"), added_v3(&[(&unsigned, "5d6e7f8")])),
+            (file("noda"), added_recorded(&[(&unsigned, "5d6e7f8")])),
         ])));
         let key_id = node.signature().expect("signed").key_id.clone();
 
@@ -591,7 +579,7 @@ mod tests {
         );
         // Each is the record of its line, on a part or on a node, verified.
         for (signed, record) in listed.records.iter().zip([&role, &node, &list]) {
-            assert_eq!(line_v3(&signed.record), line_v3(record));
+            assert_eq!(recorded_line(&signed.record), recorded_line(record));
             assert_eq!(
                 matches!(signed.record, Recorded::Part(_)),
                 matches!(record, Recorded::Part(_))
@@ -665,7 +653,7 @@ mod tests {
             "2026-12-08T00:00:00Z",
             1,
         );
-        let unsigned = Record::new_v3(fields(
+        let unsigned = Record::new(fields(
             "iwata",
             "fiat:unsigned",
             Label::Accept,
@@ -739,7 +727,7 @@ mod tests {
     }
 
     #[test]
-    fn in_a_project_of_format_3_added_since_lists_the_signed_records_on_nodes_and_on_parts() {
+    fn added_since_lists_the_signed_records_on_nodes_and_on_parts() {
         // Arrange: at `since` the store held a signed record on a node and a
         // signed record on a part. Since then it gained a signed record on
         // a part and an unsigned one in the same file, and a signed record
@@ -768,7 +756,7 @@ mod tests {
             "1002",
             2,
         ));
-        let storage = store_v3(&[
+        let storage = recorded_store(&[
             (
                 "iwata",
                 &[&node_before, &part_before, &unsigned, &part_added],
@@ -779,7 +767,12 @@ mod tests {
             "main".to_owned(),
             BTreeMap::from([(
                 file("iwata"),
-                format!("{}\n{}\n", line_v3(&node_before), line_v3(&part_before)).into_bytes(),
+                format!(
+                    "{}\n{}\n",
+                    recorded_line(&node_before),
+                    recorded_line(&part_before)
+                )
+                .into_bytes(),
             )]),
         )])));
 

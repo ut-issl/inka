@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use inka_core::argument::load_argument_with;
 use inka_core::record::Timestamp;
-use inka_core::record::v2::{Frontend, Label, Record, RecordId};
+use inka_core::record::node::{Frontend, Label, Record, RecordId};
 use inka_core::records;
 use inka_core::review::{self, DecideError, Expected, Operation, Reviewer};
 use inka_core::storage::{EntryKind, InMemory, ReadText};
@@ -223,7 +223,7 @@ fn a_twin_written_after_a_hold_is_found_and_covered_by_a_hold_of_the_session() {
     assert_eq!(written.len(), 1);
     let cover = &written[0];
     assert_eq!(cover.label(), Label::Hold);
-    assert_eq!(cover.approver(), "carol");
+    assert_eq!(cover.reviewer(), "carol");
     assert_eq!(cover.target().to_string(), "fiat:twin");
     // Its ancestry is that of every node of its text: the twin's, and the
     // leaf's, so it is for both and reaches both their listers.
@@ -573,7 +573,7 @@ fn a_held_node_edited_and_moved_under_another_lister_is_found_and_covered_with_t
     // bob's hold, naming `right`; nothing is left to cover.
     assert_eq!(written.len(), 1);
     let cover = &written[0];
-    assert_eq!(cover.approver(), "carol");
+    assert_eq!(cover.reviewer(), "carol");
     assert_eq!(cover.target().to_string(), "fiat:leaf");
     assert_eq!(cover.view_hash(), bobs.view_hash());
     assert_eq!(

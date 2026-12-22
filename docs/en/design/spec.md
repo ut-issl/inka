@@ -67,8 +67,8 @@ itself accepts any layout.
   change there is not supported. The rationale for a deadline is written as a
   [comment](#comments) on `until:`. The `test:` and `veriq:` properties take a
   double-quoted, single-line string value with no escape sequences — the only
-  quoted values in the language, beside `name:` and `file:` of the items of
-  format 3 (see [Terms, figures and tables](#terms-figures-and-tables)). A `test:` / `veriq:` value is the opaque
+  quoted values in the language, beside `name:` and `file:` of the items
+  (see [Terms, figures and tables](#terms-figures-and-tables)). A `test:` / `veriq:` value is the opaque
   evidence target, which `check` does not interpret. Descriptions never use
   quotes.
 - `//` line comments are part of the syntax tree; see [Comments](#comments).
@@ -136,7 +136,7 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
 
 ## Terms, figures and tables
 
-In format 3, an argument can define *items*: terms, figures and tables that
+An argument can define *items*: terms, figures and tables that
 descriptions use again and again. An item is defined once, a description links
 to it, and every front end can list the items and the nodes that use each one.
 An item is not cited as part of the argument: no node depends on it, and
@@ -1195,8 +1195,8 @@ record can be written.
     (`accept` on the pro side, `resolved` on the con side) and no hold
     in force on the node. The acceptance is satisfied when the acceptances that
     count meet every rule of the policy that applies to the node — with no
-    policy, or no rule that applies, one acceptance from anyone. In format 3,
-    while the policy in the file is not formal, eval reports which of its parts
+    policy, or no rule that applies, one acceptance from anyone.
+    While the policy in the file is not formal, eval reports which of its parts
     lack acceptances, and does not report the argument as established (see
     [Policy language](policy-language.md)).
   - The condition on what it lists, supporters and defeaters alike: a

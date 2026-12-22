@@ -156,9 +156,9 @@ describe('the page', () => {
   })
 })
 
-/** `format-2` of the end-to-end tests with a defeater on its root that no record registers. */
+/** `holds` of the end-to-end tests with a defeater on its root that no record registers. */
 function withNewDefeater(): Map<string, Uint8Array> {
-  const files = filesOf(join(repository, 'web/e2e/fixtures/format-2'))
+  const files = filesOf(join(repository, 'web/e2e/fixtures/holds'))
   const argument = Buffer.from(files.get('argument/review.inka') ?? new Uint8Array()).toString('utf8')
   const more =
     argument.replace('defeaters: doubt\n', 'defeaters: doubt, worry\n') +

@@ -8,13 +8,12 @@ use std::fs;
 
 use inka_core::eval::{BlameReason, EvalError, Evaluation, evaluate};
 use inka_core::identity::{Device, Issuers, Provider, test_issuer};
-use inka_core::record::v2::{Frontend, Record};
-use inka_core::record::v3::NodeFields;
+use inka_core::record::node::{Frontend, NodeFields, Record};
 use inka_core::records;
 use inka_core::review::{Operation, QueueState, ReviewQueue, derive_queue};
 
 mod common;
-use common::format3::{Project, good, reasons};
+use common::project::{Project, good, reasons};
 
 /// `root` rests on `bus`, which rests on `cell`; `refuted` and `doubt` argue
 /// against `root`. `refuted` is a bind whose test fails, so a `resolved`
@@ -65,7 +64,7 @@ role chief { carol }
 phases { draft, pdr, cdr }
 ";
 
-/// A project of format 3 with `ARGUMENT` and the policy of `DECLARATIONS`,
+/// A project with `ARGUMENT` and the policy of `DECLARATIONS`,
 /// `current pdr` and `rules`, its counterclaims registered and their
 /// registration holds released.
 fn project(rules: &str) -> Project {

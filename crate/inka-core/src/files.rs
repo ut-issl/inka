@@ -24,7 +24,7 @@ use crate::identity::{Device, Issuers};
 use crate::policy::review::Choice;
 use crate::queue::QueueChoice;
 use crate::record::Timestamp;
-use crate::record::v2::Frontend;
+use crate::record::node::Frontend;
 use crate::review::{self, StartStep};
 use crate::storage::{EntryKind, InMemory, ReadText};
 use crate::wire::{
@@ -401,7 +401,7 @@ fn written_since(
 ///   are inside the project;
 /// - every `*.jsonl` directly in the store of records and every `*.json` in
 ///   its `views/`;
-/// - in a project of format 3, every `*.inkapolicy` directly in the
+/// - in a project, every `*.inkapolicy` directly in the
 ///   `policies/` of the store, the stored versions of its policy.
 ///
 /// What is not there is left out: the page then says what is missing, as
@@ -702,8 +702,8 @@ pub struct Committed {
 /// It is a check of the records and of nothing else
 /// ([`crate::history::check_records`]): the record files and the stored
 /// views, with a symbolic link a commit holds where one of them or one of
-/// their directories goes. The versions of the policy of a project of
-/// format 3 are not held to the history here, and nothing is said of them:
+/// their directories goes. The versions of the policy of a project
+/// are not held to the history here, and nothing is said of them:
 /// that reads the manifest and the policy file of each commit, which a
 /// page does not hand over. What a commit holds under the directory of the
 /// stored versions is not looked at either, a symbolic link there

@@ -132,8 +132,9 @@ use crate::identity::Issuers;
 use crate::manifest::{Format, parse_committed};
 use crate::policy::canonical;
 use crate::policy::formal::Standing;
-use crate::record::v2::same_name;
-use crate::record::v3::{PartRecord, Recorded};
+use crate::record::Recorded;
+use crate::record::node::same_name;
+use crate::record::part::PartRecord;
 use crate::records::{
     POLICIES_DIR, POLICY_EXTENSION, RECORDS_DIR, Records, VIEWS_DIR, version_file,
     without_carriage_returns,
@@ -3147,10 +3148,10 @@ mod tests {
     fn a_record_on_a_part_that_a_state_holds_twice_is_read_once() {
         // Arrange: a state whose record file has the same record on a part
         // on two lines.
-        let record = PartRecord::new(crate::record::v3::PartFields {
-            part: crate::record::v3::Part::Role("lead".to_owned()),
+        let record = PartRecord::new(crate::record::part::PartFields {
+            part: crate::record::part::Part::Role("lead".to_owned()),
             view_hash: canonical::version_hash("a part"),
-            label: crate::record::v2::Label::Accept,
+            label: crate::record::node::Label::Accept,
             comment: None,
             re: None,
             reviewer: "alice".to_owned(),
@@ -3158,7 +3159,7 @@ mod tests {
             phase: Some("draft".to_owned()),
             until: None,
             policy_hash: None,
-            frontend: crate::record::v2::Frontend::Review,
+            frontend: crate::record::node::Frontend::Review,
             signature: None,
         })
         .expect("a valid record");

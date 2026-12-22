@@ -57,7 +57,7 @@ const ARGUMENT =
   'fiat cell {\n    ```\n    the cell is charged\n    ```\n}\n'
 const POLICY = 'role lead { alice }\n\naccept fiat * {\n    require: role(lead)\n}\n'
 
-/** A project of format 3 whose policy no one has accepted; without `policy`, one that names none. */
+/** A project whose policy no one has accepted; without `policy`, one that names none. */
 function project(policy: string | null = POLICY): Map<string, Uint8Array> {
   // Bytes of this realm's `Uint8Array`, which is the one the core checks for.
   const bytes = (text: string) => new Uint8Array(Buffer.from(text, 'utf8'))
@@ -265,7 +265,7 @@ describe('the policy page', () => {
     expect(shown.kind === 'argument' && 'policy_version' in shown).toBe(false)
     expect(page).toEqual({
       kind: 'unavailable',
-      message: 'the project has no policy: a part of the policy is recorded on in format 3 only',
+      message: 'the project has no policy: there is no part of a policy to record on',
     })
   })
 

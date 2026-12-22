@@ -26,15 +26,15 @@ invalidation *code*: text in a repository, evaluated by a pure function.
 2. **Acceptances bind to the local view.** The local view of a node is its own
    rendered description + deadline annotations + the comments attached to it
    and to its entries + the descriptions of its direct supporters and of its
-   direct defeaters — nothing deeper; in format 3 also its tags. Every record
+   direct defeaters — nothing deeper — and its tags. Every record
    stores a hash of that view, and an acceptance counts for a node when its
    kind and hash equal the node's. Consequences: editing a description
    invalidates exactly the node's own acceptances and those of the nodes that
    list it, nothing else; adding a defeater to a node invalidates that node's
    acceptances only; renames and reordering invalidate nothing (IDs are not
-   part of the contract, and neither are tags before format 3, in which a
-   node's tags enter its hash, since a policy selects nodes by them), and two
-   nodes with the same local view share their acceptances, though in format 3
+   part of the contract; a node's tags are, since a policy selects nodes by
+   them), and two
+   nodes with the same local view share their acceptances, though
    the rules of a policy, which select by id, may count a shared record for one
    of them and not the other; the cost of accepting again is proportional to
    the diff. A comment is a note on the element it is attached to and is shown

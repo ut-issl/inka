@@ -37,8 +37,8 @@ use inka_core::policy::review::{
     self as core_policy, Answered, Choice, PartChange, PartReview, PolicyReview, Proposal,
     ReviewError,
 };
-use inka_core::record::v2::{Frontend, Label, RecordId};
-use inka_core::record::v3::PartRecord;
+use inka_core::record::node::{Frontend, Label, RecordId};
+use inka_core::record::part::PartRecord;
 use inka_core::recording::{PartOperation, Refusal, Replaced, apply_on_part};
 use inka_core::records::{self, Records};
 use inka_core::review::{DecideError, Reviewer};
@@ -1276,7 +1276,7 @@ mod tests {
         .expect("an instant")
     }
 
-    /// A project of format 3 with `ARGUMENT` under `policy`, which no one
+    /// A project with `ARGUMENT` under `policy`, which no one
     /// has accepted.
     fn project(policy: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("a temp dir creates");
@@ -1776,8 +1776,7 @@ mod tests {
         assert_eq!(without, Outcome::Failed);
         assert_eq!(
             why,
-            "error: the project has no policy: a part of the policy is recorded on in format 3 \
-             only\n"
+            "error: the project has no policy: there is no part of a policy to record on\n"
         );
     }
 

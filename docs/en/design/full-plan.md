@@ -35,7 +35,7 @@ browser (#468) and the Web UI opened directly in a browser (#469) are the parts 
    under, and in a record on a part the version it replaces (none for a first
    version or a restart), and the roles of its reviewer are read from it; a
    selector naming a tag no node carries warns (the tag-typo detector).
-   Replaces the built-in `any(1)`, in format 3
+   Replaces the built-in `any(1)`
    ([Policy language](policy-language.md)). Not delivered (#34).
 2. **Review-session upgrades.** Diff against the local view the reviewer last
    accepted; reviewer-side `until:` enforcement; a review session in the
@@ -64,7 +64,7 @@ browser (#468) and the Web UI opened directly in a browser (#469) are the parts 
 5. **Signatures and integrity.** A record signed over its canonical bytes by
    a key on the device, carrying the certificate of that key, and verified
    offline (`spec.md`, Identity); removed or changed record lines detected;
-   phase transitions as accepted events (in format 3, an accepted edit of
+   phase transitions as accepted events (an accepted edit of
    `current` in the policy; an `eval-clean` predicate that requires a clean
    evaluation first is planned, and its meaning is open).
    **Delivered:** the check of record lines against the git history, by

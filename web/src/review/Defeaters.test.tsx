@@ -16,7 +16,7 @@ const reviewer = { approver: 'iwata', display_name: null, token: 'the-token', ce
 const FIRST = `sha256:${'1'.repeat(64)}`
 const AFTER = `sha256:${'2'.repeat(64)}`
 
-/** A page of format 2 on which the leaf has the hash `hash`. */
+/** A page on which the leaf has the hash `hash`. */
 function page(hash: string, holds: HoldData[] = []): Snapshot {
   const built = snapshot([
     node('root', { mode: 'objective', root: true }),

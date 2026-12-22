@@ -27,7 +27,7 @@
 //!   defeater written into it, held to that by the two texts
 //!   (`inka_core::format::adds_one_defeater`); and, with a record on a part
 //!   of the policy, which a session that records unsigned writes in a
-//!   project of format 3, the version of the policy stored under
+//!   project, the version of the policy stored under
 //!   `records/policies/`, held to the hash its name is. Every file is
 //!   written where its path leads inside the project, through no link.
 //!
@@ -55,8 +55,8 @@ use axum::response::{IntoResponse, Response};
 use inka_core::identity::{Issuers, UNSIGNED_SIG};
 use inka_core::policy::accounts::ConversionReport;
 use inka_core::policy::canonical::version_hash;
-use inka_core::record::v2::{Frontend, Label, Record};
-use inka_core::record::v3;
+use inka_core::record::Recorded;
+use inka_core::record::node::{Frontend, Label, Record};
 use inka_core::recording::RAISED_IN_REVIEW;
 use inka_core::records;
 use inka_core::storage::{
@@ -359,16 +359,16 @@ const PART_NOT_SIGNED: &str = "a record on a part of the policy is not signed he
                                one only for a session that records unsigned, and `inka review \
                                --policy` writes one signed with the key on this device";
 
-/// The record `line` holds: the record v3 a project keeps, on a node or on
+/// The record `line` holds: the record a project keeps, on a node or on
 /// a part of the policy.
-fn read_line(line: &str) -> Result<v3::Recorded, String> {
-    v3::Recorded::from_line(line).map_err(|failure| format!("not a record: {failure}"))
+fn read_line(line: &str) -> Result<Recorded, String> {
+    Recorded::from_line(line).map_err(|failure| format!("not a record: {failure}"))
 }
 
 /// The record on a node `line` holds, when it holds one.
 fn on_a_node(line: &str) -> Option<Record> {
     match read_line(line) {
-        Ok(v3::Recorded::Node(record)) => Some(record),
+        Ok(Recorded::Node(record)) => Some(record),
         _ => None,
     }
 }
@@ -377,19 +377,19 @@ fn on_a_node(line: &str) -> Option<Record> {
 /// held as [`held_line`] holds it, and not on a part of the policy.
 fn held(recording: &Recording, line: &str, now: i64) -> Result<Record, String> {
     match held_line(recording, line, now)? {
-        v3::Recorded::Node(record) => Ok(record),
-        v3::Recorded::Part(_) => Err(PART_NOT_SIGNED.to_owned()),
+        Recorded::Node(record) => Ok(record),
+        Recorded::Part(_) => Err(PART_NOT_SIGNED.to_owned()),
     }
 }
 
 /// The record `line` holds, when it is one this session may write: of its
 /// reviewer, made in `inka serve`, at an instant within
 /// [`TIMESTAMP_WINDOW`] of `now`.
-fn held_line(recording: &Recording, line: &str, now: i64) -> Result<v3::Recorded, String> {
+fn held_line(recording: &Recording, line: &str, now: i64) -> Result<Recorded, String> {
     let record = read_line(line)?;
     let frontend = match &record {
-        v3::Recorded::Node(record) => record.frontend(),
-        v3::Recorded::Part(record) => record.frontend(),
+        Recorded::Node(record) => record.frontend(),
+        Recorded::Part(record) => record.frontend(),
     };
     if record.reviewer() != recording.approver {
         return Err(format!(
@@ -638,7 +638,7 @@ fn versions_held(
     };
     // A version is stored when a record on a part is written, and by
     // nothing else: one sent with no such record is not stored.
-    let on_a_part = |line: &String| matches!(read_line(line), Ok(v3::Recorded::Part(_)));
+    let on_a_part = |line: &String| matches!(read_line(line), Ok(Recorded::Part(_)));
     if !request.append.iter().any(on_a_part) {
         return Err(format!(
             "`{first}` is a version of the policy, which is stored with a record on a part of \
@@ -778,12 +778,12 @@ fn appended(
             return Err(format!("a record appended to `{name}` is one line").into());
         }
         let record = match held_line(recording, line, now)? {
-            v3::Recorded::Node(record) => record,
-            // A record on a part is a record v3, which a session that
-            // records unsigned writes as the core built it. One that signs
+            Recorded::Node(record) => record,
+            // A record on a part is written as the core built it by a
+            // session that records unsigned. One that signs
             // has its records signed where the key is kept, and no record
             // on a part is signed there.
-            v3::Recorded::Part(record) => {
+            Recorded::Part(record) => {
                 if recording.device.is_some() {
                     return Err(PART_NOT_SIGNED.to_owned().into());
                 }
@@ -936,8 +936,8 @@ fn allowed(
         return Ok(Allowed::Raises(id));
     }
     Err(format!(
-        "a page writes the records of its reviewer, stored views, argument files and, in a \
-         project of format 3, the version of the policy a record on a part stores; not `{name}`"
+        "a page writes the records of its reviewer, stored views, argument files and the \
+         version of the policy a record on a part stores; not `{name}`"
     )
     .into())
 }
@@ -1248,8 +1248,8 @@ mod tests {
 
     /// The fields of a record of `iwata` on `leaf`, in a project without
     /// phases.
-    fn fields() -> inka_core::record::v3::NodeFields {
-        inka_core::record::v3::NodeFields {
+    fn fields() -> inka_core::record::node::NodeFields {
+        inka_core::record::node::NodeFields {
             target: "fiat:leaf".parse().expect("a target"),
             view_hash: "sha256:46cfe84b61664b78e7a65838113d1969e348a105508d33931c5aacf59dcbff29"
                 .parse()
@@ -1282,11 +1282,9 @@ mod tests {
         }
     }
 
-    /// A request that appends one record v3 of `iwata` on `leaf`.
+    /// A request that appends one record of `iwata` on `leaf`.
     fn appending_a_record() -> WriteRequest {
-        appending(
-            &serde_json::to_string(&Record::new_v3(fields()).expect("a record v3")).expect("JSON"),
-        )
+        appending(&serde_json::to_string(&Record::new(fields()).expect("a record")).expect("JSON"))
     }
 
     #[test]
@@ -1356,7 +1354,7 @@ mod tests {
 
     #[test]
     fn the_version_a_record_on_a_part_stores_is_written_before_the_record() {
-        // Arrange: a project of format 3 with a policy, read as a page
+        // Arrange: a project with a policy, read as a page
         // reads it, and an accept of a part decided on that reading.
         let dir = tempfile::tempdir().expect("a temporary directory");
         std::fs::write(
@@ -1478,7 +1476,7 @@ mod tests {
         );
     }
 
-    /// A project of format 3 whose policy names `bob` as its lead.
+    /// A project whose policy names `bob` as its lead.
     fn project_with_a_role() -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("a temporary directory");
         std::fs::write(

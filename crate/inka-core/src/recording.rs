@@ -1,6 +1,6 @@
 //! What may be recorded, and when: the rules every front end records
-//! through, in the one place they are applied. A project writes the record
-//! v3, which on a node names the version of the policy in the file; a record
+//! through, in the one place they are applied. A record on a
+//! node names the version of the policy in the file; a record
 //! on a part of the policy is written by [`apply_on_part`].
 //!
 //! [`apply`] takes an [`Operation`] and either writes the records it stands
@@ -48,8 +48,8 @@ use crate::identity::Unsigned;
 use crate::judge::Judge;
 use crate::manifest::PhasesSection;
 use crate::policy::formal::Formality;
-use crate::record::v2::{Label, Record, RecordId};
-use crate::record::v3::{NodeFields, Part, PartFields, PartRecord};
+use crate::record::node::{Label, NodeFields, Record, RecordId};
+use crate::record::part::{Part, PartFields, PartRecord};
 use crate::record::{Target, Timestamp};
 use crate::records::{self, Records};
 use crate::review::{DecideError, Reviewer, ancestors_of, current_local};
@@ -1121,7 +1121,7 @@ impl<S> State<'_, S> {
         if again && record.comment().is_none() {
             return Err(Refusal::CommentRequiredAgain {
                 id: record.target().id().to_owned(),
-                approver: record.approver().to_owned(),
+                approver: record.reviewer().to_owned(),
             });
         }
         Ok(())
@@ -1165,7 +1165,7 @@ impl<S> State<'_, S> {
         // The new hold quotes the old one: whose it was, and why.
         let quoted = format!(
             "reattached from the hold of {} on {}: {}",
-            old.approver(),
+            old.reviewer(),
             old.target(),
             old.comment().unwrap_or_default()
         );
@@ -1785,14 +1785,14 @@ where
     })
 }
 
-/// The phase a record v3 of `reviewer` names: the current phase, or none in
+/// The phase a record of `reviewer` names: the current phase, or none in
 /// a project without phases.
 fn phase_of<S>(reviewer: &Reviewer<'_, S>) -> Option<String> {
     (!reviewer.phase.is_empty()).then(|| reviewer.phase.to_owned())
 }
 
 /// One thing a reviewer does to a part of the policy (`policy-language.md`
-/// → Reviewing the policy), in a project of format 3.
+/// → Reviewing the policy).
 ///
 /// A part is named as a record names it: `role:<name>`, `phases`,
 /// `current`, `list`, or `rule:<heading>` with the heading in its canonical
@@ -1939,7 +1939,9 @@ pub fn apply_on_part<S: Storage>(
             .unwrap_or(Refusal::CommentRequired { label })
             .into());
     }
-    let part: Part = part.parse().map_err(crate::record::v2::RecordError::from)?;
+    let part: Part = part
+        .parse()
+        .map_err(crate::record::node::RecordError::from)?;
     let record = built(
         reviewer,
         PartFields {

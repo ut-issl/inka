@@ -11,7 +11,7 @@ use inka_core::argument::{Argument, load_argument_with};
 use inka_core::eval::{Evaluation, evaluate};
 use inka_core::hash::LocalView;
 use inka_core::record::Timestamp;
-use inka_core::record::v2::{Frontend, Label, Record};
+use inka_core::record::node::{Frontend, Label, Record};
 use inka_core::records;
 use inka_core::review::{self, DecideError, Expected, Operation, Refusal, Reviewer};
 use inka_core::storage::{InMemory, ReadText};

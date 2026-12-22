@@ -1,8 +1,8 @@
-//! Format 3, the only format: a project names no format, reads the policy
-//! that `[policy]` names, and takes its phases from the policy
-//! (`docs/en/design/policy-language.md`). It hashes under the hash v3, and
-//! records the record v3. What format 2 had — the key `format`, `[phases]`
-//! in the manifest, the record v2 — is an error that says how to move.
+//! What a project is read as. Format 3 is the only format: a project names
+//! no format, reads the policy that `[policy]` names, and takes its phases
+//! from the policy (`docs/en/design/policy-language.md`). What format 2 had
+//! — the key `format`, `[phases]` in the manifest, the record v2, the
+//! stored view of the hash v2 — is an error that says how to move.
 
 use std::fs;
 
@@ -11,7 +11,7 @@ use inka_core::graph;
 use inka_core::project::load_project;
 
 mod common;
-use common::format3::{Project, fiat, good};
+use common::project::{Project, fiat, good};
 
 /// The manifest of a project, with `[policy]` when `policy` is given.
 fn manifest(policy: Option<&str>) -> String {
@@ -26,7 +26,7 @@ fn manifest(policy: Option<&str>) -> String {
 
 /// A project with `argument` and, when given, the policy `text` in
 /// `project.inkapolicy`.
-fn format_3(argument: &[String], policy: Option<&str>) -> Project {
+fn project_with(argument: &[String], policy: Option<&str>) -> Project {
     let project = Project::new(argument);
     let dir = project.dir.path();
     fs::write(
@@ -54,7 +54,7 @@ fn leaf_until(phase: &str) -> String {
 fn the_phases_of_the_policy_are_the_phases_of_the_project() {
     // Arrange: `leaf` is due by `design`, the current phase of the policy.
     let policy = "phases { design, test }\ncurrent design\n";
-    let mut project = format_3(&[root_with("leaf"), leaf_until("design")], Some(policy));
+    let mut project = project_with(&[root_with("leaf"), leaf_until("design")], Some(policy));
 
     // Act: accepted in `design`, then the policy moves to `test`.
     project.accept_all("alice");
@@ -82,7 +82,7 @@ fn the_phases_of_the_policy_are_the_phases_of_the_project() {
 fn an_until_names_a_phase_of_the_policy() {
     // Arrange: `flight` is not a phase of the policy.
     let policy = "phases { design, test }\ncurrent design\n";
-    let project = format_3(&[root_with("leaf"), leaf_until("flight")], Some(policy));
+    let project = project_with(&[root_with("leaf"), leaf_until("flight")], Some(policy));
 
     // Act
     let loaded = load_project(project.dir.path())
@@ -104,7 +104,7 @@ fn an_until_names_a_phase_of_the_policy() {
 #[test]
 fn an_until_is_an_error_in_a_project_without_a_policy() {
     // Arrange
-    let project = format_3(&[root_with("leaf"), leaf_until("design")], None);
+    let project = project_with(&[root_with("leaf"), leaf_until("design")], None);
 
     // Act
     let loaded = load_project(project.dir.path())
@@ -134,7 +134,7 @@ fn rejected_with(project: &Project) -> Vec<String> {
 #[test]
 fn phases_in_the_manifest_are_an_error_that_says_how_to_move() {
     // Arrange
-    let project = format_3(&[root_with("leaf"), fiat("leaf", "the leaf")], None);
+    let project = project_with(&[root_with("leaf"), fiat("leaf", "the leaf")], None);
     let path = project.dir.path().join("inka.toml");
     let text = fs::read_to_string(&path).expect("the manifest reads");
     fs::write(
@@ -162,7 +162,7 @@ fn a_named_format_is_an_error_whichever_it_is() {
         (3, inka_core::manifest::FORMAT_3_NAMED),
     ] {
         // Arrange
-        let project = format_3(&[root_with("leaf"), fiat("leaf", "the leaf")], None);
+        let project = project_with(&[root_with("leaf"), fiat("leaf", "the leaf")], None);
         let path = project.dir.path().join("inka.toml");
         let text = fs::read_to_string(&path).expect("the manifest reads");
         fs::write(
@@ -189,7 +189,7 @@ fn check_says_that_a_stored_view_of_format_2_is_to_be_removed() {
     // Arrange: a stored view of the hash v3, and the same view as format 2
     // stored it, without `tags`, under the name of a hash: the hash v2 of
     // its content is no longer computed.
-    let mut project = format_3(&[root_with("leaf"), fiat("leaf", "the leaf")], None);
+    let mut project = project_with(&[root_with("leaf"), fiat("leaf", "the leaf")], None);
     let written = project.accept("alice", "leaf");
     let views = project.store().join(inka_core::records::VIEWS_DIR);
     let of_v3 = inka_core::records::load_view(&project.store(), written.view_hash())
@@ -229,7 +229,7 @@ fn check_says_that_a_stored_view_of_format_2_is_to_be_removed() {
 fn the_errors_of_the_phases_of_a_policy_are_shown_in_the_policy() {
     // Arrange: `current` names no phase, and `test` is listed twice.
     let policy = "phases { design, test, test }\ncurrent flight\n";
-    let project = format_3(&[root_with("leaf"), fiat("leaf", "the leaf")], Some(policy));
+    let project = project_with(&[root_with("leaf"), fiat("leaf", "the leaf")], Some(policy));
 
     // Act
     let rejected = load_argument(project.dir.path()).expect_err("the policy is refused");
@@ -266,7 +266,7 @@ fn the_errors_of_the_phases_of_a_policy_are_shown_in_the_policy() {
 #[test]
 fn a_syntax_error_in_the_policy_keeps_the_project_from_loading() {
     // Arrange
-    let project = format_3(
+    let project = project_with(
         &[root_with("leaf"), fiat("leaf", "the leaf")],
         Some("phases { design\ncurrent design\n"),
     );
@@ -284,9 +284,9 @@ fn a_syntax_error_in_the_policy_keeps_the_project_from_loading() {
 }
 
 #[test]
-fn a_project_of_format_3_without_a_policy_needs_one_acceptance_of_anyone() {
+fn a_project_without_a_policy_needs_one_acceptance_of_anyone() {
     // Arrange
-    let mut project = format_3(&[root_with("leaf"), fiat("leaf", "the leaf")], None);
+    let mut project = project_with(&[root_with("leaf"), fiat("leaf", "the leaf")], None);
     project.accept("alice", "leaf");
     project.accept("bob", "root");
 
@@ -298,11 +298,11 @@ fn a_project_of_format_3_without_a_policy_needs_one_acceptance_of_anyone() {
 }
 
 #[test]
-fn a_record_in_a_project_of_format_3_without_phases_names_no_phase() {
+fn a_record_in_a_project_without_phases_names_no_phase() {
     // Arrange: one project without a policy, one whose policy declares no
     // phases.
-    let without_policy = format_3(&[root_with("leaf"), fiat("leaf", "the leaf")], None);
-    let without_phases = format_3(
+    let without_policy = project_with(&[root_with("leaf"), fiat("leaf", "the leaf")], None);
+    let without_phases = project_with(
         &[root_with("leaf"), fiat("leaf", "the leaf")],
         Some("role chief { alice }\n"),
     );
@@ -311,7 +311,7 @@ fn a_record_in_a_project_of_format_3_without_phases_names_no_phase() {
         // Act
         let record = project.accept("alice", "leaf");
 
-        // Assert: a record v3 with no phase, as the store reads it back.
+        // Assert: a record with no phase, as the store reads it back.
         assert_eq!(record.phase(), None);
         assert_eq!(project.records(), [record]);
     }
@@ -320,7 +320,7 @@ fn a_record_in_a_project_of_format_3_without_phases_names_no_phase() {
 #[test]
 fn check_does_not_say_that_format_3_is_experimental() {
     // Arrange
-    let project = format_3(&[root_with("leaf"), fiat("leaf", "the leaf")], None);
+    let project = project_with(&[root_with("leaf"), fiat("leaf", "the leaf")], None);
 
     // Act
     let loaded = load_project(project.dir.path())
@@ -336,7 +336,7 @@ fn check_does_not_say_that_format_3_is_experimental() {
 fn check_reports_a_tag_written_twice_on_one_block() {
     // Arrange
     let leaf = "fiat leaf #eps #eps {\n    ```\n    the leaf\n    ```\n}\n\n".to_owned();
-    let project = format_3(&[root_with("leaf"), leaf], None);
+    let project = project_with(&[root_with("leaf"), leaf], None);
 
     // Act
     let loaded = load_project(project.dir.path())

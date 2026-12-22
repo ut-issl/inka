@@ -1,8 +1,25 @@
-//! What every record names, whatever its version: the target it judges and
-//! the instant it was written.
+//! The records: what a reviewer states about a node, or about a part of the
+//! policy, each one line of a store.
 //!
-//! The records themselves are v3 ([`v3`]), which a project reads and writes;
-//! the one on a node is the type of [`v2`]. The v1 records of format 1 and
+//! A record is laid out as `spec.md` → *Records (v3)* says, frozen by the
+//! golden vectors under `tests/golden/record/v3/`:
+//!
+//! - `v` is 3 ([`RECORD_VERSION`]), and a record on a node refers to the
+//!   hash of the local view of the node;
+//! - the reviewer is named by the field `reviewer`;
+//! - `phase` is `null` in a project without phases;
+//! - `policy_hash` names a version of the policy: on a node, the version in
+//!   the file when the record was written; on a part, the version it
+//!   replaces.
+//!
+//! A record on a node is a [`node::Record`], and a record on a part of the
+//! policy is a [`part::PartRecord`]. A line of a store is either:
+//! [`Recorded`] reads one. What every record names is here too: the target
+//! it judges ([`Target`]) and the instant it was written ([`Timestamp`]).
+//!
+//! A line of another version is refused by its version, before any of its
+//! fields is read, and a record v2 is told how to move the project
+//! ([`crate::manifest::RECORD_V2_MOVED`]). The v1 records of format 1 and
 //! the v2 records of format 2 are no longer read; their golden vectors under
 //! `tests/golden/record/v1/` and `tests/golden/record/v2/` stay as they were
 //! frozen.
@@ -10,12 +27,22 @@
 use std::fmt;
 use std::str::FromStr;
 
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 
+use crate::graph::Side;
+use crate::identity::{Issuers, SignatureError};
 use crate::view::Mode;
 
-pub mod v2;
-pub mod v3;
+pub mod node;
+pub mod part;
+
+use node::{
+    Frontend, Keys, Label, NodeFields, ReadError, Record, RecordError, RecordId, Signature,
+};
+use part::{POLICY_KIND, PartFields, PartRecord};
+
+/// The version of the record layout: what a record names as its `v`.
+pub const RECORD_VERSION: u64 = 3;
 
 /// The node a record judges, spelled `<kind>:<id>`.
 ///
@@ -230,6 +257,229 @@ fn is_windows_reserved(name: &str) -> bool {
 fn has_forbidden_control(text: &str, allow_line_breaks: bool) -> bool {
     text.chars()
         .any(|c| c.is_control() && !(allow_line_breaks && matches!(c, '\n' | '\t')))
+}
+
+/// One line of a store: a record on a node or on a part.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Recorded {
+    Node(Record),
+    Part(PartRecord),
+}
+
+impl Serialize for Recorded {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Recorded::Node(record) => record.serialize(serializer),
+            Recorded::Part(record) => record.serialize(serializer),
+        }
+    }
+}
+
+/// Reads one line a session wrote on a node: what a page drafts, and a key
+/// signs afterwards. `None` for a record on a part of the policy, which no
+/// page writes.
+///
+/// # Errors
+///
+/// As [`Recorded::from_line`].
+pub fn node_from_line(line: &str) -> Result<Option<Record>, ReadError> {
+    Ok(match Recorded::from_line(line)? {
+        Recorded::Node(record) => Some(record),
+        Recorded::Part(_) => None,
+    })
+}
+
+impl Recorded {
+    /// Reads one stored line.
+    ///
+    /// The version is read first, on its own: a line of another version —
+    /// a record v2 among them — says so, instead of failing on the first
+    /// field this layout does not know.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReadError::Json`] when the line is not the JSON object of a
+    /// record — a missing or unknown key included — and
+    /// [`ReadError::Record`] when it is one that breaks an invariant, a
+    /// version other than 3 among them.
+    pub fn from_line(line: &str) -> Result<Self, ReadError> {
+        let Keys(keys) = serde_json::from_str(line).map_err(ReadError::Json)?;
+        Self::from_value(serde_json::Value::Object(keys))
+    }
+
+    /// Reads a record from its JSON object, as [`Recorded::from_line`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Recorded::from_line`].
+    pub fn from_value(value: serde_json::Value) -> Result<Self, ReadError> {
+        let version = value.get("v").and_then(serde_json::Value::as_u64);
+        if let Some(found) = version
+            && found != RECORD_VERSION
+        {
+            return Err(RecordError::AnotherVersion { found }.into());
+        }
+        let raw: RawRecord = serde_json::from_value(value).map_err(ReadError::Json)?;
+        Ok(Self::try_from(raw)?)
+    }
+
+    /// The record's identifier.
+    #[must_use]
+    pub fn id(&self) -> RecordId {
+        match self {
+            Recorded::Node(record) => record.id(),
+            Recorded::Part(record) => record.id(),
+        }
+    }
+
+    /// The target as it is written: `<kind>:<id>` on a node,
+    /// `policy:<part>` on a part.
+    #[must_use]
+    pub fn target(&self) -> String {
+        match self {
+            Recorded::Node(record) => record.target().to_string(),
+            Recorded::Part(record) => record.target(),
+        }
+    }
+
+    #[must_use]
+    pub fn label(&self) -> Label {
+        match self {
+            Recorded::Node(record) => record.label(),
+            Recorded::Part(record) => record.label(),
+        }
+    }
+
+    #[must_use]
+    pub fn timestamp(&self) -> &Timestamp {
+        match self {
+            Recorded::Node(record) => record.timestamp(),
+            Recorded::Part(record) => record.timestamp(),
+        }
+    }
+
+    /// Who made the record; also names the storage file.
+    #[must_use]
+    pub fn reviewer(&self) -> &str {
+        match self {
+            Recorded::Node(record) => record.reviewer(),
+            Recorded::Part(record) => record.reviewer(),
+        }
+    }
+
+    /// The signature fields as they are written, or `None` for an unsigned
+    /// record.
+    #[must_use]
+    pub fn signature(&self) -> Option<&Signature> {
+        match self {
+            Recorded::Node(record) => record.signature(),
+            Recorded::Part(record) => record.signature(),
+        }
+    }
+
+    /// The record with its signature verified against `issuers`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`SignatureError`] that says why a signed record does not
+    /// verify.
+    pub fn verified(self, issuers: &Issuers) -> Result<Self, SignatureError> {
+        Ok(match self {
+            Recorded::Node(record) => Recorded::Node(record.verified(issuers)?),
+            Recorded::Part(record) => Recorded::Part(record.verified(issuers)?),
+        })
+    }
+}
+
+/// The raw shape a stored line of a record deserializes to before
+/// validation. No key this layout does not know may be there; a key whose
+/// value may be `null` may be left out.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRecord {
+    v: u64,
+    target: String,
+    view_hash: String,
+    side: Option<Side>,
+    label: Label,
+    comment: Option<String>,
+    re: Option<String>,
+    ancestors: Vec<[String; 2]>,
+    tags: Vec<String>,
+    reviewer: String,
+    timestamp: String,
+    phase: Option<String>,
+    until: Option<String>,
+    policy_hash: Option<String>,
+    frontend: Frontend,
+    key_id: Option<String>,
+    sig: Option<String>,
+    cert: Option<String>,
+}
+
+impl TryFrom<RawRecord> for Recorded {
+    type Error = RecordError;
+
+    fn try_from(raw: RawRecord) -> Result<Self, Self::Error> {
+        if raw.v != RECORD_VERSION {
+            return Err(RecordError::AnotherVersion { found: raw.v });
+        }
+        // Signed or not is one fact, said by three fields together.
+        let signature = match (raw.key_id, raw.sig, raw.cert) {
+            (Some(key_id), Some(sig), Some(cert)) => Some(Signature { key_id, sig, cert }),
+            (None, None, None) => None,
+            _ => return Err(RecordError::PartialSignature),
+        };
+        let view_hash = raw.view_hash.parse()?;
+        let re = raw.re.as_deref().map(str::parse).transpose()?;
+        let timestamp = raw.timestamp.parse()?;
+        if let Some(part) = raw
+            .target
+            .strip_prefix(POLICY_KIND)
+            .and_then(|rest| rest.strip_prefix(':'))
+        {
+            if raw.side.is_some() {
+                return Err(RecordError::NodeFieldOnAPart { field: "side" });
+            }
+            if !raw.ancestors.is_empty() {
+                return Err(RecordError::NodeFieldOnAPart { field: "ancestors" });
+            }
+            if !raw.tags.is_empty() {
+                return Err(RecordError::NodeFieldOnAPart { field: "tags" });
+            }
+            return Ok(Recorded::Part(PartRecord::new(PartFields {
+                part: part.parse()?,
+                view_hash,
+                label: raw.label,
+                comment: raw.comment,
+                re,
+                reviewer: raw.reviewer,
+                timestamp,
+                phase: raw.phase,
+                until: raw.until,
+                policy_hash: raw.policy_hash,
+                frontend: raw.frontend,
+                signature,
+            })?));
+        }
+        Ok(Recorded::Node(Record::new(NodeFields {
+            target: raw.target.parse()?,
+            view_hash,
+            side: raw.side.ok_or(RecordError::NoSide)?,
+            label: raw.label,
+            comment: raw.comment,
+            re,
+            ancestors: raw.ancestors,
+            tags: raw.tags,
+            reviewer: raw.reviewer,
+            timestamp,
+            phase: raw.phase,
+            until: raw.until,
+            policy_hash: raw.policy_hash,
+            frontend: raw.frontend,
+            signature,
+        })?))
+    }
 }
 
 #[cfg(test)]

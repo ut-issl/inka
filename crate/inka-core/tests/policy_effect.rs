@@ -10,7 +10,7 @@ use inka_core::policy::{self, effect};
 use inka_core::source::SourceMap;
 
 mod common;
-use common::format3::Project;
+use common::project::Project;
 
 /// `root` rests on `bus`, which rests on `cell`; `doubt` argues against
 /// `root`. `bus` and `cell` carry `#power`.
@@ -52,7 +52,7 @@ role chief { carol }
 phases { draft, pdr, cdr }
 ";
 
-/// A project of format 3 with `ARGUMENT` under the policy of `DECLARATIONS`,
+/// A project with `ARGUMENT` under the policy of `DECLARATIONS`,
 /// `current` and `rules`, not accepted yet.
 fn project(current: &str, rules: &str) -> Project {
     let project = Project::new(&[ARGUMENT.to_owned()]);

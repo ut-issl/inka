@@ -26,7 +26,7 @@ fn inka() -> Command {
 const ARGUMENT: &str = "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
      fiat leaf #power {\n    ```\n    the leaf is given\n    ```\n}\n";
 
-/// A project of format 3 with `ARGUMENT` under a policy of `rules`, formal
+/// A project with `ARGUMENT` under a policy of `rules`, formal
 /// as a first version.
 fn project(rules: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("a temp dir creates");
@@ -206,7 +206,7 @@ fn hold_part(dir: &Path, reviewer: &str, part: &str, comment: &str) -> String {
         approver: reviewer,
         phase: &argument.manifest.phases.current,
         policy_canonical: argument.policy_canonical.as_ref(),
-        frontend: inka_core::record::v2::Frontend::Review,
+        frontend: inka_core::record::node::Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,
     };

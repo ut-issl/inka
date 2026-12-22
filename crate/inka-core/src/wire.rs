@@ -36,7 +36,7 @@ use crate::policy::formal::{Formality, NotFormal};
 use crate::policy::review::{self as policy_review, Choice, PolicyReview, Proposal, ReviewError};
 use crate::queue::QueueChoice;
 use crate::record::Timestamp;
-use crate::record::v2::{Frontend, Label, RecordId};
+use crate::record::node::{Frontend, Label, RecordId};
 use crate::recording::{PartOperation, Refusal, Replaced};
 use crate::records;
 use crate::records::StoreError;
@@ -549,12 +549,12 @@ pub enum Status {
     /// Not established only because something below it is not.
     Unestablished,
     /// A node of the con side that no longer stops the node it hangs from:
-    /// the documents' "Defeater resolved". Format 2 only.
+    /// the documents' "Defeater resolved".
     DefeaterResolved,
     /// A node of the con side that still stops the node it hangs from: the
     /// documents' "Defeater standing". `reasons` are the causes of its own
     /// that keep it from being resolved, and is empty when it stands only
-    /// because nothing it lists defeats it yet. Format 2 only.
+    /// because nothing it lists defeats it yet.
     DefeaterStanding {
         reasons: Vec<BlameReason>,
     },
@@ -747,15 +747,13 @@ pub enum DecisionData {
         hold: Option<String>,
     },
     /// Ends the hold with the record identifier `hold`; it must say why.
-    /// Format 2 only.
     Release { hold: String, comment: String },
     /// Sets aside the target, a bind of the con side whose evidence is not
     /// imported, because the evidence cannot be gathered; it must say why.
-    /// Format 2 only.
     Dismiss { comment: String },
     /// Places the hold with the record identifier `hold`, which fails the
     /// overall result, on the target: a new hold there, and a release of
-    /// the old one. Format 2 only.
+    /// the old one.
     Reattach {
         hold: String,
         comment: Option<String>,
@@ -766,7 +764,6 @@ pub enum DecisionData {
     /// Answer defeater on one of the con side. With `from_hold`, the hold
     /// with that record identifier is released in the same step: Turn into
     /// defeater. `until` is the phase of its `until:`, when it has one.
-    /// Format 2 only.
     Raise {
         id: String,
         description: String,
@@ -2094,7 +2091,7 @@ mod tests {
         crate::judge::Judge {
             reviewer: reviewer.to_owned(),
             display_name: None,
-            frontend: crate::record::v2::Frontend::Serve,
+            frontend: crate::record::node::Frontend::Serve,
         }
     }
 
@@ -2186,7 +2183,7 @@ mod tests {
             approver: "iwata",
             phase: "",
             policy_canonical: None,
-            frontend: crate::record::v2::Frontend::Serve,
+            frontend: crate::record::node::Frontend::Serve,
             issuers: crate::identity::Issuers::shipped(),
             device: None,
         };
@@ -2323,7 +2320,7 @@ mod tests {
                 approver: "iwata",
                 phase: "",
                 policy_canonical: None,
-                frontend: crate::record::v2::Frontend::Serve,
+                frontend: crate::record::node::Frontend::Serve,
                 issuers: crate::identity::Issuers::shipped(),
                 device: None,
             },
@@ -2458,7 +2455,7 @@ mod tests {
                 approver: "iwata",
                 phase: "",
                 policy_canonical: None,
-                frontend: crate::record::v2::Frontend::Serve,
+                frontend: crate::record::node::Frontend::Serve,
                 issuers: crate::identity::Issuers::shipped(),
                 device: None,
             },
@@ -2632,7 +2629,7 @@ mod tests {
 
     #[test]
     fn a_node_only_a_defeaters_list_names_is_below_the_node_that_lists_it() {
-        // Arrange: a project of format 2 whose root is argued against by
+        // Arrange: a project whose root is argued against by
         // `doubt`, which is answered by `answer`; nothing supports either.
         let dir = tempfile::tempdir().expect("a temporary directory");
         fs::write(dir.path().join("inka.toml"), MANIFEST).expect("the manifest is written");
@@ -2858,14 +2855,14 @@ mod tests {
         .expect("the store reads")
         .into_nodes();
         assert_eq!(records.len(), 1);
-        assert_eq!(records[0].approver(), "iwata");
-        assert_eq!(records[0].label(), crate::record::v2::Label::Accept);
+        assert_eq!(records[0].reviewer(), "iwata");
+        assert_eq!(records[0].label(), crate::record::node::Label::Accept);
         assert_eq!(node(&snapshot_of(dir.path()), "lonely").review, None);
     }
 
-    /// A project of format 3 with one leaf under its objective, whose
+    /// A project with one leaf under its objective, whose
     /// policy is `policy`.
-    fn of_format_3(policy: &str) -> tempfile::TempDir {
+    fn project_with_policy(policy: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("a temporary directory");
         fs::write(
             dir.path().join("inka.toml"),
@@ -2884,12 +2881,12 @@ mod tests {
     }
 
     #[test]
-    fn a_decision_in_a_project_of_format_3_is_a_record_v3_that_names_the_policy() {
+    fn a_decision_is_a_record_that_names_the_policy() {
         const RULES: &str = "accept fiat * {\n    require: any(1)\n}\n";
         let with_phases = format!("phases {{ pdr, cdr }}\ncurrent pdr\n\n{RULES}");
         for (policy, phase) in [(with_phases.as_str(), Some("pdr")), (RULES, None)] {
             // Arrange
-            let dir = of_format_3(policy);
+            let dir = project_with_policy(policy);
             let version = crate::argument::load_argument(dir.path())
                 .unwrap_or_else(|rejected| panic!("it loads: {:?}", rejected.diagnostics))
                 .policy_canonical
@@ -2914,7 +2911,7 @@ mod tests {
                 None,
             );
 
-            // Assert: the one record written is a record v3 on the node,
+            // Assert: the one record written is a record on the node,
             // with the version of the policy in the file and its current
             // phase, or none where the policy declares no phases.
             let DecisionResponse::Recorded { records, defeaters } = &response else {

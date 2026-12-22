@@ -23,7 +23,7 @@ use inka_core::identity::{self, Device, Issuers, Signer, outside};
 use inka_core::policy::review::Choice as Replaced;
 use inka_core::queue::{QueueChoice, QueueOrder, StateFilter};
 use inka_core::record::Timestamp;
-use inka_core::record::v2::{Frontend, Record};
+use inka_core::record::node::{Frontend, Record};
 use inka_core::wire::{DecisionRequest, PartDecisionRequest, PreviewRequest};
 use serde::Deserialize;
 use wasm_bindgen::JsCast;
@@ -544,10 +544,10 @@ pub fn record_to_sign(line: &str) -> Result<Vec<u8>, JsValue> {
     outside::record_signed_data(&record).map_err(|failure| error(&failure.to_string()))
 }
 
-/// The record on a node `line` holds: the record v3 on a node a project
+/// The record on a node `line` holds: the record on a node a project
 /// keeps.
 fn drafted(line: &str) -> Result<Record, JsValue> {
-    inka_core::record::v3::node_from_line(line)
+    inka_core::record::node_from_line(line)
         .map_err(|failure| error(&failure.to_string()))?
         .ok_or_else(|| error("a record on a part of the policy is not signed here"))
 }

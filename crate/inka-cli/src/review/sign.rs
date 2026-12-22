@@ -17,14 +17,14 @@ use inka_core::counting::HoldRuling;
 use inka_core::hash::ViewHash;
 use inka_core::identity::{Issuers, Signer};
 use inka_core::judge::{self, Judge};
-use inka_core::record::v2::{Frontend, Record, RecordId};
+use inka_core::record::node::{Frontend, Record, RecordId};
 use inka_core::records;
 use inka_core::review::{self as core_review, DecideError, Operation, Reviewer};
 use inka_core::sign_again;
 use inka_core::storage::WorkingTree;
 use inka_core::view::Property;
 
-use super::single::line_v2;
+use super::single::record_line;
 use super::walk::{Offer, QUIT, SKIP, choose, offer};
 use super::{
     Frame, Request, Screen, Session, comment_lines, fail, frame, has_changed, sanitize, wrap,
@@ -243,7 +243,7 @@ fn sign(
                 records::file_stem(&reading.store, &request.approver)
             );
             for record in &written {
-                writeln!(out, "{} in {file}", line_v2(record, session.screen))?;
+                writeln!(out, "{} in {file}", record_line(record, session.screen))?;
             }
             Ok(Signed::Yes)
         }
@@ -479,7 +479,7 @@ mod tests {
         dir
     }
 
-    /// A project of format 3 whose argument is `ARGUMENT`, under a policy
+    /// A project whose argument is `ARGUMENT`, under a policy
     /// with the phase `M0` and `rules`.
     fn project_under(rules: &str) -> tempfile::TempDir {
         let dir = project();
@@ -637,7 +637,7 @@ mod tests {
         let text = fs::read_to_string(dir.join(format!("records/{approver}.jsonl")))
             .expect("the records read");
         let line = text.lines().last().expect("a record");
-        inka_core::record::v3::Recorded::from_line(line)
+        inka_core::record::Recorded::from_line(line)
             .expect("a record")
             .id()
             .to_string()
@@ -912,9 +912,9 @@ mod tests {
         assert_ne!(last_id(dir.path(), "iwata"), id);
     }
 
-    /// A project of format 3 whose argument is [`ARGUMENT`] and whose
+    /// A project whose argument is [`ARGUMENT`] and whose
     /// policy is `policy`, when there is one.
-    fn project_of_format_3(policy: Option<&str>) -> tempfile::TempDir {
+    fn project_with_policy(policy: Option<&str>) -> tempfile::TempDir {
         let dir = project();
         let section = match policy {
             Some(text) => {
@@ -932,14 +932,14 @@ mod tests {
     }
 
     #[test]
-    fn in_a_project_of_format_3_a_hold_is_signed_as_a_record_v3_and_not_offered_again() {
-        use inka_core::record::v2::Label;
+    fn a_hold_is_signed_under_a_policy_or_none_and_not_offered_again() {
+        use inka_core::record::node::Label;
 
         const WITH_PHASES: &str = "phases { pdr, cdr }\ncurrent pdr\n\naccept fiat * {\n    \
                                    require: any(1)\n}\n";
         for (policy, phase) in [(Some(WITH_PHASES), Some("pdr")), (None, None)] {
-            // Arrange: an unsigned hold of sato, a record v3.
-            let dir = project_of_format_3(policy);
+            // Arrange: an unsigned hold of sato.
+            let dir = project_with_policy(policy);
             decide(
                 dir.path(),
                 "sato",
@@ -972,15 +972,15 @@ mod tests {
                 "{out}"
             );
             // The store reads, with the signature verified: one signed hold
-            // of iwata more, a record v3 that names the policy in the file
+            // of iwata more, a record that names the policy in the file
             // and its phase, or neither where there is none.
             let records = inka_core::records::load(&dir.path().join("records"), Issuers::shipped())
                 .expect("the store reads, and the signature verifies");
             let [signed, unsigned] = records.on_nodes() else {
                 panic!("the hold and its signed one: {records:?}");
             };
-            assert_eq!(unsigned.approver(), "sato");
-            assert_eq!(signed.approver(), "iwata");
+            assert_eq!(unsigned.reviewer(), "sato");
+            assert_eq!(signed.reviewer(), "iwata");
             assert_eq!(signed.label(), Label::Hold);
             assert_eq!(signed.policy_hash(), version.as_deref());
             assert_eq!(signed.phase(), phase);

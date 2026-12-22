@@ -10,14 +10,14 @@ use inka_core::graph::Side;
 use inka_core::identity::test_issuer::{self, Grant};
 use inka_core::identity::{Device, Issuers, Provider, SignatureError};
 use inka_core::judge::Judge;
-use inka_core::record::v2::{Frontend, Label, Record};
+use inka_core::record::node::{Frontend, Label, Record};
 use inka_core::recording::{self, Expected, HoldInForce, Operation, Refusal};
 use inka_core::records::VIEWS_DIR;
 use inka_core::review::{DecideError, Reviewer};
 use inka_core::wire::{self, DecisionData, DecisionRequest, DecisionResponse};
 
 mod common;
-use common::format3::{Project, block, fiat, good, the_hold};
+use common::project::{Project, block, fiat, good, the_hold};
 
 /// `root` rests on `leaf` and `twin`, which say the same thing, and is
 /// argued against by `doubt`, which is answered by `answer`.
@@ -243,7 +243,7 @@ fn a_second_record_under_another_spelling_of_the_approvers_name_must_say_why() {
         "Alice@Example.com",
         abstain("leaf", Some("I looked too quickly")),
     );
-    assert_eq!(abstained.approver(), "Alice@Example.com");
+    assert_eq!(abstained.reviewer(), "Alice@Example.com");
     let files: Vec<String> = fs::read_dir(project.store())
         .expect("lists")
         .map(|entry| {
@@ -764,7 +764,7 @@ fn the_same_words_at_the_same_instant_by_another_approver_are_another_record() {
 
     // Assert: his own record, which counts.
     assert_ne!(his.id(), hers.id());
-    assert_eq!(his.approver(), "frank");
+    assert_eq!(his.reviewer(), "frank");
     assert!(good(&project.evaluate()).contains(&"leaf"));
 }
 
@@ -1009,7 +1009,7 @@ fn reattaching_is_a_new_hold_that_quotes_the_old_one_and_a_release_that_names_th
         panic!("expected a hold and a release, got {written:?}");
     };
     assert_eq!(new.label(), Label::Hold);
-    assert_eq!(new.approver(), "carol");
+    assert_eq!(new.reviewer(), "carol");
     assert_eq!(new.target().to_string(), "objective:restated");
     assert_eq!(
         new.comment(),

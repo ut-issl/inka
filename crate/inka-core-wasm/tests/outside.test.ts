@@ -78,8 +78,8 @@ describe.each(decided)("%s", (fixture) => {
   });
 });
 
-describe("a record v3", () => {
-  const record = (name: string) => text(join(native, "files", "record-v3", name));
+describe("a record", () => {
+  const record = (name: string) => text(join(native, "files", "records", name));
 
   test("on a node, signed outside the core, is the record the key signs inside it", async () => {
     const { sign } = await keyOf(3);

@@ -1,6 +1,5 @@
 //! Subprocess tests for the check of record lines against the git history,
-//! which `inka eval` makes, and of the versions of the policy with them in
-//! a project of format 3.
+//! which `inka eval` makes, and of the versions of the policy with them.
 //!
 //! Each test builds its own git repository in a temporary directory. The
 //! repository is made with an identity of its own and with none of the
@@ -16,8 +15,7 @@ use std::process::Command as Process;
 
 use assert_cmd::Command;
 use inka_core::identity::test_issuer;
-use inka_core::record::v2::Record;
-use inka_core::record::v3::NodeFields;
+use inka_core::record::node::{NodeFields, Record};
 use serde_json::Value;
 
 use common::with_native_separators;
@@ -2225,7 +2223,7 @@ impl Sandbox {
                 reviewer: approver.to_owned(),
                 timestamp: timestamp.parse().expect("a timestamp"),
                 signature: None,
-                ..written.v3_fields()
+                ..written.fields()
             },
             "1001",
             device,
@@ -2595,7 +2593,7 @@ fn signed_by_lists_nothing_when_a_line_of_the_store_is_malformed() {
     refused_listing(&sandbox, "records/noda.jsonl:2");
 }
 
-/// The first version of the policy of the tests of format 3: `carol` is
+/// The first version of the policy of the tests of the versions: `carol` is
 /// the chief, whom every change of the policy asks for, and `alice` the
 /// lead.
 const FIRST_POLICY: &str = "\
@@ -2609,13 +2607,13 @@ accept policy {
 }
 ";
 
-/// Writes the policy file of the project of format 3 at `project`.
+/// Writes the policy file of the project at `project`.
 fn write_policy(project: &Path, policy: &str) {
     fs::write(project.join("project.inkapolicy"), policy).expect("the policy writes");
 }
 
-/// The hash of the version of the policy in the file of the project of
-/// format 3 at `project`.
+/// The hash of the version of the policy in the file of the project at
+/// `project`.
 fn policy_version(project: &Path) -> inka_core::hash::ViewHash {
     inka_core::argument::load_argument(project)
         .unwrap_or_else(|rejected| panic!("the project loads: {:?}", rejected.diagnostics))
@@ -2624,7 +2622,7 @@ fn policy_version(project: &Path) -> inka_core::hash::ViewHash {
         .version
 }
 
-/// A repository with one commit: the project in format 3, whose policy
+/// A repository with one commit: the project, whose policy
 /// `FIRST_POLICY` is formal as a first version.
 fn committed_with_a_policy() -> Sandbox {
     let sandbox = Sandbox::new();
@@ -2751,7 +2749,7 @@ fn since_fails_on_the_step_that_restarts_the_policy_and_not_on_the_steps_after_i
 
 #[test]
 fn outside_a_repository_the_versions_are_reported_as_not_checked_and_the_evaluation_completes() {
-    // Arrange: a project of format 3 with a formal policy, in no
+    // Arrange: a project with a formal policy, in no
     // repository.
     let sandbox = committed_with_a_policy();
     let outside = sandbox.root().join("plain");
@@ -3065,9 +3063,9 @@ fn the_commit_that_moves_a_project_to_format_3_fails_the_check_once_and_no_step_
         .expect("the accept is written");
     let fields = serde_json::from_str::<Record>(&written)
         .expect("the accept reads")
-        .v3_fields();
+        .fields();
     fs::remove_dir_all(project.join("records")).expect("the store is removed");
-    let of_v2 = Record::new_v3(inka_core::record::v3::NodeFields {
+    let of_v2 = Record::new(inka_core::record::node::NodeFields {
         target: fields.target,
         // Any hash: the view it names is the one stored beside it.
         view_hash: fields.view_hash,
@@ -3342,7 +3340,7 @@ fn a_merge_that_takes_the_policy_of_the_merged_branch_fails_and_one_that_keeps_i
 
 #[test]
 fn a_stored_version_committed_with_crlf_is_not_said_to_be_repaired_by_fmt() {
-    // Arrange: a project of format 3 with two stored versions of the policy
+    // Arrange: a project with two stored versions of the policy
     // that have CRLF line endings. HEAD holds the first with them; the
     // second is in the working tree alone.
     let sandbox = Sandbox::new();

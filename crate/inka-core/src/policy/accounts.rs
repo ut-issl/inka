@@ -29,7 +29,7 @@ use super::ast::{DeclarationKind, Member, Policy};
 use super::count::Counted;
 use super::{parse, print};
 use crate::identity::Provider;
-use crate::record::v2::{approver_name, same_name};
+use crate::record::node::{reviewer_name, same_name};
 use crate::records::Records;
 use crate::source::{self, FileId};
 
@@ -550,7 +550,7 @@ pub fn asked(file_id: FileId, text: &str, roles: &[String]) -> Result<Vec<String
     let mut names = names(file_id, text, roles)?;
     // A name no record can carry is no login: `inka check` rejects it, and
     // it is not put into the address of a request.
-    names.retain(|name| provider_of(name) == Provider::GitHub && approver_name(name).is_ok());
+    names.retain(|name| provider_of(name) == Provider::GitHub && reviewer_name(name).is_ok());
     Ok(names)
 }
 

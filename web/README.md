@@ -47,7 +47,7 @@ npm run build                    # static bundle in ../crate/inka-cli/web-dist/,
 Edit the project `inka serve` points at and reload the page: the page reads it again on every load.
 `npm run e2e` starts its own servers, each on a port of its own, and never reuses one that is already running:
 a read-only `inka serve` on the aocs fixture, a recording one on a throwaway copy of it, a recording one on a
-throwaway copy of `e2e/fixtures/format-2`, and a dev server in front of each. A fourth `inka serve` has no dev
+throwaway copy of `e2e/fixtures/holds`, and a dev server in front of each. A fourth `inka serve` has no dev
 server in front of it: it serves a bundle built for the run,
 under the content security policy `inka serve` sets, on a throwaway copy of `e2e/fixtures/hostile` — a project
 whose descriptions and comments try to run script and load outside resources.

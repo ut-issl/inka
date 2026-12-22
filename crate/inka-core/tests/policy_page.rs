@@ -12,16 +12,16 @@ use inka_core::identity::test_issuer::{self, Grant};
 use inka_core::identity::{Device, Issuers, Provider};
 use inka_core::policy::review::Choice;
 use inka_core::queue::QueueChoice;
+use inka_core::record::Recorded;
 use inka_core::record::Timestamp;
-use inka_core::record::v2::{Frontend, Label};
-use inka_core::record::v3::Recorded;
+use inka_core::record::node::{Frontend, Label};
 use inka_core::recording::{PartOperation, Replaced};
 use inka_core::wire::{
     DecisionResponse, Page, PartDecisionData, PartDecisionRequest, PolicyData, PolicyPage,
 };
 
 mod common;
-use common::format3::Project;
+use common::project::Project;
 
 /// `root` rests on `cell`, a `#power` node.
 const ARGUMENT: &str = "\
@@ -59,7 +59,7 @@ accept fiat * {
 const MANIFEST: &str = "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n\
                         [policy]\nfile = \"project.inkapolicy\"\n";
 
-/// A project of format 3 with `ARGUMENT` and the policy `policy`, which no
+/// A project with `ARGUMENT` and the policy `policy`, which no
 /// one has accepted.
 fn project(policy: &str) -> Project {
     let project = Project::new(&[ARGUMENT.to_owned()]);
@@ -344,7 +344,7 @@ fn a_formal_version_lists_no_part_and_the_holds_in_force() {
 
 #[test]
 fn a_project_without_a_policy_has_no_policy_page_and_its_page_names_no_version() {
-    // Arrange: format 3 without a policy.
+    // Arrange: a project without a policy.
     let project = Project::new(&[ARGUMENT.to_owned()]);
     fs::write(
         project.dir.path().join("inka.toml"),
@@ -366,8 +366,7 @@ fn a_project_without_a_policy_has_no_policy_page_and_its_page_names_no_version()
     assert_eq!(
         shown,
         PolicyPage::Unavailable {
-            message: "the project has no policy: a part of the policy is recorded on in format 3 \
-                      only"
+            message: "the project has no policy: there is no part of a policy to record on"
                 .to_owned()
         }
     );
@@ -431,7 +430,7 @@ fn an_accept_writes_the_record_and_the_version_that_inka_review_policy_writes() 
         fs::read(on_the_terminal.dir.path().join(&stored)).expect("the version is stored")
     );
     let line = String::from_utf8(decided.writes["records/carol.jsonl"].clone()).expect("text");
-    let Recorded::Part(record) = Recorded::from_line(line.trim_end()).expect("a record v3") else {
+    let Recorded::Part(record) = Recorded::from_line(line.trim_end()).expect("a record") else {
         panic!("a record on a part");
     };
     assert_eq!(records, &[record.id().to_string()]);
@@ -704,7 +703,7 @@ fn an_abstain_on_a_part_names_the_part_and_no_hold_and_the_review_then_shows_it(
         decided.response
     );
     let line = String::from_utf8(decided.writes["records/carol.jsonl"].clone()).expect("text");
-    let Recorded::Part(record) = Recorded::from_line(line.trim_end()).expect("a record v3") else {
+    let Recorded::Part(record) = Recorded::from_line(line.trim_end()).expect("a record") else {
         panic!("a record on a part");
     };
     assert_eq!(record.label(), Label::Abstain);
@@ -758,7 +757,7 @@ fn a_version_stated_that_does_not_read_is_refused_only_while_the_policy_is_not_f
     );
     let line = String::from_utf8(released.writes["records/erin.jsonl"].clone()).expect("text");
     let last = line.lines().last().expect("a line");
-    let Recorded::Part(record) = Recorded::from_line(last).expect("a record v3") else {
+    let Recorded::Part(record) = Recorded::from_line(last).expect("a record") else {
         panic!("a record on a part");
     };
     assert_eq!(record.policy_version(), Some(version));

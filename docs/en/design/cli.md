@@ -294,7 +294,7 @@ read the device's certificate, once fewer than 7 days of the certificate are lef
 `inka review --as <reviewer>` with no flag of a decision walks the review on a terminal. A record made in it
 has the `frontend` value `review`.
 
-- The walk takes a project with a policy or without. Its records are records v3, written under the version of
+- The walk takes a project with a policy or without. Its records are written under the version of
   the policy in the file when the project has one, and what counts is what the rules of the policy say
   (`policy-language.md`): the walk shows what they add where it shows the thing they are about, as said below
   and in [Records left out by the policy](#records-left-out-by-the-policy).
@@ -764,7 +764,7 @@ with the reason.
 
 ## A policy that is not accepted
 
-In format 3, while the version of the policy in the file is not formal (`policy-language.md`, Reviewing the
+While the version of the policy in the file is not formal (`policy-language.md`, Reviewing the
 policy), `inka eval` computes with it all the same, says that the policy is not accepted, and fails: the
 argument is not established, whatever its nodes say.
 
@@ -874,7 +874,7 @@ for a session that signs.
 - `--as` is taken as in the review of the nodes. The list and the session read the reviewer's own judgements
   with it.
 - In a project that names no policy, every form fails with 1:
-  `error: the project has no policy: a part of the policy is recorded on in format 3 only`.
+  `error: the project has no policy: there is no part of a policy to record on`.
 - A hold on a part is named as a hold on a node is (Naming a hold): by its identifier, or by the first 8 or more
   of its digits among the holds recorded on parts.
 
@@ -1270,7 +1270,7 @@ commit of HEAD has under `records/` must still be in HEAD, and what HEAD has mus
   - `warning: ./inka.toml: the manifests of HEAD and of its parents, or the policy files they name, could
     not be read from the history (a parent commit of HEAD cannot be read), so the versions of the policy of
     HEAD were not checked against the history`
-- In a project of format 3, HEAD is also held to the versions of the policy against its parents
+- HEAD is also held to the versions of the policy against its parents
   (`policy-language.md`, Reviewing the policy, the check against the history). Each thing that fails is one
   `error:` line as above, and the command exits with 1. One of them is a policy that does not continue from the
   version in force in the first parent:
@@ -1297,7 +1297,7 @@ The check above covers one step: a line that a commit before the parents of HEAD
 `<commit>` up to HEAD — `<commit>` itself is not checked — and then evaluates as it does without the flag.
 This is what CI runs over the commits of a pull request, on a full clone:
 `inka eval --since <the base commit of the pull request>`. Run on the merge result of the pull request, the
-range has the merge commit, whose first parent is the base branch: in format 3 the policy of the pull request is
+range has the merge commit, whose first parent is the base branch: the policy of the pull request is
 then held to the version in force on the base branch.
 
 - `<commit>` is named as git names a commit — an id, a branch, `HEAD~3` — and must be an ancestor of HEAD.
@@ -1346,8 +1346,8 @@ exits with 2.
   `<commit>` where it was not read — in another kind of file, or after a line of the same record — is
   checked when it is read now. The records are compared across the whole store, so one that moved from one
   file of the store to another is not checked again. Unsigned records are not checked. When no signed record
-  was added, nothing is asked and the network is not used. In a project of format 3 the records are records
-  v3, and those on parts of the policy are checked as those on nodes are.
+  was added, nothing is asked and the network is not used. The records on parts of the policy are
+  checked as those on nodes are.
 - The issuer's public log is read whole, `GET /log` page by page, and held to its chain from the first row,
   as the issuer forms it (`issuer.md`, The public log). For each record, three things are confirmed:
   1. the certificate it carries is in the log, which is what refuses one made with a leaked issuer key;

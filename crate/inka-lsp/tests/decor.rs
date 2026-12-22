@@ -151,7 +151,7 @@ fn inlay_hints_carry_the_referenced_first_contract_line() {
 
 #[test]
 fn an_inlay_hint_follows_a_defeaters_entry_as_it_does_a_supporters_one() {
-    // Arrange: a project of format 2 whose root lists `doubt` as a defeater.
+    // Arrange: a project whose root lists `doubt` as a defeater.
     let temp = tempfile::tempdir().expect("temp dir");
     std::fs::create_dir_all(temp.path().join("argument")).expect("argument dir");
     std::fs::write(temp.path().join("inka.toml"), MANIFEST).expect("manifest");
@@ -265,9 +265,9 @@ fn inlay_hints_annotate_every_child_on_one_line() {
     client.shutdown();
 }
 
-/// A project of format 2 with one file per entry of `files`, under
+/// A project with one file per entry of `files`, under
 /// `argument/`. The paths come back in the order of `files`.
-fn project_v2(files: &[(&str, &str)]) -> (tempfile::TempDir, Vec<PathBuf>) {
+fn project_of(files: &[(&str, &str)]) -> (tempfile::TempDir, Vec<PathBuf>) {
     let temp = tempfile::tempdir().expect("temp dir");
     std::fs::create_dir_all(temp.path().join("argument")).expect("argument dir");
     std::fs::write(temp.path().join("inka.toml"), MANIFEST).expect("manifest");
@@ -343,7 +343,7 @@ fn a_block_carries_its_side_before_its_keyword_also_across_files() {
     ]
     .concat();
     let b_text = format!("// a doubt\n{}", block("fiat", "doubt", "", ""));
-    let (_temp, paths) = project_v2(&[("a.inka", &a_text), ("b.inka", &b_text)]);
+    let (_temp, paths) = project_of(&[("a.inka", &a_text), ("b.inka", &b_text)]);
     let client = Client::start();
 
     // Act
@@ -374,7 +374,7 @@ fn a_side_hint_is_answered_only_for_a_keyword_in_the_asked_range() {
         block("fiat", "doubt", "", ""),
     ]
     .concat();
-    let (_temp, paths) = project_v2(&[("a.inka", &text)]);
+    let (_temp, paths) = project_of(&[("a.inka", &text)]);
     let client = Client::start();
 
     // Act: only the lines of `doubt` are asked for.
@@ -416,7 +416,7 @@ fn a_supporter_of_a_defeater_is_hinted_con_and_a_defeater_of_a_defeater_pro() {
         block("fiat", "leaf", "", ""),
     ]
     .concat();
-    let (_temp, paths) = project_v2(&[("a.inka", &text)]);
+    let (_temp, paths) = project_of(&[("a.inka", &text)]);
     let client = Client::start();
 
     // Act
@@ -447,7 +447,7 @@ fn a_block_reachable_on_both_sides_gets_no_side_hint() {
         block("fiat", "shared", "", ""),
     ]
     .concat();
-    let (_temp, paths) = project_v2(&[("a.inka", &text)]);
+    let (_temp, paths) = project_of(&[("a.inka", &text)]);
     let client = Client::start();
 
     // Act
@@ -481,7 +481,7 @@ fn editing_a_defeaters_list_updates_the_side_hints_of_the_blocks_that_changed_si
     };
     let b_text = block("structure", "claim", "detail", "");
     let before = argument("base, claim", "");
-    let (_temp, paths) = project_v2(&[("a.inka", &before), ("b.inka", &b_text)]);
+    let (_temp, paths) = project_of(&[("a.inka", &before), ("b.inka", &b_text)]);
     let client = Client::start_with(serde_json::json!({
         "workspace": { "inlayHint": { "refreshSupport": true } }
     }));
@@ -551,7 +551,7 @@ fn all_hints(client: &Client, id: i32, uri: &Uri) -> Vec<(Position, String)> {
 
 #[test]
 fn a_duplicated_id_takes_the_side_hint_from_its_definitions_and_the_blocks_below_them() {
-    // Arrange: a project of format 2 that defines `mid` twice, so the graph
+    // Arrange: a project that defines `mid` twice, so the graph
     // does not build. The first definition lists `first`, the second
     // `second`; `kept` and `doubt` are listed by `root` alone.
     let text = [
@@ -564,7 +564,7 @@ fn a_duplicated_id_takes_the_side_hint_from_its_definitions_and_the_blocks_below
         block("fiat", "doubt", "", ""),
     ]
     .concat();
-    let (_temp, paths) = project_v2(&[("a.inka", &text)]);
+    let (_temp, paths) = project_of(&[("a.inka", &text)]);
     let client = Client::start();
 
     // Act
@@ -593,7 +593,7 @@ fn a_duplicated_id_takes_the_side_hint_from_its_definitions_and_the_blocks_below
 
 #[test]
 fn a_reference_to_nothing_takes_no_side_hint_away() {
-    // Arrange: a project of format 2 whose root lists `ghost`, which no
+    // Arrange: a project whose root lists `ghost`, which no
     // block defines, so the graph does not build. No block lists `lost`.
     let text = [
         block("objective", "root", "leaf, ghost", "doubt"),
@@ -602,7 +602,7 @@ fn a_reference_to_nothing_takes_no_side_hint_away() {
         block("fiat", "lost", "", ""),
     ]
     .concat();
-    let (_temp, paths) = project_v2(&[("a.inka", &text)]);
+    let (_temp, paths) = project_of(&[("a.inka", &text)]);
     let client = Client::start();
 
     // Act
@@ -655,7 +655,7 @@ fn code_lenses_follow_the_acceptance_state() {
     client.shutdown();
 }
 
-/// The argument of the format-2 lens test: `root` rests on `leaf`, `leaf` is
+/// The argument of the lens tests: `root` rests on `leaf`, `leaf` is
 /// argued against by `doubt`, and `doubt` is answered by `answer`.
 fn argued(doubt: &str) -> String {
     format!(
@@ -668,7 +668,7 @@ fn argued(doubt: &str) -> String {
 
 #[test]
 fn a_lens_follows_the_hash_that_covers_the_direct_defeaters() {
-    // Arrange: a project of format 2, every node accepted the way the served
+    // Arrange: a project, every node accepted the way the served
     // page records an acceptance — through the core, so the record is whatever
     // this format's store takes and names the hash this format computes.
     let temp = tempfile::tempdir().expect("temp dir");
@@ -741,7 +741,7 @@ fn a_lens_follows_the_hash_that_covers_the_direct_defeaters() {
 }
 
 /// Records `decision` on `target` by `approver` the way the served page
-/// does, in the project of format 2 at `root`.
+/// does, in the project at `root`.
 fn decide(root: &Path, approver: &str, target: &str, decision: inka_core::wire::DecisionData) {
     let argument = inka_core::argument::load_argument(root).expect("the project loads");
     let node = argument.view.node(target).expect("the target is projected");
@@ -769,11 +769,11 @@ fn decide(root: &Path, approver: &str, target: &str, decision: inka_core::wire::
 
 #[test]
 fn a_lens_follows_a_hold_from_its_record_to_its_release() {
-    use inka_core::record::v2::{Label, Record as RecordV2};
+    use inka_core::record::node::{Label, Record};
     use inka_core::records;
     use inka_core::wire::DecisionData;
 
-    // Arrange: a project of format 2 with every node accepted.
+    // Arrange: a project with every node accepted.
     let temp = tempfile::tempdir().expect("temp dir");
     std::fs::create_dir_all(temp.path().join("argument")).expect("argument dir");
     std::fs::write(temp.path().join("inka.toml"), MANIFEST).expect("manifest");
@@ -829,14 +829,14 @@ fn a_lens_follows_a_hold_from_its_record_to_its_release() {
         .into_iter()
         .find(|record| record.label() == Label::Hold)
         .expect("the hold was written");
-    let release = RecordV2::new_v3(inka_core::record::v3::NodeFields {
+    let release = Record::new(inka_core::record::node::NodeFields {
         label: Label::Release,
         comment: Some("the goal was narrowed in review".to_owned()),
         re: Some(hold.id()),
         reviewer: "carol".to_owned(),
         timestamp: "2026-11-05T00:00:00Z".parse().expect("valid timestamp"),
         signature: None,
-        ..hold.v3_fields()
+        ..hold.fields()
     })
     .expect("a valid release");
     records::append(&WorkingTree::new(temp.path()), &store, &release).expect("the release appends");
@@ -849,7 +849,7 @@ fn a_lens_follows_a_hold_from_its_record_to_its_release() {
 
 #[test]
 fn a_policy_that_is_not_formal_is_one_lens_above_the_verdicts() {
-    // Arrange: a project of format 3 under a policy no one has accepted.
+    // Arrange: a project under a policy no one has accepted.
     let (temp, a, _b) = marked_project();
     std::fs::write(
         temp.path().join("inka.toml"),
@@ -878,7 +878,7 @@ fn a_policy_that_is_not_formal_is_one_lens_above_the_verdicts() {
         approver: "founder",
         phase: "",
         policy_canonical: Some(policy),
-        frontend: inka_core::record::v2::Frontend::Review,
+        frontend: inka_core::record::node::Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,
     };
@@ -952,7 +952,7 @@ fn record_on_part(
         approver: reviewer,
         phase: "",
         policy_canonical: Some(policy),
-        frontend: inka_core::record::v2::Frontend::Review,
+        frontend: inka_core::record::node::Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,
     };
@@ -969,7 +969,7 @@ fn record_on_part(
 fn a_version_named_as_replaced_that_is_not_formal_is_said_in_the_lens_of_the_policy() {
     use inka_core::recording::{PartOperation, Replaced};
 
-    // Arrange: a project of format 3 whose first version of the policy is
+    // Arrange: a project whose first version of the policy is
     // formal, each part accepted under no policy. A second version adds a
     // chief, and a third one more, each accepted to replace the one
     // before.
@@ -1070,7 +1070,7 @@ fn an_unreadable_records_file_is_one_loud_lens() {
 
 #[test]
 fn a_signed_record_that_does_not_verify_is_one_loud_lens_until_it_is_replaced() {
-    use inka_core::record::v2::Record as RecordV2;
+    use inka_core::record::node::Record;
 
     // Arrange: a project whose one record is the acceptance of
     // `answer` by carol, signed, with a comment added after it was signed.
@@ -1088,16 +1088,16 @@ fn a_signed_record_that_does_not_verify_is_one_loud_lens_until_it_is_replaced() 
     let zed = temp.path().join("records/zed.jsonl");
     let unsigned = std::fs::read_to_string(&zed).expect("zed's file");
     std::fs::remove_file(&zed).expect("the file is removed");
-    let written = serde_json::from_str::<RecordV2>(unsigned.trim_end()).expect("the record reads");
-    let fields = inka_core::record::v3::NodeFields {
+    let written = serde_json::from_str::<Record>(unsigned.trim_end()).expect("the record reads");
+    let fields = inka_core::record::node::NodeFields {
         comment: None,
         re: None,
         reviewer: "carol".to_owned(),
         signature: None,
-        ..written.v3_fields()
+        ..written.fields()
     };
     let signed = inka_core::identity::test_issuer::signed(fields.clone(), "1001", 1);
-    let tampered = RecordV2::new_v3(inka_core::record::v3::NodeFields {
+    let tampered = Record::new(inka_core::record::node::NodeFields {
         comment: Some("added afterwards".to_owned()),
         signature: signed.signature().cloned(),
         ..fields
@@ -1216,8 +1216,8 @@ fn a_client_without_refresh_support_receives_no_requests() {
 
 /// The next server-to-client request, skipping notifications.
 #[test]
-fn in_a_project_of_format_3_a_lens_follows_the_rules_of_the_policy() {
-    // Arrange: a project of format 3 whose policy asks two reviewers of every
+fn a_lens_follows_the_rules_of_the_policy() {
+    // Arrange: a project whose policy asks two reviewers of every
     // node, and one acceptance of each node.
     let temp = tempfile::tempdir().expect("temp dir");
     std::fs::create_dir_all(temp.path().join("argument")).expect("argument dir");
@@ -1318,7 +1318,7 @@ fn accept_all(root: &Path, approver: &str) {
     }
 }
 
-/// Makes the policy of the project of format 3 at `root` formal as a first
+/// Makes the policy of the project at `root` formal as a first
 /// version: `founder` accepts each of its parts, under no policy. Until then
 /// a lens on the first line says that the policy is not accepted.
 fn found_policy(root: &Path, founder: &str) {
@@ -1335,7 +1335,7 @@ fn found_policy(root: &Path, founder: &str) {
         approver: founder,
         phase: &argument.manifest.phases.current,
         policy_canonical: Some(policy),
-        frontend: inka_core::record::v2::Frontend::Review,
+        frontend: inka_core::record::node::Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,
     };

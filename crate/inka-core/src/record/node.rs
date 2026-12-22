@@ -1,14 +1,9 @@
 //! The record on a node: the type every part of inka reads the records on
 //! nodes through.
 //!
-//! The module is named after the record v2 of format 2, whose type this was.
-//! The record v2 is no longer read or written: a line of it is refused by
-//! its version, with how to move the project
-//! ([`crate::manifest::RECORD_V2_MOVED`]), and its golden vectors under
-//! `tests/golden/record/v2/` stay as they were frozen. What is here is the
-//! record v3 on a node, which says what a record v2 said in the layout
-//! [`super::v3`] describes, and what a record on a part of the policy
-//! shares with it.
+//! What is here is the record on a node, and what a record on a part of the
+//! policy ([`super::part`]) shares with it: the labels, the front ends, the
+//! identifier, the signature and the errors.
 //!
 //! A record states one of six things about a node as its local view was
 //! when the record was written. Four are judgements: `accept` and `resolved`
@@ -27,7 +22,7 @@
 //! it has been verified ([`Record::verified`]), as every record loaded from
 //! a store has.
 //!
-//! A reviewer may be named by an email address: see [`approver_name`] for
+//! A reviewer may be named by an email address: see [`reviewer_name`] for
 //! what a name may be.
 //!
 //! The struct's fields are private and every way in validates, so a
@@ -42,11 +37,11 @@ use std::str::FromStr;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
-use super::v3::{self, NodeFields};
 use super::{
     InvalidTarget, InvalidTimestamp, Target, Timestamp, has_forbidden_control, is_reference,
     is_windows_reserved,
 };
+use super::{RECORD_VERSION, Recorded, part};
 use crate::graph::Side;
 use crate::hash::{InvalidDigest, ViewHash};
 use crate::identity::{self, Issuers, SignatureError, Signer};
@@ -229,10 +224,43 @@ impl PartialEq for Verified {
 
 impl Eq for Verified {}
 
+/// Everything a record on a node is built from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeFields {
+    /// Where the record is addressed.
+    pub target: Target,
+    /// The hash of the local view of the node.
+    pub view_hash: ViewHash,
+    /// The side of the target when the record is written.
+    pub side: Side,
+    pub label: Label,
+    pub comment: Option<String>,
+    /// The hold a release ends, or the hold an abstain declines to judge.
+    pub re: Option<RecordId>,
+    /// The edges above the target: `[lister, listed]` id pairs, from the
+    /// nodes that list the target up to the roots.
+    pub ancestors: Vec<[String; 2]>,
+    /// The tags the target carries, without their `#`.
+    pub tags: Vec<String>,
+    pub reviewer: String,
+    pub timestamp: Timestamp,
+    /// The `current` of the policy when the record is written; `None` in a
+    /// project without phases.
+    pub phase: Option<String>,
+    /// A reviewer-side reservation: a phase this judgement is placed toward.
+    pub until: Option<String>,
+    /// The hash of the version of the policy in the file when the record is
+    /// written; `None` in a project without a policy.
+    pub policy_hash: Option<String>,
+    pub frontend: Frontend,
+    /// `None` for an unsigned record.
+    pub signature: Option<Signature>,
+}
+
 /// One record on a node. See the module docs for what the type guarantees.
 ///
-/// A record v3 on a node ([`super::v3`]): every part of inka that reads the
-/// records on nodes reads them through this one type.
+/// Every part of inka that reads the records on nodes reads them through
+/// this one type.
 ///
 /// Field order is the storage order, the one `spec.md` lists the fields in.
 /// The canonical bytes sort keys instead: see [`Record::canonical_bytes`].
@@ -246,8 +274,7 @@ pub struct Record {
     re: Option<RecordId>,
     ancestors: Vec<[String; 2]>,
     tags: Vec<String>,
-    /// Written as `reviewer`.
-    approver: String,
+    reviewer: String,
     timestamp: Timestamp,
     /// `null` in a project without phases.
     phase: Option<String>,
@@ -258,13 +285,13 @@ pub struct Record {
     signer: Verified,
 }
 
-/// Writes the keys of a record v3 in the storage order.
+/// Writes the keys of a record in the storage order.
 impl Serialize for Record {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
         let signature = self.signature.0.as_ref();
         let mut map = serializer.serialize_map(Some(18))?;
-        map.serialize_entry("v", &v3::RECORD_VERSION)?;
+        map.serialize_entry("v", &RECORD_VERSION)?;
         map.serialize_entry("target", &self.target)?;
         map.serialize_entry("view_hash", &self.view_hash)?;
         map.serialize_entry("side", &self.side)?;
@@ -273,7 +300,7 @@ impl Serialize for Record {
         map.serialize_entry("re", &self.re)?;
         map.serialize_entry("ancestors", &self.ancestors)?;
         map.serialize_entry("tags", &self.tags)?;
-        map.serialize_entry("reviewer", &self.approver)?;
+        map.serialize_entry("reviewer", &self.reviewer)?;
         map.serialize_entry("timestamp", &self.timestamp)?;
         map.serialize_entry("phase", &self.phase)?;
         map.serialize_entry("until", &self.until)?;
@@ -287,13 +314,13 @@ impl Serialize for Record {
 }
 
 impl Record {
-    /// Builds a record v3 on a node from its fields.
+    /// Builds a record on a node from its fields.
     ///
     /// # Errors
     ///
     /// Returns a [`RecordError`] when the fields break a record invariant;
     /// see [`RecordError`] for the list.
-    pub fn new_v3(fields: NodeFields) -> Result<Self, RecordError> {
+    pub fn new(fields: NodeFields) -> Result<Self, RecordError> {
         let record = Self {
             target: fields.target,
             view_hash: fields.view_hash,
@@ -303,7 +330,7 @@ impl Record {
             re: fields.re,
             ancestors: fields.ancestors,
             tags: fields.tags,
-            approver: fields.reviewer,
+            reviewer: fields.reviewer,
             timestamp: fields.timestamp,
             phase: fields.phase,
             until: fields.until,
@@ -316,11 +343,11 @@ impl Record {
         Ok(record)
     }
 
-    /// The fields of the record: [`Record::new_v3`] of them gives the record
+    /// The fields of the record: [`Record::new`] of them gives the record
     /// back. With the signature left out, they are what a key signs to make
     /// the signed record of the same judgement.
     #[must_use]
-    pub fn v3_fields(&self) -> NodeFields {
+    pub fn fields(&self) -> NodeFields {
         NodeFields {
             target: self.target.clone(),
             view_hash: self.view_hash,
@@ -330,7 +357,7 @@ impl Record {
             re: self.re,
             ancestors: self.ancestors.clone(),
             tags: self.tags.clone(),
-            reviewer: self.approver.clone(),
+            reviewer: self.reviewer.clone(),
             timestamp: self.timestamp.clone(),
             phase: self.phase.clone(),
             until: self.until.clone(),
@@ -345,7 +372,7 @@ impl Record {
     ///
     /// # Errors
     ///
-    /// As [`Record::new_v3`].
+    /// As [`Record::new`].
     pub fn with_signature(&self, signature: Option<Signature>) -> Result<Self, RecordError> {
         let record = Self {
             signature: Signed(signature),
@@ -374,7 +401,7 @@ impl Record {
     fn validate(&self) -> Result<(), RecordError> {
         self.validate_label()?;
         validate_common(&Common {
-            approver: &self.approver,
+            reviewer: &self.reviewer,
             comment: self.comment.as_deref(),
             phase: self.phase.as_deref(),
             until: self.until.as_deref(),
@@ -494,8 +521,8 @@ impl Record {
     /// Who made the record; also names the storage file: the `reviewer` of
     /// the record.
     #[must_use]
-    pub fn approver(&self) -> &str {
-        &self.approver
+    pub fn reviewer(&self) -> &str {
+        &self.reviewer
     }
 
     #[must_use]
@@ -510,7 +537,7 @@ impl Record {
         self.phase.as_deref()
     }
 
-    /// The approver-side reservation, if one was placed.
+    /// The reviewer-side reservation, if one was placed.
     #[must_use]
     pub fn until(&self) -> Option<&str> {
         self.until.as_deref()
@@ -570,7 +597,7 @@ impl Record {
 
 /// Why a name cannot be the reviewer of a record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum ApproverNameError {
+pub enum ReviewerNameError {
     #[error("it is empty")]
     Empty,
     #[error(
@@ -588,11 +615,11 @@ pub enum ApproverNameError {
 
 /// Checks that `name` can be the reviewer of a record.
 ///
-/// An approver names the file its records are kept in,
+/// A reviewer names the file its records are kept in,
 /// `records/<name>.jsonl`, so a name is held to an allow-list a file name
 /// tolerates on Linux, macOS and Windows alike — rather than to a list of
 /// characters known to be bad — and wide enough for an email address, which
-/// is the approver of a person who logs in with one: ASCII letters, digits,
+/// is the reviewer a person who logs in with one is: ASCII letters, digits,
 /// and `.`, `_`, `-`, `+`, `@`. That leaves out every path separator, all
 /// whitespace, every control character, and everything Windows forbids in a
 /// file name. A name may not start with `.`, which rules out `.` and `..`
@@ -601,40 +628,40 @@ pub enum ApproverNameError {
 ///
 /// A name is kept as it was entered, in the record and wherever it is shown,
 /// and two names that differ only in the case of their letters are the same
-/// approver: see [`same_name`].
+/// reviewer: see [`same_name`].
 ///
 /// # Errors
 ///
-/// Returns the [`ApproverNameError`] that says which rule the name breaks.
-pub fn approver_name(name: &str) -> Result<(), ApproverNameError> {
+/// Returns the [`ReviewerNameError`] that says which rule the name breaks.
+pub fn reviewer_name(name: &str) -> Result<(), ReviewerNameError> {
     if name.is_empty() {
-        return Err(ApproverNameError::Empty);
+        return Err(ReviewerNameError::Empty);
     }
     if let Some(other) = name
         .chars()
         .find(|c| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | '@')))
     {
-        return Err(ApproverNameError::Character(other));
+        return Err(ReviewerNameError::Character(other));
     }
     if name.starts_with('.') {
-        return Err(ApproverNameError::LeadingDot);
+        return Err(ReviewerNameError::LeadingDot);
     }
     if name.ends_with('.') {
-        return Err(ApproverNameError::TrailingDot);
+        return Err(ReviewerNameError::TrailingDot);
     }
     if is_windows_reserved(name) {
-        return Err(ApproverNameError::Device);
+        return Err(ReviewerNameError::Device);
     }
     Ok(())
 }
 
-/// Whether two reviewer names of records are the name of one approver:
+/// Whether two reviewer names of records are the name of one reviewer:
 /// they are equal, the case of ASCII letters apart. `Alice@Example.com` and
-/// `alice@example.com` are one approver, as they are one mailbox and, on a
+/// `alice@example.com` are one reviewer, as they are one mailbox and, on a
 /// file system that does not tell case apart, one file.
 ///
 /// The one place two such names are compared. Nothing is folded when a name
-/// is stored: a record keeps its approver as entered, and its identifier
+/// is stored: a record keeps its reviewer as entered, and its identifier
 /// covers the name as written.
 #[must_use]
 pub fn same_name(one: &str, other: &str) -> bool {
@@ -681,9 +708,9 @@ impl<'de> Deserialize<'de> for Keys {
 /// the first field this layout does not know. One without a version that
 /// can be read is left to the fields to refuse.
 fn from_keys(Keys(keys): Keys) -> Result<Record, ReadError> {
-    match v3::Recorded::from_value(serde_json::Value::Object(keys))? {
-        v3::Recorded::Node(record) => Ok(record),
-        v3::Recorded::Part(record) => Err(RecordError::OnAPart {
+    match Recorded::from_value(serde_json::Value::Object(keys))? {
+        Recorded::Node(record) => Ok(record),
+        Recorded::Part(record) => Err(RecordError::OnAPart {
             target: record.target(),
         }
         .into()),
@@ -714,7 +741,7 @@ pub enum ReadError {
 const RECORD_V2: u64 = 2;
 
 /// What a record of the version `found`, which is not 3, is told.
-fn not_of_format_3(found: u64) -> String {
+fn of_another_version(found: u64) -> String {
     if found == RECORD_V2 {
         crate::manifest::RECORD_V2_MOVED.to_owned()
     } else {
@@ -745,9 +772,9 @@ pub enum RecordError {
     #[error("{field} must not be blank")]
     Blank { field: &'static str },
     #[error("reviewer `{name}` cannot name a record file: {reason}")]
-    InvalidApprover {
+    InvalidReviewer {
         name: String,
-        reason: ApproverNameError,
+        reason: ReviewerNameError,
     },
     #[error("{field} must not contain control characters")]
     ControlCharacters { field: &'static str },
@@ -761,10 +788,9 @@ pub enum RecordError {
     PartialSignature,
     /// A record of another version than 3: a record v2 is told how to move
     /// ([`crate::manifest::RECORD_V2_MOVED`]).
-    #[error("{}", not_of_format_3(*found))]
-    NotOfFormat3 { found: u64 },
-    /// A record v3 on a part of the policy where a record on a node is
-    /// read.
+    #[error("{}", of_another_version(*found))]
+    AnotherVersion { found: u64 },
+    /// A record on a part of the policy where a record on a node is read.
     #[error("`{target}` is a part of the policy, not a node")]
     OnAPart { target: String },
     /// A record on a part with a label a part does not take.
@@ -780,12 +806,12 @@ pub enum RecordError {
     #[error("a record on a node states its side")]
     NoSide,
     #[error(transparent)]
-    Part(#[from] v3::InvalidPart),
+    Part(#[from] part::InvalidPart),
 }
 
 /// The fields every record holds to the same rules, on a node or on a part.
 pub(super) struct Common<'a> {
-    pub(super) approver: &'a str,
+    pub(super) reviewer: &'a str,
     pub(super) comment: Option<&'a str>,
     pub(super) phase: Option<&'a str>,
     pub(super) until: Option<&'a str>,
@@ -798,9 +824,9 @@ pub(super) struct Common<'a> {
 /// breaks of a comment, a comment on a hold and a release, and a
 /// `policy_hash` spelled as a digest.
 pub(super) fn validate_common(common: &Common<'_>) -> Result<(), RecordError> {
-    if let Err(reason) = approver_name(common.approver) {
-        return Err(RecordError::InvalidApprover {
-            name: common.approver.to_owned(),
+    if let Err(reason) = reviewer_name(common.reviewer) {
+        return Err(RecordError::InvalidReviewer {
+            name: common.reviewer.to_owned(),
             reason,
         });
     }

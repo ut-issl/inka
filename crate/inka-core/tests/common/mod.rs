@@ -21,7 +21,7 @@ pub fn golden_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden")
 }
 
-pub mod format3;
+pub mod project;
 
 /// The policy file [`phases`] writes.
 pub const PHASES_POLICY: &str = "project.inkapolicy";
@@ -70,7 +70,7 @@ pub fn phases(dir: &Path, current: &str) {
         approver: "founder",
         phase: &argument.manifest.phases.current,
         policy_canonical: Some(policy),
-        frontend: inka_core::record::v2::Frontend::Review,
+        frontend: inka_core::record::node::Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,
     };

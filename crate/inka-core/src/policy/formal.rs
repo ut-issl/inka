@@ -43,8 +43,8 @@ use serde::{Deserialize, Serialize};
 use crate::eval::PhaseOrder;
 use crate::hash::ViewHash;
 use crate::judge::Judge;
-use crate::record::v2::{Label, same_name};
-use crate::record::v3::PartRecord;
+use crate::record::node::{Label, same_name};
+use crate::record::part::PartRecord;
 use crate::records::Records;
 use crate::source::SourceMap;
 
@@ -784,7 +784,7 @@ fn is_judgement(record: &PartRecord) -> bool {
 
 /// Whether two records on parts are from the same reviewer, as the counting
 /// tells the reviewers of records on nodes apart
-/// ([`crate::counting::same_approver`]).
+/// ([`crate::counting::same_reviewer`]).
 pub(super) fn same_reviewer(one: &PartRecord, other: &PartRecord) -> bool {
     match (one.signature(), other.signature()) {
         (None, None) => same_name(one.reviewer(), other.reviewer()),

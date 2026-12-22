@@ -62,7 +62,7 @@ describe('useView', () => {
     started.mockRestore()
   })
 
-  test('reads a page of format 2 again when the window comes back into focus', async () => {
+  test('reads a page again when the window comes back into focus', async () => {
     const page = snapshot([node('a')])
     page.nodes[0]!.side = 'pro'
     const fetcher = vi.fn(() => Promise.resolve(Response.json({ kind: 'argument', ...page })))
@@ -75,7 +75,7 @@ describe('useView', () => {
     await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
   })
 
-  test('keeps a page of format 2 when it cannot be read again, and reads it on the next focus', async () => {
+  test('keeps a page when it cannot be read again, and reads it on the next focus', async () => {
     // Arrange: read once, then the server cannot be reached, then it can.
     const page = snapshot([node('a')])
     page.nodes[0]!.side = 'pro'
@@ -105,7 +105,7 @@ describe('useView', () => {
     )
   })
 
-  test('shows the findings when a page of format 2 read again does not check', async () => {
+  test('shows the findings when a page read again does not check', async () => {
     const page = snapshot([node('a')])
     page.nodes[0]!.side = 'pro'
     const findings = [{ severity: 'error', message: 'no objective block found', location: null }]

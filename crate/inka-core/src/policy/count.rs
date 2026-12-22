@@ -31,12 +31,12 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use crate::counting::same_approver;
+use crate::counting::same_reviewer;
 use crate::eval::{EvalError, PhaseOrder};
 use crate::graph::Side;
 use crate::hash::ViewHash;
-use crate::record::v2::{Frontend, Record, same_name};
-use crate::record::v3::PartRecord;
+use crate::record::node::{Frontend, Record, same_name};
+use crate::record::part::PartRecord;
 use crate::view::ViewNode;
 
 use super::ast::{
@@ -111,7 +111,7 @@ pub(crate) trait Counted {
 
 impl Counted for Record {
     fn reviewer(&self) -> &str {
-        self.approver()
+        Record::reviewer(self)
     }
 
     fn phase(&self) -> Option<&str> {
@@ -133,11 +133,11 @@ impl Counted for Record {
     }
 
     fn placed(&self, hold: &Record) -> bool {
-        same_approver(self, hold)
+        same_reviewer(self, hold)
     }
 
     fn same_reviewer(&self, other: &Self) -> bool {
-        same_approver(self, other)
+        same_reviewer(self, other)
     }
 }
 
@@ -571,7 +571,7 @@ fn keeps<R: Counted>(rule: &Rule, record: &R, phases: &PhaseOrder) -> bool {
 fn filter_keeps<R: Counted>(filter: &Filter, record: &R, phases: &PhaseOrder) -> bool {
     match filter {
         // Recorded in the current phase. A project without phases has no
-        // current phase, and keeps nothing by it. A record v3 that names no
+        // current phase, and keeps nothing by it. A record that names no
         // phase was recorded in none: neither `fresh` nor `fresh(p)` keeps
         // it.
         Filter::Fresh(None) => record

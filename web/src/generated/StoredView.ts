@@ -56,8 +56,8 @@ interface_hash: string | null,
 evidence?: StoredEvidence,
 /**
  * The tags of the node without `#`, sorted bytewise: present even when
- * the node has no tags, since it is what says the view is of the hash
- * v3. Absent on a view of the hash v2, which format 2 stored: such a
+ * the node has no tags, since it is what says the view is not of the
+ * hash v2. Absent on a view of the hash v2, which format 2 stored: such a
  * view is still read as what it is, to be reported
  * ([`crate::records::check`]), and its hash is no longer computed.
  */

@@ -852,7 +852,7 @@ describe('PolicySurface', () => {
 
   test('says why there is nothing to review when the project has no policy', async () => {
     // Arrange
-    const message = 'the project has no policy: a part of the policy is recorded on in format 3 only'
+    const message = 'the project has no policy: there is no part of a policy to record on'
     server({ kind: 'unavailable', message })
 
     // Act

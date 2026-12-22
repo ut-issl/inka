@@ -12,11 +12,10 @@ use std::path::PathBuf;
 mod common;
 
 use inka_core::argument::{Argument, load_argument};
-use inka_core::counting::{Current, Placement, climbed, place, same_approver};
+use inka_core::counting::{Current, Placement, climbed, place, same_reviewer};
 use inka_core::eval::{BlameReason, Evaluation, HoldStanding, evaluate};
 use inka_core::identity::test_issuer;
-use inka_core::record::v2::{Frontend, Label, Record};
-use inka_core::record::v3::NodeFields;
+use inka_core::record::node::{Frontend, Label, NodeFields, Record};
 use inka_core::recording::{self, Expected, Operation};
 use inka_core::records::{self, RECORDS_DIR, Records};
 use inka_core::review::{
@@ -137,7 +136,7 @@ impl Project {
         .unwrap_or_else(|error| panic!("`{id}` takes the decision: {error}"));
         self.records()
             .into_iter()
-            .rfind(|record| record.approver() == approver)
+            .rfind(|record| record.reviewer() == approver)
             .expect("the record was written")
     }
 
@@ -177,7 +176,7 @@ impl Project {
 
     /// Appends a record built in the test.
     fn append(&mut self, fields: NodeFields) -> Record {
-        let record = Record::new_v3(NodeFields {
+        let record = Record::new(NodeFields {
             timestamp: self.now(),
             ..fields
         })
@@ -331,7 +330,7 @@ fn fields_of(record: &Record) -> NodeFields {
     NodeFields {
         // Not carried over: a signature is over the fields it was made for.
         signature: None,
-        ..record.v3_fields()
+        ..record.fields()
     }
 }
 
@@ -603,7 +602,7 @@ fn an_unsigned_record_under_the_name_of_a_signed_approver_does_not_displace_the_
 
     // Assert: a signed record and an unsigned one are never from the same
     // approver, so the signed accept stands and counts.
-    assert!(!same_approver(&signed, &unsigned));
+    assert!(!same_reviewer(&signed, &unsigned));
     assert_eq!(established(&project.evaluate()), ["leaf", "twin"]);
 }
 
@@ -638,7 +637,7 @@ fn two_signed_records_under_one_name_and_two_accounts_are_two_approvers() {
 
     // Assert: each has a judgement of its own, told apart by the account
     // number in the certificates, so the earlier accept stands.
-    assert!(!same_approver(&first, &second));
+    assert!(!same_reviewer(&first, &second));
     assert_eq!(established(&project.evaluate()), ["leaf", "twin"]);
     // The same account is the same approver, from another device too, and
     // its abstain does displace.
@@ -650,7 +649,7 @@ fn two_signed_records_under_one_name_and_two_accounts_are_two_approvers() {
         "1001",
         3,
     );
-    assert!(same_approver(&first, &third));
+    assert!(same_reviewer(&first, &third));
     assert_eq!(established(&project.evaluate()), [] as [&str; 0]);
 }
 
@@ -1215,7 +1214,7 @@ fn a_held_leaf() -> (Project, Record) {
 
 /// `hold` as it would have been written had `edges` been above its node.
 fn with_ancestors(hold: &Record, edges: &[(&str, &str)]) -> Record {
-    Record::new_v3(NodeFields {
+    Record::new(NodeFields {
         ancestors: edges
             .iter()
             .map(|(lister, listed)| [(*lister).to_owned(), (*listed).to_owned()])
@@ -1484,7 +1483,7 @@ fn the_last_judgement_is_the_last_in_the_file_whatever_the_timestamps_say() {
     let earlier: inka_core::record::Timestamp =
         "2025-12-07T08:00:00Z".parse().expect("a valid timestamp");
     assert!(earlier.to_string() < accept.timestamp().to_string());
-    let abstain = Record::new_v3(NodeFields {
+    let abstain = Record::new(NodeFields {
         label: Label::Abstain,
         timestamp: earlier,
         ..fields_of(&accept)
@@ -1510,7 +1509,7 @@ fn of_two_holds_by_one_approver_on_one_target_a_release_ends_the_one_it_names() 
     let older = project.hold("bob", "leaf", "the margin is not shown");
     let newer = project.hold("bob", "leaf", "nor is the method");
     assert_ne!(older.id(), newer.id());
-    assert!(same_approver(&older, &newer));
+    assert!(same_reviewer(&older, &newer));
     assert_eq!(older.target(), newer.target());
     assert_eq!(older.view_hash(), newer.view_hash());
 
@@ -2104,10 +2103,10 @@ fn an_abstain_under_one_spelling_replaces_the_accept_under_the_other() {
 
     // Assert: one approver, whose last judgement on the target is the
     // abstain. Each record keeps the name as it was entered, in one file.
-    assert!(same_approver(&accept, &abstain));
+    assert!(same_reviewer(&accept, &abstain));
     assert_eq!(established(&project.evaluate()), [] as [&str; 0]);
     let written = project.records();
-    let spelled: Vec<&str> = written.iter().map(Record::approver).collect();
+    let spelled: Vec<&str> = written.iter().map(Record::reviewer).collect();
     assert_eq!(spelled, [SMALL, CAPITAL]);
     assert_eq!(
         fs::read_dir(project.store())
@@ -2131,7 +2130,7 @@ fn a_judgement_written_to_a_store_with_two_files_for_one_approver_is_their_last(
     // before the first: capitals come before small letters. A file system
     // that does not tell case apart cannot hold it, and there is then
     // nothing to test.
-    let by_hand = Record::new_v3(NodeFields {
+    let by_hand = Record::new(NodeFields {
         reviewer: CAPITAL.to_owned(),
         comment: Some("as I said".to_owned()),
         ..fields_of(&accept)
@@ -2181,34 +2180,34 @@ fn two_names_are_one_approver_only_when_case_is_all_that_differs_and_both_are_si
         };
         match account {
             Some(account) => test_issuer::signed(fields, account, 1),
-            None => Record::new_v3(fields).expect("a valid record"),
+            None => Record::new(fields).expect("a valid record"),
         }
     };
 
-    assert!(same_approver(&small, &with(CAPITAL, None)));
-    assert!(same_approver(&small, &with("ALICE@EXAMPLE.COM", None)));
-    assert!(!same_approver(&small, &with("alice@example.org", None)));
-    assert!(!same_approver(&small, &with("alice2@example.com", None)));
+    assert!(same_reviewer(&small, &with(CAPITAL, None)));
+    assert!(same_reviewer(&small, &with("ALICE@EXAMPLE.COM", None)));
+    assert!(!same_reviewer(&small, &with("alice@example.org", None)));
+    assert!(!same_reviewer(&small, &with("alice2@example.com", None)));
     // Signed: the name the same way, and the account as well.
     let signed = with(SMALL, Some("1001"));
-    assert!(same_approver(&signed, &with(CAPITAL, Some("1001"))));
-    assert!(!same_approver(&signed, &with(CAPITAL, Some("2002"))));
-    assert!(!same_approver(
+    assert!(same_reviewer(&signed, &with(CAPITAL, Some("1001"))));
+    assert!(!same_reviewer(&signed, &with(CAPITAL, Some("2002"))));
+    assert!(!same_reviewer(
         &signed,
         &with("alice@example.org", Some("1001"))
     ));
-    assert!(!same_approver(&signed, &with(CAPITAL, None)));
-    assert!(!same_approver(&small, &with(CAPITAL, Some("1001"))));
+    assert!(!same_reviewer(&signed, &with(CAPITAL, None)));
+    assert!(!same_reviewer(&small, &with(CAPITAL, Some("1001"))));
     // A signed record that has not been verified is of no approver another
     // record is of.
-    let unverified = Record::new_v3(NodeFields {
+    let unverified = Record::new(NodeFields {
         reviewer: SMALL.to_owned(),
         signature: signed.signature().cloned(),
         ..fields_of(&small)
     })
     .expect("a valid record");
     assert!(unverified.signer().is_none());
-    assert!(!same_approver(&signed, &unverified));
+    assert!(!same_reviewer(&signed, &unverified));
 }
 
 #[test]
@@ -2269,7 +2268,7 @@ fn a_name_is_shown_as_it_was_entered_on_the_record_that_is_shown() {
     ]);
     let first = project.hold("Bob@Example.com", "leaf", "not given");
     let second = project.hold("bob@example.com", "leaf", "nor shown");
-    assert!(same_approver(&first, &second));
+    assert!(same_reviewer(&first, &second));
     project.accept(CAPITAL, "root");
 
     // Assert: each hold under the name on it, in blame and in the list of
@@ -2333,7 +2332,7 @@ fn a_name_is_shown_as_it_was_entered_on_the_record_that_is_shown() {
     );
     // Nothing was folded in the store.
     let written = project.records();
-    let spelled: Vec<&str> = written.iter().map(Record::approver).collect();
+    let spelled: Vec<&str> = written.iter().map(Record::reviewer).collect();
     assert_eq!(
         spelled,
         [CAPITAL, SMALL, "Bob@Example.com", "bob@example.com"]

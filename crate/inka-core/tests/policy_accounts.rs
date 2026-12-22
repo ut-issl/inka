@@ -17,7 +17,7 @@ use inka_core::review::Operation;
 use inka_core::source::{FileId, SourceMap};
 
 mod common;
-use common::format3::Project;
+use common::project::Project;
 
 /// `root` rests on `cell`, a `#power` node.
 const ARGUMENT: &str = "\
@@ -52,7 +52,7 @@ accept fiat * {
 }
 ";
 
-/// A project of format 3 with `ARGUMENT` whose policy `POLICY` is formal as
+/// A project with `ARGUMENT` whose policy `POLICY` is formal as
 /// a first version.
 fn project() -> Project {
     let mut project = Project::new(&[ARGUMENT.to_owned()]);

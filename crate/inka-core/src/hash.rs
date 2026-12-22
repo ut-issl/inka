@@ -433,10 +433,9 @@ impl<'a> LocalView<'a> {
     }
 
     /// Gives the view the node's `tags`, written without `#`, which the
-    /// hash v3 holds. The constructors give the view of a node without
-    /// tags.
+    /// hash holds. The constructors give the view of a node without tags.
     #[must_use]
-    pub fn in_v3(self, tags: impl IntoIterator<Item = &'a str>) -> Self {
+    pub fn with_tags(self, tags: impl IntoIterator<Item = &'a str>) -> Self {
         Self {
             tags: tags.into_iter().collect(),
             ..self
@@ -489,7 +488,7 @@ impl<'a> LocalView<'a> {
         Ok(local
             .with_comments(&node.comments)
             .with_defeaters(defeater_contracts(view, node)?)
-            .in_v3(node.tags.iter().map(String::as_str)))
+            .with_tags(node.tags.iter().map(String::as_str)))
     }
 
     /// The components of this local view in the form they are stored in
@@ -628,8 +627,8 @@ pub struct StoredView {
     #[cfg_attr(test, ts(optional))]
     pub evidence: Option<StoredEvidence>,
     /// The tags of the node without `#`, sorted bytewise: present even when
-    /// the node has no tags, since it is what says the view is of the hash
-    /// v3. Absent on a view of the hash v2, which format 2 stored: such a
+    /// the node has no tags, since it is what says the view is not of the
+    /// hash v2. Absent on a view of the hash v2, which format 2 stored: such a
     /// view is still read as what it is, to be reported
     /// ([`crate::records::check`]), and its hash is no longer computed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -681,7 +680,7 @@ pub enum StoredViewError {
 
 impl StoredView {
     /// The view hash of the stored components: what the file that holds them
-    /// is named after: the hash v3.
+    /// is named after.
     ///
     /// # Errors
     ///
@@ -740,7 +739,7 @@ impl StoredView {
         Ok(local
             .with_comments(&comments)
             .with_defeaters(stored_contracts(&self.defeaters))
-            .in_v3(tags.iter().map(String::as_str))
+            .with_tags(tags.iter().map(String::as_str))
             .view_hash())
     }
 }
@@ -1400,7 +1399,7 @@ mod tests {
     }
 
     #[test]
-    fn a_view_of_format_3_is_hashed_under_v3_with_the_tags_of_its_node() {
+    fn a_view_is_hashed_with_the_tags_of_its_node() {
         // Arrange
         let mut view = view();
         view.nodes[0].tags = vec!["thermal".to_owned(), "eps".to_owned()];
@@ -1414,15 +1413,15 @@ mod tests {
             local,
             LocalView::fiat("taken as given", None)
                 .with_comments(&leaf.comments)
-                .in_v3(["thermal", "eps"])
+                .with_tags(["thermal", "eps"])
         );
     }
 
     #[test]
-    fn a_stored_view_of_v3_holds_its_tags_sorted_and_says_v3_without_tags_too() {
+    fn a_stored_view_holds_its_tags_sorted_and_one_without_the_key_is_of_the_hash_v2() {
         // Arrange
-        let tagged = LocalView::fiat("claim", None).in_v3(["zeta", "alpha"]);
-        let untagged = LocalView::fiat("claim", None).in_v3([]);
+        let tagged = LocalView::fiat("claim", None).with_tags(["zeta", "alpha"]);
+        let untagged = LocalView::fiat("claim", None).with_tags([]);
 
         // Act
         let stored = [tagged.stored(), untagged.stored()];
@@ -1446,14 +1445,20 @@ mod tests {
     }
 
     #[test]
-    fn v3_keeps_apart_what_v2_does_and_v2_from_itself() {
+    fn the_tags_keep_views_apart_whatever_their_order() {
         // Arrange & Act
-        let untagged = LocalView::fiat("claim", None).in_v3([]).view_hash();
-        let tagged = LocalView::fiat("claim", None).in_v3(["eps"]).view_hash();
-        let reordered = LocalView::fiat("claim", None).in_v3(["b", "a"]).view_hash();
-        let sorted = LocalView::fiat("claim", None).in_v3(["a", "b"]).view_hash();
+        let untagged = LocalView::fiat("claim", None).with_tags([]).view_hash();
+        let tagged = LocalView::fiat("claim", None)
+            .with_tags(["eps"])
+            .view_hash();
+        let reordered = LocalView::fiat("claim", None)
+            .with_tags(["b", "a"])
+            .view_hash();
+        let sorted = LocalView::fiat("claim", None)
+            .with_tags(["a", "b"])
+            .view_hash();
         // A tag is one field: two tags never read as one that joins them.
-        let joined = LocalView::fiat("claim", None).in_v3(["ab"]).view_hash();
+        let joined = LocalView::fiat("claim", None).with_tags(["ab"]).view_hash();
 
         // Assert
         assert_ne!(untagged, tagged);

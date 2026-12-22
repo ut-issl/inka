@@ -25,7 +25,7 @@ use super::{
     Issuers, LOGGED_IN_EXTENSION, NAMESPACE, SignError, SignatureError, UNSIGNED_SIG,
     certificate_of, certified_signer,
 };
-use crate::record::v2::{Record, Signature as RecordSignature};
+use crate::record::node::{Record, Signature as RecordSignature};
 
 /// The bytes of an ed25519 signature.
 pub const SIGNATURE_BYTES: usize = 64;
@@ -225,8 +225,7 @@ mod tests {
     use crate::identity::test_issuer::{self, Grant, device_key};
     use crate::identity::{Device, NAMESPACE, Provider, SignError, UNSIGNED_SIG, sign};
     use crate::record::Target;
-    use crate::record::v2::{Frontend, Label, Record};
-    use crate::record::v3::NodeFields;
+    use crate::record::node::{Frontend, Label, NodeFields, Record};
     use crate::view::Mode;
 
     /// 2026-12-07T08:30:00Z.
@@ -365,8 +364,8 @@ mod tests {
     }
 
     #[test]
-    fn a_record_v3_signed_outside_is_the_record_v3_the_key_signs_natively() {
-        // Arrange: the fields of a record v3 on a node, in a project without
+    fn a_record_without_a_phase_signed_outside_is_the_record_the_key_signs_natively() {
+        // Arrange: the fields of a record on a node, in a project without
         // phases, drafted by a certificate-only device.
         let key = device_key(12);
         let certificate = Grant {
@@ -378,41 +377,27 @@ mod tests {
             valid_before: AT + 86_400,
         }
         .issue(key.public_key(), &test_issuer::current());
-        let v2 = fields();
-        let v3 = crate::record::v3::NodeFields {
-            target: v2.target,
-            view_hash: v2.view_hash,
-            side: v2.side,
-            label: v2.label,
-            comment: v2.comment,
-            re: v2.re,
-            ancestors: v2.ancestors,
-            tags: v2.tags,
-            reviewer: v2.reviewer,
-            timestamp: v2.timestamp,
+        let fields = NodeFields {
             phase: None,
-            until: None,
-            policy_hash: None,
-            frontend: v2.frontend,
-            signature: None,
+            ..fields()
         };
-        let native = sign(v3.clone(), &key, &certificate).expect("signed natively");
+        let native = sign(fields.clone(), &key, &certificate).expect("signed natively");
         let device = Device::certified(certificate, &test_issuer::issuers(), AT)
             .expect("a certificate-only device");
-        let drafted = device.sign(v3).expect("drafted");
+        let drafted = device.sign(fields).expect("drafted");
 
         // Act
         let signed = with_signature(&drafted, &raw(&key, NAMESPACE, &drafted.canonical_bytes()))
             .expect("signed");
 
-        // Assert: the draft is a record v3 that waits for its signature, and
+        // Assert: the draft is a record that waits for its signature, and
         // signed it is the line the key writes, in the same layout.
         assert_eq!(drafted.signature().expect("a signature").sig, UNSIGNED_SIG);
         let line = serde_json::to_string(&signed).unwrap();
         assert_eq!(line, serde_json::to_string(&native).unwrap());
         assert_eq!(signed.id(), drafted.id());
         assert_eq!(
-            crate::record::v3::node_from_line(&line).expect("a record"),
+            crate::record::node_from_line(&line).expect("a record"),
             Some(signed.clone())
         );
         signed
@@ -429,9 +414,9 @@ mod tests {
             Err(SignError::Signing(_))
         ));
         // Unsigned altogether.
-        let bare = Record::new_v3(NodeFields {
+        let bare = Record::new(NodeFields {
             signature: None,
-            ..drafted.v3_fields()
+            ..drafted.fields()
         })
         .expect("a record");
         assert!(matches!(
@@ -466,13 +451,13 @@ mod tests {
     /// `drafted` with the parts of its awaited signature `change` makes.
     fn drafted_with(
         drafted: &Record,
-        change: impl FnOnce(&mut crate::record::v2::Signature),
+        change: impl FnOnce(&mut crate::record::node::Signature),
     ) -> Record {
         let mut signature = drafted.signature().expect("a signature").clone();
         change(&mut signature);
-        Record::new_v3(NodeFields {
+        Record::new(NodeFields {
             signature: Some(signature),
-            ..drafted.v3_fields()
+            ..drafted.fields()
         })
         .expect("a record")
     }

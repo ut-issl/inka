@@ -20,7 +20,7 @@ use serde::Deserialize;
 use crate::hash::{ChildContract, InterfaceHash, LocalView};
 use crate::normalize;
 use crate::policy::{self, canonical};
-use crate::record::v3::Recorded;
+use crate::record::Recorded;
 use crate::source::SourceMap;
 use crate::view::{Deadline, EvidenceKind, Mode, NodeComments, Property};
 
@@ -204,8 +204,8 @@ pub fn replay_hash_v3(text: &str) -> Result<(), String> {
     };
     let deadline = vector.annotations.deadline()?;
     let comments = vector.comments.node_comments();
-    let local =
-        local_view(&vector, deadline.as_ref(), &comments)?.in_v3(tags.iter().map(String::as_str));
+    let local = local_view(&vector, deadline.as_ref(), &comments)?
+        .with_tags(tags.iter().map(String::as_str));
     check_hash(&vector, &local)
 }
 

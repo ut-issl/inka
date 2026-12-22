@@ -1,12 +1,10 @@
 //! The record on a node, its store under `records/`, and the local views
 //! stored beside the records.
 //!
-//! The file is named after the record v2, whose tests these were: the rules
-//! of a record on a node, of the store and of the stored views are those the
-//! record v3 on a node keeps, and are tested here on it. The frozen vectors
-//! of the record v2 under `tests/golden/record/v2/` are no longer replayed:
-//! the record v2 is not read. Those of the record v3 are replayed in
-//! `record_v3.rs`.
+//! The frozen vectors of the record under `tests/golden/record/v3/` are
+//! replayed in `record_v3.rs`, with the tests of the records on parts of the
+//! policy. Those of the record v2 under `tests/golden/record/v2/` are no
+//! longer replayed: the record v2 is not read.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,9 +14,11 @@ use inka_core::hash::{
     InterfaceHash, LocalView, StoredEntry, StoredEvidence, StoredView, StoredViewError, ViewHash,
 };
 use inka_core::identity::{self, Issuers, Provider, SignatureError, test_issuer};
+use inka_core::record::Recorded;
 use inka_core::record::Target;
-use inka_core::record::v2::{Frontend, Label, ReadError, Record, RecordError, RecordId, Signature};
-use inka_core::record::v3::{NodeFields, Recorded};
+use inka_core::record::node::{
+    Frontend, Label, NodeFields, ReadError, Record, RecordError, RecordId, Signature,
+};
 use inka_core::records::{self, RECORDS_DIR, StoreError, VIEWS_DIR};
 use inka_core::storage::{InMemory, LOCK_FILE, Pinned, WorkingTree};
 use inka_core::view::{Deadline, EvidenceKind, Mode};
@@ -188,11 +188,11 @@ const LABELS: [Label; 5] = [
 ];
 
 fn record(fields: NodeFields) -> Record {
-    Record::new_v3(fields).expect("a valid record")
+    Record::new(fields).expect("a valid record")
 }
 
 fn error(fields: NodeFields) -> RecordError {
-    Record::new_v3(fields).expect_err("the fields break an invariant")
+    Record::new(fields).expect_err("the fields break an invariant")
 }
 
 #[test]
@@ -627,11 +627,11 @@ fn a_record_of_another_version_says_so_however_it_is_read() {
             "{message}"
         );
     }
-    // A record v3 still reads either way, and what is wrong with one is
+    // A record still reads either way, and what is wrong with one is
     // still said.
     let good = line_of(fields("iwata"));
     assert_eq!(
-        serde_json::from_str::<Record>(&good).expect("a record v3 deserializes"),
+        serde_json::from_str::<Record>(&good).expect("a record deserializes"),
         read_line(&good).expect("and reads as a line")
     );
     let unknown = good.replace("\"v\":3,", "\"v\":3,\"note\":1,");
@@ -881,7 +881,7 @@ fn a_record_must_sit_in_the_file_of_its_approver() {
     // Assert
     assert!(matches!(
         error,
-        StoreError::ApproverMismatch { line: 1, .. }
+        StoreError::ReviewerMismatch { line: 1, .. }
     ));
 }
 
@@ -1007,93 +1007,93 @@ fn an_email_address_is_an_approver_and_its_records_are_read_back_from_its_file()
     // Assert: one file, named after the address as it is written.
     assert!(dir.path().join(format!("{email}.jsonl")).is_file());
     assert_eq!(loaded, vec![accept, hold]);
-    assert_eq!(loaded[0].approver(), email);
+    assert_eq!(loaded[0].reviewer(), email);
 }
 
 #[test]
 fn a_name_a_record_file_cannot_carry_is_refused_with_the_reason() {
-    use inka_core::record::v2::{ApproverNameError, approver_name};
+    use inka_core::record::node::{ReviewerNameError, reviewer_name};
 
-    let cases: [(&str, ApproverNameError, &str); 22] = [
-        ("", ApproverNameError::Empty, "it is empty"),
-        (".", ApproverNameError::LeadingDot, "it starts with `.`"),
-        ("..", ApproverNameError::LeadingDot, "it starts with `.`"),
+    let cases: [(&str, ReviewerNameError, &str); 22] = [
+        ("", ReviewerNameError::Empty, "it is empty"),
+        (".", ReviewerNameError::LeadingDot, "it starts with `.`"),
+        ("..", ReviewerNameError::LeadingDot, "it starts with `.`"),
         (
             ".hidden",
-            ApproverNameError::LeadingDot,
+            ReviewerNameError::LeadingDot,
             "it starts with `.`",
         ),
         (
             ".staging@example.com",
-            ApproverNameError::LeadingDot,
+            ReviewerNameError::LeadingDot,
             "it starts with `.`",
         ),
-        ("iwata.", ApproverNameError::TrailingDot, "it ends with `.`"),
-        ("a/b", ApproverNameError::Character('/'), "it contains `/`"),
+        ("iwata.", ReviewerNameError::TrailingDot, "it ends with `.`"),
+        ("a/b", ReviewerNameError::Character('/'), "it contains `/`"),
         (
             "a\\b",
-            ApproverNameError::Character('\\'),
+            ReviewerNameError::Character('\\'),
             "it contains `\\\\`",
         ),
         (
             "../etc",
-            ApproverNameError::Character('/'),
+            ReviewerNameError::Character('/'),
             "it contains `/`",
         ),
         (
             "shun iwata",
-            ApproverNameError::Character(' '),
+            ReviewerNameError::Character(' '),
             "it contains ` `",
         ),
         (
             "iwata ",
-            ApproverNameError::Character(' '),
+            ReviewerNameError::Character(' '),
             "it contains ` `",
         ),
         (
             "iwata\n",
-            ApproverNameError::Character('\n'),
+            ReviewerNameError::Character('\n'),
             "it contains `\\n`",
         ),
         (
             "iwata\u{7}",
-            ApproverNameError::Character('\u{7}'),
+            ReviewerNameError::Character('\u{7}'),
             "it contains `\\u{7}`",
         ),
         (
             "c:iwata",
-            ApproverNameError::Character(':'),
+            ReviewerNameError::Character(':'),
             "it contains `:`",
         ),
-        ("a<b", ApproverNameError::Character('<'), "it contains `<`"),
-        ("a>b", ApproverNameError::Character('>'), "it contains `>`"),
+        ("a<b", ReviewerNameError::Character('<'), "it contains `<`"),
+        ("a>b", ReviewerNameError::Character('>'), "it contains `>`"),
         (
             "a\"b",
-            ApproverNameError::Character('"'),
+            ReviewerNameError::Character('"'),
             "it contains `\\\"`",
         ),
-        ("a|b", ApproverNameError::Character('|'), "it contains `|`"),
-        ("a?b", ApproverNameError::Character('?'), "it contains `?`"),
-        ("a*b", ApproverNameError::Character('*'), "it contains `*`"),
+        ("a|b", ReviewerNameError::Character('|'), "it contains `|`"),
+        ("a?b", ReviewerNameError::Character('?'), "it contains `?`"),
+        ("a*b", ReviewerNameError::Character('*'), "it contains `*`"),
         (
             "岩田@example.com",
-            ApproverNameError::Character('岩'),
+            ReviewerNameError::Character('岩'),
             "it contains `\\u{5ca9}`",
         ),
         (
             "NUL",
-            ApproverNameError::Device,
+            ReviewerNameError::Device,
             "the name of a device on Windows",
         ),
     ];
 
     for (name, expected, said) in cases {
         // The rule itself, and a record built or read under the name.
-        assert_eq!(approver_name(name), Err(expected), "{name:?}");
+        assert_eq!(reviewer_name(name), Err(expected), "{name:?}");
         let error = error(fields(name));
         assert_eq!(
             error,
-            RecordError::InvalidApprover {
+            RecordError::InvalidReviewer {
                 name: name.to_owned(),
                 reason: expected
             },
@@ -1111,8 +1111,8 @@ fn a_name_a_record_file_cannot_carry_is_refused_with_the_reason() {
         "aux.x@y",
     ] {
         assert_eq!(
-            approver_name(name),
-            Err(ApproverNameError::Device),
+            reviewer_name(name),
+            Err(ReviewerNameError::Device),
             "{name}"
         );
     }
@@ -1120,7 +1120,7 @@ fn a_name_a_record_file_cannot_carry_is_refused_with_the_reason() {
 
 #[test]
 fn every_name_the_rule_takes_is_a_name_and_case_is_kept_as_written() {
-    use inka_core::record::v2::{approver_name, same_name};
+    use inka_core::record::node::{reviewer_name, same_name};
 
     for name in [
         "iwata",
@@ -1135,7 +1135,7 @@ fn every_name_the_rule_takes_is_a_name_and_case_is_kept_as_written() {
         "+a",
         "@a",
     ] {
-        assert_eq!(approver_name(name), Ok(()), "{name}");
+        assert_eq!(reviewer_name(name), Ok(()), "{name}");
     }
 
     // Two names that differ only in case are one approver, and each record
@@ -1143,9 +1143,9 @@ fn every_name_the_rule_takes_is_a_name_and_case_is_kept_as_written() {
     // identifier covers the name as written.
     let lower = record(fields("iwata@example.com"));
     let upper = record(fields("Iwata@Example.com"));
-    assert!(same_name(lower.approver(), upper.approver()));
-    assert_eq!(lower.approver(), "iwata@example.com");
-    assert_eq!(upper.approver(), "Iwata@Example.com");
+    assert!(same_name(lower.reviewer(), upper.reviewer()));
+    assert_eq!(lower.reviewer(), "iwata@example.com");
+    assert_eq!(upper.reviewer(), "Iwata@Example.com");
     assert_ne!(lower.id(), upper.id());
     // Only the case of ASCII letters is set aside.
     assert!(same_name("IWATA", "iwata"));
@@ -1179,7 +1179,7 @@ fn a_second_spelling_of_a_name_is_appended_to_the_file_the_approver_has() {
     let loaded =
         load_dir(dir.path(), inka_core::identity::Issuers::shipped()).expect("the store loads");
     assert_eq!(loaded, vec![first, second, third]);
-    let spelled: Vec<&str> = loaded.iter().map(Record::approver).collect();
+    let spelled: Vec<&str> = loaded.iter().map(Record::reviewer).collect();
     assert_eq!(
         spelled,
         [
@@ -1274,7 +1274,7 @@ fn a_record_in_a_file_of_another_name_is_still_refused() {
     .expect("the file writes");
     assert!(matches!(
         load_dir(dir.path(), inka_core::identity::Issuers::shipped()).expect_err("the wrong file"),
-        StoreError::ApproverMismatch { line: 1, .. }
+        StoreError::ReviewerMismatch { line: 1, .. }
     ));
 }
 
@@ -1655,12 +1655,12 @@ fn a_stored_view_that_does_not_recompute_is_reported_with_the_reason() {
     assert!(message.contains("a fiat takes no supporters"), "{message}");
 }
 
-/// A project directory with one stored view, of the hash v3, returned with
+/// A project directory with one stored view, returned with
 /// the path of the view's file.
 fn project_with_a_stored_view() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let records_dir = dir.path().join(RECORDS_DIR);
-    let local = LocalView::fiat("taken as given", None).in_v3([]);
+    let local = LocalView::fiat("taken as given", None).with_tags([]);
     let hash = local.view_hash();
     store_view(&records_dir, hash, &local.stored()).expect("the view is stored");
     let path = view_path(&records_dir, hash);
@@ -2054,7 +2054,7 @@ fn a_session_under_another_spelling_of_the_name_is_shown_its_own_judgements_as_i
 
 #[test]
 fn an_acceptance_made_on_the_other_side_is_not_shown_as_the_judgement_on_the_node() {
-    use inka_core::record::v2::Label;
+    use inka_core::record::node::Label;
     use inka_core::wire::{self, DecisionResponse};
 
     // Arrange: alice accepts `leaf` while the root lists it as a supporter.
@@ -2502,7 +2502,7 @@ fn project_in_memory() -> InMemory {
 fn accept_leaf_after(
     storage: &InMemory,
     meanwhile: impl FnOnce(),
-) -> Result<Vec<inka_core::record::v2::Record>, inka_core::review::DecideError> {
+) -> Result<Vec<inka_core::record::node::Record>, inka_core::review::DecideError> {
     use inka_core::argument::load_argument_with;
     use inka_core::recording::{Expected, Operation};
     use inka_core::review::{self, Reviewer};
@@ -2557,7 +2557,7 @@ fn a_decision_is_one_conditional_write_of_its_view_and_its_record() {
     // written, neither the record nor the view it would have named.
     let storage = project_in_memory();
     let theirs = line(
-        &Record::new_v3(inka_core::record::v3::NodeFields {
+        &Record::new(inka_core::record::node::NodeFields {
             target: Target::new(Mode::Fiat, "mass_margin").expect("a valid target"),
             view_hash: VIEW_HASH.parse().expect("a valid digest"),
             side: Side::Pro,

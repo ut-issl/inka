@@ -27,8 +27,8 @@ pub fn check(blocks: &[Block<RenderedDescription>], phases: &PhasesSection) -> V
             let until = &deadline.until.value;
             let message = if phases.is_empty() {
                 format!(
-                    "`until: {until}` names a phase, and the project has none: in format 3 the \
-                     phases are declared by `phases` and `current` in the policy"
+                    "`until: {until}` names a phase, and the project has none: the phases \
+                     are declared by `phases` and `current` in the policy"
                 )
             } else {
                 format!(

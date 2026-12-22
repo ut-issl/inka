@@ -13,11 +13,11 @@ use inka_core::policy::formal::MissingPart;
 use inka_core::policy::review::{
     Choice, PartChange, PolicyReview, Proposal, ReviewError, proposal, review,
 };
-use inka_core::record::v2::Label;
+use inka_core::record::node::Label;
 use inka_core::recording::{PartOperation, Replaced};
 
 mod common;
-use common::format3::Project;
+use common::project::Project;
 
 /// `root` rests on `cell`, a `#power` node.
 const ARGUMENT: &str = "\
@@ -63,7 +63,7 @@ const PARTS: [&str; 7] = [
     "list",
 ];
 
-/// A project of format 3 with `ARGUMENT` and the policy `policy`, which no
+/// A project with `ARGUMENT` and the policy `policy`, which no
 /// one has accepted.
 fn project(policy: &str) -> Project {
     let project = Project::new(&[ARGUMENT.to_owned()]);

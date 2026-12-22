@@ -31,7 +31,7 @@ function contrast(one: string, other: string): number {
   return (light! + 0.05) / (dark! + 0.05)
 }
 
-describe('the backgrounds of format 2', () => {
+describe('the backgrounds of the sides and of a defeater', () => {
   const backgrounds = ['--pro-surface', '--con-surface', '--standing-surface', '--resolved-surface'].map((name) => [
     name,
     token(':root', name),

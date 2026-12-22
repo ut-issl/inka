@@ -76,7 +76,7 @@ The vitest suites (`tests/`):
   queue; a preview; the start of a session, unsigned and signing; and a decision that is recorded or refused, the same
   decision of the signing session and of a session holding the key itself, and one on an outdated hash — into
   `tests/native/`. Beside the fixtures it makes
-  `format-2-new-defeater`, `format-2` with a defeater no record registers, so that a start places a hold. The Wasm
+  `holds-new-defeater`, `holds` with a defeater no record registers, so that a start places a hold. The Wasm
   build is handed the same files and requests and must answer the same bytes.
 - `golden.test.ts`: every vector of `tests/golden/hash/v3`, `tests/golden/record/v3` and `tests/golden/policy/v1`
   replays under the Wasm build, through the replays the native build runs too (`inka_core::golden`). The vectors of

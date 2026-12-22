@@ -83,7 +83,7 @@ describe('Deciding from the graph', () => {
 
   afterEach(() => vi.unstubAllGlobals())
 
-  /** A page of format 2 on which `branch` takes a judgement; `onReload` is told when the page is asked for again. */
+  /** A page on which `branch` takes a judgement; `onReload` is told when the page is asked for again. */
   function renderRecording(path: string, change?: (built: ReturnType<typeof page>) => void) {
     const built = page()
     for (const each of built.nodes) {
@@ -199,7 +199,7 @@ describe('GraphSurface on a narrow screen', () => {
     }))
   }
 
-  function renderFormat2(path: string) {
+  function renderNarrow(path: string) {
     const built = page()
     for (const each of built.nodes) each.side = 'pro'
     render(
@@ -211,10 +211,10 @@ describe('GraphSurface on a narrow screen', () => {
     )
   }
 
-  test('puts the sidebar of a page of format 2 in a drawer, and the local view over the graph', async () => {
+  test('puts the sidebar of a page in a drawer, and the local view over the graph', async () => {
     narrow()
     const user = userEvent.setup()
-    renderFormat2('/graph/leaf')
+    renderNarrow('/graph/leaf')
 
     // The graph has the width; the selected node lies over it.
     const surface = document.querySelector('.graph-surface')!
@@ -234,7 +234,7 @@ describe('GraphSurface on a narrow screen', () => {
   test('the drawer takes the keyboard, gives it back, and closes on the node already selected', async () => {
     narrow()
     const user = userEvent.setup()
-    renderFormat2('/graph')
+    renderNarrow('/graph')
     const surface = document.querySelector('.graph-surface')!
     const open = screen.getByRole('button', { name: 'Queue and nodes' })
 
@@ -265,7 +265,7 @@ describe('GraphSurface on a narrow screen', () => {
   test('the local view over the graph is a dialog that takes the keyboard, keeps it, and gives it back', async () => {
     narrow()
     const user = userEvent.setup()
-    renderFormat2('/graph')
+    renderNarrow('/graph')
     const opener = screen.getByRole('button', { name: 'select leaf' })
 
     // Act: a card is chosen.
@@ -306,7 +306,7 @@ describe('GraphSurface on a narrow screen', () => {
   })
 
   test('the local view beside the graph on a wide screen is no dialog', () => {
-    renderFormat2('/graph/leaf')
+    renderNarrow('/graph/leaf')
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 })

@@ -1607,10 +1607,11 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let written = records(dir.path());
         assert_eq!(written.len(), 1);
-        let record = serde_json::from_str::<inka_core::record::v2::Record>(&written[0].to_string())
-            .expect("the line reads")
-            .verified(inka_core::identity::Issuers::shipped())
-            .expect("the line verifies");
+        let record =
+            serde_json::from_str::<inka_core::record::node::Record>(&written[0].to_string())
+                .expect("the line reads")
+                .verified(inka_core::identity::Issuers::shipped())
+                .expect("the line verifies");
         assert_eq!(
             record.signer().map(inka_core::identity::Signer::reviewer),
             Some("iwata")
@@ -1802,8 +1803,7 @@ mod tests {
     /// certificate of the test issuer, which the binary of the tests trusts.
     /// With `tampered`, a comment is added to it after it was signed.
     fn sign_as_carol(dir: &Path, tampered: bool) {
-        use inka_core::record::v2::Record;
-        use inka_core::record::v3::NodeFields;
+        use inka_core::record::node::{NodeFields, Record};
         let iwata = dir.join("records").join("iwata.jsonl");
         let written = serde_json::from_str::<Record>(
             std::fs::read_to_string(&iwata)
@@ -1816,11 +1816,11 @@ mod tests {
             reviewer: "carol".to_owned(),
             comment: None,
             signature: None,
-            ..written.v3_fields()
+            ..written.fields()
         };
         let signed = inka_core::identity::test_issuer::signed(fields.clone(), "1001", 1);
         let record = if tampered {
-            Record::new_v3(NodeFields {
+            Record::new(NodeFields {
                 comment: Some("added afterwards".to_owned()),
                 signature: signed.signature().cloned(),
                 ..fields
@@ -1957,7 +1957,7 @@ mod tests {
                 approver: "bob",
                 phase: &argument.manifest.phases.current,
                 policy_canonical: argument.policy_canonical.as_ref(),
-                frontend: inka_core::record::v2::Frontend::ReviewArgs,
+                frontend: inka_core::record::node::Frontend::ReviewArgs,
                 issuers: inka_core::identity::Issuers::shipped(),
                 device: None,
             },
@@ -1971,7 +1971,7 @@ mod tests {
             crate::review::now(),
         )
         .expect("a hold");
-        let hold = serde_json::from_str::<inka_core::record::v2::Record>(
+        let hold = serde_json::from_str::<inka_core::record::node::Record>(
             std::fs::read_to_string(dir.path().join("records/bob.jsonl"))
                 .expect("reads")
                 .trim_end(),
@@ -2056,7 +2056,7 @@ mod tests {
                 approver: "bob",
                 phase: &argument.manifest.phases.current,
                 policy_canonical: argument.policy_canonical.as_ref(),
-                frontend: inka_core::record::v2::Frontend::ReviewArgs,
+                frontend: inka_core::record::node::Frontend::ReviewArgs,
                 issuers: inka_core::identity::Issuers::shipped(),
                 device: None,
             },
@@ -2095,7 +2095,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_recording_server_covers_a_twin_a_hold_does_not_reach_and_a_read_only_one_warns() {
-        // Arrange: a project of format 2 whose root rests on `left` and
+        // Arrange: a project whose root rests on `left` and
         // `right`; bob holds the leaf under `left`, and then a twin of the
         // leaf is written under `right`.
         let dir = tempfile::tempdir().expect("a temp dir creates");
@@ -2125,7 +2125,7 @@ mod tests {
             approver: "bob",
             phase: &argument.manifest.phases.current,
             policy_canonical: argument.policy_canonical.as_ref(),
-            frontend: inka_core::record::v2::Frontend::ReviewArgs,
+            frontend: inka_core::record::node::Frontend::ReviewArgs,
             issuers: inka_core::identity::Issuers::shipped(),
             device: None,
         };
@@ -2141,7 +2141,7 @@ mod tests {
             crate::review::now(),
         )
         .expect("a hold");
-        let hold = serde_json::from_str::<inka_core::record::v2::Record>(
+        let hold = serde_json::from_str::<inka_core::record::node::Record>(
             std::fs::read_to_string(dir.path().join("records/bob.jsonl"))
                 .expect("reads")
                 .trim_end(),
@@ -3643,13 +3643,13 @@ mod tests {
     /// The record of `line` said again with a comment: another record, one
     /// line, as a page sends it.
     fn said_again(line: &[u8]) -> String {
-        let record = serde_json::from_str::<inka_core::record::v2::Record>(
+        let record = serde_json::from_str::<inka_core::record::node::Record>(
             std::str::from_utf8(line).expect("UTF-8").trim_end(),
         )
         .expect("a record");
-        let mut fields = record.v3_fields();
+        let mut fields = record.fields();
         fields.comment = Some("said again".to_owned());
-        serde_json::to_string(&inka_core::record::v2::Record::new_v3(fields).expect("a record"))
+        serde_json::to_string(&inka_core::record::node::Record::new(fields).expect("a record"))
             .expect("a record serializes")
     }
 
@@ -4146,7 +4146,7 @@ mod tests {
 
         // Assert
         assert_eq!(response.status(), StatusCode::OK);
-        let record = serde_json::from_str::<inka_core::record::v2::Record>(
+        let record = serde_json::from_str::<inka_core::record::node::Record>(
             records(dir.path())[0].to_string().as_str(),
         )
         .expect("a record")
@@ -4155,9 +4155,9 @@ mod tests {
         assert_eq!(record.signature().expect("signed").key_id, device.key_id());
     }
 
-    /// A project of format 3 with a policy and a defeater no record
+    /// A project with a policy and a defeater no record
     /// registers.
-    fn project_of_format_3() -> tempfile::TempDir {
+    fn project_with_a_policy() -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("a temporary directory");
         std::fs::write(
             dir.path().join("inka.toml"),
@@ -4182,17 +4182,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_page_of_a_project_of_format_3_has_its_records_v3_signed_and_written() {
+    async fn a_page_has_its_records_signed_and_written() {
         // Arrange
-        let dir = project_of_format_3();
+        let dir = project_with_a_policy();
         let device = iwata_s_device();
         let app = recording_signed("iwata", Some(iwata_s_device()), dir.path());
 
         // Act: the page starts the session, which registers the defeater:
-        // the core drafts a record v3, the server signs it and writes it.
+        // the core drafts a record, the server signs it and writes it.
         let (started, written) = start_through_the_page(&app).await;
 
-        // Assert: the store of the project loads, and holds the record v3,
+        // Assert: the store of the project loads, and holds the record,
         // signed with the key on the device.
         assert_eq!(started.failed, None);
         assert_eq!(written, Some(StatusCode::OK));
@@ -4213,7 +4213,7 @@ mod tests {
     async fn a_record_of_another_version_than_the_format_holds_is_not_written() {
         // Arrange: a page of a project, and a record v2 of the session's
         // reviewer, as format 2 wrote one in `inka serve`, made now.
-        let dir = project_of_format_3();
+        let dir = project_with_a_policy();
         let app = || recording(dir.path());
         let snapshot = snapshot_of(app()).await;
         let v2 = serde_json::json!({
@@ -4291,7 +4291,7 @@ mod tests {
             crate::review::now(),
             inka_core::identity::Issuers::shipped(),
             device,
-            inka_core::record::v2::Frontend::Serve,
+            inka_core::record::node::Frontend::Serve,
         )
         .expect("inside")
     }
@@ -4309,8 +4309,8 @@ mod tests {
     #[tokio::test]
     async fn a_record_on_a_part_is_written_with_the_version_of_the_policy_it_stores() {
         // Arrange: a page of a session that records unsigned accepts a part
-        // of the policy of a project of format 3.
-        let dir = project_of_format_3();
+        // of the policy of a project.
+        let dir = project_with_a_policy();
         let app = || recording(dir.path());
         let snapshot = snapshot_of(app()).await;
         let decided = decided_on_part(
@@ -4336,7 +4336,7 @@ mod tests {
         )
         .await;
 
-        // Assert: the record v3 on the part and the version are there, as
+        // Assert: the record on the part and the version are there, as
         // `inka review --policy` leaves them, and the store loads.
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
@@ -4354,7 +4354,7 @@ mod tests {
         assert_eq!(record.part().to_string(), "current");
         assert_eq!(
             record.frontend(),
-            inka_core::record::v2::Frontend::Serve,
+            inka_core::record::node::Frontend::Serve,
             "made in inka serve"
         );
         assert_eq!(stored.versions().len(), 1);
@@ -4388,7 +4388,7 @@ mod tests {
     #[tokio::test]
     async fn a_version_of_the_policy_is_stored_only_as_itself_and_with_a_record_on_a_part() {
         // Arrange
-        let dir = project_of_format_3();
+        let dir = project_with_a_policy();
         let app = || recording(dir.path());
         let snapshot = snapshot_of(app()).await;
         let decided = decided_on_part(
@@ -4462,7 +4462,7 @@ mod tests {
     async fn a_valid_version_that_is_not_the_one_in_the_file_is_not_stored() {
         // Arrange: a record on a part of the policy in the file, sent with
         // a version that holds what its name says and is another policy.
-        let dir = project_of_format_3();
+        let dir = project_with_a_policy();
         let app = || recording(dir.path());
         let snapshot = snapshot_of(app()).await;
         let decided = decided_on_part(
@@ -4500,7 +4500,7 @@ mod tests {
     async fn a_policy_edited_since_the_page_read_it_makes_the_write_of_its_version_a_change() {
         // Arrange: the page decides on the policy it read; the file is
         // edited before the write.
-        let dir = project_of_format_3();
+        let dir = project_with_a_policy();
         let app = || recording(dir.path());
         let snapshot = snapshot_of(app()).await;
         let decided = decided_on_part(
@@ -4534,7 +4534,7 @@ mod tests {
     async fn a_version_under_a_name_in_uppercase_is_refused_and_nothing_is_written() {
         // Arrange: the bytes of the version in the file, under the hash
         // spelled in uppercase, which is not how the core spells it.
-        let dir = project_of_format_3();
+        let dir = project_with_a_policy();
         let app = || recording(dir.path());
         let snapshot = snapshot_of(app()).await;
         let decided = decided_on_part(
@@ -4579,7 +4579,7 @@ mod tests {
     async fn a_file_under_the_name_of_the_version_is_never_replaced() {
         // Arrange: the page decides; then something that is not the version
         // appears under its name.
-        let dir = project_of_format_3();
+        let dir = project_with_a_policy();
         let app = || recording(dir.path());
         let snapshot = snapshot_of(app()).await;
         let accept = serde_json::json!({"label": "accept", "part": "current", "comment": null});
@@ -4628,7 +4628,7 @@ mod tests {
     async fn a_version_stored_after_the_page_read_the_project_makes_the_write_a_change() {
         // Arrange: the page decides; before its write another session
         // stores the same version.
-        let dir = project_of_format_3();
+        let dir = project_with_a_policy();
         let app = || recording(dir.path());
         let snapshot = snapshot_of(app()).await;
         let decided = decided_on_part(
@@ -4661,7 +4661,7 @@ mod tests {
         // Arrange: a server with a device. The core of its page, which
         // holds the certificate alone, drafts no record on a part; the
         // lines here are what a page would have to make up.
-        let dir = project_of_format_3();
+        let dir = project_with_a_policy();
         let app = || recording_signed("iwata", Some(iwata_s_device()), dir.path());
         let snapshot = snapshot_of(app()).await;
         let files = files_of_snapshot(&snapshot);
@@ -4950,7 +4950,7 @@ mod tests {
     #[tokio::test]
     async fn a_conversion_that_does_not_come_from_the_server_s_own_page_is_refused() {
         // Arrange: each request is one header away from a valid one.
-        let dir = project_of_format_3();
+        let dir = project_with_a_policy();
         let app = recording(dir.path());
         let body = r#"{"state":{"files":{},"directories":{}},"roles":[],"online":true}"#;
         let attempts: [(&str, Vec<(&str, &str)>); 5] = [
@@ -5011,7 +5011,7 @@ mod tests {
     #[tokio::test]
     async fn a_read_only_server_routes_no_conversion() {
         // Arrange
-        let dir = project_of_format_3();
+        let dir = project_with_a_policy();
         let app = read_only(dir.path(), Assets::None);
         let body = r#"{"state":{"files":{},"directories":{}},"roles":[],"online":false}"#;
 

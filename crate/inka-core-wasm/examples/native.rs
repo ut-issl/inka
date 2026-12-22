@@ -40,15 +40,15 @@
 //! valid at [`TIMESTAMP`]: a record drafted under either must not be
 //! completed, though the key's signature over it verifies.
 //!
-//! `<out>/files/record-v3/` holds records v3, which no fixture of
-//! [`FIXTURES`] has: `draft`, a record on a node drafted under
+//! `<out>/files/records/` holds the records of a session that signs, which
+//! no fixture of [`FIXTURES`] has: `draft`, a record on a node drafted under
 //! [`certificate`] by the session that holds the certificate alone;
 //! `signed`, the same record signed by the session that holds the key; and
 //! `part-draft`, a record on a part of the policy with the `sig` of a draft,
 //! which is signed nowhere outside the core.
 //!
 //! Besides the fixtures of the repository, [`NEW_DEFEATER`] is written
-//! under `<out>/files/` and computed as the others: `format-2` with a
+//! under `<out>/files/` and computed as the others: `holds` with a
 //! defeater no record registers, so that a start places a hold.
 //!
 //! The Wasm build is handed the same files and the same requests, and must
@@ -70,13 +70,13 @@ const FIXTURES: [&str; 5] = [
     "tests/fixtures/aocs",
     "tests/fixtures/dogfood",
     "tests/fixtures/review-loop",
-    "web/e2e/fixtures/format-2",
+    "web/e2e/fixtures/holds",
     "web/e2e/fixtures/hostile",
 ];
 
-/// The fixture made here: `format-2` with a defeater no record registers,
+/// The fixture made here: `holds` with a defeater no record registers,
 /// written under `<out>/files/` by this name.
-const NEW_DEFEATER: &str = "format-2-new-defeater";
+const NEW_DEFEATER: &str = "holds-new-defeater";
 
 /// The time every decision is recorded at.
 const TIMESTAMP: &str = "2026-12-15T09:00:00Z";
@@ -256,14 +256,14 @@ fn start(files: &Files, out: &Path, device: Option<&Device>) {
 /// repository: where the output goes is the caller's choice.
 fn new_defeater(out: &Path) -> String {
     let dir = out.join("files").join(NEW_DEFEATER);
-    let mut files = files_of(&repository().join("web/e2e/fixtures/format-2"));
+    let mut files = files_of(&repository().join("web/e2e/fixtures/holds"));
     let argument = files
         .get_mut("argument/review.inka")
-        .expect("the argument of format-2");
+        .expect("the argument of holds");
     let text = String::from_utf8(argument.clone()).expect("UTF-8");
     let more = text.replace("defeaters: doubt\n", "defeaters: doubt, worry\n")
         + "\nfiat worry {\n    ```\n    The ground may not last.\n    ```\n}\n";
-    assert_ne!(more, text, "the root of format-2 has one defeater");
+    assert_ne!(more, text, "the root of holds has one defeater");
     *argument = more.into_bytes();
     for (path, content) in &files {
         write(&dir.join(path), content);
@@ -294,12 +294,12 @@ fn refused_certificates(out: &Path) {
     );
 }
 
-/// Writes the records v3 of `<out>/files/record-v3/`: a record on a node as
+/// Writes the records of `<out>/files/records/`: a record on a node as
 /// the session that holds the certificate alone drafts it and as the
 /// session that holds the key signs it, and the draft of a record on a part.
-fn records_v3(out: &Path) {
-    use inka_core::record::v2::{Frontend, Label};
-    use inka_core::record::v3::{NodeFields, Part, PartFields};
+fn signed_records(out: &Path) {
+    use inka_core::record::node::{Frontend, Label, NodeFields};
+    use inka_core::record::part::{Part, PartFields};
 
     let view_hash = "sha256:46cfe84b61664b78e7a65838113d1969e348a105508d33931c5aacf59dcbff29"
         .parse()
@@ -335,7 +335,7 @@ fn records_v3(out: &Path) {
         frontend: Frontend::Serve,
         signature: None,
     };
-    let dir = out.join("files").join("record-v3");
+    let dir = out.join("files").join("records");
     let draft = certified().sign(on_a_node()).expect("a draft");
     let signed = keyed().sign(on_a_node()).expect("a signed record");
     let part_draft = certified().sign(on_a_part).expect("a draft");
@@ -353,7 +353,7 @@ fn main() {
     let out = PathBuf::from(std::env::args().nth(1).expect("the directory to write to"));
     let made = new_defeater(&out);
     refused_certificates(&out);
-    records_v3(&out);
+    signed_records(&out);
     let fixtures = FIXTURES
         .iter()
         .map(|fixture| (*fixture).to_owned())

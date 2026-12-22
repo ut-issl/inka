@@ -1,5 +1,5 @@
-//! Which v2 records count, and for which nodes: the counting rule of a
-//! project of format 2.
+//! Which records count, and for which nodes: the counting rule of a
+//! project.
 //!
 //! Two things are decided here, and nowhere else.
 //!
@@ -22,7 +22,7 @@
 //! shake it off. Of those, it stops each whose `hold` rules it passes.
 //!
 //! Whether the acceptances that count are enough is asked of the policy, in
-//! a project of format 3 that has one ([`crate::policy::count`]): they must
+//! a project that has one ([`crate::policy::count`]): they must
 //! meet every rule that applies to the node. Without a policy, or with no
 //! rule applying, one acceptance from anyone is.
 //!
@@ -47,7 +47,7 @@ use crate::policy::ast::Policy;
 pub use crate::policy::count::LeftOut;
 use crate::policy::count::{HoldRules, NodeRules, Roles};
 use crate::policy::formal::Formality;
-use crate::record::v2::{Label, Record, RecordId, same_name};
+use crate::record::node::{Label, Record, RecordId, same_name};
 use crate::records::Records;
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
 
@@ -559,9 +559,9 @@ impl<'a> HoldRuling<'a> {
 /// been verified is of no approver another record is of, which errs toward
 /// two approvers, so no judgement is replaced that should have stood.
 #[must_use]
-pub fn same_approver(one: &Record, other: &Record) -> bool {
+pub fn same_reviewer(one: &Record, other: &Record) -> bool {
     match (one.signature(), other.signature()) {
-        (None, None) => same_name(one.approver(), other.approver()),
+        (None, None) => same_name(one.reviewer(), other.reviewer()),
         (Some(_), None) | (None, Some(_)) => false,
         (Some(_), Some(_)) => match (one.signer(), other.signer()) {
             (Some(a), Some(b)) => a.same_reviewer(b),
@@ -573,7 +573,7 @@ pub fn same_approver(one: &Record, other: &Record) -> bool {
 /// Who a review session is: the name it records under, and, when it signs
 /// what it records, who signs.
 ///
-/// A record is the session's own by the rule of [`same_approver`]: an
+/// A record is the session's own by the rule of [`same_reviewer`]: an
 /// unsigned session owns the unsigned records under its name, and a signed
 /// one the signed records whose certificate names the same reviewer, the
 /// same provider and the same account. A signed record is never an unsigned
@@ -611,7 +611,7 @@ impl<'a> Reviewing<'a> {
     #[must_use]
     pub fn owns(&self, record: &Record) -> bool {
         self.is(
-            record.approver(),
+            record.reviewer(),
             record.signature().is_some(),
             record.signer(),
         )
@@ -620,7 +620,7 @@ impl<'a> Reviewing<'a> {
     /// Whether the record on a part of the policy `record` is the
     /// session's own, by the same rule as [`Reviewing::owns`].
     #[must_use]
-    pub fn owns_part(&self, record: &crate::record::v3::PartRecord) -> bool {
+    pub fn owns_part(&self, record: &crate::record::part::PartRecord) -> bool {
         self.is(
             record.reviewer(),
             record.signature().is_some(),
@@ -754,7 +754,7 @@ struct InForce<'a> {
     releases_left_out: Vec<(&'a Record, Vec<LeftOut>)>,
 }
 
-/// The counting rule of format 2 over one argument and one set of records.
+/// The counting rule over one argument and one set of records.
 pub(crate) struct Counting<'a> {
     records: &'a [Record],
     phases: &'a PhaseOrder,
@@ -766,7 +766,7 @@ pub(crate) struct Counting<'a> {
     /// The holds that stop each node, as indices into `holds`: those in
     /// force on it that pass its `hold` rules.
     on: HashMap<String, Vec<usize>>,
-    /// The binds of a project of format 2 whose evidence is not imported:
+    /// The binds of a project whose evidence is not imported:
     /// hashed with their reference, they take no accept and no resolved,
     /// and only a dismissal agrees to one of them, on the con side.
     without_evidence: HashSet<String>,
@@ -884,7 +884,7 @@ impl<'a> Counting<'a> {
         for record in on_target {
             match last
                 .iter_mut()
-                .find(|earlier| same_approver(earlier, record))
+                .find(|earlier| same_reviewer(earlier, record))
             {
                 Some(earlier) => *earlier = record,
                 None => last.push(record),
@@ -899,7 +899,7 @@ fn acceptors(acceptances: &[&Record]) -> Vec<Acceptor> {
     acceptances
         .iter()
         .map(|record| Acceptor {
-            name: record.approver().to_owned(),
+            name: record.reviewer().to_owned(),
             signed: record.signature().is_some(),
             signer: record.signer().cloned(),
         })
@@ -1146,15 +1146,14 @@ mod tests {
 
     use crate::graph::Side;
     use crate::record::Target;
-    use crate::record::v2::Frontend;
-    use crate::record::v3::NodeFields;
+    use crate::record::node::{Frontend, NodeFields};
 
     const HELD_HASH: &str =
         "sha256:59481b66866b8ca5f21be852caa2f692a757841d5f58221fa189b2e12a6b42a5";
 
     /// A hold on the fiat `n0` with `ancestors` recorded above it.
     fn hold(ancestors: Vec<[String; 2]>) -> Record {
-        Record::new_v3(NodeFields {
+        Record::new(NodeFields {
             target: Target::new(Mode::Fiat, "n0").expect("a valid target"),
             view_hash: HELD_HASH.parse().expect("a valid digest"),
             side: Side::Pro,

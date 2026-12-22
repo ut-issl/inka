@@ -7,8 +7,7 @@ use std::path::PathBuf;
 use inka_core::argument::{Argument, load_argument};
 use inka_core::eval::{BlameReason, Evaluation, HoldStanding, evaluate};
 use inka_core::record::Timestamp;
-use inka_core::record::v2::{Frontend, Record};
-use inka_core::record::v3::NodeFields;
+use inka_core::record::node::{Frontend, NodeFields, Record};
 use inka_core::recording::{self, Operation};
 use inka_core::records::{self, RECORDS_DIR};
 use inka_core::review::{DecideError, Reviewer};
@@ -333,7 +332,7 @@ impl Project {
     /// instant of the project.
     pub fn append(&mut self, fields: NodeFields) -> Record {
         let timestamp = self.now();
-        let record = Record::new_v3(NodeFields {
+        let record = Record::new(NodeFields {
             timestamp,
             ..fields
         })
@@ -365,7 +364,7 @@ impl Project {
         reviewer: &str,
         operation: recording::PartOperation,
         replaced: recording::Replaced,
-    ) -> Result<inka_core::record::v3::PartRecord, DecideError> {
+    ) -> Result<inka_core::record::part::PartRecord, DecideError> {
         self.apply_on_part_signed(reviewer, None, operation, replaced)
     }
 
@@ -378,7 +377,7 @@ impl Project {
         device: Option<&inka_core::identity::Device>,
         operation: recording::PartOperation,
         replaced: recording::Replaced,
-    ) -> Result<inka_core::record::v3::PartRecord, DecideError> {
+    ) -> Result<inka_core::record::part::PartRecord, DecideError> {
         let timestamp = self.now();
         let argument = self.argument();
         let store = self.store();
@@ -404,7 +403,7 @@ impl Project {
         reviewer: &str,
         part: &str,
         replaced: recording::Replaced,
-    ) -> inka_core::record::v3::PartRecord {
+    ) -> inka_core::record::part::PartRecord {
         self.apply_on_part(
             reviewer,
             recording::PartOperation::Accept {

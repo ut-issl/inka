@@ -528,7 +528,7 @@ fn a_recording_server_refuses_to_listen_beyond_loopback() {
 fn a_recording_server_that_cannot_listen_registers_no_defeater() {
     use std::time::{Duration, Instant};
 
-    // Arrange: a project of format 2 with a defeater no record registers,
+    // Arrange: a project with a defeater no record registers,
     // and a port something else is listening on.
     let dir = tempfile::tempdir().expect("a temp dir creates");
     std::fs::write(
@@ -627,7 +627,7 @@ fn a_recording_server_says_who_it_records_as() {
 
 #[test]
 fn a_recording_server_names_the_record_file_the_reviewer_has() {
-    // Arrange: a project of format 2 in which `alice` has a record file.
+    // Arrange: a project in which `alice` has a record file.
     let dir = tempfile::tempdir().expect("a temp dir creates");
     std::fs::write(
         dir.path().join("inka.toml"),
@@ -698,7 +698,7 @@ fn an_assets_directory_that_is_not_there_is_reported() {
     );
 }
 
-/// A project of format 2 with a defeater no record registers.
+/// A project with a defeater no record registers.
 fn with_a_defeater() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("a temp dir creates");
     std::fs::write(
@@ -740,7 +740,7 @@ fn a_recording_server_on_a_device_with_a_certificate_signs_what_it_records() {
     );
     let text = std::fs::read_to_string(dir.path().join("records/iwata.jsonl"))
         .expect("the hold is written");
-    let record = serde_json::from_str::<inka_core::record::v2::Record>(text.trim_end())
+    let record = serde_json::from_str::<inka_core::record::node::Record>(text.trim_end())
         .expect("the line reads")
         .verified(&inka_core::identity::test_issuer::issuers())
         .expect("the line verifies");
@@ -795,7 +795,7 @@ fn a_server_started_without_as_records_as_the_reviewer_of_a_valid_certificate() 
     PageOf::open(&server).start();
     let text = std::fs::read_to_string(dir.path().join("records/iwata.jsonl"))
         .expect("the hold is written");
-    let record = serde_json::from_str::<inka_core::record::v2::Record>(text.trim_end())
+    let record = serde_json::from_str::<inka_core::record::node::Record>(text.trim_end())
         .expect("the line reads")
         .verified(&inka_core::identity::test_issuer::issuers())
         .expect("the line verifies");
@@ -982,7 +982,7 @@ fn a_session_in_the_terminal_and_under_serve_writes_the_same_records() {
         let text = std::fs::read_to_string(terminal.path().join("records/iwata.jsonl"))
             .expect("the records read");
         let line = text.lines().last().expect("the hold");
-        serde_json::from_str::<inka_core::record::v2::Record>(line)
+        serde_json::from_str::<inka_core::record::node::Record>(line)
             .expect("a record")
             .id()
             .to_string()

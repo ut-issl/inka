@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 
 /**
  * The policy page, against an `inka serve --as e2e` on a throwaway copy of
- * `e2e/fixtures/policy`: a project of format 3 whose policy no one has
+ * `e2e/fixtures/policy`: a project whose policy no one has
  * accepted. The tests share that one project and run in order.
  */
 

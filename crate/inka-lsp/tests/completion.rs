@@ -402,7 +402,7 @@ fn a_policy_tag_offers_the_policy_tags_when_the_argument_cannot_be_listed() {
 }
 
 #[test]
-fn until_in_a_project_of_format_3_offers_the_phases_of_its_policy_in_order() {
+fn until_offers_the_phases_of_the_policy_in_order() {
     // Arrange: the phases are in the policy that `[policy]` names.
     let (temp, uri) = project();
     std::fs::write(

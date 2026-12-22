@@ -3,8 +3,8 @@
 //!
 //! An acceptance binds to a node's local view — its own description, its
 //! deadline annotations, the comments attached to it and to its list
-//! entries, and the descriptions of its direct supporters and, in a project
-//! of format 2, of its direct defeaters; nothing deeper.
+//! entries, and the descriptions of its direct supporters and of its direct
+//! defeaters; nothing deeper.
 //! [`LocalView`](crate::hash::LocalView) is that content arranged for
 //! hashing. [`LocalContent`] is the same content arranged for reading, plus
 //! what a reader needs that the hash takes in another form or leaves out on

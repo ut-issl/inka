@@ -16,14 +16,14 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::counting::same_approver;
-use crate::record::v2::{Frontend, Record};
+use crate::counting::same_reviewer;
+use crate::record::node::{Frontend, Record};
 
 /// Who made a judgement, and the front end it was made in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Judge {
-    /// The reviewer name the record was made under: its `approver`.
+    /// The reviewer name the record was made under: its `reviewer`.
     pub reviewer: String,
     /// The display name its verified certificate holds; `null` when the
     /// record is not signed, or its signature was not verified. Such a
@@ -39,7 +39,7 @@ impl Judge {
     #[must_use]
     pub fn of(record: &Record) -> Self {
         Self {
-            reviewer: record.approver().to_owned(),
+            reviewer: record.reviewer().to_owned(),
             display_name: record
                 .signer()
                 .map(|signer| signer.display_name().to_owned()),
@@ -94,7 +94,7 @@ pub fn list(judges: &[Judge]) -> String {
 }
 
 /// Who made `records`, which are in stored order, as they are listed: one
-/// entry for each approver ([`same_approver`]) and front end, shown as the
+/// entry for each approver ([`same_reviewer`]) and front end, shown as the
 /// last of those records has it, sorted by reviewer name, then the signed
 /// before the unsigned, then by front end. A signed record and an unsigned one
 /// are never of one approver, so a name entered on both is listed twice: once
@@ -104,7 +104,7 @@ pub fn judges_of<'r>(records: impl Iterator<Item = &'r Record>) -> Vec<Judge> {
     let mut last: Vec<&Record> = Vec::new();
     for record in records {
         match last.iter_mut().find(|earlier| {
-            earlier.frontend() == record.frontend() && same_approver(earlier, record)
+            earlier.frontend() == record.frontend() && same_reviewer(earlier, record)
         }) {
             Some(earlier) => *earlier = record,
             None => last.push(record),
@@ -131,14 +131,13 @@ mod tests {
 
     use crate::graph::Side;
     use crate::record::Target;
-    use crate::record::v2::Label;
-    use crate::record::v3::NodeFields;
+    use crate::record::node::{Label, NodeFields};
     use crate::view::Mode;
 
     /// An unsigned hold of `fiat:leaf` by `approver`, made in `frontend`,
     /// saying `comment`.
     fn hold(approver: &str, frontend: Frontend, comment: &str) -> Record {
-        Record::new_v3(NodeFields {
+        Record::new(NodeFields {
             target: Target::new(Mode::Fiat, "leaf").expect("a valid target"),
             view_hash: format!("sha256:{}", "0".repeat(64))
                 .parse()

@@ -194,7 +194,7 @@ fn convert_through(
     let Some(section) = &argument.manifest.policy else {
         return Ok(Err(Failure::Refused(
             "the project has no policy: `inka policy accounts` converts the names in the roles \
-             of the policy that [policy] names in a project of format 3"
+             of the policy that [policy] names"
                 .to_owned(),
         )));
     };
@@ -492,7 +492,7 @@ mod tests {
     const ROLE: &str = "role lead { bob }\n";
     const CONVERTED: &str = "role lead {\n    // bob\n    id(github:42)\n}\n";
 
-    /// A project of format 3 whose policy names `bob` as its lead.
+    /// A project whose policy names `bob` as its lead.
     fn project() -> tempfile::TempDir {
         let dir = tempfile::TempDir::new().expect("create a temp dir");
         std::fs::write(dir.path().join("inka.toml"), MANIFEST).expect("the manifest");

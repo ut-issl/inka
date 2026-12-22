@@ -26,7 +26,7 @@ fn inka() -> Command {
 const ARGUMENT: &str = "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
      fiat leaf #power {\n    ```\n    the leaf is given\n    ```\n}\n";
 
-/// A project of format 3 with `ARGUMENT` under a policy of `rules`, formal
+/// A project with `ARGUMENT` under a policy of `rules`, formal
 /// as a first version, `leaf` accepted by `bob` on the command line.
 fn project(rules: &str) -> tempfile::TempDir {
     let dir = under(ARGUMENT, rules);
@@ -37,7 +37,7 @@ fn project(rules: &str) -> tempfile::TempDir {
     dir
 }
 
-/// A project of format 3 with `argument` under a policy of `rules`, made
+/// A project with `argument` under a policy of `rules`, made
 /// formal as a first version, with no record on a node yet.
 fn under(argument: &str, rules: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("a temp dir creates");
@@ -252,7 +252,7 @@ fn held_and_released(dir: &Path, target: &str) -> String {
 /// A project of [`TAGGED`] whose rules leave out what is not signed: an
 /// acceptance of each fiat, and a release of a hold on `leaf` and of one on
 /// `other`, the identifiers of which are returned in that order. `leaf` has
-/// lost `#mass` in the source since. In format 3 the tags of a node are in
+/// lost `#mass` in the source since. The tags of a node are in
 /// its hash, so the acceptance of `leaf` is of another content now: it no
 /// longer counts, and is not a record the filters leave out.
 fn tagged() -> (tempfile::TempDir, String, String) {

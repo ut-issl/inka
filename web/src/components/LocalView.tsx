@@ -43,7 +43,7 @@ import type { ReactNode } from 'react'
 import type { ChildrenContent } from '../generated/ChildrenContent'
 import type { LeftOutRecord } from '../generated/LeftOutRecord'
 import type { NodeData } from '../generated/NodeData'
-import { EVIDENCE_NOT_THERE } from '../model/format2'
+import { EVIDENCE_NOT_THERE } from '../model/review'
 import {
   blockedReason,
   childStatusDetail,

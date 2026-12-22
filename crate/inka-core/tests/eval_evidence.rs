@@ -15,8 +15,7 @@ use inka_core::graph::Side;
 use inka_core::hash::LocalView;
 use inka_core::manifest::PhasesSection;
 use inka_core::record::Target;
-use inka_core::record::v2::{Frontend, Label, Record};
-use inka_core::record::v3::NodeFields;
+use inka_core::record::node::{Frontend, Label, NodeFields, Record};
 use inka_core::records::Records;
 use inka_core::view::{ArgumentView, Evidence, EvidenceKind, Mode, NodeComments, ViewNode};
 
@@ -110,7 +109,7 @@ fn phases() -> PhasesSection {
 fn acceptance_for(body: &str, cases: &[&str]) -> Record {
     let interface = evidence::interface_hash(TEST_ID, body, cases);
     let view_hash = LocalView::bind(DESCRIPTION, None, interface).view_hash();
-    Record::new_v3(NodeFields {
+    Record::new(NodeFields {
         target: Target::new(Mode::Bind, BIND_ID).expect("a valid target"),
         view_hash,
         side: Side::Pro,

@@ -12,8 +12,7 @@ use std::path::{Path, PathBuf};
 use assert_cmd::Command;
 use inka_core::identity::Provider;
 use inka_core::identity::test_issuer::{self, Grant};
-use inka_core::record::v2::Record;
-use inka_core::record::v3::NodeFields;
+use inka_core::record::node::{NodeFields, Record};
 use predicates::prelude::*;
 use serde_json::Value;
 
@@ -111,7 +110,7 @@ fn an_acceptance_is_written_to_records_as_an_accept_or_a_resolved_by_the_side() 
         .success()
         .stdout("recorded resolved of fiat:doubt in records/alice.jsonl\n");
 
-    // Assert: records v3, unsigned, under `records/` and nowhere else.
+    // Assert: records, unsigned, under `records/` and nowhere else.
     assert!(!dir.path().join("approvals").exists());
     let records = lines(dir.path(), "alice");
     assert_eq!(records.len(), 2);
@@ -303,7 +302,7 @@ fn a_hold_on_a_text_that_stands_under_two_parents_is_recorded_as_two_and_says_so
 
     // Each is a hold of its own: releasing one leaves the other in force.
     let written = fs::read_to_string(dir.path().join("records/bob.jsonl")).expect("reads");
-    let first = serde_json::from_str::<inka_core::record::v2::Record>(
+    let first = serde_json::from_str::<inka_core::record::node::Record>(
         written.lines().next().expect("a line"),
     )
     .expect("a record")
@@ -505,7 +504,7 @@ fn accepting_everything_is_read_back_and_a_hold_stops_every_node_with_the_held_t
         .args(["leaf", "--hold", "--comment", "not given at all"])
         .assert()
         .success();
-    let hold = serde_json::from_str::<inka_core::record::v2::Record>(
+    let hold = serde_json::from_str::<inka_core::record::node::Record>(
         &lines(dir.path(), "bob")[0].to_string(),
     )
     .expect("the hold reads")
@@ -685,7 +684,7 @@ fn a_hold_outlives_an_edit_and_a_removal_and_ends_with_a_release() {
         .assert()
         .success();
     let hold = lines(dir.path(), "bob").remove(0);
-    let id = serde_json::from_str::<inka_core::record::v2::Record>(&hold.to_string())
+    let id = serde_json::from_str::<inka_core::record::node::Record>(&hold.to_string())
         .expect("the hold reads")
         .id()
         .to_string();
@@ -904,7 +903,7 @@ fn eval_and_review_show_each_name_as_it_was_entered_and_count_the_two_as_one_app
         ));
 }
 
-/// A project of format 2 whose argument is `argument`.
+/// A project whose argument is `argument`.
 fn project_with(argument: &str) -> tempfile::TempDir {
     let dir = project();
     fs::write(dir.path().join("argument/arg.inka"), argument).expect("writes");
@@ -1152,7 +1151,7 @@ fn a_node_no_objective_reaches_takes_no_record() {
 fn fields_of(record: &Record) -> NodeFields {
     NodeFields {
         signature: None,
-        ..record.v3_fields()
+        ..record.fields()
     }
 }
 
@@ -1177,7 +1176,7 @@ fn signed_accept(dir: &Path) -> Record {
 /// Writes `record` as the one line of its approver's file.
 fn write_alone(dir: &Path, record: &Record) {
     fs::write(
-        dir.join(format!("records/{}.jsonl", record.approver())),
+        dir.join(format!("records/{}.jsonl", record.reviewer())),
         format!("{}\n", serde_json::to_string(record).expect("JSON")),
     )
     .expect("the record writes");
@@ -1205,7 +1204,7 @@ fn a_signed_record_whose_signature_does_not_verify_is_rejected_with_the_file_and
     // Arrange: the signed accept with a comment added after it was signed.
     let dir = project();
     let record = signed_accept(dir.path());
-    let changed = Record::new_v3(NodeFields {
+    let changed = Record::new(NodeFields {
         comment: Some("added afterwards".to_owned()),
         signature: record.signature().cloned(),
         ..fields_of(&record)
@@ -1310,7 +1309,7 @@ fn as_may_repeat_the_name_of_the_certificate_and_names_no_one_else() {
         .success()
         .stderr("");
     let read = read_back(dir.path(), "iwata");
-    assert_eq!(read[0].approver(), "iwata");
+    assert_eq!(read[0].reviewer(), "iwata");
     assert!(read[0].signer().is_some());
 
     // Another name writes nothing.
@@ -1373,7 +1372,7 @@ fn with_no_certificate_as_writes_an_unsigned_record_and_says_nothing() {
         .stderr("");
 
     let read = read_back(dir.path(), "sato");
-    assert_eq!(read[0].approver(), "sato");
+    assert_eq!(read[0].reviewer(), "sato");
     assert!(read[0].signature().is_none());
 }
 

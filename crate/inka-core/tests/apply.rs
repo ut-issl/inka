@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 use inka_core::argument::{Argument, load_argument_with};
 use inka_core::graph::Side;
 use inka_core::hash::{LocalView, StoredView, ViewHash};
+use inka_core::record::Recorded;
 use inka_core::record::Timestamp;
-use inka_core::record::v2::{Frontend, Label, Record};
-use inka_core::record::v3::Recorded;
+use inka_core::record::node::{Frontend, Label, Record};
 use inka_core::records::StoreError;
 use inka_core::records::{self, Records, VIEWS_DIR};
 use inka_core::review::{self, DecideError, Expected, Operation, Refusal, Reviewer};
@@ -91,12 +91,12 @@ fn apply(
     )
 }
 
-/// The v2 records an operation that must be taken writes.
+/// The records on nodes an operation that must be taken writes.
 fn taken(storage: &InMemory, approver: &str, operation: Operation, second: u32) -> Vec<Record> {
     let shown = format!("{operation:?}");
     match apply(storage, approver, None, operation, second) {
         Ok(written) => written.into_nodes(),
-        other => panic!("{shown} writes v2 records, got {other:?}"),
+        other => panic!("{shown} writes records, got {other:?}"),
     }
 }
 
@@ -281,7 +281,7 @@ fn each_of_the_five_labels_is_recorded_through_the_function_that_applies_an_oper
         ("dave", &release),
     ] {
         assert_eq!(record.frontend(), Frontend::ReviewArgs, "{record:?}");
-        assert_eq!(record.approver(), approver);
+        assert_eq!(record.reviewer(), approver);
         assert_eq!(record.phase(), None);
         assert_eq!(record.signature(), None);
         assert!(
@@ -525,12 +525,10 @@ fn send(
 fn records_of(storage: &InMemory, approver: &str) -> Vec<Record> {
     lines(storage, approver)
         .iter()
-        .map(
-            |line| match Recorded::from_line(line).expect("a record v3") {
-                Recorded::Node(record) => record,
-                Recorded::Part(record) => panic!("a record on a node, got {record:?}"),
-            },
-        )
+        .map(|line| match Recorded::from_line(line).expect("a record") {
+            Recorded::Node(record) => record,
+            Recorded::Part(record) => panic!("a record on a node, got {record:?}"),
+        })
         .collect()
 }
 
@@ -1208,7 +1206,7 @@ fn a_hold_is_recorded_for_each_place_its_text_stands_so_that_no_parent_can_drop_
     );
     for record in &written {
         assert_eq!(record.label(), Label::Hold);
-        assert_eq!(record.approver(), "bob");
+        assert_eq!(record.reviewer(), "bob");
         assert_eq!(record.comment(), Some("not given"));
         assert_eq!(record.view_hash(), written[0].view_hash());
         assert_eq!(record.timestamp(), written[0].timestamp());

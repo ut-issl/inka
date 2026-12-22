@@ -8,8 +8,7 @@ mod support;
 use inka_core::graph::Side;
 use inka_core::identity::{self, Device, Issuers, Provider, SignatureError};
 use inka_core::record::Target;
-use inka_core::record::v2::{Frontend, Label, approver_name};
-use inka_core::record::v3::NodeFields;
+use inka_core::record::node::{Frontend, Label, NodeFields, reviewer_name};
 use inka_core::view::Mode;
 use inka_issuer::provider::Account;
 use inka_issuer::service::handle;
@@ -280,7 +279,7 @@ fn the_issuer_refuses_exactly_the_logins_inka_refuses_as_reviewer_names() {
         };
         assert_eq!(
             request::reviewer_name(&account).is_ok(),
-            approver_name(&login).is_ok(),
+            reviewer_name(&login).is_ok(),
             "{login}"
         );
     }
@@ -315,7 +314,7 @@ fn a_google_address_the_issuer_takes_is_a_name_inka_takes() {
         // What the issuer takes, inka takes; the issuer refuses more, as a
         // name that is no address.
         if request::reviewer_name(&account).is_ok() {
-            assert!(approver_name(address).is_ok(), "{address}");
+            assert!(reviewer_name(address).is_ok(), "{address}");
         }
     }
 }

@@ -32,7 +32,7 @@ const FIRST: &str = "role chief { carol }\nrole lead { alice }\n\n\
      accept policy {\n    require: role(chief)\n}\n\n\
      accept * #power {\n    require: role(lead)\n}\n";
 
-/// A project of format 3 with `ARGUMENT` under the policy `FIRST`, formal
+/// A project with `ARGUMENT` under the policy `FIRST`, formal
 /// as a first version.
 fn project() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("a temp dir creates");
@@ -408,7 +408,7 @@ fn several_versions_in_force_are_listed_and_none_is_chosen() {
 
 #[test]
 fn a_project_without_a_policy_and_flags_of_the_nodes_are_refused() {
-    // Arrange: a project of format 2.
+    // Arrange: a project that names no policy.
     let dir = tempfile::tempdir().expect("a temp dir creates");
     let path = dir.path();
     fs::write(
@@ -419,8 +419,7 @@ fn a_project_without_a_policy_and_flags_of_the_nodes_are_refused() {
     .expect("the manifest writes");
     fs::create_dir(path.join("argument")).expect("the argument directory creates");
     fs::write(path.join("argument").join("arg.inka"), ARGUMENT).expect("the argument writes");
-    let no_policy =
-        "error: the project has no policy: a part of the policy is recorded on in format 3 only\n";
+    let no_policy = "error: the project has no policy: there is no part of a policy to record on\n";
 
     // Act / Assert
     assert_eq!(refused(path, "carol", &["--list"]), no_policy);

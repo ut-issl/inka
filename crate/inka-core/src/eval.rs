@@ -53,7 +53,7 @@ use crate::judge::Judge;
 use crate::manifest::PhasesSection;
 use crate::policy::ast::Policy;
 use crate::policy::formal::{Formality, NotFormal, PartHold};
-use crate::record::v2::Label;
+use crate::record::node::Label;
 use crate::records::Records;
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
 
@@ -79,7 +79,7 @@ impl PhaseOrder {
     /// not listed in the order. A manifest the loader validated cannot trip
     /// this; a hand-built section can.
     pub fn new(phases: &PhasesSection) -> Result<Self, EvalError> {
-        // A project of format 3 without phases: no `until:` can be compared,
+        // A project without phases: no `until:` can be compared,
         // and `inka check` rejects every one.
         if phases.is_empty() {
             return Ok(Self {
@@ -567,7 +567,7 @@ pub enum EvalError {
 /// rule of [`crate::counting`], under which an acceptance is matched by kind
 /// and hash and a hold is in force until it is released.
 ///
-/// `policy` is the policy of a project of format 3 that names one: the
+/// `policy` is the policy of a project that names one: the
 /// acceptances that count for a node must then meet every rule of it that
 /// applies to the node. With `None`, or no rule applying, one acceptance
 /// from anyone is enough. The roles of a reviewer are read from the formal
@@ -695,7 +695,7 @@ struct EvidenceVerdict {
     reasons: Vec<BlameReason>,
     /// The evidence is not there: not imported, or not evaluated. A
     /// counterclaim that rests on it can still be defeated — by its
-    /// evidence once it is there, or in format 2 by a dismissal — so it is
+    /// evidence once it is there, or by a dismissal — so it is
     /// not one that nothing could defeat.
     not_there: bool,
 }
@@ -856,7 +856,7 @@ fn judge(
 /// fails loudly whether or not the evidence has been delivered. veriq
 /// references stay unevaluated.
 ///
-/// In a project of format 2 such a bind has a hash all the same, made with
+/// In a project such a bind has a hash all the same, made with
 /// its reference ([`LocalView::bind_without_evidence`]), so what is recorded
 /// on it is read: the holds in force on it, and a dismissal. A bind of the
 /// con side dismissed on that text, with no hold in force on it, is
@@ -944,7 +944,7 @@ fn missing(evidence: &EvidenceSet, target: &str) -> BlameReason {
     }
 }
 
-/// [`judge_bind`] for a bind of a project of format 2 whose evidence is not
+/// [`judge_bind`] for a bind of a project whose evidence is not
 /// imported: judged on the hash made with its reference. Its reasons are the
 /// holds in force on it, a deadline that has passed, then the evidence. A
 /// bind on veriq evidence too: it takes records, so past its deadline a
@@ -1059,14 +1059,13 @@ mod tests {
         crate::judge::Judge {
             reviewer: reviewer.to_owned(),
             display_name: None,
-            frontend: crate::record::v2::Frontend::Review,
+            frontend: crate::record::node::Frontend::Review,
         }
     }
 
     use crate::graph::EdgeKind;
     use crate::record::Target;
-    use crate::record::v2::{Frontend, Label, Record};
-    use crate::record::v3::NodeFields;
+    use crate::record::node::{Frontend, Label, NodeFields, Record};
     use crate::view::{Deadline, Evidence, EvidenceKind, NodeComments, ViewEdge};
 
     fn phases(current: &str) -> PhasesSection {
@@ -1145,7 +1144,7 @@ mod tests {
         label: Label,
         comment: Option<&str>,
     ) -> Record {
-        Record::new_v3(NodeFields {
+        Record::new(NodeFields {
             target: Target::new(kind, id).expect("a valid target"),
             view_hash: hash,
             side: Side::Pro,

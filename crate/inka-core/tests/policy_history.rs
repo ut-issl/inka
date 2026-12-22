@@ -18,15 +18,16 @@ use std::path::{Path, PathBuf};
 
 use inka_core::history::{RestsOn, What, check, check_since};
 use inka_core::identity::Issuers;
+use inka_core::record::Recorded;
 use inka_core::record::Timestamp;
-use inka_core::record::v2::{Frontend, Label};
-use inka_core::record::v3::{Part, PartFields, PartRecord, Recorded};
+use inka_core::record::node::{Frontend, Label};
+use inka_core::record::part::{Part, PartFields, PartRecord};
 use inka_core::recording::{PartOperation, Replaced};
 use inka_core::records;
 use inka_core::storage::{Committed, InMemory, Parent, Range, Step, WorkingTree};
 
 mod common;
-use common::format3::Project;
+use common::project::Project;
 
 /// `root` rests on `cell`.
 const ARGUMENT: &str = "\
@@ -64,7 +65,7 @@ accept fiat * {
 /// The files of one commit, each by the path the core forms for it.
 type Files = BTreeMap<PathBuf, Vec<u8>>;
 
-/// A project of format 3 with `ARGUMENT`, whose policy `FIRST` is formal as
+/// A project with `ARGUMENT`, whose policy `FIRST` is formal as
 /// a first version.
 fn founded() -> Project {
     let mut project = Project::new(&[ARGUMENT.to_owned()]);

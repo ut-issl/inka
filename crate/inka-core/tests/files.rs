@@ -11,7 +11,7 @@ use inka_core::identity::test_issuer::{self, Grant};
 use inka_core::identity::{Device, Issuers, Provider};
 use inka_core::queue::QueueChoice;
 use inka_core::record::Timestamp;
-use inka_core::record::v2::{Frontend, Record};
+use inka_core::record::node::{Frontend, Record};
 use inka_core::review;
 use inka_core::storage::{InMemory, WorkingTree};
 use inka_core::wire::{self, DecisionRequest, DecisionResponse};
@@ -19,9 +19,9 @@ use serde_json::{Value, json};
 
 /// The record on a node that `line` is.
 fn node_record(line: &str) -> Record {
-    match inka_core::record::v3::Recorded::from_line(line).expect("a record") {
-        inka_core::record::v3::Recorded::Node(record) => record,
-        inka_core::record::v3::Recorded::Part(record) => {
+    match inka_core::record::Recorded::from_line(line).expect("a record") {
+        inka_core::record::Recorded::Node(record) => record,
+        inka_core::record::Recorded::Part(record) => {
             panic!("a record on a node, got {record:?}")
         }
     }
@@ -346,7 +346,7 @@ fn a_decision_made_in_the_browser_names_the_browser_and_writes_what_serve_writes
 #[test]
 fn a_session_started_in_the_browser_names_the_browser_in_its_holds() {
     // Arrange
-    let dir = format_2_with_a_new_defeater();
+    let dir = holds_with_a_new_defeater();
     let files = files_of(dir.path());
 
     // Act
@@ -481,7 +481,7 @@ fn a_session_under_a_certificate_alone_decides_as_the_device_does_and_the_key_co
     let signature = record.signature().expect("addressed to the key");
     assert_eq!(signature.key_id, device.key_id());
     assert_eq!(signature.sig, inka_core::identity::UNSIGNED_SIG);
-    let signed = device.sign(record.v3_fields()).expect("the key signs");
+    let signed = device.sign(record.fields()).expect("the key signs");
     assert_eq!(signed.id(), record.id(), "signing keeps the identifier");
 
     let on_disk = fs::read_to_string(dir.path().join(path)).expect("the record file");
@@ -544,7 +544,7 @@ fn a_session_under_a_certificate_alone_started_once_returns_its_registrations() 
         1_797_292_800,
     )
     .expect("the certificate holds");
-    let dir = format_2_with_a_new_defeater_and_a_new_place();
+    let dir = holds_with_a_new_defeater_and_a_new_place();
 
     // Act: the start that does not ask to pause.
     let started = review::start_session(
@@ -566,7 +566,7 @@ fn a_session_under_a_certificate_alone_started_once_returns_its_registrations() 
 
 #[test]
 fn a_certificate_alone_registers_a_defeater_whose_hold_rule_keeps_signed_holds() {
-    // Arrange: a project of format 3 whose policy keeps only signed holds
+    // Arrange: a project whose policy keeps only signed holds
     // on its defeater, which no record registers.
     let files: Files = [
         (
@@ -624,7 +624,7 @@ fn a_certificate_alone_registers_a_defeater_whose_hold_rule_keeps_signed_holds()
     assert_eq!(drafted.holds, signed.holds);
     assert!(drafted.more);
 
-    // What is drafted is the record v3 of the project's format, waiting
+    // What is drafted is the record, waiting
     // for its signature; signed by the key, it is the line the device
     // writes.
     let lines = |started: &files::Started| -> Vec<String> {
@@ -637,7 +637,7 @@ fn a_certificate_alone_registers_a_defeater_whose_hold_rule_keeps_signed_holds()
     let completed: Vec<String> = lines(&drafted)
         .iter()
         .map(|line| {
-            let draft = inka_core::record::v3::node_from_line(line)
+            let draft = inka_core::record::node_from_line(line)
                 .expect("a record")
                 .expect("on a node");
             assert_eq!(
@@ -761,7 +761,7 @@ fn the_unsigned_record_signed_with_the_key_is_the_record_the_key_writes() {
         .expect("a line");
     let record = node_record(unsigned_line);
     assert!(record.signature().is_none());
-    let mut fields = record.v3_fields();
+    let mut fields = record.fields();
     fields.signature = None;
     let signed = device.sign(fields).expect("the key signs");
 
@@ -776,7 +776,7 @@ fn the_unsigned_record_signed_with_the_key_is_the_record_the_key_writes() {
     // them, it is the same line.
     let read = node_record(signed_line);
     assert!(read.signature().is_some());
-    let again = Record::new_v3(read.v3_fields()).expect("the fields make a record");
+    let again = Record::new(read.fields()).expect("the fields make a record");
     assert_eq!(again.signature(), read.signature());
     assert_eq!(
         serde_json::to_string(&again).expect("a record serializes"),
@@ -818,10 +818,10 @@ fn copy_of_e2e(name: &str) -> tempfile::TempDir {
     dir
 }
 
-/// A copy of the fixture `format-2` of the Web UI's end-to-end tests with a
+/// A copy of the fixture `holds` of the Web UI's end-to-end tests with a
 /// second defeater on its root, which no record registers.
-fn format_2_with_a_new_defeater() -> tempfile::TempDir {
-    let dir = copy_of_e2e("format-2");
+fn holds_with_a_new_defeater() -> tempfile::TempDir {
+    let dir = copy_of_e2e("holds");
     let file = dir.path().join("argument/review.inka");
     let text = fs::read_to_string(&file).expect("the argument reads");
     let more = text.replace("defeaters: doubt\n", "defeaters: doubt, worry\n")
@@ -831,11 +831,11 @@ fn format_2_with_a_new_defeater() -> tempfile::TempDir {
     dir
 }
 
-/// [`format_2_with_a_new_defeater`], with `ground`, which a hold of the
+/// [`holds_with_a_new_defeater`], with `ground`, which a hold of the
 /// fixture holds under the root, listed under a second objective too: a
 /// place that hold does not reach, beside a defeater no record registers.
-fn format_2_with_a_new_defeater_and_a_new_place() -> tempfile::TempDir {
-    let dir = format_2_with_a_new_defeater();
+fn holds_with_a_new_defeater_and_a_new_place() -> tempfile::TempDir {
+    let dir = holds_with_a_new_defeater();
     let file = dir.path().join("argument/review.inka");
     let text = fs::read_to_string(&file).expect("the argument reads");
     let more = text.clone()
@@ -857,7 +857,7 @@ fn changed_on_disk(dir: &Path, before: &Files) -> Files {
 #[test]
 fn the_start_of_a_session_on_the_files_writes_what_it_writes_on_the_disk() {
     let mut placed = 0;
-    for dir in [copy_of("review-loop"), format_2_with_a_new_defeater()] {
+    for dir in [copy_of("review-loop"), holds_with_a_new_defeater()] {
         // Arrange
         let files = files_of(dir.path());
 
@@ -909,7 +909,7 @@ fn a_start_under_a_certificate_alone_covers_on_the_start_made_again() {
         1_797_292_800,
     )
     .expect("the certificate holds");
-    let dir = format_2_with_a_new_defeater_and_a_new_place();
+    let dir = holds_with_a_new_defeater_and_a_new_place();
     let files = files_of(dir.path());
     let start = |files: &Files| {
         files::start(
@@ -938,7 +938,7 @@ fn a_start_under_a_certificate_alone_covers_on_the_start_made_again() {
                             signature.sig == inka_core::identity::UNSIGNED_SIG
                         }) {
                             serde_json::to_string(
-                                &device.sign(record.v3_fields()).expect("the key signs"),
+                                &device.sign(record.fields()).expect("the key signs"),
                             )
                             .expect("a record serializes")
                         } else {
@@ -989,7 +989,7 @@ fn a_start_under_a_certificate_alone_covers_on_the_start_made_again() {
 fn a_start_names_the_file_it_appends_to_as_the_store_it_writes_through_has_it() {
     // Arrange: a store that holds the approver's file under another spelling,
     // in memory only, so that the disk has nothing to say about it.
-    let dir = format_2_with_a_new_defeater();
+    let dir = holds_with_a_new_defeater();
     let root = Path::new("project");
     let storage = InMemory::new();
     for (path, content) in files_of(dir.path()) {
@@ -1029,7 +1029,7 @@ fn a_start_under_a_certificate_alone_signed_by_the_key_is_what_the_device_writes
         1_797_292_800,
     )
     .expect("the certificate holds");
-    let dir = format_2_with_a_new_defeater();
+    let dir = holds_with_a_new_defeater();
     let files = files_of(dir.path());
 
     // Act
@@ -1077,7 +1077,7 @@ fn a_start_under_a_certificate_alone_signed_by_the_key_is_what_the_device_writes
                     .signature()
                     .is_some_and(|signature| signature.sig == inka_core::identity::UNSIGNED_SIG)
                 {
-                    serde_json::to_string(&device.sign(record.v3_fields()).expect("the key signs"))
+                    serde_json::to_string(&device.sign(record.fields()).expect("the key signs"))
                         .expect("a record serializes")
                 } else {
                     line.to_owned()
@@ -1606,7 +1606,7 @@ fn the_check_of_one_step_finds_a_line_a_parent_holds_and_the_tip_lacks() {
 
 #[test]
 fn the_check_of_one_step_is_of_the_records_alone_and_says_nothing_of_the_versions_of_a_policy() {
-    // Arrange: a project of format 3 as a page reads it, with the store of
+    // Arrange: a project as a page reads it, with the store of
     // its tip and of the parent of the tip, which holds a line the tip
     // lacks. A page hands over what the commits hold under the store of
     // records alone: no manifest, no policy file.

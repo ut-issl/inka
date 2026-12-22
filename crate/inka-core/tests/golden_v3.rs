@@ -1,8 +1,8 @@
 //! Replays the frozen v3 hash vectors.
 //!
-//! The vectors under `tests/golden/hash/v3/` freeze the layout a project of
-//! format 3 hashes under, as those under `tests/golden/hash/v2/` freeze the
-//! layout of format 2 (see `golden_v2.rs`): every acceptance names a hash, so
+//! The vectors under `tests/golden/hash/v3/` freeze the layout a project
+//! hashes under, as those under `tests/golden/hash/v2/` froze the layout of
+//! format 2, which is no longer computed: every acceptance names a hash, so
 //! a failure here is never fixed by updating a file. Either the change that
 //! caused it is wrong, or the layout moves on as a parallel layout with its
 //! own domain tags and its own vector directory.
@@ -217,7 +217,7 @@ fn local_view<'a>(
     local
         .with_comments(comments)
         .with_defeaters(contracts(&vector.defeaters))
-        .in_v3(vector.tags.iter().map(String::as_str))
+        .with_tags(vector.tags.iter().map(String::as_str))
 }
 
 #[test]

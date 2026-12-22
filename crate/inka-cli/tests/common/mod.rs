@@ -147,7 +147,7 @@ pub fn valid_device(reviewer: &str) -> tempfile::TempDir {
     device(reviewer, 0, u64::MAX)
 }
 
-/// Makes the policy of the project of format 3 at `dir` formal as a first
+/// Makes the policy of the project at `dir` formal as a first
 /// version: `founder` accepts each of its parts, under no policy, as the
 /// front ends will record it. Until then `inka eval` reports the policy as
 /// not accepted, and no record gives its reviewer a role.
@@ -156,7 +156,7 @@ pub fn found_policy(dir: &Path, founder: &str) {
     found_parts(dir, founder, usize::MAX);
 }
 
-/// Accepts the first `count` parts of the policy of the project of format 3
+/// Accepts the first `count` parts of the policy of the project
 /// at `dir` as `founder`, under no policy: a first version on its way to
 /// being formal.
 #[allow(dead_code)]
@@ -170,8 +170,8 @@ pub fn found_parts(dir: &Path, founder: &str, count: usize) {
     );
 }
 
-/// `reviewer` accepts parts of the policy in the file of the project of
-/// format 3 at `dir`: of the parts `parts`, every part when none is named,
+/// `reviewer` accepts parts of the policy in the file of the project at
+/// `dir`: of the parts `parts`, every part when none is named,
 /// the first `count`. The records state `replaced` as the version the
 /// policy in the file replaces.
 #[allow(dead_code)]
@@ -199,7 +199,7 @@ pub fn accept_parts(
         approver: founder,
         phase: &argument.manifest.phases.current,
         policy_canonical: Some(policy),
-        frontend: inka_core::record::v2::Frontend::Review,
+        frontend: inka_core::record::node::Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,
     };

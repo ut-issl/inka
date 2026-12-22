@@ -20,8 +20,8 @@ test("the native build wrote every fixture", () => {
   expect(fixtures).toEqual([
     "aocs",
     "dogfood",
-    "format-2",
-    "format-2-new-defeater",
+    "holds",
+    "holds-new-defeater",
     "hostile",
     "review-loop",
   ]);
@@ -80,7 +80,7 @@ describe.each(fixtures)("%s", (fixture) => {
     });
   }
 
-  test.runIf(fixture === "format-2-new-defeater")("a start places a hold on the new defeater", () => {
+  test.runIf(fixture === "holds-new-defeater")("a start places a hold on the new defeater", () => {
     const said = JSON.parse(text(join(dir, "start-e2e", "started.json")));
     expect(said.holds).toEqual([{ covering: false, target: "fiat:worry" }]);
     expect(said.failed).toBeNull();
