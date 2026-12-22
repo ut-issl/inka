@@ -709,7 +709,7 @@ fn namespaced_project(rules: &str) -> Project {
     }
     fs::write(
         project.dir.path().join("inka.toml"),
-        "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n[evidence]\n\
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n[evidence]\n\
          files = [\"evidence.json\"]\n\n[policy]\nfile = \"project.inkapolicy\"\n",
     )
     .expect("the manifest writes");
