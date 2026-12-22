@@ -263,12 +263,12 @@ bind actuator_authority_ok {
 - A bind whose evidence is not imported — no imported test evidence provides
   its test, the project imports no test evidence at all, or its veriq evidence
   is not evaluated — is hashed with its
-  reference in place of its interface (see [Hashing](#hashing-v2)), so records
+  reference in place of its interface (see [Hashing](#hashing-v3)), so records
   can be made on it as on any other node. It takes a hold and an abstain, on
   either side, so it is registered as a defeater like any other from the
   moment a `defeaters:` list names it. It takes no `accept` and no
   `resolved`: until the evidence is there, there is nothing to agree to. On
-  the con side it takes a `dismiss` (see [Records](#records-v2)), which sets
+  the con side it takes a `dismiss` (see [Records](#records-v3)), which sets
   the counterclaim aside because its evidence cannot be gathered. Such a bind
   is no `check` error, on either side: eval says a pro-side one is not
   established, and a con-side one stands until it is dismissed or its
@@ -310,7 +310,7 @@ bind actuator_authority_ok {
   has no default.
 - The argument is read by convention: every `*.inka` under `argument/`.
 - Records live under `records/`: one `<name>.jsonl` per reviewer, the
-  stored local views in `views/` (see [Records](#records-v2)), and the
+  stored local views in `views/` (see [Records](#records-v3)), and the
   stored versions of the policy in `policies/` (see
   [Records v3](#records-v3)). The repository
   holds no table of keys: whose key a record was signed with is carried by the
@@ -428,81 +428,28 @@ Limits:
 - On Windows a file that another program holds open in a way that forbids
   replacing it is not replaced: the write fails with that file as it was.
 
-## Hashing (v2)
+## Hashing (v3)
 
-The hash v2 is the layout of format 2. inka no longer computes it: no project is
-read as format 2, and no record that is read refers to a hash v2. Its vectors
-under `tests/golden/hash/v2/` stay as they were frozen, and nothing replays
-them. The layout is described here because the hash v3 is defined as the hash
-v2 with what the next section adds.
+The hash v3 is the layout every project is hashed under.
 
 - Normalization of a rendered description, in order: NFC; CRLF/CR→LF; strip
   per-line trailing whitespace; drop leading/trailing blank lines; strip common
   space indent; join with `\n`. Idempotent. Internal newlines and spacing are
   contract content (near-verbatim; no markdown-AST normalization).
-- Annotation canonical form: `key:value` strings sorted by key
-  (e.g. `["promote:bind", "until:M3"]`).
-- Comment canonical form: one `anchor:text` string per anchor of the node that
-  carries a comment, sorted bytewise, where the anchor is `block` or the
-  property name (`supporters` / `defeaters` / `test` / `veriq` / `until` /
-  `promote`) and the text is the merged comment text (e.g. `["block:shared with
-  momentum_ok", "until:awaiting the mass-properties test"]`). Comments on list
-  entries are not in this list; they travel with the entry.
-- List entry: the listed node's normalized description followed by the comment
-  on that entry (empty when there is none), each as a field. An entry of
-  `supporters:` and an entry of `defeaters:` have the same form.
-- Framing: every field is u64-LE length-prefixed; lists carry a u64-LE element
-  count. Domain tags: `inka:objective:v2` / `inka:structure:v2` /
-  `inka:fiat:v2` / `inka:bind:v2`. A list of entries is sorted by description,
-  then by comment, bytewise.
-  - objective = tag ‖ desc ‖ annotations ‖ comments ‖ supporter entries ‖
-    defeater entries
-  - structure = tag ‖ desc ‖ annotations ‖ comments ‖ supporter entries ‖
-    defeater entries
-  - fiat = tag ‖ desc ‖ annotations ‖ comments ‖ defeater entries
-  - bind = tag ‖ desc ‖ annotations ‖ comments ‖ interface ‖ assumption list
-    (empty until assumption aggregation lands; the slot exists so filling it
-    later is not a layout change) ‖ defeater entries
-
-    The interface is the interface hash, its raw 32 bytes as a field, when the
-    bind's evidence is imported. When it is not, the interface is an empty
-    field followed by the kind of the reference (`test` or `veriq`) and the
-    reference string, each as a field. An interface hash is never empty, so
-    the two forms never give the same bytes, and the bind has another hash
-    once its evidence is imported. The vectors
-    `tests/golden/hash/v2/bind-without-test-evidence.toml` and
-    `bind-without-veriq-evidence.toml` fix this form, with the reference
-    under `[evidence]` in place of `interface_hash`, and
-    `tests/golden/record/v2/dismiss.toml` is a `dismiss` on the first.
-- Excluded from hashes: IDs, tags, file comments, the `test:` / `veriq:`
-  reference string of a bind whose evidence is imported, and the side of the
-  node. Included: deadline annotations and every
-  other comment. Interpolation happens before normalization and hashing —
-  hashes never see placeholders.
-- Consequences of the layout: adding a defeater to a node changes that node's
-  hash only; editing a defeater's description changes the defeater's hash and
-  the hash of each node that lists it. In both cases the parents of the listing
-  node keep their hashes.
-- The v1 vectors stay in their directory, frozen. No record refers to a v1
-  hash.
-
-## Hashing (v3)
-
-Format 3 uses the hash v3. It is the hash v2 with the tags of the node and
-the items it refers to added.
-
-- Rules of a policy select nodes by tag, so the tags of a node decide what it
-  needs. Outside the hash, a tag could be removed while every acceptance stays.
-- Tag canonical form: the tag names without `#`, sorted bytewise, as a list.
-  A policy reads the tags of a node as a set, so a tag written twice on one
-  block is a `check` error, at the second occurrence, and the list never
-  holds a name twice.
 - References. A `{@id}` in a description, or in the body of an item, expands
   to the display name of the item before normalization, as `{$var}` does, so
   the hash never sees a reference. References are found in the text as
   written, and expanded in the same single pass as values: a `{@id}` inside
   the value of a `{$var}` is literal text, and so is a `{$var}` or a `{@id}`
   inside a display name.
+- Annotation canonical form: `key:value` strings sorted by key
+  (e.g. `["promote:bind", "until:M3"]`).
+- Tag canonical form: the tag names without `#`, sorted bytewise, as a list.
+  Rules of a policy select nodes by tag, so the tags of a node decide what it
+  needs. Outside the hash, a tag could be removed while every acceptance stays.
+  A policy reads the tags of a node as a set, so a tag written twice on one
+  block is a `check` error, at the second occurrence, and the list never
+  holds a name twice.
 - Items. The items of a node are written as a table and the references as
   positions in it, so that which item stands at which place is part of the
   hash — two items with the same display name cannot be swapped unseen — and
@@ -525,9 +472,20 @@ the items it refers to added.
   - `items` in the layout below is the table, written as a list of entries,
     followed by that list of positions. Ids and tags of items are not in it,
     so renaming an item changes no hash.
-- Framing as in v2, with the domain tags `inka:objective:v3` /
-  `inka:structure:v3` / `inka:fiat:v3` / `inka:bind:v3`, and the tags and the
-  items after the annotations:
+- Comment canonical form: one `anchor:text` string per anchor of the node that
+  carries a comment, sorted bytewise, where the anchor is `block` or the
+  property name (`supporters` / `defeaters` / `test` / `veriq` / `until` /
+  `promote`) and the text is the merged comment text (e.g. `["block:shared with
+  momentum_ok", "until:awaiting the mass-properties test"]`). Comments on list
+  entries are not in this list; they travel with the entry.
+- List entry: the listed node's normalized description followed by the comment
+  on that entry (empty when there is none), each as a field. An entry of
+  `supporters:` and an entry of `defeaters:` have the same form.
+- Framing: every field is u64-LE length-prefixed; lists carry a u64-LE element
+  count. Domain tags: `inka:objective:v3` / `inka:structure:v3` /
+  `inka:fiat:v3` / `inka:bind:v3`. A list of entries is sorted by description,
+  then by comment, bytewise. The tags and the items come after the
+  annotations:
   - objective = tag ‖ desc ‖ annotations ‖ tags ‖ items ‖ comments ‖ supporter
     entries ‖ defeater entries
   - structure = tag ‖ desc ‖ annotations ‖ tags ‖ items ‖ comments ‖ supporter
@@ -535,9 +493,29 @@ the items it refers to added.
   - fiat = tag ‖ desc ‖ annotations ‖ tags ‖ items ‖ comments ‖ defeater
     entries
   - bind = tag ‖ desc ‖ annotations ‖ tags ‖ items ‖ comments ‖ interface ‖
-    assumption list ‖ defeater entries, the interface as in v2
-- The tags enter the node's own hash only. A list entry is still the listed
-  node's description and the comment on the entry, so adding or removing a tag
+    assumption list (empty until assumption aggregation lands; the slot
+    exists so filling it later is not a layout change) ‖ defeater entries
+
+    The interface is the interface hash, its raw 32 bytes as a field, when the
+    bind's evidence is imported. When it is not, the interface is an empty
+    field followed by the kind of the reference (`test` or `veriq`) and the
+    reference string, each as a field. An interface hash is never empty, so
+    the two forms never give the same bytes, and the bind has another hash
+    once its evidence is imported. The vectors
+    `tests/golden/hash/v3/bind-without-test-evidence.toml` and
+    `bind-without-veriq-evidence.toml` fix this form, with the reference
+    under `[evidence]` in place of `interface_hash`.
+- Excluded from hashes: the IDs of nodes, the ids and tags of items, file
+  comments, the `test:` / `veriq:` reference string of a bind whose evidence
+  is imported, and the side of the node. Included: the tags of the node,
+  deadline annotations and every other comment. Interpolation happens before
+  normalization and hashing — hashes never see placeholders.
+- Consequences of the layout: adding a defeater to a node changes that node's
+  hash only; editing a defeater's description changes the defeater's hash and
+  the hash of each node that lists it. In both cases the parents of the listing
+  node keep their hashes.
+- The tags enter the node's own hash only. A list entry is the listed node's
+  description and the comment on the entry, so adding or removing a tag
   changes the hash of that node and of no other.
 - Two nodes with the same text and different tags have different hashes, and
   do not share their acceptances.
@@ -549,16 +527,24 @@ the items it refers to added.
   changes, besides, the description of every node whose own description refers
   to it, and so the hash of each node that lists such a node, as editing the
   description would.
-- The vectors live in `tests/golden/hash/v3/`. The v2 vectors stay as they
-  are.
+- The vectors live in `tests/golden/hash/v3/`.
 
-## Records (v2)
+## Hashing (v2)
 
-The record v2 is the layout of format 2. inka no longer reads or writes it: a
-line of it is refused, as [Records (v3)](#records-v3) says. Its vectors under
-`tests/golden/record/v2/` stay as they were frozen, and nothing replays them.
-The layout is described here because the record v3 is defined as the record
-v2 with the differences the next section lists.
+The hash v2 is the layout of format 2. inka no longer computes it: no project is
+read as format 2, and no record that is read refers to a hash v2. It is the
+hash v3 without the tags and the items, under the domain tags
+`inka:objective:v2` / `inka:structure:v2` / `inka:fiat:v2` / `inka:bind:v2`.
+
+- The v2 vectors stay under `tests/golden/hash/v2/` as they were frozen, and
+  nothing replays them.
+- The v1 vectors stay in their directory, frozen. No record refers to a v1
+  hash.
+
+## Records (v3)
+
+The record v3 is the record every project reads and writes. A record is on a
+node or on a *part* of the policy.
 
 - Labels. Five state a judgement. `accept` and `resolved` agree to the shape
   of the argument in the local view — it fails to stand if one of its
@@ -573,11 +559,11 @@ v2 with the differences the next section lists.
   sixth, `release`, states no judgement: it ends the hold it refers to. An
   *acceptance* is an accept or a resolved; a dismiss counts as a resolved does
   (see [Evaluation semantics](#evaluation-semantics)).
-- Fields: `v` (=2), `target` (`"<kind>:<id>"`, kind ∈ objective | structure |
+- Fields: `v` (=3), `target` (`"<kind>:<id>"`, kind ∈ objective | structure |
   bind | fiat; where the record was addressed when it was written),
-  `view_hash` (`"sha256:<hex>"`), `side` (pro | con, as it was when the
-  record was written), `label` (accept | resolved | hold | abstain | dismiss |
-  release),
+  `view_hash` (`"sha256:<hex>"`; on a node, a hash v3), `side` (pro | con, as
+  it was when the record was written), `label` (accept | resolved | hold |
+  abstain | dismiss | release),
   `comment`, `re` (the identifier of the hold a release ends, or of the hold an
   abstain declines to judge; required on a release, otherwise `null` unless the
   abstain is on a hold), `ancestors` (the edges above the target when the
@@ -585,7 +571,7 @@ v2 with the differences the next section lists.
   that listed the target up to the roots; a hold that covers a place another
   hold does not reach records the edges above every node of its text, see
   [Recording](#recording)), `tags` (the tags
-  the target carried then), `approver`, `timestamp` (RFC3339 UTC; eval reads
+  the target carried then), `reviewer`, `timestamp` (RFC3339 UTC; eval reads
   it only to compare it with the validity of the record's certificate, never
   with a clock), `phase` (current phase at the time of the
   record), `until` (reviewer-side reservation), `policy_hash`, `frontend`
@@ -595,6 +581,36 @@ v2 with the differences the next section lists.
   unsigned record. A
   release and an abstain with `re` carry the `target`, `view_hash` and `side`
   of the hold they refer to.
+- A record can target a *part* of the policy (see
+  [Policy language](policy-language.md), Reviewing the policy): the target is
+  `"policy:<part>"`, where the part is `role:<name>`, `phases`, `current`,
+  `list`, or `rule:<heading>` with the heading in its canonical text, and the
+  view hash is the hash of the part. A record on a part has `side`,
+  `ancestors` and `tags` empty (`null`, `[]`, `[]`), and its labels are
+  `accept`, `hold`, `abstain` and `release`. An accept, a hold and an abstain
+  name the part, so the policy has exactly one part of that name when they
+  are written: two rules under one heading, which `inka check` reports, have
+  one name, and a record on it is refused. A release and an abstain of a
+  hold name the hold by its record id, and are not.
+- `phase`: the `current` of the policy when the record was written, and
+  `null` when the project has no phases — it has no policy, or its policy
+  declares no `phases`. A project without phases records like any other,
+  with `phase` `null`.
+- `policy_hash`: on a record on a node, the hash of the version of the policy
+  in the file when it was written. On a record on a part of the version in
+  the file: while that version is not formal, the hash of the version that is
+  being replaced; once it is formal, the hash of that version itself. Which
+  version is being replaced is stated by whoever records, and found by
+  nothing: a record is refused unless the version stated is formal (see
+  [Policy language](policy-language.md), Reviewing the policy). A release or
+  an abstain of a hold on a part names a version by the same rule, and does
+  not copy the hash of the hold: while the version in the file when it is
+  written is not formal, it names the formal version its writer states as
+  replaced, and once the version in the file is formal, that version itself.
+  Either may be the version the hold names or another one. It is `null` when
+  there is no such version: in a project without a policy, and on the records
+  written on the parts of a first version or a restart before it is formal.
+  The roles of the record's reviewer are read from that version.
 - Canonical bytes: sorted-key compact JSON of the record minus `sig` and
   `cert`; absent optional fields serialize as `null`. The identifier of a
   record is the SHA-256 of these bytes, signed or not, and the signature is
@@ -603,7 +619,7 @@ v2 with the differences the next section lists.
   not part of it, and `key_id` ties the record to its certificate. Lines with
   the same identifier are one record: they count once, and a release that
   names the identifier ends that one hold.
-  `frontend` and `approver` are among the signed bytes, so neither can be
+  `frontend` and `reviewer` are among the signed bytes, so neither can be
   rewritten on a signed record.
 - Signature: `sig` is an SSH signature (sshsig) over the canonical bytes, by
   the ed25519 key that `cert` certifies, under the namespace
@@ -622,67 +638,32 @@ v2 with the differences the next section lists.
 - jsonl, append-only, one file per reviewer (`records/<name>.jsonl`);
   a malformed line fails loudly with file and line; unknown fields are
   rejected. v1 records are not read: there is no compatibility with them.
+- No record v2 is read. A store that holds one is refused when it is read,
+  with the file and the line: the error says that format 3 reads no record
+  v2, that the old records and stored views under `records/` are removed,
+  and that the argument is reviewed again with `inka review`. A stored view
+  without `tags` is one of the hash v2, which only a record v2 names:
+  `inka check` reports it, by its file, as one to remove with the old
+  records. Both end with the page that says how to move a project.
 - A line, once written, is never changed or removed. Renaming a block changes
   the argument source only: no record line is rewritten and none is added.
-- Stored local views. Writing a record also writes the local view it refers to,
-  to `records/views/<hash in hex>.json`. The file holds the components the
-  hash is computed from — the kind, which selects the domain tag; the node's
-  own description, deadline annotations and comments; the description and
-  comment of each supporter and defeater entry; a bind's interface hash, or,
-  for a bind whose evidence is not imported, the kind and the string of its
-  reference under `evidence` — so
-  the hash recomputed from a file equals its name.
+- Stored local views. Writing a record on a node also writes the local view
+  it refers to, to `records/views/<hash in hex>.json`. The file holds the
+  components the hash is computed from — the kind, which selects the domain
+  tag; the node's own description, deadline annotations and comments; the
+  description and comment of each supporter and defeater entry; a bind's
+  interface hash, or, for a bind whose evidence is not imported, the kind and
+  the string of its reference under `evidence`; and the tags and the item
+  table and positions of the node, for a figure the digest of its image, not
+  the image — so the hash recomputed from a file equals its name. The tags
+  are under the key `tags`, in their canonical form: the names without `#`,
+  sorted bytewise. The key is there on every stored view of the hash v3, as
+  `[]` when the node has no tags, and on no stored view of the hash v2: its
+  presence is what says the view is of the layout v3. The keys of the item
+  table and positions sit beside it.
   The directory is add-only, and eval does not read it. The stored text
   contains values after interpolation; removing them from the argument does
   not remove them from the store.
-
-## Records (v3)
-
-Format 3 uses the record v3. It is the record v2, with these differences.
-
-- `v` is 3. A record on a node refers to a hash v3.
-- The field `approver` is named `reviewer`. Record v2 keeps `approver`, which
-  its golden vectors fix. Where this document speaks of the `approver` of a
-  record — the signed bytes, the principal of the certificate, who made a
-  judgement — a record v3 reads `reviewer`.
-- A record can target a *part* of the policy (see
-  [Policy language](policy-language.md), Reviewing the policy): the target is
-  `"policy:<part>"`, where the part is `role:<name>`, `phases`, `current`,
-  `list`, or `rule:<heading>` with the heading in its canonical text, and the
-  view hash is the hash of the part. A record on a part has `side`,
-  `ancestors` and `tags` empty (`null`, `[]`, `[]`), and its labels are
-  `accept`, `hold`, `abstain` and `release`. An accept, a hold and an abstain
-  name the part, so the policy has exactly one part of that name when they
-  are written: two rules under one heading, which `inka check` reports, have
-  one name, and a record on it is refused. A release and an abstain of a
-  hold name the hold by its record id, and are not.
-- `phase`: the `current` of the policy when the record was written, and
-  `null` when the project has no phases — it has no policy, or its policy
-  declares no `phases`. A project of format 3 without phases records like
-  any other, with `phase` `null`.
-- `policy_hash`: on a record on a node, the hash of the version of the policy
-  in the file when it was written. On a record on a part of the version in
-  the file: while that version is not formal, the hash of the version that is
-  being replaced; once it is formal, the hash of that version itself. Which
-  version is being replaced is stated by whoever records, and found by
-  nothing: a record is refused unless the version stated is formal (see
-  [Policy language](policy-language.md), Reviewing the policy). A release or
-  an abstain of a hold on a part names a version by the same rule, and does
-  not copy the hash of the hold: while the version in the file when it is
-  written is not formal, it names the formal version its writer states as
-  replaced, and once the version in the file is formal, that version itself.
-  Either may be the version the hold names or another one. It is `null` when
-  there is no such version: in a project without a policy, and on the records
-  written on the parts of a first version or a restart before it is formal.
-  The roles of the record's reviewer are read from that version.
-- Stored local views. A stored local view of format 3 also holds the tags and
-  the item table and positions of the node — for a figure, the digest of its
-  image, not the image — so the hash recomputed from the file still equals its
-  name. The tags are under the key `tags`, in their canonical form: the names
-  without `#`, sorted bytewise. The key is there on every stored view of the
-  hash v3, as `[]` when the node has no tags, and on no stored view of the
-  hash v2: its presence is what says the view is of the layout v3. The keys of
-  the item table and positions sit beside it.
 - Stored versions. Writing a record on a part, whatever its label, also writes
   the canonical text of the version of the policy in the file to
   `records/policies/<hash in hex>.inkapolicy`, unless it is stored already, so
@@ -698,14 +679,19 @@ Format 3 uses the record v3. It is the record v2, with these differences.
   `records/policies/** -text` in `.gitattributes`. A version that HEAD itself
   holds with CRLF was committed so, and `inka fmt` leaves it as it is: the
   report says that, and does not name `inka fmt` as what repairs it.
-- No record v2 is read. A store that holds one is refused when it is read,
-  with the file and the line: the error says that format 3 reads no record
-  v2, that the old records and stored views under `records/` are removed,
-  and that the argument is reviewed again with `inka review`. A stored view
-  without `tags` is one of the hash v2, which only a record v2 names:
-  `inka check` reports it, by its file, as one to remove with the old
-  records. Both end with the page that says how to move a project.
 - The vectors live in `tests/golden/record/v3/`.
+
+## Records (v2)
+
+The record v2 is the layout of format 2. inka no longer reads or writes it: a
+line of it is refused, as [Records (v3)](#records-v3) says. It is the record
+v3 on a node with `v` 2, a view hash that is a hash v2, and the field
+`reviewer` under the name `approver`. A project of format 2 had phases and no
+policy, so no record v2 is on a part of the policy.
+
+- The v2 vectors stay under `tests/golden/record/v2/` as they were frozen,
+  and nothing replays them. Its `dismiss.toml` is a `dismiss` on the bind of
+  `tests/golden/hash/v2/bind-without-test-evidence.toml`.
 
 ## Recording
 
@@ -828,7 +814,7 @@ UI alike.
   further record with a reason.
 - Each defeater carries a hold from the moment it exists. A hold needs a view
   hash, which every node has: a bind whose evidence is not imported is hashed
-  with its reference (see [Hashing](#hashing-v2)). A defeater written
+  with its reference (see [Hashing](#hashing-v3)). A defeater written
   through the review receives the reviewer's hold with the comment
   `raised in review`. A review session, in every front end, writes when it
   starts a hold on every defeater in the source that is not registered (see
@@ -908,7 +894,7 @@ the key on the device, sign records with that key.
   unchanging number (a name can be changed, and a freed name taken by someone
   else), the reviewer name, a display name, and a period of validity, 30 days
   by default. A certificate whose reviewer name differs from the record's
-  `approver` is not accepted. While the login lasts, inka renews the
+  `reviewer` is not accepted. While the login lasts, inka renews the
   certificate before it expires without asking the user, and while a valid
   certificate is on the device, signing needs no network.
 - Renewal. A certificate is renewed with the certificate and a signature by
@@ -940,7 +926,7 @@ the key on the device, sign records with that key.
   over the record's canonical bytes, under the namespace of a record, with the
   key in `cert`; `key_id` is the fingerprint of that key; `cert` has the form
   above and verifies under an issuer key; its principal is the record's
-  reviewer name, `approver` in a record v2 and `reviewer` in a record v3; and the record's `timestamp` lies within the certificate's
+  `reviewer`; and the record's `timestamp` lies within the certificate's
   validity, from `valid after` up to, but not including, `valid before`. inka
   ships the issuer's public keys, past ones included, and eval uses only those
   and the records in the repository: it reads no clock, and makes no request.
@@ -960,7 +946,7 @@ the key on the device, sign records with that key.
   `✓ Iwata Taro <iwata> in inka serve`. Two reviewers who share a display
   name are told apart by the reviewer name beside it. In JSON a judgement's
   author is `{"reviewer", "display_name", "frontend"}`: the record's
-  `approver`, the display name of its verified certificate or `null`, and its
+  `reviewer`, the display name of its verified certificate or `null`, and its
   `frontend`.
 - Records that do not count. The rules of a policy can leave out unsigned
   records (`only: signed`) and records of chosen front ends
