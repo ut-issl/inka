@@ -453,7 +453,12 @@ impl Parser {
     fn at_pattern_after(&self, ahead: usize) -> bool {
         match self.peek_at(ahead) {
             Some(TokenKind::Star) => true,
-            Some(TokenKind::Ident(word)) => !matches!(word.as_str(), "except" | "held" | "when"),
+            // A word that opens a clause is one segment of an id where `::`
+            // follows it: `when::*` is the namespace `when`.
+            Some(TokenKind::Ident(word)) => {
+                !matches!(word.as_str(), "except" | "held" | "when")
+                    || self.peek_at(ahead + 1) == Some(&TokenKind::DoubleColon)
+            }
             _ => false,
         }
     }

@@ -241,6 +241,26 @@ fn reads_a_namespace_in_a_selector_after_except_and_in_a_part() {
 }
 
 #[test]
+fn reads_a_clause_word_before_a_double_colon_as_a_segment_of_an_id() {
+    // Arrange & Act: after a mode, and after `policy rule`.
+    for rule in [
+        "accept structure when::* { require: any(1) }",
+        "accept policy rule when::* { require: any(1) }",
+        "accept structure held::bus { require: any(1) }",
+        "accept * except except::* { require: any(1) }",
+    ] {
+        let parse = parse_clean(rule);
+
+        // Assert: it prints as it was written.
+        assert_eq!(
+            super::print::policy(&parse.policy, false).lines().next(),
+            Some(rule.split(" {").next().expect("a heading").to_owned() + " {").as_deref(),
+            "{rule}"
+        );
+    }
+}
+
+#[test]
 fn reads_a_mode_word_before_a_namespace_as_the_namespace() {
     // Arrange & Act: no pattern follows `structure`, so it is no mode.
     let parse = parse_clean("accept structure::* { require: any(1) }");
