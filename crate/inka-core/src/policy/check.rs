@@ -406,23 +406,30 @@ impl<'a, D> Checker<'a, D> {
         }
     }
 
-    /// Warns of a selector that selects no node. A tag no node carries and an
-    /// id no node has are reported at their place; the selector as a whole
-    /// is reported only when each of its parts names something that exists,
-    /// so that one typo is one warning.
+    /// Warns of a selector that selects no node. A tag no node carries, an
+    /// id no node has and a namespace no node is under are reported at their
+    /// place; the selector as a whole is reported only when each of its parts
+    /// names something that exists, so that one typo is one warning.
     fn selector(&mut self, selector: &Selector) {
         let mut named_missing = false;
         for tag in &selector.tags {
             named_missing |= !self.tag(tag);
         }
-        if let Pattern::Id(id) = &selector.pattern.value
-            && !self.has_node(&selector.pattern.value)
-        {
-            named_missing = true;
-            self.warning(
-                selector.pattern.span,
-                format!("the selector names `{id}`, and no node has that id"),
-            );
+        if !self.has_node(&selector.pattern.value) {
+            let missing = match &selector.pattern.value {
+                // With no node at all, the selector as a whole says so.
+                Pattern::All => None,
+                Pattern::Id(id) => Some(format!(
+                    "the selector names `{id}`, and no node has that id"
+                )),
+                Pattern::Namespace(namespace) => Some(format!(
+                    "the selector names the namespace `{namespace}`, and no node is under it"
+                )),
+            };
+            if let Some(message) = missing {
+                named_missing = true;
+                self.warning(selector.pattern.span, message);
+            }
         }
         // What the selector selects before `except` takes anything out.
         let rest = Selector {
@@ -430,28 +437,36 @@ impl<'a, D> Checker<'a, D> {
             ..selector.clone()
         };
         for entry in &selector.except {
-            let Pattern::Id(id) = &entry.value else {
-                continue;
+            // `except *` takes out whatever the rest selects, and the
+            // selector as a whole is then reported as matching no node.
+            let (missing, unselected) = match &entry.value {
+                Pattern::All => continue,
+                Pattern::Id(id) => (
+                    format!("`except` names `{id}`, and no node has that id"),
+                    format!(
+                        "`except` names `{id}`, which the rest of the selector `{}` does not \
+                         select, so it takes out nothing",
+                        print::selector(&rest)
+                    ),
+                ),
+                Pattern::Namespace(namespace) => (
+                    format!("`except` names the namespace `{namespace}`, and no node is under it"),
+                    format!(
+                        "`except` names the namespace `{namespace}`, and the rest of the \
+                         selector `{}` selects no node under it, so it takes out nothing",
+                        print::selector(&rest)
+                    ),
+                ),
             };
             if !self.has_node(&entry.value) {
-                self.warning(
-                    entry.span,
-                    format!("`except` names `{id}`, and no node has that id"),
-                );
+                self.warning(entry.span, missing);
             } else if !named_missing
                 && !self.blocks.iter().any(|block| {
                     select::selects(&rest, block)
                         && select::matches(&entry.value, &block.common().id.value)
                 })
             {
-                self.warning(
-                    entry.span,
-                    format!(
-                        "`except` names `{id}`, which the rest of the selector `{}` does not \
-                         select, so it takes out nothing",
-                        print::selector(&rest)
-                    ),
-                );
+                self.warning(entry.span, unselected);
             }
         }
         if !named_missing
@@ -2374,6 +2389,107 @@ resolved fiat * { require: owner(node) }
             [warning(
                 "the selector names `bus`, and no node has that id",
                 "bus"
+            )]
+        );
+    }
+
+    #[test]
+    fn a_namespace_with_a_node_under_it_is_no_finding() {
+        // Arrange, Act: `bus` is `power::bus`, a fiat on the pro side.
+        let found = check_rules(
+            "accept power::* { require: any(1) }\n\
+             accept * except power::* { require: any(1) }\n",
+        );
+
+        // Assert
+        assert_eq!(found, []);
+    }
+
+    #[test]
+    fn a_namespace_no_node_is_under_is_a_warning_at_the_pattern() {
+        // Arrange, Act: `root` is a node, and no namespace; `powerful` only
+        // starts as `power` does. The selector as a whole is not reported
+        // again.
+        let found = check_rules(
+            "accept root::* { require: any(1) }\n\
+             release fiat powerful::* #power { require: holder }\n",
+        );
+
+        // Assert
+        assert_eq!(
+            found,
+            [
+                warning(
+                    "the selector names the namespace `root`, and no node is under it",
+                    "root::*"
+                ),
+                warning(
+                    "the selector names the namespace `powerful`, and no node is under it",
+                    "powerful::*"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_namespace_whose_nodes_the_mode_or_tags_leave_out_is_a_warning_at_the_selector() {
+        // Arrange, Act: `power::bus` is the one node under `power`, a fiat.
+        let found = check_rules("accept structure power::* { require: any(1) }\n");
+
+        // Assert
+        assert_eq!(
+            found,
+            [warning(
+                "the selector `structure power::*` matches no node",
+                "structure power::*"
+            )]
+        );
+    }
+
+    #[test]
+    fn an_except_namespace_no_node_is_under_is_a_warning_at_the_pattern() {
+        // Arrange, Act
+        let found =
+            check_rules("accept * except power::heritage::*, power::* { require: any(1) }\n");
+
+        // Assert
+        assert_eq!(
+            found,
+            [warning(
+                "`except` names the namespace `power::heritage`, and no node is under it",
+                "power::heritage::*"
+            )]
+        );
+    }
+
+    #[test]
+    fn an_except_namespace_the_rest_of_the_selector_does_not_select_is_a_warning() {
+        // Arrange, Act: `power::bus` is under `power`, and carries no
+        // `#thermal`.
+        let found = check_rules("accept * #thermal except power::* { require: any(1) }\n");
+
+        // Assert
+        assert_eq!(
+            found,
+            [warning(
+                "`except` names the namespace `power`, and the rest of the selector \
+                 `* #thermal` selects no node under it, so it takes out nothing",
+                "power::*"
+            )]
+        );
+    }
+
+    #[test]
+    fn an_except_namespace_that_takes_out_every_node_is_a_warning_at_the_selector() {
+        // Arrange, Act
+        let found = check_rules("accept power::* except power::* { require: any(1) }\n");
+
+        // Assert
+        assert_eq!(
+            found,
+            [warning(
+                "the selector `power::* except power::*` matches no node",
+                "power::* except power::*"
             )]
         );
     }
