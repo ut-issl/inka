@@ -11,7 +11,8 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
 
 ## Capability areas
 
-The areas are written in the terms of format 2, the only format inka reads since #432: a node lists its
+The areas are written in the terms that came with format 2 (#432) and that format 3, the only format inka reads
+since #599, keeps: a node lists its
 `supporters:` and `defeaters:`, a reviewer records `accept`, `resolved`, `hold`, `abstain`, `release` or `dismiss`
 under `records/`, and an accept or a resolved is an *acceptance*. An area or a part of one that is done says
 **Delivered** and names the issues that delivered it.
@@ -36,7 +37,13 @@ browser (#468) and the Web UI opened directly in a browser (#469) are the parts 
    version or a restart), and the roles of its reviewer are read from it; a
    selector naming a tag no node carries warns (the tag-typo detector).
    Replaces the built-in `any(1)`
-   ([Policy language](policy-language.md)). Not delivered (#34).
+   ([Policy language](policy-language.md)). **Delivered** (#34): the language
+   with its parser, formatter and editor support (#601); format 3 and the
+   policy in the evaluation (#602); the review of the policy in the terminal
+   and the Web UI (#605); `only: signed`, members named by `id(...)` and the
+   conversion of names to accounts (#606); and format 3 as the only format
+   (#599). Selectors that name a namespace, such as `power::*`, are not
+   delivered (#600).
 2. **Review-session upgrades.** Diff against the local view the reviewer last
    accepted; reviewer-side `until:` enforcement; a review session in the
    browser, served by `inka serve`, that presents each target as `inka review`
