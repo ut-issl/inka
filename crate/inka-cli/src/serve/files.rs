@@ -53,7 +53,6 @@ use axum::extract::{Path as RoutePath, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use inka_core::identity::{Issuers, UNSIGNED_SIG};
-use inka_core::manifest::Format;
 use inka_core::policy::accounts::ConversionReport;
 use inka_core::policy::canonical::version_hash;
 use inka_core::record::v2::{Frontend, Label, Record};
@@ -360,16 +359,10 @@ const PART_NOT_SIGNED: &str = "a record on a part of the policy is not signed he
                                one only for a session that records unsigned, and `inka review \
                                --policy` writes one signed with the key on this device";
 
-/// The record `line` holds, read in the layout it names: a record v2, or
-/// the record v3 a project of format 3 keeps, on a node or on a part of the
-/// policy.
+/// The record `line` holds: the record v3 a project keeps, on a node or on
+/// a part of the policy.
 fn read_line(line: &str) -> Result<v3::Recorded, String> {
-    let not_a_record =
-        |failure: inka_core::record::v2::ReadError| format!("not a record: {failure}");
-    match v3::node_from_line(line).map_err(not_a_record)? {
-        Some(record) => Ok(v3::Recorded::Node(record)),
-        None => v3::Recorded::from_line(line).map_err(not_a_record),
-    }
+    v3::Recorded::from_line(line).map_err(|failure| format!("not a record: {failure}"))
 }
 
 /// The record on a node `line` holds, when it holds one.
@@ -377,14 +370,6 @@ fn on_a_node(line: &str) -> Option<Record> {
     match read_line(line) {
         Ok(v3::Recorded::Node(record)) => Some(record),
         _ => None,
-    }
-}
-
-/// The version of the records the store of a project of `format` holds.
-fn record_version(format: Format) -> u64 {
-    match format {
-        Format::V2 => inka_core::record::v2::RECORD_VERSION,
-        Format::V3 => v3::RECORD_VERSION,
     }
 }
 
@@ -543,18 +528,16 @@ fn written_through(
     if state.observed(&manifest) && changed_since(&state, &manifest) {
         return Ok(changed("inka.toml"));
     }
-    // The format is read here whether the page read the manifest or not,
-    // and the write is conditional on that reading too: a manifest that
-    // names another format by the time the files are written makes the
-    // write a change, and no record is appended to a store that has stopped
-    // holding its version.
+    // The manifest is read here whether the page read it or not, and the
+    // write is conditional on that reading too: a manifest that no longer
+    // reads, or names another policy file, by the time the files are
+    // written makes the write a change.
     let (manifest, mut read) = manifest_of(project_dir, &state)?;
-    let format = manifest.project.format;
-    let store = records::store_dir(project_dir, format);
+    let store = records::store_dir(project_dir);
     let own = format!(
         "{}/{}.jsonl",
-        records::store_name(format),
-        records::file_stem(&store, format, &recording.approver)
+        records::RECORDS_DIR,
+        records::file_stem(&store, &recording.approver)
     );
     let now = now_seconds();
     let mut writes: Vec<(PathBuf, Vec<u8>)> = Vec::new();
@@ -570,7 +553,7 @@ fn written_through(
     let mut record_file: Option<(PathBuf, Vec<u8>)> = None;
     if !request.append.is_empty() {
         let path = path_under(project_dir, &own).map_err(|failure| failure.to_string())?;
-        match appended(recording, format, &state, &path, &own, &request.append, now) {
+        match appended(recording, &state, &path, &own, &request.append, now) {
             Ok(content) => record_file = Some((path, content)),
             Err(Disallowed::Changed) => return Ok(changed(&own)),
             Err(Disallowed::Refused(message)) => return Err(message),
@@ -590,7 +573,7 @@ fn written_through(
         }
         let content =
             Base64::decode_vec(encoded).map_err(|_| format!("`{name}` is not in base64"))?;
-        match allowed(project_dir, format, &state, &path, name, &content) {
+        match allowed(project_dir, &state, &path, name, &content) {
             Ok(Allowed::Write) => writes.push((path, content)),
             // A view, or a version, that is stored already is kept as it is.
             Ok(Allowed::Kept) => {}
@@ -770,7 +753,6 @@ fn now_holding(state: &ReadState, path: &Path, name: &str) -> Result<Option<Vec<
 /// is a record this session may write.
 fn appended(
     recording: &Recording,
-    format: Format,
     state: &ReadState,
     path: &Path,
     name: &str,
@@ -802,15 +784,6 @@ fn appended(
             // has its records signed where the key is kept, and no record
             // on a part is signed there.
             v3::Recorded::Part(record) => {
-                if format != Format::V3 {
-                    return Err(format!(
-                        "a record v{} is not written to the records of this project, whose \
-                         format holds records v{}",
-                        v3::RECORD_VERSION,
-                        record_version(format)
-                    )
-                    .into());
-                }
                 if recording.device.is_some() {
                     return Err(PART_NOT_SIGNED.to_owned().into());
                 }
@@ -820,17 +793,6 @@ fn appended(
                 continue;
             }
         };
-        // The store of a project holds the records of its format alone: one
-        // line of another version and it would no longer load.
-        if record.version() != record_version(format) {
-            return Err(format!(
-                "a record v{} is not written to the records of this project, whose format \
-                 holds records v{}",
-                record.version(),
-                record_version(format)
-            )
-            .into());
-        }
         match (&recording.device, record.signature()) {
             (None, None) => {}
             (None, Some(_)) => {
@@ -880,19 +842,18 @@ enum Allowed {
 
 /// Whether a page may write `content` at `path` (`name` relative to the
 /// project): a stored view, held to the hash its name is; an argument file
-/// with one defeater written into it; or, in a project of `format` 3, a
-/// version of the policy, held to the hash its name is.
+/// with one defeater written into it; or a version of the policy, held to
+/// the hash its name is.
 fn allowed(
     project_dir: &Path,
-    format: Format,
     state: &ReadState,
     path: &Path,
     name: &str,
     content: &[u8],
 ) -> Result<Allowed, Disallowed> {
-    let store = records::store_name(Format::V2);
+    let store = records::RECORDS_DIR;
     let views = format!("{store}/{}/", records::VIEWS_DIR);
-    let policies = format!("{}/{}/", records::store_name(format), records::POLICIES_DIR);
+    let policies = format!("{store}/{}/", records::POLICIES_DIR);
     let one_below = |prefix: &str, extension: &str| {
         name.strip_prefix(prefix).is_some_and(|rest| {
             !rest.is_empty()
@@ -921,10 +882,7 @@ fn allowed(
             _ => Ok(Allowed::Write),
         };
     }
-    if format == Format::V3
-        && one_below(&policies, records::POLICY_EXTENSION)
-        && !name[policies.len()..].contains('/')
-    {
+    if one_below(&policies, records::POLICY_EXTENSION) && !name[policies.len()..].contains('/') {
         records::check_version_file(path, content)
             .map_err(|failure| format!("`{name}`: {failure}"))?;
         // A version is stored under the hash of its text, as a view is
@@ -984,9 +942,8 @@ fn allowed(
     .into())
 }
 
-/// The manifest of the project, which names its format — which records its
-/// store holds — and its policy file. With it, `state` and this reading of
-/// the manifest in one state: what a write that rests on the format is
+/// The manifest of the project, which names its policy file. With it,
+/// `state` and this reading of the manifest in one state: what a write is
 /// conditional on. A manifest `state` saw otherwise makes that state one
 /// that matches nothing.
 fn manifest_of(
@@ -1289,9 +1246,10 @@ mod tests {
         }
     }
 
-    /// The fields of a record of `iwata` on `leaf`, as a record v2 has them.
-    fn fields_of_v2() -> inka_core::record::v2::RecordFields {
-        inka_core::record::v2::RecordFields {
+    /// The fields of a record of `iwata` on `leaf`, in a project without
+    /// phases.
+    fn fields() -> inka_core::record::v3::NodeFields {
+        inka_core::record::v3::NodeFields {
             target: "fiat:leaf".parse().expect("a target"),
             view_hash: "sha256:46cfe84b61664b78e7a65838113d1969e348a105508d33931c5aacf59dcbff29"
                 .parse()
@@ -1302,9 +1260,9 @@ mod tests {
             re: None,
             ancestors: Vec::new(),
             tags: Vec::new(),
-            approver: "iwata".to_owned(),
+            reviewer: "iwata".to_owned(),
             timestamp: now(),
-            phase: "M1".to_owned(),
+            phase: None,
             until: None,
             policy_hash: None,
             frontend: Frontend::Serve,
@@ -1312,56 +1270,43 @@ mod tests {
         }
     }
 
-    /// A request that appends `record`, one of `iwata`, to a record file its
-    /// state saw missing. The state says nothing of the manifest.
-    fn appending(record: &Record) -> WriteRequest {
+    /// A request that appends `line`, a record of `iwata`, to a record file
+    /// its state saw missing. The state says nothing of the manifest.
+    fn appending(line: &str) -> WriteRequest {
         let mut state = WireState::default();
         state.files.insert("records/iwata.jsonl".to_owned(), None);
         WriteRequest {
             state,
             files: BTreeMap::new(),
-            append: vec![serde_json::to_string(record).expect("JSON")],
+            append: vec![line.to_owned()],
         }
     }
 
     /// A request that appends one record v3 of `iwata` on `leaf`.
     fn appending_a_record() -> WriteRequest {
-        let fields = fields_of_v2();
-        let record = Record::new_v3(v3::NodeFields {
-            target: fields.target,
-            view_hash: fields.view_hash,
-            side: fields.side,
-            label: fields.label,
-            comment: fields.comment,
-            re: fields.re,
-            ancestors: fields.ancestors,
-            tags: fields.tags,
-            reviewer: fields.approver,
-            timestamp: fields.timestamp,
-            phase: None,
-            until: fields.until,
-            policy_hash: fields.policy_hash,
-            frontend: fields.frontend,
-            signature: fields.signature,
-        })
-        .expect("a record v3");
-        appending(&record)
+        appending(
+            &serde_json::to_string(&Record::new_v3(fields()).expect("a record v3")).expect("JSON"),
+        )
     }
 
     #[test]
     fn a_record_v2_is_not_written_to_the_store() {
         // Arrange: the judgement as format 2 wrote it.
         let dir = project_without_a_policy();
-        let request = appending(&Record::new(fields_of_v2()).expect("a record v2"));
+        let line = r#"{"v":2,"target":"fiat:leaf","view_hash":"sha256:3533bbaed5495ec44f18b38f5feac91e6705f359bab42d0fd5b585f5f015523e","side":"pro","label":"accept","comment":null,"re":null,"ancestors":[],"tags":[],"approver":"iwata","timestamp":"2026-12-11T10:00:00Z","phase":"M1","until":null,"policy_hash":null,"frontend":"serve","key_id":null,"sig":null,"cert":null}"#;
+        let request = appending(line);
 
         // Act
         let outcome = written(&iwata(), dir.path(), &request);
 
-        // Assert: refused, and nothing is written.
+        // Assert: refused with how to move, and nothing is written.
         let Err(message) = &outcome else {
             panic!("a refusal: {outcome:?}");
         };
-        assert!(message.contains("a record v2 is not written"), "{message}");
+        assert!(
+            message.contains(inka_core::manifest::RECORD_V2_MOVED),
+            "{message}"
+        );
         assert!(!dir.path().join("records").exists());
     }
 

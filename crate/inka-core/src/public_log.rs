@@ -255,13 +255,14 @@ mod tests {
     use crate::graph::Side;
     use crate::identity::test_issuer::{self, Grant};
     use crate::identity::{Provider, sign};
-    use crate::record::v2::{Frontend, Label, RecordFields};
+    use crate::record::v2::{Frontend, Label};
+    use crate::record::v3::NodeFields;
 
     const DAY: u64 = 86_400;
     const NOW: u64 = 1_797_120_000;
 
-    fn fields() -> RecordFields {
-        RecordFields {
+    fn fields() -> NodeFields {
+        NodeFields {
             target: "fiat:leaf".parse().expect("a target"),
             view_hash: "sha256:46cfe84b61664b78e7a65838113d1969e348a105508d33931c5aacf59dcbff29"
                 .parse()
@@ -272,9 +273,9 @@ mod tests {
             re: None,
             ancestors: Vec::new(),
             tags: Vec::new(),
-            approver: "iwata".to_owned(),
+            reviewer: "iwata".to_owned(),
             timestamp: "2026-12-13T00:00:00Z".parse().expect("a timestamp"),
-            phase: "M0".to_owned(),
+            phase: Some("M0".to_owned()),
             until: None,
             policy_hash: None,
             frontend: Frontend::ReviewArgs,
@@ -370,7 +371,7 @@ mod tests {
         let record = signed(1, NOW - DAY, NOW + DAY);
         let log = PublicLog::new(&[certificate_row(None, &record)]).expect("chained");
         assert_eq!(log.findings(&record, NOW), Vec::new());
-        let unsigned = Record::new(fields()).expect("a record");
+        let unsigned = Record::new_v3(fields()).expect("a record");
         assert_eq!(PublicLog::default().findings(&unsigned, NOW), Vec::new());
     }
 

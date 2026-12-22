@@ -81,11 +81,7 @@ fn run_through<S: Storage>(
     } else {
         format_project(project_dir, storage)
     };
-    let ProjectFormat {
-        format,
-        source_map,
-        files,
-    } = match format {
+    let ProjectFormat { source_map, files } = match format {
         Ok(format) => format,
         Err(error) => {
             let diagnostics = Diagnostics {
@@ -115,7 +111,7 @@ fn run_through<S: Storage>(
     // files, so that the write is conditional on them too: a record
     // appended meanwhile is not overwritten.
     let reader: &dyn ReadText = if check { &DiskText } else { storage };
-    match records::with_crlf(project_dir, format, reader) {
+    match records::with_crlf(project_dir, reader) {
         Ok(with_crlf) => {
             for WithCrlf { path, with_lf } in with_crlf {
                 if check {

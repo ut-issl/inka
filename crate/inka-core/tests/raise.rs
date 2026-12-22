@@ -115,7 +115,7 @@ fn raise_signed(
 ) -> Result<Vec<Record>, DecideError> {
     let reading = reading_of(storage);
     let argument = load_argument_with(Path::new(PROJECT), &reading).expect("the project loads");
-    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
+    let store = records::store_dir(Path::new(PROJECT));
     let reviewer = Reviewer {
         storage: &reading,
         records_dir: &store,
@@ -142,7 +142,7 @@ fn raise_signed(
 fn hold(storage: &InMemory, approver: &str, target: &str, comment: &str, second: u32) -> Record {
     let reading = reading_of(storage);
     let argument = load_argument_with(Path::new(PROJECT), &reading).expect("the project loads");
-    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
+    let store = records::store_dir(Path::new(PROJECT));
     let reviewer = Reviewer {
         storage: &reading,
         records_dir: &store,
@@ -191,7 +191,7 @@ fn text(storage: &InMemory) -> String {
 fn page(storage: &InMemory, reviewer: &str) -> serde_json::Value {
     let reading = reading_of(storage);
     let argument = load_argument_with(Path::new(PROJECT), &reading).expect("the project loads");
-    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
+    let store = records::store_dir(Path::new(PROJECT));
     let page = review::page(
         &argument,
         &store,
@@ -287,8 +287,7 @@ fn a_defeater_is_written_after_the_block_it_argues_against_with_the_reviewers_ho
     // It is registered by that hold: a session has nothing to add for it.
     let argument = load_argument_with(Path::new(PROJECT), &reading_of(&storage)).expect("loads");
     let Ok(recorded) = records::load_with(
-        &records::store_dir(Path::new(PROJECT), argument.view.format),
-        argument.view.format,
+        &records::store_dir(Path::new(PROJECT)),
         &reading_of(&storage),
         inka_core::identity::Issuers::shipped(),
     ) else {
@@ -516,7 +515,7 @@ fn a_source_edited_after_it_was_read_stops_the_write_of_the_defeater_and_its_hol
     // Arrange: the project is read, and then the source gains a line.
     let storage = project(ARGUMENT);
     let argument = load_argument_with(Path::new(PROJECT), &storage).expect("the project loads");
-    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
+    let store = records::store_dir(Path::new(PROJECT));
     let reviewer = Reviewer {
         storage: &storage,
         records_dir: &store,
@@ -558,7 +557,7 @@ fn a_defeater_handed_to_the_rules_without_the_project_is_refused_and_writes_noth
     // Arrange
     let storage = project(ARGUMENT);
     let argument = load_argument_with(Path::new(PROJECT), &storage).expect("the project loads");
-    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
+    let store = records::store_dir(Path::new(PROJECT));
     let reviewer = Reviewer {
         storage: &storage,
         records_dir: &store,
@@ -597,7 +596,7 @@ fn a_defeater_is_not_written_on_a_node_that_is_not_on_the_side_it_was_shown_on()
     // shown a node of that name on the pro side.
     let storage = project(ARGUMENT);
     let argument = load_argument_with(Path::new(PROJECT), &storage).expect("the project loads");
-    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
+    let store = records::store_dir(Path::new(PROJECT));
     let reviewer = Reviewer {
         storage: &storage,
         records_dir: &store,
@@ -808,7 +807,6 @@ fn a_hold_turned_into_a_defeater_by_a_signed_session_is_signed_throughout() {
     assert!(written.iter().all(own));
     let read = records::load_to_record_with(
         &Path::new(PROJECT).join(records::RECORDS_DIR),
-        inka_core::manifest::Format::V3,
         &storage,
         Issuers::shipped(),
     )

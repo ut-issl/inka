@@ -21,7 +21,7 @@ use crate::format::format_source;
 use crate::interpolate::{RenderedDescription, interpolate};
 use crate::lexer::Lexer;
 use crate::manifest::{
-    Format, Manifest, ManifestError, PolicySection, VersionMismatch, parse_manifest,
+    Manifest, ManifestError, PolicySection, VersionMismatch, parse_manifest,
     require_running_version,
 };
 use crate::parser::{Parse, parse};
@@ -55,18 +55,6 @@ pub struct Project {
     /// The policy of a project of format 3 that names one, as read; its
     /// phases are in [`Manifest::phases`].
     pub policy: Option<Policy>,
-}
-
-impl Project {
-    /// The layout of this project's hashes and records.
-    ///
-    /// The one place that answers "which format is this project": code whose
-    /// behaviour differs between formats asks here instead of reading the
-    /// manifest, so the question has a single spelling to search for.
-    #[must_use]
-    pub fn format(&self) -> Format {
-        self.manifest.project.format
-    }
 }
 
 /// The outcome of loading a project directory.
@@ -266,8 +254,8 @@ fn load(project_dir: &Path, reader: &dyn ReadText) -> Result<Project, LoadError>
     let mut source_warnings = Vec::new();
     // The policy first: its phases are the project's, which the argument's
     // `until:` names.
-    let policy = match (&manifest.project.format, &manifest.policy) {
-        (Format::V3, Some(section)) => {
+    let policy = match &manifest.policy {
+        Some(section) => {
             let path = policy_path(project_dir, section);
             let text = read_file(&path, reader)?;
             let file_id = source_map.add_file(path, text.clone());
@@ -279,7 +267,7 @@ fn load(project_dir: &Path, reader: &dyn ReadText) -> Result<Project, LoadError>
             }
             Some(parse.policy)
         }
-        _ => None,
+        None => None,
     };
     let argument_dir = project_dir.join("argument");
     for path in argument_files(&argument_dir, reader)? {
@@ -318,10 +306,6 @@ fn load(project_dir: &Path, reader: &dyn ReadText) -> Result<Project, LoadError>
 /// The canonical layout of every argument file of a project.
 #[derive(Debug)]
 pub struct ProjectFormat {
-    /// The format the manifest names, which decides whether the files of
-    /// the record store are to have LF line endings too
-    /// ([`crate::records::with_crlf`]).
-    pub format: Format,
     /// Every argument file as read, which the errors' spans point into.
     pub source_map: SourceMap,
     /// One entry per argument file, in sorted path order.
@@ -372,7 +356,7 @@ pub fn format_project(
     // The policy a project of format 3 names may lie outside the root; it is
     // formatted with the others, once.
     let mut policies = policy_files(project_dir, reader)?;
-    if let (Format::V3, Some(section)) = (manifest.project.format, &manifest.policy) {
+    if let Some(section) = &manifest.policy {
         let named = policy_path(project_dir, section);
         if !policies.contains(&named) {
             policies.push(named);
@@ -385,11 +369,7 @@ pub fn format_project(
             .map(|formatted| (formatted != text).then_some(formatted));
         files.push(FormattedFile { path, result });
     }
-    Ok(ProjectFormat {
-        format: manifest.project.format,
-        source_map,
-        files,
-    })
+    Ok(ProjectFormat { source_map, files })
 }
 
 /// The policy file `section` names, in the project at `project_dir`, with

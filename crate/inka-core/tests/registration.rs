@@ -62,7 +62,7 @@ fn register(storage: &InMemory, approver: &str, second: u32) -> Vec<Record> {
         reading.put(path, content);
     }
     let argument = load_argument_with(Path::new(PROJECT), &reading).expect("the project loads");
-    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
+    let store = records::store_dir(Path::new(PROJECT));
     let reviewer = Reviewer {
         storage: &reading,
         records_dir: &store,
@@ -94,13 +94,9 @@ fn register(storage: &InMemory, approver: &str, second: u32) -> Vec<Record> {
 /// The defeaters of the project that no hold registers.
 fn unregistered(storage: &InMemory) -> Vec<String> {
     let argument = load_argument_with(Path::new(PROJECT), storage).expect("the project loads");
-    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
-    let Ok(recorded) = records::load_with(
-        &store,
-        argument.view.format,
-        storage,
-        inka_core::identity::Issuers::shipped(),
-    ) else {
+    let store = records::store_dir(Path::new(PROJECT));
+    let Ok(recorded) = records::load_with(&store, storage, inka_core::identity::Issuers::shipped())
+    else {
         panic!("the records read");
     };
     let ruling = inka_core::counting::HoldRuling::of(&argument, &recorded).expect("the holds read");
@@ -162,7 +158,7 @@ fn rewrite(storage: &InMemory, source: &str) {
 /// The identifiers of the holds in force on the node `id`.
 fn holds_on(storage: &InMemory, id: &str) -> Vec<String> {
     let argument = load_argument_with(Path::new(PROJECT), storage).expect("the project loads");
-    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
+    let store = records::store_dir(Path::new(PROJECT));
     let page = review::page(
         &argument,
         &store,

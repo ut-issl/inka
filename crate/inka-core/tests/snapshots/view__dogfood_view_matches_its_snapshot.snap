@@ -955,7 +955,6 @@ ArgumentView {
     roots: [
         "inka_ok",
     ],
-    format: V3,
     declared_at: {
         "approvals_meaningful": 87,
         "approver_unforgeable": 865,

@@ -187,7 +187,8 @@ fn a_named_format_is_an_error_whichever_it_is() {
 #[test]
 fn check_says_that_a_stored_view_of_format_2_is_to_be_removed() {
     // Arrange: a stored view of the hash v3, and the same view as format 2
-    // stored it, without `tags`, under the hash v2 of its content.
+    // stored it, without `tags`, under the name of a hash: the hash v2 of
+    // its content is no longer computed.
     let mut project = format_3(&[root_with("leaf"), fiat("leaf", "the leaf")], None);
     let written = project.accept("alice", "leaf");
     let views = project.store().join(inka_core::records::VIEWS_DIR);
@@ -198,11 +199,11 @@ fn check_says_that_a_stored_view_of_format_2_is_to_be_removed() {
         tags: None,
         ..of_v3
     };
-    let hash = of_v2
-        .view_hash()
-        .expect("a view of the hash v2")
-        .to_string();
-    let name = format!("{}.json", hash.trim_start_matches("sha256:"));
+    assert_eq!(
+        of_v2.view_hash(),
+        Err(inka_core::hash::StoredViewError::HashV2)
+    );
+    let name = format!("{}.json", "5".repeat(64));
     fs::write(
         views.join(&name),
         serde_json::to_string(&of_v2).expect("the view serializes"),
@@ -210,7 +211,7 @@ fn check_says_that_a_stored_view_of_format_2_is_to_be_removed() {
     .expect("the view writes");
 
     // Act
-    let found = inka_core::records::check(project.dir.path(), inka_core::manifest::Format::V3);
+    let found = inka_core::records::check(project.dir.path());
 
     // Assert: the view of format 2 alone, by its file.
     let messages: Vec<&str> = (found.errors.iter())
@@ -311,7 +312,6 @@ fn a_record_in_a_project_of_format_3_without_phases_names_no_phase() {
         let record = project.accept("alice", "leaf");
 
         // Assert: a record v3 with no phase, as the store reads it back.
-        assert_eq!(record.version(), 3);
         assert_eq!(record.phase(), None);
         assert_eq!(project.records(), [record]);
     }

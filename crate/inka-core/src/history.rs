@@ -1647,7 +1647,7 @@ fn read_store(
     if !not_read.is_empty() {
         return Err(not_read);
     }
-    Ok(Records::V3 {
+    Ok(Records {
         nodes: Vec::new(),
         parts,
         versions,
@@ -3174,7 +3174,7 @@ mod tests {
         let read = read_store(Path::new("project"), state, &Issuers::default());
 
         // Assert: both lines read, and the record counts once.
-        let Ok(Records::V3 { parts, .. }) = read else {
+        let Ok(Records { parts, .. }) = read else {
             panic!("the store of the state reads");
         };
         assert_eq!(parts, [record]);

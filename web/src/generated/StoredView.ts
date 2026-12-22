@@ -33,7 +33,7 @@ description: string,
 deadline: Deadline | null,
 /**
  * The comments on the node and its properties, by anchor: `block`, or
- * the property name the v2 layout hashes.
+ * the property name the layout hashes.
  */
 comments: { [key in string]: string },
 /**
@@ -55,9 +55,10 @@ interface_hash: string | null,
  */
 evidence?: StoredEvidence,
 /**
- * The tags of the node without `#`, sorted bytewise, on a view of the
- * hash v3, which format 3 uses: present there even when the node has no
- * tags, since it is what says the view is of v3. Absent on a view of the
- * hash v2, so a stored view of format 2 reads as it always did.
+ * The tags of the node without `#`, sorted bytewise: present even when
+ * the node has no tags, since it is what says the view is of the hash
+ * v3. Absent on a view of the hash v2, which format 2 stored: such a
+ * view is still read as what it is, to be reported
+ * ([`crate::records::check`]), and its hash is no longer computed.
  */
 tags?: Array<string>, };

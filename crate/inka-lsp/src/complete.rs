@@ -39,7 +39,7 @@ use lsp_types::{
 };
 
 use inka_core::lexer::{Lexer, Token, TokenKind};
-use inka_core::manifest::{Format, Manifest, parse_manifest, require_running_version};
+use inka_core::manifest::{Manifest, parse_manifest, require_running_version};
 use inka_core::normalize;
 use inka_core::policy::{self, complete as policy_complete, complete::Slot};
 use inka_core::project::argument_files;
@@ -284,19 +284,16 @@ fn phases(root: &Path, reader: &dyn ReadText) -> Vec<Candidate> {
     let Some(manifest) = manifest(root, reader) else {
         return Vec::new();
     };
-    // In format 3 the phases are those of the policy, which the manifest
-    // does not read.
-    let phases = match (&manifest.project.format, &manifest.policy) {
-        (Format::V3, Some(section)) => {
-            let Ok(text) = reader.read_text(&root.join(&section.file)) else {
-                return Vec::new();
-            };
-            let Ok(phases) = policy::phases(&policy::parse(scratch_file(), &text).policy) else {
-                return Vec::new();
-            };
-            phases
-        }
-        _ => manifest.phases,
+    // The phases are those of the policy, which the manifest does not
+    // read: a project without a policy has none.
+    let Some(section) = &manifest.policy else {
+        return Vec::new();
+    };
+    let Ok(text) = reader.read_text(&root.join(&section.file)) else {
+        return Vec::new();
+    };
+    let Ok(phases) = policy::phases(&policy::parse(scratch_file(), &text).policy) else {
+        return Vec::new();
     };
     let current = &phases.current;
     phases

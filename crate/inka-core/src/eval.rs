@@ -1065,7 +1065,8 @@ mod tests {
 
     use crate::graph::EdgeKind;
     use crate::record::Target;
-    use crate::record::v2::{Frontend, Label, Record, RecordFields};
+    use crate::record::v2::{Frontend, Label, Record};
+    use crate::record::v3::NodeFields;
     use crate::view::{Deadline, Evidence, EvidenceKind, NodeComments, ViewEdge};
 
     fn phases(current: &str) -> PhasesSection {
@@ -1124,7 +1125,6 @@ mod tests {
             nodes,
             edges,
             roots,
-            format: crate::manifest::Format::V2,
             declared_at: std::collections::BTreeMap::new(),
         }
     }
@@ -1145,7 +1145,7 @@ mod tests {
         label: Label,
         comment: Option<&str>,
     ) -> Record {
-        Record::new(RecordFields {
+        Record::new_v3(NodeFields {
             target: Target::new(kind, id).expect("a valid target"),
             view_hash: hash,
             side: Side::Pro,
@@ -1154,9 +1154,9 @@ mod tests {
             re: None,
             ancestors: Vec::new(),
             tags: Vec::new(),
-            approver: approver.to_owned(),
+            reviewer: approver.to_owned(),
             timestamp: "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
-            phase: "M1".to_owned(),
+            phase: Some("M1".to_owned()),
             until: None,
             policy_hash: None,
             frontend: Frontend::Review,
@@ -1176,7 +1176,13 @@ mod tests {
         records: &[Record],
         evidence: &EvidenceSet,
     ) -> Result<Evaluation, EvalError> {
-        super::evaluate(view, phases, None, &Records::V2(records.to_vec()), evidence)
+        super::evaluate(
+            view,
+            phases,
+            None,
+            &Records::on_nodes_of(records.to_vec()),
+            evidence,
+        )
     }
 
     /// objective root → structure branch → fiat leaf.

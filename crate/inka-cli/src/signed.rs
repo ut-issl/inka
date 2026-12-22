@@ -37,11 +37,10 @@ pub fn run(
 ) -> io::Result<Outcome> {
     // The project loads as it does for an evaluation, which refuses one
     // this inka must not read.
-    let Some(argument) = load_project_view(project_dir, err, color)? else {
+    if load_project_view(project_dir, err, color)?.is_none() {
         return Ok(Outcome::Failed);
-    };
-    let format = argument.view.format;
-    let listed = match signed_by(project_dir, format, &DiskText, Issuers::shipped(), key_id) {
+    }
+    let listed = match signed_by(project_dir, &DiskText, Issuers::shipped(), key_id) {
         Ok(listed) => listed,
         Err(error) => return fail(&error.to_string(), err, color),
     };

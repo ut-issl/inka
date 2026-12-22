@@ -88,7 +88,7 @@ fn leaf_hash(argument: &Argument) -> ViewHash {
 /// A line another approver's file would hold: here, an accept of the leaf,
 /// which stops no accept of iwata's by what it says.
 fn record_of(approver: &str, argument: &Argument) -> String {
-    let record = v2::Record::new_v3(common::of_v3(v2::RecordFields {
+    let record = v2::Record::new_v3(inka_core::record::v3::NodeFields {
         target: Target::new(Mode::Fiat, "leaf").expect("a valid target"),
         view_hash: leaf_hash(argument),
         side: Side::Pro,
@@ -97,14 +97,14 @@ fn record_of(approver: &str, argument: &Argument) -> String {
         re: None,
         ancestors: vec![["root".to_owned(), "leaf".to_owned()]],
         tags: Vec::new(),
-        approver: approver.to_owned(),
+        reviewer: approver.to_owned(),
         timestamp: now(),
-        phase: String::new(),
+        phase: None,
         until: None,
         policy_hash: None,
         frontend: Frontend::Review,
         signature: None,
-    }))
+    })
     .expect("a valid record");
     serde_json::to_string(&record).expect("a record serializes") + "\n"
 }
@@ -121,7 +121,6 @@ fn accept_leaf_after<S: Storage>(
     let records_dir = dir.join(RECORDS_DIR);
     records::load_with(
         &records_dir,
-        inka_core::manifest::Format::V3,
         storage,
         inka_core::identity::Issuers::shipped(),
     )
@@ -186,7 +185,6 @@ fn the_core_loads_records_and_reads_back_a_project_held_in_memory() {
     );
     let stored = records::load_with(
         &records_dir,
-        inka_core::manifest::Format::V3,
         &storage,
         inka_core::identity::Issuers::shipped(),
     )
@@ -539,7 +537,7 @@ impl Storage for Failing<'_> {
 /// An accept of the fiat `id` by `approver`, at `hash`, which need not be
 /// real.
 fn accept_by(approver: &str, id: &str, hash: &str) -> v2::Record {
-    v2::Record::new(v2::RecordFields {
+    v2::Record::new_v3(inka_core::record::v3::NodeFields {
         target: Target::new(Mode::Fiat, id).expect("a valid target"),
         view_hash: hash.parse().expect("a valid digest"),
         side: Side::Pro,
@@ -548,9 +546,9 @@ fn accept_by(approver: &str, id: &str, hash: &str) -> v2::Record {
         re: None,
         ancestors: Vec::new(),
         tags: Vec::new(),
-        approver: approver.to_owned(),
+        reviewer: approver.to_owned(),
         timestamp: now(),
-        phase: "M1".to_owned(),
+        phase: Some("M1".to_owned()),
         until: None,
         policy_hash: None,
         frontend: Frontend::Review,
@@ -835,7 +833,6 @@ fn a_decision_from_a_page_is_recorded_through_the_storage_it_is_given() {
     assert!(matches!(response, DecisionResponse::Recorded { .. }));
     let stored = records::load_with(
         &project_dir().join(RECORDS_DIR),
-        inka_core::manifest::Format::V3,
         &storage,
         inka_core::identity::Issuers::shipped(),
     )
@@ -1116,7 +1113,6 @@ fn decisions_from_a_page_one_after_another_through_one_storage_are_all_recorded(
     assert!(matches!(second, DecisionResponse::Recorded { .. }));
     let stored = records::load_with(
         &project_dir().join(RECORDS_DIR),
-        inka_core::manifest::Format::V3,
         &storage,
         inka_core::identity::Issuers::shipped(),
     )

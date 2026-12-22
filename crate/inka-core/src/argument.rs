@@ -208,7 +208,6 @@ mod tests {
         assert_eq!(argument.view.roots, ["root"]);
         assert_eq!(argument.view.nodes.len(), 2);
         assert!(argument.manifest.phases.is_empty());
-        assert_eq!(argument.view.format, crate::manifest::Format::V3);
         assert_eq!(argument.warnings, []);
     }
 

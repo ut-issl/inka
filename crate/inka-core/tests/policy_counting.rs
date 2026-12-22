@@ -8,7 +8,8 @@ use std::fs;
 
 use inka_core::eval::{BlameReason, EvalError, Evaluation, evaluate};
 use inka_core::identity::{Device, Issuers, Provider, test_issuer};
-use inka_core::record::v2::{Frontend, Record, RecordFields};
+use inka_core::record::v2::{Frontend, Record};
+use inka_core::record::v3::NodeFields;
 use inka_core::records;
 use inka_core::review::{Operation, QueueState, ReviewQueue, derive_queue};
 
@@ -140,8 +141,8 @@ fn is_good(evaluation: &Evaluation, id: &str) -> bool {
 
 /// `record` as `approver` gives it in `frontend` and `phase`, written past
 /// the rules.
-fn like(record: &Record, approver: &str, frontend: Frontend, phase: &str) -> RecordFields {
-    RecordFields {
+fn like(record: &Record, approver: &str, frontend: Frontend, phase: &str) -> NodeFields {
+    NodeFields {
         target: record.target().clone(),
         view_hash: record.view_hash(),
         side: record.side(),
@@ -150,9 +151,9 @@ fn like(record: &Record, approver: &str, frontend: Frontend, phase: &str) -> Rec
         re: record.re(),
         ancestors: record.ancestors().to_vec(),
         tags: record.tags().to_vec(),
-        approver: approver.to_owned(),
+        reviewer: approver.to_owned(),
         timestamp: record.timestamp().clone(),
-        phase: phase.to_owned(),
+        phase: Some(phase.to_owned()),
         until: record.until().map(str::to_owned),
         policy_hash: record.policy_hash().map(str::to_owned),
         frontend,
@@ -163,8 +164,7 @@ fn like(record: &Record, approver: &str, frontend: Frontend, phase: &str) -> Rec
 /// The review queue of `reviewer`, read under the policy of `project`.
 fn queue(project: &Project, reviewer: Option<&str>) -> ReviewQueue {
     let argument = project.argument();
-    let records = records::load(&project.store(), argument.view.format, Issuers::shipped())
-        .expect("the store loads");
+    let records = records::load(&project.store(), Issuers::shipped()).expect("the store loads");
     derive_queue(
         &argument.view,
         &argument.manifest.phases,
@@ -1079,8 +1079,7 @@ fn a_rule_that_names_a_phase_the_policy_does_not_list_stops_the_evaluation() {
         "accept * {\n    require: any(1)\n    only: fresh(flight)\n}\n",
     );
     let argument = project.argument();
-    let records = records::load(&project.store(), argument.view.format, Issuers::shipped())
-        .expect("the store loads");
+    let records = records::load(&project.store(), Issuers::shipped()).expect("the store loads");
 
     // Act
     let result = evaluate(

@@ -15,10 +15,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::identity::Issuers;
-use crate::manifest::Format;
 use crate::record::Timestamp;
 use crate::record::v3::Recorded;
-use crate::records::{StoreError, load_lines_with, placed_in, store_dir, store_name};
+use crate::records::{RECORDS_DIR, StoreError, load_lines_with, placed_in, store_dir};
 use crate::storage::{AddedLine, ReadText, Unread};
 
 /// The commit that added the line of a record.
@@ -73,12 +72,11 @@ pub struct SignedBy {
 /// is wrong.
 pub fn signed_by(
     project_dir: &Path,
-    format: Format,
     reader: &dyn ReadText,
     issuers: &Issuers,
     key_id: &str,
 ) -> Result<SignedBy, StoreError> {
-    with_commits(project_dir, format, reader, issuers, &|record| {
+    with_commits(project_dir, reader, issuers, &|record| {
         record
             .signature()
             .is_some_and(|signature| signature.key_id == key_id)
@@ -111,13 +109,12 @@ pub fn signed_by(
 /// Returns what loading the records returns ([`load_lines_with`]).
 pub fn added_since(
     project_dir: &Path,
-    format: Format,
     reader: &dyn ReadText,
     issuers: &Issuers,
     since: &str,
 ) -> Result<SignedBy, StoreError> {
-    let records_dir = store_dir(project_dir, format);
-    let mut placed: Vec<_> = load_lines_with(&records_dir, format, reader, issuers)?
+    let records_dir = store_dir(project_dir);
+    let mut placed: Vec<_> = load_lines_with(&records_dir, reader, issuers)?
         .into_iter()
         .filter(|placed| placed.record.signature().is_some())
         .collect();
@@ -127,7 +124,7 @@ pub fn added_since(
             unread: None,
         });
     }
-    let before = match reader.files_at(project_dir, Path::new(store_name(format)), since) {
+    let before = match reader.files_at(project_dir, Path::new(RECORDS_DIR), since) {
         Ok(before) => before,
         Err(reason) => {
             return Ok(SignedBy {
@@ -136,7 +133,7 @@ pub fn added_since(
             });
         }
     };
-    let loaded_then = placed_in(&records_dir, format, &before, issuers);
+    let loaded_then = placed_in(&records_dir, &before, issuers);
     let held: HashSet<&[u8]> = loaded_then
         .iter()
         .map(|placed| without_carriage_return(&placed.source))
@@ -162,13 +159,12 @@ pub fn added_since(
 /// the commit that added its line, in the order of their timestamps.
 fn with_commits(
     project_dir: &Path,
-    format: Format,
     reader: &dyn ReadText,
     issuers: &Issuers,
     keep: &dyn Fn(&Recorded) -> bool,
 ) -> Result<SignedBy, StoreError> {
-    let records_dir = store_dir(project_dir, format);
-    let placed: Vec<_> = load_lines_with(&records_dir, format, reader, issuers)?
+    let records_dir = store_dir(project_dir);
+    let placed: Vec<_> = load_lines_with(&records_dir, reader, issuers)?
         .into_iter()
         .filter(|placed| keep(&placed.record))
         .collect();
@@ -256,14 +252,14 @@ mod tests {
     use super::*;
     use crate::graph::Side;
     use crate::identity::test_issuer;
-    use crate::record::v2::{Frontend, Label, Record, RecordFields};
+    use crate::record::v2::{Frontend, Label, Record};
     use crate::record::v3::{NodeFields, Part, PartFields, PartRecord};
     use crate::storage::{AddedLine, InMemory};
 
     const PROJECT: &str = "proj";
 
-    fn fields(approver: &str, target: &str, label: Label, timestamp: &str) -> RecordFields {
-        RecordFields {
+    fn fields(approver: &str, target: &str, label: Label, timestamp: &str) -> NodeFields {
+        NodeFields {
             target: target.parse().expect("a target"),
             view_hash: "sha256:46cfe84b61664b78e7a65838113d1969e348a105508d33931c5aacf59dcbff29"
                 .parse()
@@ -274,9 +270,9 @@ mod tests {
             re: None,
             ancestors: Vec::new(),
             tags: Vec::new(),
-            approver: approver.to_owned(),
+            reviewer: approver.to_owned(),
             timestamp: timestamp.parse().expect("a timestamp"),
-            phase: "M0".to_owned(),
+            phase: Some("M0".to_owned()),
             until: None,
             policy_hash: None,
             frontend: Frontend::ReviewArgs,
@@ -325,14 +321,8 @@ mod tests {
     }
 
     fn listed(storage: &InMemory, key_id: &str) -> SignedBy {
-        signed_by(
-            Path::new(PROJECT),
-            Format::V2,
-            storage,
-            &test_issuer::issuers(),
-            key_id,
-        )
-        .expect("the records load")
+        signed_by(Path::new(PROJECT), storage, &test_issuer::issuers(), key_id)
+            .expect("the records load")
     }
 
     fn summary(listed: &SignedBy) -> Vec<(String, String, usize, Commit)> {
@@ -382,7 +372,7 @@ mod tests {
             "2026-12-07T08:30:00.5Z",
             1,
         );
-        let unsigned = Record::new(fields(
+        let unsigned = Record::new_v3(fields(
             "noda",
             "fiat:plain",
             Label::Accept,
@@ -448,7 +438,7 @@ mod tests {
             re: None,
             ancestors: Vec::new(),
             tags: Vec::new(),
-            reviewer: v2.approver,
+            reviewer: v2.reviewer,
             timestamp: v2.timestamp,
             phase: None,
             until: None,
@@ -555,7 +545,6 @@ mod tests {
         // Act
         let listed = signed_by(
             Path::new(PROJECT),
-            Format::V3,
             &storage,
             &test_issuer::issuers(),
             &key_id,
@@ -676,7 +665,7 @@ mod tests {
             "2026-12-08T00:00:00Z",
             1,
         );
-        let unsigned = Record::new(fields(
+        let unsigned = Record::new_v3(fields(
             "iwata",
             "fiat:unsigned",
             Label::Accept,
@@ -715,7 +704,6 @@ mod tests {
         // Act
         let listed = added_since(
             Path::new(PROJECT),
-            Format::V2,
             &storage,
             &test_issuer::issuers(),
             "main",
@@ -741,7 +729,6 @@ mod tests {
         storage.set_files_at(Err(Unread::Earlier));
         let unread = added_since(
             Path::new(PROJECT),
-            Format::V2,
             &storage,
             &test_issuer::issuers(),
             "main",
@@ -799,7 +786,6 @@ mod tests {
         // Act
         let listed = added_since(
             Path::new(PROJECT),
-            Format::V3,
             &storage,
             &test_issuer::issuers(),
             "main",
@@ -865,7 +851,6 @@ mod tests {
         // Act
         let listed = added_since(
             Path::new(PROJECT),
-            Format::V2,
             &storage,
             &test_issuer::issuers(),
             "main",
@@ -919,7 +904,6 @@ mod tests {
         // Act
         let listed = added_since(
             Path::new(PROJECT),
-            Format::V2,
             &storage,
             &test_issuer::issuers(),
             "main",
@@ -961,7 +945,6 @@ mod tests {
         // Act
         let listed = added_since(
             Path::new(PROJECT),
-            Format::V2,
             &storage,
             &test_issuer::issuers(),
             "main",
@@ -985,7 +968,6 @@ mod tests {
         )])));
         let none = added_since(
             Path::new(PROJECT),
-            Format::V2,
             &unchanged,
             &test_issuer::issuers(),
             "main",
@@ -1001,7 +983,6 @@ mod tests {
 
         let listed = added_since(
             Path::new(PROJECT),
-            Format::V2,
             &storage,
             &test_issuer::issuers(),
             "main",
@@ -1128,7 +1109,6 @@ mod tests {
         // Act
         let listed = signed_by(
             Path::new(PROJECT),
-            Format::V2,
             &changing,
             &test_issuer::issuers(),
             &key_of(&record),

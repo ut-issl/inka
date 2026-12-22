@@ -272,8 +272,7 @@ fn a_reviewer_whose_release_does_not_end_a_hold_is_not_asked_about_it_again() {
 
     // Act
     let argument = project.argument();
-    let records = records::load(&project.store(), argument.view.format, Issuers::shipped())
-        .expect("the store loads");
+    let records = records::load(&project.store(), Issuers::shipped()).expect("the store loads");
     let undecided = |reviewer: &str| {
         let queue = derive_queue(
             &argument.view,

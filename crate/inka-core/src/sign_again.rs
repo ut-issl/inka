@@ -133,9 +133,10 @@ mod tests {
     use crate::graph::Side;
     use crate::hash::ViewHash;
     use crate::identity::test_issuer;
-    use crate::manifest::{Format, PhasesSection};
+    use crate::manifest::PhasesSection;
     use crate::record::Target;
-    use crate::record::v2::{Frontend, RecordFields};
+    use crate::record::v2::Frontend;
+    use crate::record::v3::NodeFields;
     use crate::view::{ArgumentView, Mode};
 
     /// An argument without nodes, under no policy: any one effective
@@ -144,7 +145,6 @@ mod tests {
         nodes: Vec::new(),
         edges: Vec::new(),
         roots: Vec::new(),
-        format: Format::V2,
         declared_at: std::collections::BTreeMap::new(),
     };
 
@@ -155,7 +155,7 @@ mod tests {
             &evidence,
             &PhasesSection::default(),
             None,
-            &crate::records::Records::empty(Format::V2),
+            &crate::records::Records::empty(),
         )
         .expect("an empty argument is read");
         super::offered(&ruling, records, signer)
@@ -168,14 +168,14 @@ mod tests {
             &evidence,
             &PhasesSection::default(),
             None,
-            &crate::records::Records::empty(Format::V2),
+            &crate::records::Records::empty(),
         )
         .expect("an empty argument is read");
         super::not_offered(&ruling, records, hold, signer)
     }
 
-    fn fields(approver: &str, label: Label, comment: Option<&str>, second: u32) -> RecordFields {
-        RecordFields {
+    fn fields(approver: &str, label: Label, comment: Option<&str>, second: u32) -> NodeFields {
+        NodeFields {
             target: Target::new(Mode::Fiat, "leaf").expect("a target"),
             view_hash: format!("sha256:{}", "7".repeat(64))
                 .parse::<ViewHash>()
@@ -186,11 +186,11 @@ mod tests {
             re: None,
             ancestors: vec![["structure".to_owned(), "branch".to_owned()]],
             tags: vec!["power".to_owned()],
-            approver: approver.to_owned(),
+            reviewer: approver.to_owned(),
             timestamp: format!("2026-12-11T10:00:{second:02}Z")
                 .parse()
                 .expect("a timestamp"),
-            phase: "M1".to_owned(),
+            phase: Some("M1".to_owned()),
             until: None,
             policy_hash: None,
             frontend: Frontend::Review,
@@ -199,17 +199,17 @@ mod tests {
     }
 
     fn unsigned_hold(approver: &str, second: u32) -> Record {
-        Record::new(fields(approver, Label::Hold, Some("why"), second)).expect("a record")
+        Record::new_v3(fields(approver, Label::Hold, Some("why"), second)).expect("a record")
     }
 
     /// A record of `fields`, signed by the reviewer they name with the
     /// account `account`.
-    fn signed(fields: RecordFields, account: &str) -> Record {
+    fn signed(fields: NodeFields, account: &str) -> Record {
         test_issuer::signed(fields, account, 3)
     }
 
-    fn release_of(hold: &Record, approver: &str, second: u32) -> RecordFields {
-        RecordFields {
+    fn release_of(hold: &Record, approver: &str, second: u32) -> NodeFields {
+        NodeFields {
             re: Some(hold.id()),
             comment: Some("done".to_owned()),
             ..fields(approver, Label::Release, None, second)
@@ -226,7 +226,7 @@ mod tests {
     #[test]
     fn an_unsigned_hold_with_no_release_or_an_unsigned_one_is_offered() {
         let hold = unsigned_hold("sato", 1);
-        let unsigned_release = Record::new(release_of(&hold, "sato", 2)).expect("a record");
+        let unsigned_release = Record::new_v3(release_of(&hold, "sato", 2)).expect("a record");
         let records = vec![hold.clone(), unsigned_release];
         assert_eq!(offered(&records, &iwata()), vec![&hold]);
     }
@@ -274,28 +274,28 @@ mod tests {
         let hold = unsigned_hold("sato", 1);
         let other_comment = signed(fields("iwata", Label::Hold, Some("other"), 2), "1001");
         let other_tags = signed(
-            RecordFields {
+            NodeFields {
                 tags: Vec::new(),
                 ..fields("iwata", Label::Hold, Some("why"), 3)
             },
             "1001",
         );
         let other_ancestors = signed(
-            RecordFields {
+            NodeFields {
                 ancestors: Vec::new(),
                 ..fields("iwata", Label::Hold, Some("why"), 4)
             },
             "1001",
         );
         let other_target = signed(
-            RecordFields {
+            NodeFields {
                 target: Target::new(Mode::Fiat, "other").expect("a target"),
                 ..fields("iwata", Label::Hold, Some("why"), 5)
             },
             "1001",
         );
         let other_view_hash = signed(
-            RecordFields {
+            NodeFields {
                 view_hash: format!("sha256:{}", "8".repeat(64))
                     .parse::<ViewHash>()
                     .expect("a hash"),
@@ -304,7 +304,7 @@ mod tests {
             "1001",
         );
         let other_side = signed(
-            RecordFields {
+            NodeFields {
                 side: Side::Con,
                 ..fields("iwata", Label::Hold, Some("why"), 7)
             },
@@ -333,23 +333,23 @@ mod tests {
         let hold = unsigned_hold("sato", 1);
         let records: Vec<Record> = [
             fields("sato", Label::Accept, None, 2),
-            RecordFields {
+            NodeFields {
                 side: Side::Con,
                 ..fields("sato", Label::Resolved, None, 3)
             },
             fields("sato", Label::Abstain, None, 4),
-            RecordFields {
+            NodeFields {
                 side: Side::Con,
                 ..fields("sato", Label::Dismiss, Some("gone"), 5)
             },
             release_of(&hold, "sato", 6),
-            RecordFields {
+            NodeFields {
                 re: Some(hold.id()),
                 ..fields("sato", Label::Abstain, None, 7)
             },
         ]
         .into_iter()
-        .map(|fields| Record::new(fields).expect("a record"))
+        .map(|fields| Record::new_v3(fields).expect("a record"))
         .collect();
         for record in &records {
             assert_eq!(

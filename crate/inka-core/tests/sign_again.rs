@@ -83,7 +83,7 @@ fn apply(
         reading.put(path, content);
     }
     let argument = load_argument_with(Path::new(PROJECT), &reading).expect("the project loads");
-    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
+    let store = records::store_dir(Path::new(PROJECT));
     let reviewer = Reviewer {
         storage: &reading,
         records_dir: &store,
@@ -137,7 +137,6 @@ fn a_hold_signed_again_says_what_it_says_and_the_store_keeps_every_line() {
     let id = held(&storage);
     let hold = records::load_with(
         &Path::new(PROJECT).join("records"),
-        inka_core::manifest::Format::V3,
         &storage,
         Issuers::shipped(),
     )

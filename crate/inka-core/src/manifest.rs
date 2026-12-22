@@ -49,9 +49,10 @@ fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D:
 #[serde(deny_unknown_fields)]
 pub struct ProjectSection {
     pub name: String,
-    /// How the project's hashes and records are laid out: format 3, the one
-    /// format there is. A manifest does not say it, and one that names a
-    /// format, 3 included, is refused ([`refused_format`]).
+    /// How the hashes and records of the state are laid out: format 3 in
+    /// the working tree, whose manifest does not say it — one that names a
+    /// format, 3 included, is refused ([`refused_format`]) — and the format
+    /// of its time in the manifest of a commit ([`parse_committed`]).
     #[serde(default, deserialize_with = "refused_format")]
     pub format: Format,
     /// The version of inka the project uses, when it names one. An inka of
@@ -62,7 +63,9 @@ pub struct ProjectSection {
     pub inka_version: Option<String>,
 }
 
-/// The layout of a project's hashes and records.
+/// The layout of the hashes and records of a state of a project: what the
+/// check against the history asks of the manifest of a commit
+/// ([`parse_committed`]), and nothing else in inka branches on.
 ///
 /// Format 3 is the only format a project is read as: the policy
 /// (`docs/en/design/policy-language.md`), the hash v3, which holds the tags
@@ -71,27 +74,18 @@ pub struct ProjectSection {
 /// with how to move the project when it names format 1 or 2
 /// ([`FORMAT_1_MOVED`], [`FORMAT_2_MOVED`]) and with what to remove when it
 /// names format 3 ([`FORMAT_3_NAMED`]). Format 2, the hash v2 and the
-/// record v2, is what a commit made before the move is of
-/// ([`parse_committed`]). The format is not the version of inka — it says how
-/// records and hashes are laid out, not which release computes them.
+/// record v2, is what a commit made before the move is of; neither is
+/// computed or read any more. The format is not the version of inka — it
+/// says how records and hashes are laid out, not which release computes
+/// them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Format {
-    /// The hash v2 and the record v2. No project is read as it.
+    /// The hash v2 and the record v2: a commit made before the project
+    /// moved. No project is read as it.
     V2,
     /// The policy, the hash v3 and the record v3.
     #[default]
     V3,
-}
-
-impl Format {
-    /// The number the format has.
-    #[must_use]
-    pub const fn number(self) -> u8 {
-        match self {
-            Self::V2 => 2,
-            Self::V3 => 3,
-        }
-    }
 }
 
 /// The page that says how to move a project to format 3.

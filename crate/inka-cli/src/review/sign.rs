@@ -48,16 +48,11 @@ impl Reading {
         let storage = WorkingTree::new(project_dir);
         let argument = load_argument_with(project_dir, &storage)
             .map_err(|_| "the project no longer checks; run `inka check` to see why".to_owned())?;
-        let store = records::store_dir(project_dir, argument.view.format);
+        let store = records::store_dir(project_dir);
         // Read through the storage the hold is written through, so that the
         // write is conditional on the records it was offered from.
-        let records = records::load_to_record_with(
-            &store,
-            argument.view.format,
-            &storage,
-            Issuers::shipped(),
-        )
-        .map_err(|error| error.to_string())?;
+        let records = records::load_to_record_with(&store, &storage, Issuers::shipped())
+            .map_err(|error| error.to_string())?;
         Ok(Self {
             storage,
             argument,
@@ -221,7 +216,6 @@ fn sign(
     let Some(device) = request.device.as_ref() else {
         unreachable!("a session that signs holds has a device");
     };
-    let format = reading.argument.view.format;
     let reviewer = Reviewer {
         storage: &reading.storage,
         records_dir: &reading.store,
@@ -245,8 +239,8 @@ fn sign(
             let written = written.into_nodes();
             let file = format!(
                 "{}/{}.jsonl",
-                records::store_name(format),
-                records::file_stem(&reading.store, format, &request.approver)
+                records::RECORDS_DIR,
+                records::file_stem(&reading.store, &request.approver)
             );
             for record in &written {
                 writeln!(out, "{} in {file}", line_v2(record, session.screen))?;
@@ -347,11 +341,7 @@ fn write_stored_view(
 ) -> io::Result<()> {
     let spelled = hash.to_string();
     let hex = spelled.rsplit(':').next().unwrap_or(&spelled);
-    let file = format!(
-        "{}/{}/{hex}.json",
-        records::store_name(reading.argument.view.format),
-        records::VIEWS_DIR
-    );
+    let file = format!("{}/{}/{hex}.json", records::RECORDS_DIR, records::VIEWS_DIR);
     let view = match records::load_view_with(&reading.store, hash, &reading.storage) {
         Ok(Some(view)) => view,
         Ok(None) => {
@@ -943,7 +933,6 @@ mod tests {
 
     #[test]
     fn in_a_project_of_format_3_a_hold_is_signed_as_a_record_v3_and_not_offered_again() {
-        use inka_core::manifest::Format;
         use inka_core::record::v2::Label;
 
         const WITH_PHASES: &str = "phases { pdr, cdr }\ncurrent pdr\n\naccept fiat * {\n    \
@@ -985,18 +974,13 @@ mod tests {
             // The store reads, with the signature verified: one signed hold
             // of iwata more, a record v3 that names the policy in the file
             // and its phase, or neither where there is none.
-            let records = inka_core::records::load(
-                &dir.path().join("records"),
-                Format::V3,
-                Issuers::shipped(),
-            )
-            .expect("the store reads, and the signature verifies");
+            let records = inka_core::records::load(&dir.path().join("records"), Issuers::shipped())
+                .expect("the store reads, and the signature verifies");
             let [signed, unsigned] = records.on_nodes() else {
                 panic!("the hold and its signed one: {records:?}");
             };
             assert_eq!(unsigned.approver(), "sato");
             assert_eq!(signed.approver(), "iwata");
-            assert_eq!(signed.version(), 3);
             assert_eq!(signed.label(), Label::Hold);
             assert_eq!(signed.policy_hash(), version.as_deref());
             assert_eq!(signed.phase(), phase);

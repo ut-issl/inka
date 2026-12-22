@@ -31,10 +31,8 @@ pub fn lenses(root: &Path, project: &Project, file: FileId) -> Option<Vec<CodeLe
     let source = project.source_map.file(file)?;
     let graph = Graph::build(&project.blocks).ok()?;
     let view = ArgumentView::of_project(project, &graph);
-    let format = project.format();
     let records = match records::load(
-        &records::store_dir(root, format),
-        format,
+        &records::store_dir(root),
         inka_core::identity::Issuers::shipped(),
     ) {
         Ok(records) => records,

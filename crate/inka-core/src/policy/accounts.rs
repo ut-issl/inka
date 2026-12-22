@@ -1116,7 +1116,7 @@ mod tests {
         let text = "role chief {\n    // alice\n    id(github:1),\n    bob,\n    \
                     id(google:2),\n    id(github:1)\n}\nrole lead { id(github:3) }\n";
         let policy = parse(file(), text).policy;
-        let records = Records::empty(crate::manifest::Format::V3);
+        let records = Records::empty();
 
         // Act
         let chief = members_of(&policy, "chief", &records);

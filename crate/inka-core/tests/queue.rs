@@ -35,7 +35,7 @@ fn project() -> InMemory {
 
 fn loaded(storage: &InMemory) -> (Argument, PageData) {
     let argument = load_argument_with(Path::new(PROJECT), storage).expect("the project loads");
-    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
+    let store = records::store_dir(Path::new(PROJECT));
     let page = review::page(
         &argument,
         &store,

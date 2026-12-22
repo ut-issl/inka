@@ -131,13 +131,14 @@ mod tests {
 
     use crate::graph::Side;
     use crate::record::Target;
-    use crate::record::v2::{Label, RecordFields};
+    use crate::record::v2::Label;
+    use crate::record::v3::NodeFields;
     use crate::view::Mode;
 
     /// An unsigned hold of `fiat:leaf` by `approver`, made in `frontend`,
     /// saying `comment`.
     fn hold(approver: &str, frontend: Frontend, comment: &str) -> Record {
-        Record::new(RecordFields {
+        Record::new_v3(NodeFields {
             target: Target::new(Mode::Fiat, "leaf").expect("a valid target"),
             view_hash: format!("sha256:{}", "0".repeat(64))
                 .parse()
@@ -148,9 +149,9 @@ mod tests {
             re: None,
             ancestors: Vec::new(),
             tags: Vec::new(),
-            approver: approver.to_owned(),
+            reviewer: approver.to_owned(),
             timestamp: "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
-            phase: "M1".to_owned(),
+            phase: Some("M1".to_owned()),
             until: None,
             policy_hash: None,
             frontend,

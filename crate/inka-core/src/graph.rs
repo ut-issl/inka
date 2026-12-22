@@ -783,15 +783,8 @@ pub fn check_with(project: &Project, single_points: bool) -> Diagnostics {
         mut errors,
         warnings,
     } = check_blocks(&project.blocks);
-    errors.extend(deadline::check(
-        &project.blocks,
-        &project.manifest.phases,
-        project.manifest.project.format,
-    ));
-    errors.extend(tags::check(
-        &project.blocks,
-        project.manifest.project.format,
-    ));
+    errors.extend(deadline::check(&project.blocks, &project.manifest.phases));
+    errors.extend(tags::check(&project.blocks));
     let mut warnings = [project.source_warnings.clone(), warnings].concat();
     // The policy of the project is checked against the argument it applies
     // to. The sides are those the errors of the graph leave

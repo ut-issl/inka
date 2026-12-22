@@ -16,7 +16,6 @@ use std::path::Path;
 use inka_core::argument::{Argument, load_argument_with};
 use inka_core::graph::Side;
 use inka_core::judge::{self, Judge};
-use inka_core::manifest::Format;
 use inka_core::record::v2::{Label, Record, RecordId};
 use inka_core::records;
 use inka_core::review::{self as core_review, Operation, Reviewer};
@@ -92,14 +91,8 @@ pub(super) fn run(
     decision: &Decision,
     session: &mut Session<'_>,
 ) -> Result<Vec<String>, String> {
-    let format = argument.view.format;
-    core_review::check_store(
-        context.records_dir,
-        format,
-        context.storage,
-        context.issuers,
-    )
-    .map_err(|error| error.to_string())?;
+    core_review::check_store(context.records_dir, context.storage, context.issuers)
+        .map_err(|error| error.to_string())?;
     let operation = operation_of(context, argument, decision)?;
     // Where a hold about to be released is in force, read before it ends.
     let (released, released_on) = match &operation {
@@ -116,10 +109,10 @@ pub(super) fn run(
 
     let file = format!(
         "{}/{}.jsonl",
-        records::store_name(format),
+        records::RECORDS_DIR,
         // The file the record is in, which may spell the approver's name in
         // another case than it was given in.
-        records::file_stem(context.records_dir, format, context.approver)
+        records::file_stem(context.records_dir, context.approver)
     );
     let records = written.on_nodes();
     let mut lines: Vec<String> = records
@@ -144,7 +137,7 @@ fn operation_of(
     argument: &Argument,
     decision: &Decision,
 ) -> Result<Operation, String> {
-    let hold = |named: &str| hold_named(context, argument.view.format, named);
+    let hold = |named: &str| hold_named(context, named);
     Ok(match decision {
         Decision::Accept { target, comment } => {
             on_the_side(argument, target, Side::Pro)?;
@@ -231,18 +224,13 @@ pub(super) const SHORTEST_PREFIX: usize = 8;
 /// whether it is one of a hold that can be named. A prefix is looked up
 /// among the holds recorded in the store, released ones included, so that
 /// the rules say of a released one that it is.
-fn hold_named(context: &Reviewer<'_>, format: Format, named: &str) -> Result<RecordId, String> {
+fn hold_named(context: &Reviewer<'_>, named: &str) -> Result<RecordId, String> {
     let digits = match hold_name(named)? {
         HoldName::Full(id) => return Ok(id),
         HoldName::Prefix(digits) => digits,
     };
-    let recorded = records::load_with(
-        context.records_dir,
-        format,
-        context.storage,
-        context.issuers,
-    )
-    .map_err(|error| error.to_string())?;
+    let recorded = records::load_with(context.records_dir, context.storage, context.issuers)
+        .map_err(|error| error.to_string())?;
     let recorded = recorded.into_nodes();
     let holds: Vec<Named> = recorded
         .iter()
@@ -392,7 +380,7 @@ fn remaining_holds(
     let Ok(argument) = load_argument_with(project_dir, &storage) else {
         return Vec::new();
     };
-    let store = records::store_dir(project_dir, argument.view.format);
+    let store = records::store_dir(project_dir);
     let Ok(page) = core_review::page(
         &argument,
         &store,

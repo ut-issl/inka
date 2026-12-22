@@ -27,7 +27,6 @@ use inka_core::eval::{Blame, Evaluation, HoldStanding, LeftOutRecord, NodeStatus
 use inka_core::hash::StoredView;
 use inka_core::history;
 use inka_core::identity::Issuers;
-use inka_core::manifest::Format;
 use inka_core::policy::formal::{NotFormal, PartHold};
 use inka_core::records;
 use inka_core::shell;
@@ -76,14 +75,13 @@ pub fn run(
     else {
         return Ok(Outcome::Failed);
     };
-    let format = view.format;
     // Before the records are read: a line that was rewritten is reported as
     // the line the history has, not as whatever is wrong with the new one.
     let range = match over_the_range(project_dir, since, err, color)? {
         Ok(range) => range,
         Err(outcome) => return Ok(outcome),
     };
-    let history = match against_the_history(project_dir, format, err, color)? {
+    let history = match against_the_history(project_dir, err, color)? {
         Ok(history) => history,
         Err(outcome) => return Ok(outcome),
     };
@@ -100,7 +98,7 @@ pub fn run(
                 named: since,
                 commit: &range.since_commit,
             };
-            if let Err(outcome) = online::check(project_dir, format, &tree, at, err, color)? {
+            if let Err(outcome) = online::check(project_dir, &tree, at, err, color)? {
                 return Ok(outcome);
             }
             true
@@ -108,8 +106,7 @@ pub fn run(
         _ => false,
     };
     let records = match records::load_with(
-        &records::store_dir(project_dir, format),
-        format,
+        &records::store_dir(project_dir),
         &tree,
         inka_core::identity::Issuers::shipped(),
     ) {
@@ -139,7 +136,7 @@ pub fn run(
     };
 
     // What is listed, which a filter narrows; the verdict is not narrowed.
-    let store = records::store_dir(project_dir, format);
+    let store = records::store_dir(project_dir);
     let shown = Shown::of(&evaluation, &view, tags, |hold| {
         records::load_view(&store, hold.view_hash).ok().flatten()
     });
@@ -245,15 +242,7 @@ enum HistoryCheck {
 /// What is said once after the errors, when every one of them is a file the
 /// working tree has with CRLF line endings: what is wrong, the `inka fmt`
 /// of the project at `project_dir`, which gives the files their LF line
-/// endings back, and the lines that keep git from converting them again:
-/// with the one for the stored versions of the policy when `with_versions`,
-/// one of the files being one.
-///
-/// `inka fmt` gives the stored versions LF line endings in a project of
-/// format 3 alone. When one of the files is a stored version and the
-/// working tree is of another format (`versions_left`), as one that went
-/// back to format 2 from a `HEAD` of format 3, the help says that
-/// `inka fmt` leaves those files as they are, and what brings them back.
+/// endings back, and the lines that keep git from converting them again.
 ///
 /// It names no command that stages, commits, deletes or checks out. Which of
 /// those is safe depends on how git is set up and on what in `records/` is
@@ -261,35 +250,19 @@ enum HistoryCheck {
 /// record. `inka fmt` runs git only to read `HEAD`, stages and commits
 /// nothing, and rewrites the files in place, those git does not track or
 /// ignores among them.
-fn line_endings_help(project_dir: &Path, with_versions: bool, versions_left: bool) -> String {
-    let (count, versions) = if with_versions {
-        ("three", "      records/policies/** -text\n")
-    } else {
-        ("two", "")
-    };
-    let left = if versions_left {
-        VERSIONS_LEFT_BY_FMT
-    } else {
-        ""
-    };
+fn line_endings_help(project_dir: &Path) -> String {
     format!(
         "\
 help: nothing is missing from these files. They have CRLF line endings in the working tree where HEAD has LF, which git's line-ending conversion writes.
   {} to give the record files LF line endings again, in place. Do not stage or commit a record before that, and do not delete `records/`.
-{left}  So that git does not convert them again, add these {count} lines to `.gitattributes` in the project directory:
+  So that git does not convert them again, add these three lines to `.gitattributes` in the project directory:
       records/*.jsonl -text
       records/views/** -text
-{versions}",
+      records/policies/** -text
+",
         fmt_command(project_dir)
     )
 }
-
-/// What the help for line endings says of the stored versions of the
-/// policy in a working tree that is not of format 3: `inka fmt` does not
-/// touch them there.
-const VERSIONS_LEFT_BY_FMT: &str = "  \
-`inka fmt` gives the stored versions of the policy under `records/policies/` LF line endings only in a project of format 3. HEAD is of format 3 and this working tree is not, so `inka fmt` leaves those files as they are: put the manifest back as HEAD has it and run `inka fmt` then, or give those files LF line endings by another means.
-";
 
 /// The sentence that names the `inka fmt` of the project at `project_dir`,
 /// up to what it does.
@@ -320,31 +293,6 @@ help: some of these files have CRLF line endings in the working tree where HEAD 
   Put back what is missing or changed first. Do not stage or commit a record until `inka eval` reports line endings alone.
 ";
 
-/// Whether the help for line endings gives the attribute line of the stored
-/// versions of the policy: in a project of `format` 3, which stores them,
-/// and whenever one of them is among `missing` — a working tree that went
-/// back to format 2 is still held to those a parent of format 3 has.
-fn names_versions(project_dir: &Path, format: Format, missing: &[history::Missing]) -> bool {
-    let versions = records::store_dir(project_dir, Format::V3).join(records::POLICIES_DIR);
-    matches!(format, Format::V3)
-        || missing
-            .iter()
-            .any(|missing| missing.path.starts_with(&versions))
-}
-
-/// Whether `inka fmt` leaves a file the help for line endings is given for
-/// as it is: a stored version of the policy among `missing` that has CRLF
-/// line endings, in a working tree whose `format` is not 3. `inka fmt`
-/// reads the stored versions in format 3 alone, and what a project of
-/// format 2 has under that directory is not its records.
-fn fmt_leaves_versions(project_dir: &Path, format: Format, missing: &[history::Missing]) -> bool {
-    let versions = records::store_dir(project_dir, Format::V3).join(records::POLICIES_DIR);
-    !matches!(format, Format::V3)
-        && missing.iter().any(|missing| {
-            missing.what == history::What::LineEndings && missing.path.starts_with(&versions)
-        })
-}
-
 /// Checks the records of the project against the history
 /// (`inka_core::history`).
 ///
@@ -360,7 +308,6 @@ fn fmt_leaves_versions(project_dir: &Path, format: Format, missing: &[history::M
 /// same.
 fn against_the_history(
     project_dir: &Path,
-    format: Format,
     err: &mut impl Write,
     color: bool,
 ) -> io::Result<Result<Option<HistoryCheck>, Outcome>> {
@@ -385,11 +332,7 @@ fn against_the_history(
                 |missing: &history::Missing| missing.what == history::What::LineEndings;
             if missing.iter().any(of_line_endings) {
                 help = Some(if missing.iter().all(of_line_endings) {
-                    line_endings_help(
-                        project_dir,
-                        names_versions(project_dir, format, &missing),
-                        fmt_leaves_versions(project_dir, format, &missing),
-                    )
+                    line_endings_help(project_dir)
                 } else {
                     LINE_ENDINGS_AND_MORE_HELP.to_owned()
                 });
@@ -929,15 +872,7 @@ mod tests {
             assert_eq!(shell::word(".", windows), ".");
             assert_eq!(shell::word("../my-argument", windows), "../my-argument");
         }
-        assert!(
-            line_endings_help(Path::new("my-argument"), false, false)
-                .contains("`inka fmt my-argument`")
-        );
-        // With a stored version of the policy among the files, its
-        // attribute line is given too.
-        let line = "records/policies/** -text";
-        assert!(!line_endings_help(Path::new("p"), false, false).contains(line));
-        assert!(line_endings_help(Path::new("p"), true, false).contains(line));
+        assert!(line_endings_help(Path::new("my-argument")).contains("`inka fmt my-argument`"));
 
         // Act / Assert: quoted when it has a space or a quote in it.
         assert_eq!(shell::word("my argument", false), "'my argument'");
@@ -959,28 +894,11 @@ mod tests {
 
     #[test]
     fn the_help_of_a_project_of_format_3_has_the_line_of_the_stored_versions_too() {
-        // Arrange: nothing of the stored versions is reported.
-        let project = Path::new("p");
-
         // Act
-        let help = |format: Format| {
-            line_endings_help(
-                project,
-                names_versions(project, format, &[]),
-                fmt_leaves_versions(project, format, &[]),
-            )
-        };
-        let (of_format_2, of_format_3) = (help(Format::V2), help(Format::V3));
+        let of_format_3 = line_endings_help(Path::new("p"));
 
-        // Assert: the lines of the records and the views in both, and that
-        // of the versions of the policy where there are some.
-        assert!(
-            of_format_2.ends_with(
-                "add these two lines to `.gitattributes` in the project directory:\n      \
-                 records/*.jsonl -text\n      records/views/** -text\n"
-            ),
-            "{of_format_2}"
-        );
+        // Assert: the lines of the records and the views, and that of the
+        // versions of the policy.
         assert!(
             of_format_3.ends_with(
                 "add these three lines to `.gitattributes` in the project directory:\n      \
@@ -993,9 +911,7 @@ mod tests {
 
     #[test]
     fn a_project_that_starts_with_a_dash_is_named_after_the_end_of_the_options() {
-        assert!(
-            line_endings_help(Path::new("-proj"), false, false).contains("`inka fmt -- -proj`")
-        );
+        assert!(line_endings_help(Path::new("-proj")).contains("`inka fmt -- -proj`"));
     }
 
     #[cfg(unix)]
@@ -1008,7 +924,7 @@ mod tests {
         let path = Path::new(OsStr::from_bytes(b"argued\xff"));
 
         // Act
-        let help = line_endings_help(path, false, false);
+        let help = line_endings_help(path);
 
         // Assert: no command with another path in it.
         assert!(

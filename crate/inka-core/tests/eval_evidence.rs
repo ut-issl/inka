@@ -15,7 +15,8 @@ use inka_core::graph::Side;
 use inka_core::hash::LocalView;
 use inka_core::manifest::PhasesSection;
 use inka_core::record::Target;
-use inka_core::record::v2::{Frontend, Label, Record, RecordFields};
+use inka_core::record::v2::{Frontend, Label, Record};
+use inka_core::record::v3::NodeFields;
 use inka_core::records::Records;
 use inka_core::view::{ArgumentView, Evidence, EvidenceKind, Mode, NodeComments, ViewNode};
 
@@ -93,7 +94,6 @@ fn bind_view() -> ArgumentView {
         nodes: vec![node],
         edges: Vec::new(),
         roots: Vec::new(),
-        format: inka_core::manifest::Format::V2,
         declared_at: std::collections::BTreeMap::new(),
     }
 }
@@ -110,7 +110,7 @@ fn phases() -> PhasesSection {
 fn acceptance_for(body: &str, cases: &[&str]) -> Record {
     let interface = evidence::interface_hash(TEST_ID, body, cases);
     let view_hash = LocalView::bind(DESCRIPTION, None, interface).view_hash();
-    Record::new(RecordFields {
+    Record::new_v3(NodeFields {
         target: Target::new(Mode::Bind, BIND_ID).expect("a valid target"),
         view_hash,
         side: Side::Pro,
@@ -119,9 +119,9 @@ fn acceptance_for(body: &str, cases: &[&str]) -> Record {
         re: None,
         ancestors: Vec::new(),
         tags: Vec::new(),
-        approver: "iwata".to_owned(),
+        reviewer: "iwata".to_owned(),
         timestamp: "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
-        phase: "M1".to_owned(),
+        phase: Some("M1".to_owned()),
         until: None,
         policy_hash: None,
         frontend: Frontend::Review,
@@ -135,7 +135,7 @@ fn run(records: &[Record], evidence: &EvidenceSet) -> Evaluation {
         &bind_view(),
         &phases(),
         None,
-        &Records::V2(records.to_vec()),
+        &Records::on_nodes_of(records.to_vec()),
         evidence,
     )
     .expect("evaluation runs")
@@ -389,7 +389,7 @@ fn a_veriq_bind_stays_unevaluated() {
         &view,
         &phases(),
         None,
-        &Records::V2(Vec::new()),
+        &Records::on_nodes_of(Vec::new()),
         &EvidenceSet::default(),
     )
     .expect("evaluation runs");
@@ -420,7 +420,7 @@ fn the_same_body_under_a_different_test_id_stales_the_acceptance() {
         &view,
         &phases(),
         None,
-        &Records::V2(records.to_vec()),
+        &Records::on_nodes_of(records.to_vec()),
         &evidence,
     )
     .expect("evaluation runs");

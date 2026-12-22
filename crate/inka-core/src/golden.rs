@@ -6,10 +6,12 @@
 //! answers what the vector's recorded values are against what the core
 //! computes, and names the first value that differs.
 //!
-//! The vectors and their native replays (`tests/golden_v2.rs`,
-//! `tests/record_v2.rs`, `tests/golden_v3.rs`, `tests/record_v3.rs`,
-//! `tests/golden_policy_v1.rs`) are what freeze the layouts; these replays
-//! run the same checks wherever the core runs.
+//! The vectors and their native replays (`tests/golden_v3.rs`,
+//! `tests/record_v3.rs`, `tests/golden_policy_v1.rs`) are what freeze the
+//! layouts; these replays run the same checks wherever the core runs. The
+//! vectors of the hash v1 and v2 and of the record v1 and v2 are not
+//! replayed: those layouts are no longer computed, and their vectors stay
+//! as they were frozen.
 
 use std::collections::BTreeMap;
 
@@ -18,12 +20,11 @@ use serde::Deserialize;
 use crate::hash::{ChildContract, InterfaceHash, LocalView};
 use crate::normalize;
 use crate::policy::{self, canonical};
-use crate::record::v2::Record;
 use crate::record::v3::Recorded;
 use crate::source::SourceMap;
 use crate::view::{Deadline, EvidenceKind, Mode, NodeComments, Property};
 
-/// A vector of `tests/golden/hash/v2/` or of `tests/golden/hash/v3/`: the
+/// A vector of `tests/golden/hash/v3/`: the
 /// inputs of a local view, the normal form of its description, and its hash.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,7 +33,7 @@ struct HashVector {
     description: String,
     normalized: String,
     /// The tags of the node without `#`, in the order the block writes
-    /// them: every vector of v3 has the key, and no vector of v2 has it.
+    /// them: every vector has the key.
     tags: Option<Vec<String>>,
     #[serde(default)]
     supporters: Vec<Entry>,
@@ -189,24 +190,6 @@ fn local_view<'a>(
         .with_defeaters(contracts(&vector.defeaters)))
 }
 
-/// Replays one vector of `tests/golden/hash/v2/`, given as its text: the
-/// description reduces to the recorded normal form, and the local view
-/// hashes to the recorded hash.
-///
-/// # Errors
-///
-/// Returns what does not hold, or why the text is not a vector.
-pub fn replay_hash_v2(text: &str) -> Result<(), String> {
-    let vector: HashVector = toml::from_str(text).map_err(|error| error.to_string())?;
-    if vector.tags.is_some() {
-        return Err("a vector of the v2 layout records no `tags`".to_owned());
-    }
-    let deadline = vector.annotations.deadline()?;
-    let comments = vector.comments.node_comments();
-    let local = local_view(&vector, deadline.as_ref(), &comments)?;
-    check_hash(&vector, &local)
-}
-
 /// Replays one vector of `tests/golden/hash/v3/`, given as its text: the
 /// description reduces to the recorded normal form, and the local view,
 /// with the recorded tags, hashes to the recorded hash under v3.
@@ -246,7 +229,7 @@ fn check_hash(vector: &HashVector, local: &LocalView<'_>) -> Result<(), String> 
     Ok(())
 }
 
-/// A vector of `tests/golden/record/v2/` or of `tests/golden/record/v3/`: a
+/// A vector of `tests/golden/record/v3/`: a
 /// stored line, its canonical bytes and its identifier.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -254,26 +237,6 @@ struct RecordVector {
     line: String,
     canonical: String,
     id: String,
-}
-
-/// Replays one vector of `tests/golden/record/v2/`, given as its text: the
-/// line reads, is written back as it was stored, and reduces to the
-/// recorded canonical bytes and identifier.
-///
-/// # Errors
-///
-/// Returns what does not hold, or why the text is not a vector.
-pub fn replay_record_v2(text: &str) -> Result<(), String> {
-    let vector: RecordVector = toml::from_str(text).map_err(|error| error.to_string())?;
-    let record = Record::from_line(&vector.line)
-        .map_err(|error| format!("the line does not read: {error}"))?;
-    let written = serde_json::to_string(&record).map_err(|error| error.to_string())?;
-    check_record(
-        &vector,
-        &written,
-        record.canonical_bytes(),
-        &record.id().to_string(),
-    )
 }
 
 /// Replays one vector of `tests/golden/record/v3/`, given as its text: the

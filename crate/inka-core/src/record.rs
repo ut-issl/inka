@@ -1,10 +1,11 @@
 //! What every record names, whatever its version: the target it judges and
 //! the instant it was written.
 //!
-//! The records themselves are v2 ([`v2`]), which a project of format 2 reads
-//! and writes, and v3 ([`v3`]), which a project of format 3 reads and
-//! writes. The v1 records of format 1 are no longer read; their golden
-//! vectors under `tests/golden/record/v1/` stay as they were frozen.
+//! The records themselves are v3 ([`v3`]), which a project reads and writes;
+//! the one on a node is the type of [`v2`]. The v1 records of format 1 and
+//! the v2 records of format 2 are no longer read; their golden vectors under
+//! `tests/golden/record/v1/` and `tests/golden/record/v2/` stay as they were
+//! frozen.
 
 use std::fmt;
 use std::str::FromStr;

@@ -530,7 +530,6 @@ ArgumentView {
     roots: [
         "aocs_ok",
     ],
-    format: V3,
     declared_at: {
         "actuator_authority_ok": 1015,
         "aocs_ok": 86,

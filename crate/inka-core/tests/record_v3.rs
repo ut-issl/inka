@@ -13,10 +13,9 @@ use std::path::PathBuf;
 
 use inka_core::argument::{Argument, load_argument};
 use inka_core::identity::{Device, Issuers, Provider, Signer, test_issuer};
-use inka_core::manifest::Format;
 use inka_core::policy::canonical::version_hash;
 use inka_core::record::Timestamp;
-use inka_core::record::v2::{Frontend, Label, Record, RecordError, RecordFields};
+use inka_core::record::v2::{Frontend, Label, Record, RecordError};
 use inka_core::record::v3::{Part, PartFields, PartRecord, Recorded};
 use inka_core::recording::{self, Operation, PartOperation, Refusal, Replaced};
 use inka_core::records::{self, POLICIES_DIR, RECORDS_DIR, Records, StoreError};
@@ -218,7 +217,7 @@ fn accept_part(part: &str) -> PartOperation {
 }
 
 fn load(project: &Project) -> Records {
-    records::load(&project.store(), Format::V3, Issuers::shipped()).expect("the store loads")
+    records::load(&project.store(), Issuers::shipped()).expect("the store loads")
 }
 
 #[test]
@@ -294,21 +293,17 @@ fn records_on_nodes_and_on_every_kind_of_part_are_written_and_read_back_unchange
     // Assert: what the store reads back is what was written, in the order
     // of the files and their lines; the signed ones verified.
     let read = load(&project);
-    let Records::V3 {
+    let Records {
         nodes: read_nodes,
         parts: read_parts,
         ..
-    } = &read
-    else {
-        panic!("a store of format 3 reads records v3: {read:?}");
-    };
+    } = &read;
     let mut expected_nodes = nodes.clone();
     expected_nodes.sort_by_key(|record| record.approver() != "iwata");
     assert_eq!(read_nodes, &expected_nodes);
     let mut expected_parts = on_parts.clone();
     expected_parts.sort_by_key(|record| record.reviewer() != "iwata");
     assert_eq!(read_parts, &expected_parts);
-    assert!(read_nodes.iter().all(|record| record.version() == 3));
     for record in read_parts {
         assert_eq!(record.signer().is_some(), record.reviewer() == "iwata");
     }
@@ -354,7 +349,6 @@ fn a_record_on_a_node_names_the_version_in_the_file_and_its_current_phase() {
 
     // Assert
     let record = &written[0];
-    assert_eq!(record.version(), 3);
     assert_eq!(record.policy_hash(), Some(version.to_string().as_str()));
     assert_eq!(record.phase(), Some("pdr"));
     let line = serde_json::to_string(record).expect("serializes");
@@ -469,7 +463,7 @@ fn writing_on_a_part_stores_the_version_whose_hash_recomputed_from_the_text_is_i
         .expect("the version is stored");
         assert_eq!(read, version.text);
     }
-    let checked = records::check(project.dir.path(), Format::V3);
+    let checked = records::check(project.dir.path());
     assert_eq!(checked.errors.len(), 0, "{:?}", checked.errors);
 }
 
@@ -486,7 +480,7 @@ fn a_stored_version_that_is_not_its_name_stops_the_write_and_check_reports_it() 
 
     // Act
     let refused = on_part(&project, "sato", None, accept_part("list"), 1);
-    let checked = records::check(project.dir.path(), Format::V3);
+    let checked = records::check(project.dir.path());
 
     // Assert
     assert!(
@@ -524,7 +518,7 @@ fn a_stored_version_that_is_not_text_stops_the_load_and_the_error_names_the_file
     fs::write(&path, b"role chief { carol }\n\xff").expect("the file writes");
 
     // Act
-    let loaded = records::load(&project.store(), Format::V3, Issuers::shipped());
+    let loaded = records::load(&project.store(), Issuers::shipped());
 
     // Assert
     let Err(StoreError::BrokenVersion {
@@ -542,37 +536,13 @@ fn a_stored_version_that_is_not_text_stops_the_load_and_the_error_names_the_file
 fn a_record_v2_in_the_store_is_an_error_that_says_how_to_move() {
     // Arrange: a well-formed record v2 in the store of a project.
     let project = format_3(Some(POLICY));
-    let record = Record::new(RecordFields {
-        target: "fiat:leaf".parse().expect("a target"),
-        view_hash: "sha256:3533bbaed5495ec44f18b38f5feac91e6705f359bab42d0fd5b585f5f015523e"
-            .parse()
-            .expect("a hash"),
-        side: inka_core::graph::Side::Pro,
-        label: Label::Accept,
-        comment: None,
-        re: None,
-        ancestors: Vec::new(),
-        tags: Vec::new(),
-        approver: "sato".to_owned(),
-        timestamp: instant(1),
-        phase: "pdr".to_owned(),
-        until: None,
-        policy_hash: None,
-        frontend: Frontend::Review,
-        signature: None,
-    })
-    .expect("a record v2");
+    let record = r#"{"v":2,"target":"fiat:leaf","view_hash":"sha256:3533bbaed5495ec44f18b38f5feac91e6705f359bab42d0fd5b585f5f015523e","side":"pro","label":"accept","comment":null,"re":null,"ancestors":[],"tags":[],"approver":"sato","timestamp":"2026-12-11T10:00:01Z","phase":"pdr","until":null,"policy_hash":null,"frontend":"review","key_id":null,"sig":null,"cert":null}"#;
     let store = project.store();
     fs::create_dir_all(&store).expect("the store");
-    fs::write(
-        store.join("sato.jsonl"),
-        format!("{}\n", serde_json::to_string(&record).expect("serializes")),
-    )
-    .expect("the line writes");
+    fs::write(store.join("sato.jsonl"), format!("{record}\n")).expect("the line writes");
 
     // Act
-    let error = records::load(&store, Format::V3, Issuers::shipped())
-        .expect_err("format 3 reads no record v2");
+    let error = records::load(&store, Issuers::shipped()).expect_err("format 3 reads no record v2");
 
     // Assert
     let StoreError::MalformedLine { line, message, .. } = &error else {
@@ -606,28 +576,6 @@ fn a_record_v2_in_the_store_is_an_error_that_says_how_to_move() {
             Err(DecideError::Store(StoreError::MalformedLine { .. }))
         ),
         "{refused:?}"
-    );
-}
-
-#[test]
-fn a_record_v3_in_a_project_of_format_2_is_an_error_that_names_the_version() {
-    // Arrange
-    let line = vectors()
-        .into_iter()
-        .find(|(path, _)| path.ends_with("node-accept-minimal.toml"))
-        .expect("the vector")
-        .1
-        .line;
-
-    // Act
-    let error = Record::from_line(&line).expect_err("format 2 reads records v2 only");
-
-    // Assert
-    assert!(
-        error
-            .to_string()
-            .contains("record version 3 is not supported"),
-        "{error}"
     );
 }
 
@@ -1242,7 +1190,6 @@ fn a_record_v3_on_a_node_deserializes_as_a_record_and_one_on_a_part_does_not() {
     // Assert: the node is the record a store of format 3 reads from the
     // line, in the layout v3; the part is refused as a part.
     let node = node.expect("a record v3 on a node deserializes");
-    assert_eq!(node.version(), 3);
     assert_eq!(node.phase(), None);
     assert_eq!(
         Recorded::from_line(&on_a_node).expect("the line reads"),
@@ -1430,7 +1377,7 @@ fn a_signed_vector_holds_placeholders_and_fails_to_load() {
     fs::write(store.join("iwata.jsonl"), format!("{line}\n")).expect("the line writes");
 
     // Act
-    let error = records::load(&store, Format::V3, Issuers::shipped()).expect_err("unverified");
+    let error = records::load(&store, Issuers::shipped()).expect_err("unverified");
 
     // Assert
     assert!(
@@ -1469,10 +1416,10 @@ fn a_signed_record_on_a_part_is_one_the_device_signs_and_the_store_verifies() {
     fs::write(store.join("iwata.jsonl"), format!("{line}\n")).expect("the line writes");
 
     // Act
-    let read = records::load(&store, Format::V3, &test_issuer::issuers()).expect("it verifies");
+    let read = records::load(&store, &test_issuer::issuers()).expect("it verifies");
     let tampered = line.replace("accept fiat *", "accept *");
     fs::write(store.join("iwata.jsonl"), format!("{tampered}\n")).expect("the line writes");
-    let refused = records::load(&store, Format::V3, &test_issuer::issuers());
+    let refused = records::load(&store, &test_issuer::issuers());
 
     // Assert
     assert_eq!(read.on_parts(), std::slice::from_ref(&record));
@@ -1528,7 +1475,7 @@ fn a_part_is_not_recorded_on_under_a_certificate_alone_and_the_store_still_loads
     assert!(!project.store().join("iwata.jsonl").exists());
     assert!(!project.store().join(POLICIES_DIR).exists());
     assert!(
-        records::load(&project.store(), Format::V3, Issuers::shipped()).is_ok(),
+        records::load(&project.store(), Issuers::shipped()).is_ok(),
         "the store loads"
     );
 
@@ -1815,7 +1762,7 @@ fn the_same_record_made_again_stores_the_version_a_failed_write_left_it_without(
         stored_version(&project, policy.version).as_deref(),
         Some(policy.text.as_str())
     );
-    let checked = records::check(project.dir.path(), Format::V3);
+    let checked = records::check(project.dir.path());
     assert_eq!(checked.errors.len(), 0, "{:?}", checked.errors);
 }
 
@@ -1883,7 +1830,7 @@ fn the_same_release_made_again_stores_the_version_a_failed_write_left_it_without
         stored_version(&project, policy.version).as_deref(),
         Some(policy.text.as_str())
     );
-    let checked = records::check(project.dir.path(), Format::V3);
+    let checked = records::check(project.dir.path());
     assert_eq!(checked.errors.len(), 0, "{:?}", checked.errors);
 }
 
@@ -1973,7 +1920,7 @@ fn a_stored_version_with_crlf_is_reported_as_line_endings_and_an_edited_one_as_e
     .expect("the file writes");
 
     // Act
-    let checked = records::check(project.dir.path(), Format::V3);
+    let checked = records::check(project.dir.path());
 
     // Assert: the converted one is said to be that, with what repairs it;
     // the edited one hashes to another value with LF too, and is said to

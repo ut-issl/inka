@@ -325,8 +325,7 @@ pub fn run(
     let Some(argument) = load_project_view_with(project_dir, &storage, err, color)? else {
         return Ok(Outcome::Failed);
     };
-    let format = argument.view.format;
-    let records_dir = records::store_dir(project_dir, format);
+    let records_dir = records::store_dir(project_dir);
     let context = Reviewer {
         storage: &storage,
         records_dir: &records_dir,
@@ -413,7 +412,7 @@ impl Reading {
         let storage = WorkingTree::new(project_dir);
         let argument = load_argument_with(project_dir, &storage)
             .map_err(|_| "the project no longer checks; run `inka check` to see why".to_owned())?;
-        let store = records::store_dir(project_dir, argument.view.format);
+        let store = records::store_dir(project_dir);
         let page = core_review::page_for(
             &argument,
             &store,
@@ -1993,7 +1992,7 @@ mod tests {
     ) {
         let storage = WorkingTree::new(dir);
         let argument = load_argument_with(dir, &storage).expect("the project loads");
-        let store = records::store_dir(dir, argument.view.format);
+        let store = records::store_dir(dir);
         let reviewer = Reviewer {
             storage: &storage,
             records_dir: &store,
@@ -2142,7 +2141,6 @@ fiat leaf {
             nodes: vec![node.clone()],
             edges: Vec::new(),
             roots: Vec::new(),
-            format: inka_core::manifest::Format::V2,
             declared_at: std::collections::BTreeMap::new(),
         };
         let mut out = Vec::new();
@@ -2194,7 +2192,6 @@ fiat leaf {
             ],
             edges: Vec::new(),
             roots: Vec::new(),
-            format: inka_core::manifest::Format::V2,
             declared_at: std::collections::BTreeMap::new(),
         }
     }
@@ -2329,7 +2326,6 @@ fiat leaf {
             nodes: vec![node.clone()],
             edges: Vec::new(),
             roots: Vec::new(),
-            format: inka_core::manifest::Format::V2,
             declared_at: std::collections::BTreeMap::new(),
         };
         let narrow = Screen {
@@ -5816,7 +5812,7 @@ fiat leaf {
         assert!(err.contains("; nothing was written\n"), "{err}");
         // The store checks, and the leaf is recorded by the next session,
         // which stores its view.
-        let checked = records::check(dir.path(), inka_core::manifest::Format::V2);
+        let checked = records::check(dir.path());
         assert_eq!(checked.errors.len(), 0, "{checked:?}");
         let transcript = walked("alice", dir.path(), "a\n");
         assert!(
@@ -7258,7 +7254,7 @@ fiat leaf {
             .policy_canonical
             .as_ref()
             .expect("the project has a policy");
-        let store = records::store_dir(dir.path(), argument.view.format);
+        let store = records::store_dir(dir.path());
         let storage = WorkingTree::new(dir.path());
         let founder = Reviewer {
             storage: &storage,

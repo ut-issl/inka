@@ -92,26 +92,3 @@ pub fn phases(dir: &Path, current: &str) {
             .unwrap_or_else(|error| panic!("founder accepts {}: {error}", part.name));
     }
 }
-
-/// The fields of a record v3 on a node that says what `fields`, those of a
-/// record v2, say: it names no phase when `phase` is empty, as in a project
-/// without phases.
-pub fn of_v3(fields: inka_core::record::v2::RecordFields) -> inka_core::record::v3::NodeFields {
-    inka_core::record::v3::NodeFields {
-        target: fields.target,
-        view_hash: fields.view_hash,
-        side: fields.side,
-        label: fields.label,
-        comment: fields.comment,
-        re: fields.re,
-        ancestors: fields.ancestors,
-        tags: fields.tags,
-        reviewer: fields.approver,
-        timestamp: fields.timestamp,
-        phase: (!fields.phase.is_empty()).then_some(fields.phase),
-        until: fields.until,
-        policy_hash: fields.policy_hash,
-        frontend: fields.frontend,
-        signature: fields.signature,
-    }
-}

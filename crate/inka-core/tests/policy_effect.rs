@@ -515,7 +515,7 @@ fn a_phase_a_version_does_not_declare_and_a_stored_version_that_does_not_read_ar
         .as_ref()
         .expect("a canonical form")
         .version;
-    let records = inka_core::records::Records::V3 {
+    let records = inka_core::records::Records {
         nodes: Vec::new(),
         parts: Vec::new(),
         versions: vec![(hash, "accept {".to_owned())],

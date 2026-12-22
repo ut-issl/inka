@@ -225,7 +225,8 @@ mod tests {
     use crate::identity::test_issuer::{self, Grant, device_key};
     use crate::identity::{Device, NAMESPACE, Provider, SignError, UNSIGNED_SIG, sign};
     use crate::record::Target;
-    use crate::record::v2::{Frontend, Label, Record, RecordFields};
+    use crate::record::v2::{Frontend, Label, Record};
+    use crate::record::v3::NodeFields;
     use crate::view::Mode;
 
     /// 2026-12-07T08:30:00Z.
@@ -300,8 +301,8 @@ mod tests {
         assert!(matches!(public_key(&raw[..31]), Err(SignError::NotEd25519)));
     }
 
-    fn fields() -> RecordFields {
-        RecordFields {
+    fn fields() -> NodeFields {
+        NodeFields {
             target: Target::new(Mode::Fiat, "mass_margin").expect("a valid target"),
             view_hash: "sha256:46cfe84b61664b78e7a65838113d1969e348a105508d33931c5aacf59dcbff29"
                 .parse()
@@ -312,9 +313,9 @@ mod tests {
             re: None,
             ancestors: vec![["root".to_owned(), "mass_margin".to_owned()]],
             tags: Vec::new(),
-            approver: "iwata".to_owned(),
+            reviewer: "iwata".to_owned(),
             timestamp: "2026-12-07T08:30:00Z".parse().expect("a valid timestamp"),
-            phase: "M3".to_owned(),
+            phase: Some("M3".to_owned()),
             until: None,
             policy_hash: None,
             frontend: Frontend::Browser,
@@ -387,7 +388,7 @@ mod tests {
             re: v2.re,
             ancestors: v2.ancestors,
             tags: v2.tags,
-            reviewer: v2.approver,
+            reviewer: v2.reviewer,
             timestamp: v2.timestamp,
             phase: None,
             until: None,
@@ -406,7 +407,6 @@ mod tests {
 
         // Assert: the draft is a record v3 that waits for its signature, and
         // signed it is the line the key writes, in the same layout.
-        assert_eq!(drafted.version(), 3);
         assert_eq!(drafted.signature().expect("a signature").sig, UNSIGNED_SIG);
         let line = serde_json::to_string(&signed).unwrap();
         assert_eq!(line, serde_json::to_string(&native).unwrap());
@@ -429,9 +429,9 @@ mod tests {
             Err(SignError::Signing(_))
         ));
         // Unsigned altogether.
-        let bare = Record::new(RecordFields {
+        let bare = Record::new_v3(NodeFields {
             signature: None,
-            ..drafted.fields().expect("a record v2")
+            ..drafted.v3_fields()
         })
         .expect("a record");
         assert!(matches!(
@@ -470,9 +470,9 @@ mod tests {
     ) -> Record {
         let mut signature = drafted.signature().expect("a signature").clone();
         change(&mut signature);
-        Record::new(RecordFields {
+        Record::new_v3(NodeFields {
             signature: Some(signature),
-            ..drafted.fields().expect("a record v2")
+            ..drafted.v3_fields()
         })
         .expect("a record")
     }
