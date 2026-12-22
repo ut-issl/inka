@@ -158,8 +158,7 @@ the first as the current one, and names it under `[policy]` in `inka.toml`. A po
 argument: accept its parts with `inka review --policy --as <reviewer>`, run in the project directory, since the
 argument is not established while its policy is not formal. The policy is also where a project says whose
 acceptance a node needs; see
-[Policy language](docs/en/design/policy-language.md). A project made by an earlier inka, with `format = 2`
-and `[phases]` in its `inka.toml`, is moved as [Moving to format 3](docs/en/migrating-to-format-3.md) says.
+[Policy language](docs/en/design/policy-language.md).
 
 `init` also writes a `.gitattributes` with three lines, `records/*.jsonl -text`,
 `records/views/** -text` and `records/policies/** -text`. Records are compared with the git history

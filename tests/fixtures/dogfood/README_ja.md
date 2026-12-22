@@ -45,15 +45,15 @@ bind は CI provider(対象は `local_view_hash_sound`)で入る。
 
 ## テスト証拠
 
-`evidence/test-evidence.json` はアダプターの実出力(hash v1ゴールデンベクタ
+`evidence/test-evidence.json` はアダプターの実出力(ビューハッシュのゴールデンベクタ
 再生テスト
 `inka-core::golden::every_recorded_vector_still_hashes_to_its_recorded_value`
-を `capsula run` で実行したもの、#75)。このテストは形式 1 とともになくなった
-(#432)。ファイルは記録されたときのまま残してあり、bind はいまもこれに基づく。
+を `capsula run` で実行したもの、#75)。ファイルは、provenance が示すリビジョンで
+記録されたときのまま残してあり、bind はいまもこれに基づく。
 
-v3 のベクタに対する同じ再生テストは
-`inka-core::golden_v3::every_recorded_vector_still_hashes_to_its_recorded_value`
-で、下のフィルタがいま選ぶテストはこれ 1 つである。その証拠をリポジトリルート
+この再生テストは、いまは
+`inka-core::golden_view_hash::every_recorded_vector_still_hashes_to_its_recorded_value`
+で、下のフィルタが選ぶテストはこれ 1 つである。その証拠をリポジトリルート
 から作る(アダプターは先に `cargo build -p inka-evidence-rust` でビルドする):
 
 ```console

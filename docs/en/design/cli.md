@@ -299,8 +299,7 @@ has the `frontend` value `review`.
   (`policy-language.md`): the walk shows what they add where it shows the thing they are about, as said below
   and in [Records left out by the policy](#records-left-out-by-the-policy).
 - A project that no longer loads later in the session ends it, as a project that does not load keeps it from
-  starting: one whose `inka.toml` names a format or has `[phases]`, or whose store holds a record v2, is told
-  how to move (`spec.md`, Project layout), and nothing is recorded on it.
+  starting: one whose `inka.toml` or store does not read is told what does not, and nothing is recorded on it.
 
 ### When a session starts
 

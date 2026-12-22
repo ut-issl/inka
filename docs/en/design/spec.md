@@ -4,8 +4,8 @@ Test evidence uses `test:`. The [test evidence contracts](test-evidence.md) defi
 boundary and the evidence JSON semantics.
 
 Everything on this page is settled. Hash and record layouts become frozen the
-moment their golden vectors land (append-only from then on; an incompatible
-change ships as a new version beside the old one).
+moment their golden vectors land (append-only from then on; a change of a
+layout is a major version of inka).
 Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/design/spec/).
 
 ## DSL syntax
@@ -52,8 +52,6 @@ itself accepts any layout.
 - Mode-required properties, enforced at parse time: `structure`/`objective` →
   `supporters:` required; `bind` → exactly one of `test:` / `veriq:` required;
   `fiat` → neither allowed.
-- `children:`, the earlier name of `supporters:`, is not read: it is a parse
-  error, at the keyword, that names `supporters:`.
 - `defeaters:` is optional on a block of every mode. It lists the nodes that
   argue against the block; see [Sides](#sides).
 - Annotations form a group anchored on `until:` — `promote:` may only appear
@@ -81,7 +79,7 @@ itself accepts any layout.
   detection belongs to policy selectors: a selector naming a tag no node
   carries warns; see [Policy language](policy-language.md)). A tag
   written twice on one block is an error, at the second occurrence (see
-  [Hashing (v3)](#hashing-v3)).
+  [Hashing](#hashing)).
 - Namespaces: `::` separator, assigned by directory under `argument/`
   (`argument/power/x.inka` → `power::<id>`, `argument/power/eps/y.inka` →
   `power::eps::<id>`); root-level files are unnamespaced; the name of a
@@ -190,7 +188,7 @@ bind actuator_authority_ok {
   nothing, and a policy selector does not select items.
 - An item is contract content of every node whose description refers to it,
   directly or through the bodies of other items (see
-  [Hashing (v3)](#hashing-v3)): changing its display name, its body or its
+  [Hashing](#hashing)): changing its display name, its body or its
   image makes the acceptances of those nodes stale, as changing a value does. A
   review presents the items a target refers to together with the target.
 - Images. A figure's file is PNG, JPEG, SVG or WebP, told by its extension and
@@ -201,8 +199,8 @@ bind actuator_authority_ok {
   cycle of references between items; a figure whose file is missing, lies
   outside the project, is of another type or is larger than 5 MiB; an SVG that
   contains a `script` element, an `on*` attribute, a `foreignObject`, or a
-  reference to anything outside the file; `term`, `figure` or `table` in a
-  project of format 1 or 2. An item that nothing refers to is a warning.
+  reference to anything outside the file. An item that nothing refers to is a
+  warning.
 
 ## Sides
 
@@ -263,12 +261,12 @@ bind actuator_authority_ok {
 - A bind whose evidence is not imported — no imported test evidence provides
   its test, the project imports no test evidence at all, or its veriq evidence
   is not evaluated — is hashed with its
-  reference in place of its interface (see [Hashing](#hashing-v3)), so records
+  reference in place of its interface (see [Hashing](#hashing)), so records
   can be made on it as on any other node. It takes a hold and an abstain, on
   either side, so it is registered as a defeater like any other from the
   moment a `defeaters:` list names it. It takes no `accept` and no
   `resolved`: until the evidence is there, there is nothing to agree to. On
-  the con side it takes a `dismiss` (see [Records](#records-v3)), which sets
+  the con side it takes a `dismiss` (see [Records](#records)), which sets
   the counterclaim aside because its evidence cannot be gathered. Such a bind
   is no `check` error, on either side: eval says a pro-side one is not
   established, and a con-side one stands until it is dismissed or its
@@ -280,26 +278,11 @@ bind actuator_authority_ok {
   (see [Policy language](policy-language.md)); `[values] files`; and the
   version of inka the project uses (see [Front ends](#front-ends)). Unknown
   keys are rejected.
-- A project is of format 3, the only format: the hash v3, the record v3 and
-  the policy. `inka.toml` does not name it, and `inka init` writes no `format`
-  key. `[project] format` is an error whatever it names, in every command
-  that reads the manifest. `format = 3` says to remove the line, since format
-  3 is the only format. `format = 2` and `format = 1` say how to move the
-  project: remove the line, move `[phases]` to a policy file, remove the old
-  records under `records/`, and review the argument again with `inka review`,
-  which reads the manifest and the store and so comes last; a project of
-  format 1 first writes `supporters:` where the argument says `children:`.
-  Any other value is an error. Each of these errors ends with the page that
-  says how to move a project,
-  <https://www.space.t.u-tokyo.ac.jp/inka/migrating-to-format-3/>.
 - The phases are declared in the policy (`phases` and `current`), and a
-  project without `[policy]` has none. `[phases]` in `inka.toml` is an error
-  that says how to move: write `phases { ... }` and `current ...` in a policy
-  file, name the file under `[policy]`, remove `[phases]`, and accept the
-  parts of the policy with `inka review --policy` — a policy is not formal
-  until its parts are accepted, and the argument is not established while its
-  policy is not formal. Advancing the phase is an edit of the policy,
-  accepted like any part of it.
+  project without `[policy]` has none. A policy is not formal until its parts
+  are accepted with `inka review --policy`, and the argument is not
+  established while its policy is not formal. Advancing the phase is an edit
+  of the policy, accepted like any part of it.
 - `inka init` lays out a new project that `inka check` accepts as it stands:
   `inka.toml`, a values file and a starter argument. Without `--phases` the
   project has no policy and no phases, so every target needs one acceptance
@@ -310,9 +293,9 @@ bind actuator_authority_ok {
   has no default.
 - The argument is read by convention: every `*.inka` under `argument/`.
 - Records live under `records/`: one `<name>.jsonl` per reviewer, the
-  stored local views in `views/` (see [Records](#records-v3)), and the
+  stored local views in `views/` (see [Records](#records)), and the
   stored versions of the policy in `policies/` (see
-  [Records v3](#records-v3)). The repository
+  [Records](#records)). The repository
   holds no table of keys: whose key a record was signed with is carried by the
   record itself (see [Identity](#identity)).
 - A write to an existing project in a working tree takes an advisory lock of
@@ -428,9 +411,10 @@ Limits:
 - On Windows a file that another program holds open in a way that forbids
   replacing it is not replaced: the write fails with that file as it was.
 
-## Hashing (v3)
+## Hashing
 
-The hash v3 is the layout every project is hashed under.
+Every project is hashed under one layout. It does not change within a major
+version of inka: a hash that a record names keeps its meaning.
 
 - Normalization of a rendered description, in order: NFC; CRLF/CR→LF; strip
   per-line trailing whitespace; drop leading/trailing blank lines; strip common
@@ -483,7 +467,8 @@ The hash v3 is the layout every project is hashed under.
   `supporters:` and an entry of `defeaters:` have the same form.
 - Framing: every field is u64-LE length-prefixed; lists carry a u64-LE element
   count. Domain tags: `inka:objective:v3` / `inka:structure:v3` /
-  `inka:fiat:v3` / `inka:bind:v3`. A list of entries is sorted by description,
+  `inka:fiat:v3` / `inka:bind:v3`, each a fixed string of the hash input,
+  hashed byte for byte. A list of entries is sorted by description,
   then by comment, bytewise. The tags and the items come after the
   annotations:
   - objective = tag ‖ desc ‖ annotations ‖ tags ‖ items ‖ comments ‖ supporter
@@ -502,7 +487,7 @@ The hash v3 is the layout every project is hashed under.
     reference string, each as a field. An interface hash is never empty, so
     the two forms never give the same bytes, and the bind has another hash
     once its evidence is imported. The vectors
-    `tests/golden/hash/v3/bind-without-test-evidence.toml` and
+    `tests/golden/hash/view/bind-without-test-evidence.toml` and
     `bind-without-veriq-evidence.toml` fix this form, with the reference
     under `[evidence]` in place of `interface_hash`.
 - Excluded from hashes: the IDs of nodes, the ids and tags of items, file
@@ -527,24 +512,14 @@ The hash v3 is the layout every project is hashed under.
   changes, besides, the description of every node whose own description refers
   to it, and so the hash of each node that lists such a node, as editing the
   description would.
-- The vectors live in `tests/golden/hash/v3/`.
+- The vectors live in `tests/golden/hash/view/`.
 
-## Hashing (v2)
+## Records
 
-The hash v2 is the layout of format 2. inka no longer computes it: no project is
-read as format 2, and no record that is read refers to a hash v2. It is the
-hash v3 without the tags and the items, under the domain tags
-`inka:objective:v2` / `inka:structure:v2` / `inka:fiat:v2` / `inka:bind:v2`.
+A record is on a node or on a *part* of the policy.
 
-- The v2 vectors stay under `tests/golden/hash/v2/` as they were frozen, and
-  nothing replays them.
-- The v1 vectors stay in their directory, frozen. No record refers to a v1
-  hash.
-
-## Records (v3)
-
-The record v3 is the record every project reads and writes. A record is on a
-node or on a *part* of the policy.
+The record has a version, which every record line carries in `v`. It is 3.
+Whenever the record is changed, this version is incremented.
 
 - Labels. Five state a judgement. `accept` and `resolved` agree to the shape
   of the argument in the local view — it fails to stand if one of its
@@ -559,9 +534,10 @@ node or on a *part* of the policy.
   sixth, `release`, states no judgement: it ends the hold it refers to. An
   *acceptance* is an accept or a resolved; a dismiss counts as a resolved does
   (see [Evaluation semantics](#evaluation-semantics)).
-- Fields: `v` (=3), `target` (`"<kind>:<id>"`, kind ∈ objective | structure |
+- Fields: `v` (the version of the record, 3), `target` (`"<kind>:<id>"`, kind ∈ objective | structure |
   bind | fiat; where the record was addressed when it was written),
-  `view_hash` (`"sha256:<hex>"`; on a node, a hash v3), `side` (pro | con, as
+  `view_hash` (`"sha256:<hex>"`; on a node, the hash of its local view, see
+  [Hashing](#hashing)), `side` (pro | con, as
   it was when the record was written), `label` (accept | resolved | hold |
   abstain | dismiss | release),
   `comment`, `re` (the identifier of the hold a release ends, or of the hold an
@@ -637,14 +613,11 @@ node or on a *part* of the policy.
   unsigned record is worth, is in [Identity](#identity).
 - jsonl, append-only, one file per reviewer (`records/<name>.jsonl`);
   a malformed line fails loudly with file and line; unknown fields are
-  rejected. v1 records are not read: there is no compatibility with them.
-- No record v2 is read. A store that holds one is refused when it is read,
-  with the file and the line: the error says that format 3 reads no record
-  v2, that the old records and stored views under `records/` are removed,
-  and that the argument is reviewed again with `inka review`. A stored view
-  without `tags` is one of the hash v2, which only a record v2 names:
-  `inka check` reports it, by its file, as one to remove with the old
-  records. Both end with the page that says how to move a project.
+  rejected.
+- A line of another record version is not read. Its version is read before
+  its fields, and the store that holds it is refused, with the file and the
+  line, naming the version found and the version read: `record version 2 is
+  not read: this inka reads record version 3`.
 - A line, once written, is never changed or removed. Renaming a block changes
   the argument source only: no record line is rewritten and none is added.
 - Stored local views. Writing a record on a node also writes the local view
@@ -657,10 +630,10 @@ node or on a *part* of the policy.
   table and positions of the node, for a figure the digest of its image, not
   the image — so the hash recomputed from a file equals its name. The tags
   are under the key `tags`, in their canonical form: the names without `#`,
-  sorted bytewise. The key is there on every stored view of the hash v3, as
-  `[]` when the node has no tags, and on no stored view of the hash v2: its
-  presence is what says the view is of the layout v3. The keys of the item
-  table and positions sit beside it.
+  sorted bytewise. The key is there on every stored view, as `[]` when the node
+  has no tags: a file without it is not a stored view, and `inka check`
+  reports it by its file. The keys of the item table and positions sit
+  beside it.
   The directory is add-only, and eval does not read it. The stored text
   contains values after interpolation; removing them from the argument does
   not remove them from the store.
@@ -679,19 +652,7 @@ node or on a *part* of the policy.
   `records/policies/** -text` in `.gitattributes`. A version that HEAD itself
   holds with CRLF was committed so, and `inka fmt` leaves it as it is: the
   report says that, and does not name `inka fmt` as what repairs it.
-- The vectors live in `tests/golden/record/v3/`.
-
-## Records (v2)
-
-The record v2 is the layout of format 2. inka no longer reads or writes it: a
-line of it is refused, as [Records (v3)](#records-v3) says. It is the record
-v3 on a node with `v` 2, a view hash that is a hash v2, and the field
-`reviewer` under the name `approver`. A project of format 2 had phases and no
-policy, so no record v2 is on a part of the policy.
-
-- The v2 vectors stay under `tests/golden/record/v2/` as they were frozen,
-  and nothing replays them. Its `dismiss.toml` is a `dismiss` on the bind of
-  `tests/golden/hash/v2/bind-without-test-evidence.toml`.
+- The vectors of record version 3 live in `tests/golden/record/v3/`.
 
 ## Recording
 
@@ -814,7 +775,7 @@ UI alike.
   further record with a reason.
 - Each defeater carries a hold from the moment it exists. A hold needs a view
   hash, which every node has: a bind whose evidence is not imported is hashed
-  with its reference (see [Hashing](#hashing-v3)). A defeater written
+  with its reference (see [Hashing](#hashing)). A defeater written
   through the review receives the reviewer's hold with the comment
   `raised in review`. A review session, in every front end, writes when it
   starts a hold on every defeater in the source that is not registered (see
@@ -988,8 +949,7 @@ the key on the device, sign records with that key.
 - The check before a shared branch. eval is offline and a timestamp is
   self-declared, so "now" is checked online, by `inka eval --since <commit>
   --online`, meant for the checks that guard a shared branch. For each signed
-  record added since the commit, a record v2 or a record v3, on a node or on
-  a part of the policy, it confirms that the certificate is valid
+  record added since the commit, on a node or on a part of the policy, it confirms that the certificate is valid
   now, that it is in the issuer's public log, and that the key has not been
   stopped, and fails otherwise (`cli.md`, Checking added records online). A
   project that does not run it, and eval on its own, do not stop such
@@ -1046,9 +1006,7 @@ record can be written.
     out what such a key signs for a record, or for the sshsig of a request
     to the issuer, and wraps the 64 bytes of signature it gets back into the
     signed record or the sshsig: what the browser's key makes is byte for
-    byte what a key the core holds makes. A record v3 on a node is signed so
-    as a record v2 is: the draft is read in the layout its `v` names, and
-    what the key signs are the bytes of that layout. A record on a part of
+    byte what a key the core holds makes. A record on a part of
     the policy is not signed this way: it is written signed with a key the
     core holds, or unsigned. For a device that holds a certificate alone the
     core refuses it before anything is written, since the draft would stay
@@ -1064,18 +1022,16 @@ record can be written.
   calls the GitHub API. The check of record lines against the history goes
   through the interface too: the interface gives what HEAD and each parent
   commit of HEAD hold under the directory of the records — and, for the
-  versions of the policy in format 3, the manifest and the policy file it
-  names — and the core compares. The working-tree implementation reads them
-  by running `git` in
+  versions of the policy, the manifest and the policy file it names — and the
+  core compares. The working-tree implementation reads them by running `git` in
   the project directory: the history is that of the repository the project
   is in, whatever the directory of the records is in the working tree and
   whatever the environment points git at. It reads objects that are in the
   repository and fetches nothing. A page that reads a branch on GitHub hands
   the core what the tip and each of its parents hold under the directory of
   the records, and nothing else of those commits. Its check is of the
-  records alone: it compares the record lines and the stored views, in
-  format 2 and in format 3. It does not check the versions of a policy in
-  format 3, and says nothing of them; `inka eval` makes that check
+  records alone: it compares the record lines and the stored views. It
+  does not check the versions of a policy, and says nothing of them; `inka eval` makes that check
   (`web-ui.md`, Opened directly in a browser).
 - A write is conditional on what was read. The write operation of the storage
   interface takes, as an argument, the state the core computed from. The
@@ -1276,16 +1232,11 @@ record can be written.
     that is gone, or has another name, has none of its lines.
   - Stored views. A file under `records/views/` that the earlier of the two
     holds must be there with the same bytes. One that is removed or changed
-    stops the evaluation as a missing line does. In format 3 the same holds
+    stops the evaluation as a missing line does. The same holds
     for the stored versions of the policy under `records/policies/`, since
-    the roles of a record are read from them. The format is that of the
-    commit that holds the file or the link: what a commit of format 2 has
-    under `records/policies/` is no part of its records and is not held,
-    and a stored version of a commit of format 3 is held in the commit
-    after it, whatever the format of that one. A commit whose manifest is
-    not there or does not read does not say that it is of another format,
-    and is held as one of format 3.
-  - Versions of the policy. In format 3 a commit is also held to the
+    the roles of a record are read from them, whatever the manifest of
+    either commit says.
+  - Versions of the policy. A commit is also held to the
     versions of the policy against its parents (see
     [Policy language](policy-language.md), Reviewing the policy): HEAD
     against its parents, and under `--since` every commit of the range. The
@@ -1303,8 +1254,8 @@ record can be written.
     commit and is neither the version in force in the first parent of the
     commit nor based on it, which is a policy that does not continue from
     the one in force; and a commit without a
-    policy, because it has no manifest, its manifest names none or it is of
-    format 2, where the parent has a policy and a formal version. A record is named by the path,
+    policy, because it has no manifest or its manifest names none, where
+    the parent has a policy and a formal version. A record is named by the path,
     the number of the line and the commit; a restart, a version put back
     and a policy that does not continue by the policy file and the commit;
     and a removed policy by `inka.toml`
@@ -1398,32 +1349,14 @@ record can be written.
         taken for a manifest that is not there.
         A directory is one whatever the state holds below it, files,
         symbolic links or submodules.
-        A commit may have been made before the project moved to format 3,
-        so its manifest is read as the inka of its time read it, and not
-        as the manifest of a working tree is. A state whose manifest names
-        format 2, or names no format and has `[phases]`, as every project
-        of format 2 had, is of format 2. A state whose manifest names
-        format 3, as a project wrote it while the key was read, or names
-        no format and has no `[phases]`, is of format 3.
-        Of a text that reads as a manifest of neither, `project.format`
-        and `[phases]` alone are looked at, as plain TOML. When the text
-        is TOML and names a format that is not 3 — 1, 2 or any other
-        value — or names no format and has `[phases]`, the state names no
-        policy, as one of format 2, and nothing is reported: only format 3
-        has a policy, and the history of a project that moved holds
-        manifests of format 1 and of format 2, and keys of another inka.
-        When the text is not TOML, or is TOML and is of format 3 — it
-        names format 3, or names no format and has no `[phases]` — the
-        manifest is not read. The `inka-version` a manifest names is not
-        held against the inka that runs: a commit is read by the inka that
-        runs, whichever version wrote it.
-      - The format of the state. A state of format 2 names no policy, and
-        nothing more is read of it. The commit that moves a project to
-        format 3 gets no rule of its own: it takes away the records v2
-        and their stored views, which the check of that step reports as
-        it reports any line or view that is removed, and a range is
-        checked from that commit on.
-      - The policy file the manifest names. A manifest of format 3
+        It is not read either when its text does not read as a manifest
+        (see [Project layout](#project-layout)): it is not TOML, or it
+        has a table or a key a manifest does not have, or lacks one it must
+        have. Whether such a state has a policy is not known. The
+        `inka-version` a manifest names is not held against the inka that
+        runs: a commit is read by the inka that runs, whichever version
+        wrote it.
+      - The policy file the manifest names. A manifest
         without `[policy]` names no policy; the stored versions and the
         records of the state are still read. The path is taken from the
         project directory, as the evaluation takes it; a `..` in it steps
@@ -1455,8 +1388,7 @@ record can be written.
         version or one of their directories goes. What the state holds
         under `records/views/` is not among these: a symbolic link or a
         submodule there keeps no version from being read, and a symbolic
-        link there is reported by the comparison of the stored views, as
-        in every format. A record on a part that is there twice
+        link there is reported by the comparison of the stored views. A record on a part that is there twice
         and verifies both times counts once. A stored version that hashes
         to its name and does not parse is passed over, as the evaluation
         passes over it.
@@ -1471,8 +1403,7 @@ record can be written.
       below). `inka eval` reports
       it as a warning and the evaluation goes on, of HEAD as of a parent,
       and of the record lines as of the stored versions. The evaluation
-      that follows reads the working tree, in the format the working tree
-      names, and is not relied on to say what does not read in a commit;
+      that follows reads the working tree, and is not relied on to say what does not read in a commit;
       where it reads the same line, it names it again as an error of its
       own. Under `--since` it is an error.
 
@@ -1568,7 +1499,7 @@ record can be written.
     device — is not opened, and counts as gone.
   - Symbolic links. A commit that holds a symbolic link where the check
     looks — at a record file, at a stored view, at `records/` or at
-    `records/views/`, and in a commit of format 3 at a stored version of
+    `records/views/`, at a stored version of
     the policy or at `records/policies/` — holds where the link leads and
     not the records, so
     there is nothing to compare. It stops the evaluation, naming the path
@@ -1600,7 +1531,7 @@ record can be written.
     its parents, every parent of a merge; the given commit itself is not
     checked. It must be an ancestor of HEAD. Only the commits that change
     something under `records/` are read, since no other can have removed
-    anything — and the commits that change `inka.toml` or, in format 3, the
+    anything — and the commits that change `inka.toml` or the
     policy file it names, so that a restart of the policy is checked at the
     step that makes it; but every commit of the range must have its parents
     in the

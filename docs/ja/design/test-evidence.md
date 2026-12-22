@@ -64,7 +64,7 @@ interface_hash = SHA-256(preimage)
 
 必要ケースIDはバイト順にソートして並べる。executionsの順序変更は編集ではない。実行結果(outcome)はハッシュに入らない。
 
-bindのview_hashは[確定仕様](spec.md)のv2の配置に従う。命題の説明・注釈・コメント、interfaceの生digest、現在は空の仮定リスト、defeaterの要素を含む。
+bindのview_hashは[確定仕様](spec.md)の配置に従う。命題の説明・注釈・コメント、interfaceの生digest、現在は空の仮定リスト、defeaterの要素を含む。
 run ID、実行結果、環境情報は、レビューする人が受け入れる契約に含めない。
 
 契約本文・test-id・必要実行集合のいずれかが変われば、改めて受け入れることが必要である。
@@ -90,7 +90,7 @@ run ID、実行結果、環境情報は、レビューする人が受け入れ�
 | プロジェクトが証拠ファイルを1つも指定していない | 証拠の設定なし。成立しない |
 | 同じ実行に矛盾・重複した結果 | 入力不正として評価を中断 |
 
-証拠がない bind は、次の 2 つのどちらかであり、両方の形式で 2 つを区別する。テストを含まない証拠は、
+証拠がない bind は、次の 2 つのどちらかであり、この 2 つを区別する。テストを含まない証拠は、
 たいてい test-id の誤りか変更である。``no imported test evidence provides `<test-id>` `` と示し、原因は
 `missing_evidence` である。`[evidence]` 節がファイルを 1 つも指定していない、または `[evidence]` 節のない
 プロジェクトは、証拠をまだ設定していない。``the project imports no test evidence: nothing provides `<test-id>` ``

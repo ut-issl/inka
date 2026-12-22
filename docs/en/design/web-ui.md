@@ -67,8 +67,8 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
     on the device. A record is held to its form, not decided on: it is the session reviewer's, made in
     `inka serve`, stamped within five minutes of the server's clock, and unsigned or addressed to this key —
     written with its `key_id` and `cert` and `-` for `sig`, as the core in the page writes it for a session
-    that signs. A record on a node is signed; a record v2 is refused, with how to move the project
-    (`spec.md`, Records (v3)). A record on a part of the policy is refused: the core of a page drafts none
+    that signs. A record on a node is signed; a record of another record version is refused
+    (`spec.md`, Records). A record on a part of the policy is refused: the core of a page drafts none
     for a session that signs (`spec.md`, Front ends), so none is signed where the key is kept.
     `` a record on a part of the policy is not signed here: a page writes one only for a session that records
     unsigned, and `inka review --policy` writes one signed with the key on this device ``.
@@ -82,8 +82,7 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
       whether the state of the snapshot
       holds the manifest or not: when `inka.toml` changes before the files are written, the state no
       longer holds, and nothing is written. A line whose record version is not 3 is refused,
-      since the store would no longer load with it; a record v2 is told how to move the project
-      (`spec.md`, Records (v3)).
+      since the store would no longer load with it (`spec.md`, Records).
       When `inka.toml` cannot be read or does not parse, the whole write is
       refused: `inka.toml cannot be read: …`, or `inka.toml does not read: …`. Each refusal is answered
       with status 422 and writes nothing. A record on a part of the policy
@@ -98,8 +97,8 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
       one block, and its id added to that block's `defeaters:` — and decides nothing about the argument. The
       reviewer's hold on the new defeater, `raised in review`, is in the same write, as a raise writes the
       two in one step; a defeater sent without it is refused;
-    - the version of the policy a record on a part stores (`spec.md`, Records
-      (v3)), whole, as `records/policies/<hash in hex>.inkapolicy`, held to the hash its name is, which the
+    - the version of the policy a record on a part stores (`spec.md`, Records), whole, as
+      `records/policies/<hash in hex>.inkapolicy`, held to the hash its name is, which the
       server computes from the text. It is written only where no file has the name, and only in a write that
       appends a record on a part: `` `records/policies/….inkapolicy` is a version of the policy, which is
       stored with a record on a part of the policy, in the same write; the write carries none ``. It is the
@@ -737,10 +736,9 @@ with GitHub.
   must be in the tip, and what the tip holds must be in what the page computes with. The core makes the check, on
   the store of records of the tip and of each parent read from GitHub; a blob read once is not read again. What is
   missing is said above the page in the words of `inka eval`, and the page is shown all the same, as `inka serve`
-  shows a working tree whatever its history holds. A parent that cannot be read is said too. The record lines
-  and stored views are compared so in a project of format 2 and in one of format 3. The check is of the
+  shows a working tree whatever its history holds. A parent that cannot be read is said too. The check is of the
   records alone: the record files and the stored views, with a symbolic link a commit holds where one of
-  them or one of their directories goes. The versions of the policy of a project of format 3 are not
+  them or one of their directories goes. The versions of the policy are not
   checked here, and the page says nothing of them: what it lists as missing is missing records and nothing
   else. That check takes the manifest and the policy file of each commit, and the page hands the core only
   what the commits hold under the store of records. What a commit holds under `records/policies/` is not

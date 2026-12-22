@@ -11,22 +11,21 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
 
 ## Capability areas
 
-The areas are written in the terms that came with format 2 (#432) and that format 3, the only format inka reads
-since #599, keeps: a node lists its
+The areas are written in the terms of the specification: a node lists its
 `supporters:` and `defeaters:`, a reviewer records `accept`, `resolved`, `hold`, `abstain`, `release` or `dismiss`
 under `records/`, and an accept or a resolved is an *acceptance*. An area or a part of one that is done says
 **Delivered** and names the issues that delivered it.
 
-Format 2 itself came with the revision #406, outside these areas, and is delivered: `supporters:` and `defeaters:`
-on every mode, and the side of each node (#408, #409, #410); the hash v2, whose local view holds the direct
-defeaters (#411); record v2 under `records/`, with the local view stored beside each record (#412, #413);
+The revision #406, outside these areas, is delivered: `supporters:` and `defeaters:`
+on every mode, and the side of each node (#408, #409, #410); the view hash, whose local view holds the direct
+defeaters (#411); the records under `records/`, with the local view stored beside each record (#412, #413);
 acceptances matched by kind and hash, and holds that stay in force until a release ends them (#415, #416); the
 counting rule, under which a defeater blocks the node that lists it until it is defeated (#417), and one place that
 decides what can be recorded (#418); the check of records against the history (#420, #421); the labels on the
 command line, the review walk and the registration of defeaters (#424, #425, #423); writing a defeater from a
-review, in a terminal and in the browser (#426, #431); the Web UI of format 2 (#429, #430, #452); and the switch
-that made format 2 the only format (#432). Signed records and `inka auth` (#467), the Web UI computing in the
-browser (#468) and the Web UI opened directly in a browser (#469) are the parts of #406 still to come.
+review, in a terminal and in the browser (#426, #431); and the Web UI (#429, #430, #452). Signed records and
+`inka auth` (#467), the Web UI computing in the browser (#468) and the Web UI opened directly in a browser (#469)
+are the parts of #406 still to come.
 
 1. **Policy language.** A `.inkapolicy` file named by `inka.toml`, with roles,
    phases and rules: selectors (mode × id/namespace/`#tag`), predicates (`any`,
@@ -38,18 +37,17 @@ browser (#468) and the Web UI opened directly in a browser (#469) are the parts 
    selector naming a tag no node carries warns (the tag-typo detector).
    Replaces the built-in `any(1)`
    ([Policy language](policy-language.md)). **Delivered** (#34): the language
-   with its parser, formatter and editor support (#601); format 3 and the
+   with its parser, formatter and editor support (#601); the
    policy in the evaluation (#602); the review of the policy in the terminal
-   and the Web UI (#605); `only: signed`, members named by `id(...)` and the
-   conversion of names to accounts (#606); and format 3 as the only format
-   (#599). Selectors that name a namespace, such as `power::*`, are not
+   and the Web UI (#605); and `only: signed`, members named by `id(...)` and
+   the conversion of names to accounts (#606). Selectors that name a namespace, such as `power::*`, are not
    delivered (#600).
 2. **Review-session upgrades.** Diff against the local view the reviewer last
    accepted; reviewer-side `until:` enforcement; a review session in the
    browser, served by `inka serve`, that presents each target as `inka review`
    does and records the same record ([Web UI](web-ui.md)). The
    no-subtree-expansion rule holds in any UI. **Delivered:** the review session
-   in the browser (#340), brought to format 2 with the review walk, holds and
+   in the browser (#340), with the review walk, holds and
    defeaters (#406: #429, #430, #431, #452); the diff, from the local view stored beside each
    record (#406: #413, #425, #429). Reviewer-side `until:` is not delivered
    (#35).
@@ -64,7 +62,7 @@ browser (#468) and the Web UI opened directly in a browser (#469) are the parts 
    supply rich description highlighting: the server parses each description
    range with a real CommonMark parser and emits tokens, superseding the
    deliberately simple TextMate grammar inside the editor. **Delivered**
-   (#37); under format 2 the side as an inlay hint (#406: #435) and a rename
+   (#37); the side as an inlay hint (#406: #435) and a rename
    that rewrites no record line (#406: #422).
 5. **Signatures and integrity.** A record signed over its canonical bytes by
    a key on the device, carrying the certificate of that key, and verified
@@ -103,7 +101,7 @@ browser (#468) and the Web UI opened directly in a browser (#469) are the parts 
     expanding and collapsing from the objectives down; layout delegated to an
     existing JS graph library. The graph itself records nothing — a decision is
     only ever taken on a node's local view, under the Web UI's recording
-    conditions. **Delivered** (#340, #348); under format 2 a defeater is drawn
+    conditions. **Delivered** (#340, #348); a defeater is drawn
     apart from a supporter (#406: #430).
 
 ## Standing technology choices
@@ -119,7 +117,7 @@ recomputation until measured otherwise), async in core, and any binary format
 
 - The dogfood argument is updated as each capability lands, and the review
   loop is re-run on it — the tool's own argument stays its first user.
-- Golden-vector directories stay append-only; incompatible layout changes ship
-  as a parallel v2, never in place.
+- Golden-vector directories stay append-only; a change of a layout is a
+  major version of inka, never a change in place.
 - Fuzz the parser and normalizer early (malformed UTF-8, huge inputs, deep
   reference chains).

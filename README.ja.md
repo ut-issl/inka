@@ -155,9 +155,7 @@ inka init my-argument
 フェーズを宣言し，先頭を現在のフェーズにします。`init` はこのファイルを `inka.toml` の `[policy]` に書きます。
 ポリシーは論証と同じようにレビューします。ポリシーが正式でないあいだ論証は成立しないので，
 プロジェクトのディレクトリで `inka review --policy --as <reviewer>` を実行して，ポリシーの部分を受け入れてください。ノードが誰の受け入れを必要とするかも，
-ポリシーに書きます。[ポリシー言語](docs/ja/design/policy-language.md)を参照してください。以前の inka で作った，
-`inka.toml` に `format = 2` と `[phases]` があるプロジェクトは，
-[形式 3 への移行](docs/ja/migrating-to-format-3.md)のとおりに移してください。
+ポリシーに書きます。[ポリシー言語](docs/ja/design/policy-language.md)を参照してください。
 
 `init` は `.gitattributes` も書きます。中身は `records/*.jsonl -text`，`records/views/** -text`，
 `records/policies/** -text` の 3 行です。レコードは git の履歴とバイト単位で比べるので，checkout のときに git が改行を変換しては

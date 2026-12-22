@@ -73,9 +73,6 @@ bind control_law_ok {
 - **Block body.** The description, then `supporters:` / `test:` / `veriq:`,
   then `defeaters:`, then `until:`, then `promote:`. One property per line,
   written `key: value`. No blank lines inside a block.
-- **The earlier name.** `children:`, the earlier name of `supporters:`, is a
-  parse error, so a file that has it is not formatted; it is written
-  `supporters:` by hand.
 - **Description.** The fences sit at level 1. The opening fence keeps its
   length and info string, and the closing fence takes the opening fence's
   length. The content loses its common leading-space indent and every
@@ -108,8 +105,7 @@ bind control_law_ok {
   with a parse error is reported as `inka check` reports it and left
   untouched, the other files are still formatted or listed, and the command
   exits non-zero.
-- In a project of format 2 both cover the line endings of the record files
-  too: the files the check against the git history compares byte for byte,
+- Both cover the line endings of the record files too: the files the check against the git history compares byte for byte,
   `records/*.jsonl` and every file under `records/views/`. `inka fmt` takes
   away each carriage return that a line feed immediately follows, and changes
   nothing else; a carriage return that no line feed follows stays. It gives

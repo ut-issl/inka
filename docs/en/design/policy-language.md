@@ -135,8 +135,7 @@ charge of. A role is declared once.
 
 `phases { <phase>, ... }` declares the phases in their total order, and `current <phase>` the phase the project is
 in. Both appear at most once, and a policy that has one has the other. A project declares its phases nowhere
-else: `[phases]` in `inka.toml`, where format 2 declared them, is an error that says how to move them here
-(`spec.md`, Project layout).
+else (`spec.md`, Project layout).
 
 - The `until:` of a block, the `when` of a rule and `fresh(p)` name phases of `phases`. A project without a policy
   has no phases, and `check` rejects an `until:` in its argument.
@@ -282,7 +281,7 @@ ever reduces what counts, so the full list is an option.
 
 ## Reviewing the policy
 
-A policy is accepted like the argument, part by part, and its acceptances are records (`spec.md`, Records v3). One
+A policy is accepted like the argument, part by part, and its acceptances are records (`spec.md`, Records). One
 acceptance of the whole file would invite accepting without reading.
 
 - **Parts.** A part is one declaration — a role, `phases`, `current`, or a rule — or the *list*: the headings of
@@ -428,7 +427,7 @@ acceptance of the whole file would invite accepting without reading.
     failure, the change of the branch is made again on top of the version in force: the policy is written from
     that version, and its changed parts are accepted in records that name that version as the one replaced.
   - *A removed policy.* A step fails when it takes the policy away where the parent has a policy and a formal
-    version: it has no manifest, its manifest names no policy, or it goes back to format 2.
+    version: it has no manifest, or its manifest names no policy.
   - *After a restart.* In a state whose version in the file is formal, a version that is formal by its acceptances
     and has nothing in common with the version in the file counts as replaced: neither rests on the other, and
     they rest on no same version. Such a version was formal before the restart. So a record added later that names
@@ -648,7 +647,8 @@ and carry the same comments.
   same way from the canonical text of the list.
 - The hash of a version is computed in the same way with the domain tag `inka:policy:v1`, from the canonical form
   of the whole policy.
-- Golden vectors under `tests/golden/policy/v1/` fix both.
+- Golden vectors under `tests/golden/policy/canonical/` fix both. The domain tags are fixed strings of the hash
+  input, hashed byte for byte.
 
 ## Formatting
 
