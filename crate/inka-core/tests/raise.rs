@@ -730,7 +730,7 @@ fn a_hold_is_turned_into_a_defeater_only_on_a_node_it_is_in_force_on() {
 }
 
 #[test]
-fn a_deadline_is_not_written_with_a_phase_name_the_grammar_does_not_take() {
+fn a_deadline_with_a_name_the_grammar_does_not_take_names_no_phase_of_the_project() {
     // Arrange: a name an `until:` cannot be written with. No phase of a
     // policy has such a name, so it is refused as naming no phase.
     let storage = project(ARGUMENT);
