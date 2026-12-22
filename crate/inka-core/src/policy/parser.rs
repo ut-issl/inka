@@ -453,7 +453,12 @@ impl Parser {
     fn at_pattern_after(&self, ahead: usize) -> bool {
         match self.peek_at(ahead) {
             Some(TokenKind::Star) => true,
-            Some(TokenKind::Ident(word)) => !matches!(word.as_str(), "except" | "held" | "when"),
+            // A word that opens a clause is one segment of an id where `::`
+            // follows it: `when::*` is the namespace `when`.
+            Some(TokenKind::Ident(word)) => {
+                !matches!(word.as_str(), "except" | "held" | "when")
+                    || self.peek_at(ahead + 1) == Some(&TokenKind::DoubleColon)
+            }
             _ => false,
         }
     }
@@ -468,15 +473,14 @@ impl Parser {
         }
         let mut id = self.expect_ident("`*` or a node id")?.value;
         while self.eat(&TokenKind::DoubleColon) {
-            if self.at(&TokenKind::Star) {
-                let span = self.join(start, self.current_span());
-                return self.fail(
-                    span,
-                    "a pattern with a namespace (`ns::*`) is not supported yet; write `*` or a full id",
-                );
+            if self.eat(&TokenKind::Star) {
+                return Ok(Spanned {
+                    span: self.join(start, self.previous_span()),
+                    value: Pattern::Namespace(id),
+                });
             }
             id.push_str("::");
-            id.push_str(&self.expect_ident("an id after `::`")?.value);
+            id.push_str(&self.expect_ident("an id or `*` after `::`")?.value);
         }
         Ok(Spanned {
             span: self.join(start, self.previous_span()),

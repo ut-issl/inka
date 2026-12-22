@@ -124,6 +124,10 @@ pub enum Pattern {
     All,
     /// A full id, namespace-qualified as written (`power::bus_ok`).
     Id(String),
+    /// `<namespace>::*`: every node under the namespace, nested ones
+    /// included. The namespace is held as written, without the `::*`
+    /// (`power::heritage`).
+    Namespace(String),
 }
 
 /// The part of a policy an `accept policy` rule selects.
