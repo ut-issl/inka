@@ -936,8 +936,8 @@ fn allowed(
         return Ok(Allowed::Raises(id));
     }
     Err(format!(
-        "a page writes the records of its reviewer, stored views, argument files and, in a \
-         project of format 3, the version of the policy a record on a part stores; not `{name}`"
+        "a page writes the records of its reviewer, stored views, argument files and the \
+         version of the policy a record on a part stores; not `{name}`"
     )
     .into())
 }

@@ -194,7 +194,7 @@ fn convert_through(
     let Some(section) = &argument.manifest.policy else {
         return Ok(Err(Failure::Refused(
             "the project has no policy: `inka policy accounts` converts the names in the roles \
-             of the policy that [policy] names in a project of format 3"
+             of the policy that [policy] names"
                 .to_owned(),
         )));
     };

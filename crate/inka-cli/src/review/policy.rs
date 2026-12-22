@@ -1776,8 +1776,7 @@ mod tests {
         assert_eq!(without, Outcome::Failed);
         assert_eq!(
             why,
-            "error: the project has no policy: a part of the policy is recorded on in format 3 \
-             only\n"
+            "error: the project has no policy: there is no part of a policy to record on\n"
         );
     }
 

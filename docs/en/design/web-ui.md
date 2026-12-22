@@ -45,7 +45,7 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
   Its routes for a page that computes:
   - `GET /api/files`: the files the core reads — `inka.toml`, the policy files beside it, the `*.inka` files
     under `argument/`, the values and evidence files the manifest names, the records and stored views, and
-    the stored versions of the policy of a project of format 3, `records/policies/*.inkapolicy`, so that a
+    the stored versions of the policy, `records/policies/*.inkapolicy`, so that a
     page reads whether the policy in the file is formal, and the roles a reviewer held, as the disk gives them —
     in one snapshot, with the state of that reading: the digest of every file read and the entries of every
     directory listed. What a link takes outside the project or into `.git` is left out, a directory is
@@ -67,9 +67,9 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
     on the device. A record is held to its form, not decided on: it is the session reviewer's, made in
     `inka serve`, stamped within five minutes of the server's clock, and unsigned or addressed to this key —
     written with its `key_id` and `cert` and `-` for `sig`, as the core in the page writes it for a session
-    that signs. A record v2 and a record v3 on a node are signed alike, each read in the layout its `v`
-    names. A record v3 on a part of the policy is refused: the core of a page drafts none for a session that
-    signs (`spec.md`, Front ends), so none is signed where the key is kept.
+    that signs. A record on a node is signed; a record v2 is refused, with how to move the project
+    (`spec.md`, Records (v3)). A record on a part of the policy is refused: the core of a page drafts none
+    for a session that signs (`spec.md`, Front ends), so none is signed where the key is kept.
     `` a record on a part of the policy is not signed here: a page writes one only for a session that records
     unsigned, and `inka review --policy` writes one signed with the key on this device ``.
   - `POST /api/write`, on a recording server: what a decision wrote, with the state of the snapshot it was
@@ -77,20 +77,19 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
     what a decision writes is written:
     - records of the session appended to the reviewer's file — signed with the device's key on a server that
       signs — sent as the lines appended, not as the file, so that a write stays small however long the
-      file grows; a last record with no line ending gets one before them. The server reads the format of
-      the project from `inka.toml` as it is at the write, and the store holds the records of that format
-      alone. The write is conditional on that reading of `inka.toml` too, whether the state of the snapshot
+      file grows; a last record with no line ending gets one before them. The server reads
+      `inka.toml` as it is at the write. The write is conditional on that reading of `inka.toml` too,
+      whether the state of the snapshot
       holds the manifest or not: when `inka.toml` changes before the files are written, the state no
-      longer holds, and nothing is written. A line whose record version is not the format's is refused,
-      since the store would no longer load with it:
-      `a record v2 is not written to the records of this project, whose format holds records
-      v3`, or `a record v3 is not written to the records of this project, whose format holds records v2`.
-      When `inka.toml` cannot be read or does not parse, the format is not known, and the whole write is
+      longer holds, and nothing is written. A line whose record version is not 3 is refused,
+      since the store would no longer load with it; a record v2 is told how to move the project
+      (`spec.md`, Records (v3)).
+      When `inka.toml` cannot be read or does not parse, the whole write is
       refused: `inka.toml cannot be read: …`, or `inka.toml does not read: …`. Each refusal is answered
-      with status 422 and writes nothing. A record v3 on a part of the policy
+      with status 422 and writes nothing. A record on a part of the policy
       ([The policy page](#the-policy-page)) is among the records of a session that records unsigned, held to
-      the same form: the session reviewer's, made in `inka serve`, stamped within five minutes, unsigned,
-      in a project of format 3. On a server that signs it is refused with the sentence of `POST /api/sign`;
+      the same form: the session reviewer's, made in `inka serve`, stamped within five minutes and unsigned.
+      On a server that signs it is refused with the sentence of `POST /api/sign`;
     - stored views, whole, each held to the hash its name is, as the core stores them; one that is there and
       is that view is kept as it is, and one that is there and is not is replaced only when the snapshot
       read its bytes;
@@ -99,7 +98,7 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
       one block, and its id added to that block's `defeaters:` — and decides nothing about the argument. The
       reviewer's hold on the new defeater, `raised in review`, is in the same write, as a raise writes the
       two in one step; a defeater sent without it is refused;
-    - in a project of format 3, the version of the policy a record on a part stores (`spec.md`, Records
+    - the version of the policy a record on a part stores (`spec.md`, Records
       (v3)), whole, as `records/policies/<hash in hex>.inkapolicy`, held to the hash its name is, which the
       server computes from the text. It is written only where no file has the name, and only in a write that
       appends a record on a part: `` `records/policies/….inkapolicy` is a version of the policy, which is
@@ -115,7 +114,7 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
       as it is when it holds that version, and refused with status 422 when it does not.
 
     Any other file is refused: `` a page writes the records of its reviewer, stored views, argument files
-    and, in a project of format 3, the version of the policy a record on a part stores; not `…` ``.
+    and the version of the policy a record on a part stores; not `…` ``.
 
     Every file is written where its path leads inside the project, through no link and into no `.git`. A
     file is read without waiting on it: a pipe in the place of a file is refused, and one the snapshot read
@@ -560,7 +559,7 @@ the policy), in the same words, and writes the records it writes.
 
 - **Reached from the top of the page, where there is a policy.** The page of the argument carries the hash of
   the version of the policy in the file as `policy_version`; while it does, the bar at the top of the page names
-  this page, Policy, beside Review and Graph. A project of format 2, and one of format 3 that names no policy,
+  this page, Policy, beside Review and Graph. A project that names no policy
   has no such entry, and the route says in the words of the core that the project has no policy.
 - **Computed by the core.** The page is computed in the browser from the files the page on screen was computed
   from, by the functions `inka review --policy` prints from: what the store says of the version replaced, and

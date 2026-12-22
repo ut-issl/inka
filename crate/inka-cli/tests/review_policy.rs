@@ -419,8 +419,7 @@ fn a_project_without_a_policy_and_flags_of_the_nodes_are_refused() {
     .expect("the manifest writes");
     fs::create_dir(path.join("argument")).expect("the argument directory creates");
     fs::write(path.join("argument").join("arg.inka"), ARGUMENT).expect("the argument writes");
-    let no_policy =
-        "error: the project has no policy: a part of the policy is recorded on in format 3 only\n";
+    let no_policy = "error: the project has no policy: there is no part of a policy to record on\n";
 
     // Act / Assert
     assert_eq!(refused(path, "carol", &["--list"]), no_policy);

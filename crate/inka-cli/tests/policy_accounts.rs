@@ -552,7 +552,7 @@ fn a_project_without_a_policy_is_refused() {
     assert_eq!(
         stderr(&output),
         "error: the project has no policy: `inka policy accounts` converts the names in the \
-         roles of the policy that [policy] names in a project of format 3\n"
+         roles of the policy that [policy] names\n"
     );
 }
 

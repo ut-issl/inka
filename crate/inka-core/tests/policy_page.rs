@@ -366,8 +366,7 @@ fn a_project_without_a_policy_has_no_policy_page_and_its_page_names_no_version()
     assert_eq!(
         shown,
         PolicyPage::Unavailable {
-            message: "the project has no policy: a part of the policy is recorded on in format 3 \
-                      only"
+            message: "the project has no policy: there is no part of a policy to record on"
                 .to_owned()
         }
     );

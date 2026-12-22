@@ -265,7 +265,7 @@ describe('the policy page', () => {
     expect(shown.kind === 'argument' && 'policy_version' in shown).toBe(false)
     expect(page).toEqual({
       kind: 'unavailable',
-      message: 'the project has no policy: a part of the policy is recorded on in format 3 only',
+      message: 'the project has no policy: there is no part of a policy to record on',
     })
   })
 

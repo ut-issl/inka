@@ -214,7 +214,7 @@ impl PolicyReview {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ReviewError {
     /// The project names no policy.
-    #[error("the project has no policy: a part of the policy is recorded on in format 3 only")]
+    #[error("the project has no policy: there is no part of a policy to record on")]
     NoPolicy,
     /// The version stated as replaced is not a formal version: not stored,
     /// or lacking acceptances, or kept out by a hold.

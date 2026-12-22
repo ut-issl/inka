@@ -1089,7 +1089,7 @@ pub enum DecideError {
     NoSide { id: String },
     /// A record on a part of the policy was asked for in a project that
     /// has no policy.
-    #[error("the project has no policy: a part of the policy is recorded on in format 3 only")]
+    #[error("the project has no policy: there is no part of a policy to record on")]
     NoPolicy,
     /// The policy in the file has no part of that name.
     #[error("the policy has no part `{part}`")]

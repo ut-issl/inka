@@ -172,7 +172,7 @@ test("a version replaced that is not a choice, and a request that is not a decis
 });
 
 test("a project without a policy has no policy to review, and takes no record on a part", () => {
-  const sentence = "the project has no policy: a part of the policy is recorded on in format 3 only";
+  const sentence = "the project has no policy: there is no part of a policy to record on";
   const files = filesOf(join(repository, "web/e2e/fixtures/holds"));
   const onPart = JSON.stringify({
     version: `sha256:${"0".repeat(64)}`,
