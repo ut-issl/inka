@@ -1638,12 +1638,78 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir creates");
         fs::write(
             dir.path().join("inka.toml"),
-            "[project]\nname = \"review-scenario\"\n\n[phases]\norder = [\"M0\"]\ncurrent = \"M0\"\n\n[values]\nfiles = []\n",
+            "[project]\nname = \"review-scenario\"\n\n[values]\nfiles = []\n",
         )
         .expect("the manifest writes");
         fs::create_dir(dir.path().join("argument")).expect("the argument directory creates");
         fs::write(dir.path().join("argument/arg.inka"), argument).expect("the argument writes");
         dir
+    }
+
+    /// Gives the project at `dir` the phases `order`, with `current` the
+    /// current one, in a policy that declares nothing else and is formal:
+    /// `inka.toml` names the policy file when it does not yet, and `founder`
+    /// accepts each part of the policy that changed — as a first version
+    /// when the project had no policy, and to replace the version that was
+    /// in the file when it had one. A project without a policy has no
+    /// phases, and one whose policy is not formal is not established.
+    fn phases(dir: &Path, order: &[&str], current: &str) {
+        use inka_core::argument::load_argument;
+        use inka_core::recording::{PartOperation, Replaced, apply_on_part};
+
+        const POLICY: &str = "project.inkapolicy";
+        let manifest = dir.join("inka.toml");
+        let text = fs::read_to_string(&manifest).expect("the manifest reads");
+        let before = if text.contains("[policy]") {
+            load_argument(dir)
+                .ok()
+                .and_then(|argument| argument.policy_canonical)
+        } else {
+            fs::write(
+                &manifest,
+                format!("{text}\n[policy]\nfile = \"{POLICY}\"\n"),
+            )
+            .expect("the manifest writes");
+            None
+        };
+        fs::write(
+            dir.join(POLICY),
+            format!("phases {{ {} }}\n\ncurrent {current}\n", order.join(", ")),
+        )
+        .expect("the policy writes");
+
+        let argument = load_argument(dir)
+            .unwrap_or_else(|rejected| panic!("the project loads: {:?}", rejected.diagnostics));
+        let policy = argument.policy_canonical.as_ref().expect("a policy");
+        let store = dir.join(inka_core::records::RECORDS_DIR);
+        let storage = inka_core::storage::WorkingTree::new(dir);
+        let reviewer = inka_core::review::Reviewer {
+            storage: &storage,
+            records_dir: &store,
+            approver: "founder",
+            phase: &argument.manifest.phases.current,
+            policy_canonical: Some(policy),
+            frontend: Frontend::Review,
+            issuers: inka_core::identity::Issuers::shipped(),
+            device: None,
+        };
+        let replaced = before
+            .as_ref()
+            .map_or(Replaced::None, |before| Replaced::Version(before.version));
+        let changed = policy.parts.iter().filter(|part| {
+            before
+                .as_ref()
+                .is_none_or(|before| !before.parts.contains(part))
+        });
+        for part in changed {
+            let operation = PartOperation::Accept {
+                part: part.name.clone(),
+                comment: None,
+            };
+            let timestamp = "2026-10-31T00:00:00Z".parse().expect("a valid timestamp");
+            apply_on_part(&reviewer, operation, replaced, timestamp)
+                .unwrap_or_else(|error| panic!("founder accepts {}: {error}", part.name));
+        }
     }
 
     /// Runs the interactive form against `dir` with `answers` as scripted
@@ -1699,23 +1765,7 @@ mod tests {
             .unwrap_or_default()
     }
 
-    /// A one-file project of format 2 holding `argument`.
-    fn project_of_format_2(argument: &str) -> tempfile::TempDir {
-        let dir = project_with(argument);
-        let manifest = dir.path().join("inka.toml");
-        let text = fs::read_to_string(&manifest).expect("the manifest reads");
-        fs::write(
-            &manifest,
-            text.replace(
-                "name = \"review-scenario\"",
-                "name = \"review-scenario\"\nformat = 2",
-            ),
-        )
-        .expect("the manifest writes");
-        dir
-    }
-
-    /// The v2 records of `approver` in `dir`, each parsed.
+    /// The records of `approver` in `dir`, each parsed.
     fn records_of(dir: &Path, approver: &str) -> Vec<serde_json::Value> {
         fs::read_to_string(dir.join(format!("records/{approver}.jsonl")))
             .map(|text| {
@@ -1730,7 +1780,7 @@ mod tests {
     fn a_target_an_acceptance_has_already_settled_leaves_the_walk() {
         // Arrange: `leaf` and `twin` say the same thing, so an acceptance of
         // one counts for the other.
-        let dir = project_of_format_2(
+        let dir = project_with(
             "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf, twin\n}\n\n\
              fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
              fiat twin {\n    ```\n    taken as given\n    ```\n}\n",
@@ -1773,7 +1823,7 @@ mod tests {
         let argument = "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf, twin\n}\n\n\
              fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
              fiat twin {\n    ```\n    taken as given\n    ```\n}\n";
-        let dir = project_of_format_2(argument);
+        let dir = project_with(argument);
 
         // Act: skip the leaf, accept the twin and the root.
         let (outcome, transcript) = run_interactive_as("alice", dir.path(), b"s\na\na\n");
@@ -1796,7 +1846,7 @@ mod tests {
 
         // A skipped target that nothing settles is still counted: here the
         // root, skipped, with the leaf accepted and the twin settled by it.
-        let other = project_of_format_2(argument);
+        let other = project_with(argument);
         let (_, transcript) = run_interactive_as("alice", other.path(), b"a\ns\n");
         assert!(
             transcript.contains("fiat:twin needs no decision any more"),
@@ -1807,7 +1857,7 @@ mod tests {
             "{transcript}"
         );
         // And skipping everything leaves everything.
-        let untouched = project_of_format_2(argument);
+        let untouched = project_with(argument);
         let (_, transcript) = run_interactive_as("alice", untouched.path(), b"s\ns\ns\n");
         assert!(
             transcript.ends_with("decisions recorded: 0; targets remaining: 3\n"),
@@ -1819,7 +1869,7 @@ mod tests {
     fn a_counterclaim_that_stands_says_why_where_the_node_it_hangs_from_is_shown() {
         // Arrange: a counterclaim that lists nothing, accepted with the
         // rest. Nothing can defeat it, so it stands and stops the root.
-        let dir = project_of_format_2(
+        let dir = project_with(
             "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n    defeaters: doubt\n}\n\n\
              fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
              fiat doubt {\n    ```\n    too strong\n    ```\n}\n",
@@ -2021,6 +2071,7 @@ fiat leaf {
 }
 ",
         );
+        phases(dir.path(), &["M0"], "M0");
 
         // Act: walk past every target.
         let transcript = run_interactive(dir.path(), "s\ns\ns\nq\n");
@@ -2584,6 +2635,7 @@ fiat leaf {
              fiat leaf {\n  ```\n  taken\tas given\n  ```\n  \
              // red \u{1b}[31malert\u{202E} reversed\n  // \u{1b}\u{7}\n  until: M0\n}\n",
         );
+        phases(dir.path(), &["M0"], "M0");
 
         // Act
         let transcript = run_interactive(dir.path(), "s\ns\nq\n");
@@ -2867,7 +2919,7 @@ fiat leaf {
     #[test]
     fn a_signed_session_signs_what_it_registers_and_decides_and_reads_it_as_its_own() {
         // Arrange: a defeater no record registers.
-        let dir = project_of_format_2(ARGUED);
+        let dir = project_with(ARGUED);
 
         // Act: carol's signed session registers the defeater, accepts the
         // leaf, and leaves.
@@ -2889,7 +2941,7 @@ fiat leaf {
         let labels: Vec<_> = text
             .lines()
             .map(|line| {
-                let record = inka_core::record::v2::Record::from_line(line)
+                let record = serde_json::from_str::<inka_core::record::v2::Record>(line)
                     .expect("the line reads")
                     .verified(Issuers::shipped())
                     .expect("the line verifies");
@@ -2977,7 +3029,7 @@ fiat leaf {
         let dir = project_with(ARGUED);
         fs::write(
             dir.path().join("inka.toml"),
-            "[project]\nname = \"review-scenario\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+            "[project]\nname = \"review-scenario\"\n\n[values]\nfiles = []\n\n\
              [policy]\nfile = \"project.inkapolicy\"\n",
         )
         .expect("the manifest writes");
@@ -3043,7 +3095,7 @@ fiat leaf {
     #[test]
     fn a_defeater_of_the_source_is_registered_when_a_session_starts_and_only_then() {
         // Arrange: a defeater written by hand, and no record.
-        let dir = project_of_format_2(ARGUED);
+        let dir = project_with(ARGUED);
         let unregistered = "defeater `doubt` is not registered: no hold names it; start `inka \
                             review` to register it";
 
@@ -3121,7 +3173,7 @@ fiat leaf {
     #[test]
     fn a_renamed_defeater_keeps_its_registration_also_when_its_hold_was_released() {
         // Arrange: the defeater is registered, and its hold released.
-        let dir = project_of_format_2(ARGUED);
+        let dir = project_with(ARGUED);
         walked("bob", dir.path(), "q\n");
         let hold = hold_on(dir.path(), "doubt");
         record_from_elsewhere(
@@ -3168,7 +3220,7 @@ fiat leaf {
     #[test]
     fn one_target_goes_through_its_five_steps_in_order() {
         // Arrange: bob holds the leaf.
-        let dir = project_of_format_2(CLAIM);
+        let dir = project_with(CLAIM);
         record_from_elsewhere(
             dir.path(),
             "bob",
@@ -3219,7 +3271,7 @@ fiat leaf {
     #[test]
     fn an_accept_chosen_while_a_hold_is_left_in_place_is_not_recorded_and_that_is_said() {
         // Arrange: bob and carol hold the leaf.
-        let dir = project_of_format_2(CLAIM);
+        let dir = project_with(CLAIM);
         for (approver, instant) in [
             ("bob", "2026-11-02T00:00:00Z"),
             ("carol", "2026-11-02T00:00:01Z"),
@@ -3270,7 +3322,7 @@ fiat leaf {
     #[test]
     fn a_hold_or_an_abstain_is_recorded_before_the_holds_are_gone_through() {
         // Arrange: bob holds the leaf.
-        let dir = project_of_format_2(CLAIM);
+        let dir = project_with(CLAIM);
         record_from_elsewhere(
             dir.path(),
             "bob",
@@ -3309,7 +3361,7 @@ fiat leaf {
     #[test]
     fn a_hold_the_reviewer_abstained_on_is_not_asked_about_again_until_it_is_released() {
         // Arrange: bob holds the leaf, and alice abstains on the hold.
-        let dir = project_of_format_2(CLAIM);
+        let dir = project_with(CLAIM);
         record_from_elsewhere(
             dir.path(),
             "bob",
@@ -3359,7 +3411,7 @@ fiat leaf {
     fn a_hold_without_a_target_comes_before_the_queue_with_its_three_operations() {
         // Arrange: bob holds `leaf`, which is then taken out of the
         // argument with everything that listed it.
-        let dir = project_of_format_2(ARGUED);
+        let dir = project_with(ARGUED);
         record_from_elsewhere(
             dir.path(),
             "bob",
@@ -3440,7 +3492,7 @@ fiat leaf {
     fn the_words_offered_follow_the_side_of_the_node_and_what_it_lists() {
         // Arrange: a counterclaim that lists nothing, one that lists an
         // answer, and one that is a bind.
-        let dir = project_of_format_2(
+        let dir = project_with(
             "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n    defeaters:\n        bare,\n        answered,\n        tested\n}\n\n\
              fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
              fiat bare {\n    ```\n    too strong\n    ```\n}\n\n\
@@ -3545,7 +3597,7 @@ fiat leaf {
     fn mark_resolved_and_not_resolved_record_a_resolved_and_a_hold() {
         // Arrange: a counterclaim with an answer; its registration is
         // released.
-        let dir = project_of_format_2(
+        let dir = project_with(
             "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n    defeaters: doubt\n}\n\n\
              fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
              fiat doubt {\n    ```\n    too wide\n    ```\n    defeaters: answer\n}\n\n\
@@ -3589,7 +3641,7 @@ fiat leaf {
 
     #[test]
     fn the_header_names_the_side_with_and_without_colour() {
-        let dir = project_of_format_2(ARGUED);
+        let dir = project_with(ARGUED);
         let coloured = Screen {
             color: true,
             width: 60,
@@ -3612,7 +3664,7 @@ fiat leaf {
     #[test]
     fn with_all_a_judged_target_is_walked_with_its_judgement_and_a_change_of_decision() {
         // Arrange: alice has accepted both targets.
-        let dir = project_of_format_2(CLAIM);
+        let dir = project_with(CLAIM);
         let first = walked("alice", dir.path(), "a\na\n");
         assert!(
             first.ends_with("decisions recorded: 2; targets remaining: 0\n"),
@@ -3659,7 +3711,7 @@ fiat leaf {
         assert_eq!(labels_of(dir.path(), "alice"), ["accept", "accept", "hold"]);
 
         // A change of decision to an accept must say why, and is asked.
-        let dir = project_of_format_2(CLAIM);
+        let dir = project_with(CLAIM);
         walked("alice", dir.path(), "b\nq\n");
         let (_, transcript, _) =
             session("alice", dir.path(), true, "c\na\nI have read it now\nq\n");
@@ -3676,7 +3728,7 @@ fiat leaf {
     #[test]
     fn a_target_accepted_in_an_earlier_version_is_shown_with_what_changed() {
         // Arrange: alice accepts the leaf; its description then changes.
-        let dir = project_of_format_2(
+        let dir = project_with(
             "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
              fiat leaf {\n    ```\n    first line\n    second line\n    third line\n    ```\n}\n",
         );
@@ -3715,7 +3767,7 @@ fiat leaf {
     #[test]
     fn a_record_written_elsewhere_while_a_target_is_on_screen_shows_it_again() {
         // Arrange: while alice has the leaf on screen, its text is edited.
-        let dir = project_of_format_2(CLAIM);
+        let dir = project_with(CLAIM);
         let mut asked = 0;
         let mut now = || -> Timestamp {
             asked += 1;
@@ -3776,7 +3828,7 @@ fiat leaf {
     fn the_contract_body_of_a_test_bind_is_shown_in_full_under_its_reference() {
         // Arrange: a bind whose imported test has a blank line, indentation
         // and a tab.
-        let dir = project_of_format_2(
+        let dir = project_with(
             "objective root {\n    ```\n    it is tested\n    ```\n    supporters: tested\n}\n\n\
              bind tested {\n    ```\n    the margin holds\n    ```\n    // the rig test\n    test: \"margin::holds\"\n}\n",
         );
@@ -3816,7 +3868,7 @@ fiat leaf {
     #[test]
     fn a_test_bind_without_its_evidence_shows_its_reference_and_no_body() {
         // Arrange: the project imports no evidence.
-        let dir = project_of_format_2(
+        let dir = project_with(
             "objective root {\n    ```\n    it is tested\n    ```\n    supporters: tested\n}\n\n\
              bind tested {\n    ```\n    the margin holds\n    ```\n    test: \"margin::holds\"\n}\n",
         );
@@ -3844,15 +3896,12 @@ fiat leaf {
              fiat extra {\n    ```\n    the extra is given\n    ```\n}\n\n\
              objective tests {\n    ```\n    it is tested\n    ```\n    supporters:\n        tested,\n        extra\n}\n\n\
              bind tested {\n    ```\n    the margin holds\n    ```\n    test: \"margin::holds\"\n}\n";
-        let dir = project_of_format_2(before);
+        let dir = project_with(before);
         let manifest = dir.path().join("inka.toml");
         let text = fs::read_to_string(&manifest).expect("the manifest reads");
         fs::write(
             &manifest,
-            format!(
-                "{}\n[evidence]\nfiles = [\"evidence.json\"]\n",
-                text.replace("order = [\"M0\"]", "order = [\"M0\", \"M1\"]")
-            ),
+            format!("{text}\n[evidence]\nfiles = [\"evidence.json\"]\n"),
         )
         .expect("the manifest writes");
         let evidence = |body: &str| {
@@ -3865,6 +3914,7 @@ fiat leaf {
             .expect("the evidence writes");
         };
         evidence("fn holds() {}");
+        phases(dir.path(), &["M0", "M1"], "M0");
         let (_, first, _) = session("alice", dir.path(), false, &"a\n".repeat(10));
         assert!(
             first.contains("recorded accept of objective:root"),
@@ -3974,7 +4024,7 @@ fiat leaf {
     #[test]
     fn a_defeater_raised_on_a_target_shows_it_again_and_the_judgement_names_that_view() {
         // Arrange
-        let dir = project_of_format_2(CLAIM);
+        let dir = project_with(CLAIM);
         let before = hash_on_page(dir.path(), "leaf");
 
         // Act: alice raises a defeater on the leaf; shown the leaf again,
@@ -4048,7 +4098,8 @@ fiat leaf {
     #[test]
     fn a_defeater_written_on_a_node_of_the_con_side_answers_it() {
         // Arrange: a counterclaim that lists nothing.
-        let dir = project_of_format_2(ARGUED);
+        let dir = project_with(ARGUED);
+        phases(dir.path(), &["M0"], "M0");
 
         // Act: alice skips the leaf, and answers the doubt, which comes
         // before the root it argues against, with a deadline; then she
@@ -4099,7 +4150,7 @@ fiat leaf {
     #[test]
     fn a_hold_turned_into_a_defeater_is_released_and_the_judgement_is_asked_again() {
         // Arrange: bob holds the leaf.
-        let dir = project_of_format_2(CLAIM);
+        let dir = project_with(CLAIM);
         record_from_elsewhere(
             dir.path(),
             "bob",
@@ -4181,7 +4232,7 @@ fiat leaf {
         // Asked again, an accept is recorded when no hold is left, and an
         // abstain is an abstain.
         for (answer, label) in [("a", "accept"), ("b", "abstain")] {
-            let dir = project_of_format_2(CLAIM);
+            let dir = project_with(CLAIM);
             record_from_elsewhere(
                 dir.path(),
                 "bob",
@@ -4281,7 +4332,7 @@ fiat leaf {
     #[test]
     fn the_list_is_narrowed_by_state_and_says_so_over_the_whole_queue() {
         // Arrange: bob holds the leaf.
-        let dir = project_of_format_2(TAGGED);
+        let dir = project_with(TAGGED);
         record_from_elsewhere(
             dir.path(),
             "bob",
@@ -4317,7 +4368,7 @@ fiat leaf {
 
     #[test]
     fn the_order_applies_within_each_state_and_to_the_walk_and_is_no_filter() {
-        let dir = project_of_format_2(TAGGED);
+        let dir = project_with(TAGGED);
         let order = |order| QueueChoice::new(Vec::new(), &[], &[], order);
         let position =
             |text: &str, id: &str| text.find(id).unwrap_or_else(|| panic!("{id} in {text}"));
@@ -4352,87 +4403,72 @@ fiat leaf {
                           fiat twin #given {\n    ```\n    the twin is given\n    ```\n}\n";
 
     #[test]
-    fn a_tag_narrows_the_walk_to_the_targets_that_carry_it_in_either_format() {
-        for format in [1, 2] {
-            // Arrange
-            let dir = if format == 2 {
-                project_of_format_2(TAGGED)
-            } else {
-                project_with(TAGGED)
-            };
-            // `a` is an accept in one walk and an acceptance in the other.
-            let key = "a";
+    fn a_tag_narrows_the_walk_to_the_targets_that_carry_it() {
+        // Arrange
+        let dir = project_with(TAGGED);
+        let key = "a";
 
-            // Act: only what carries both tags is walked, and judged.
-            let (outcome, transcript) = tagged(
-                "alice",
-                dir.path(),
-                &["given", "#mass"],
-                &format!("{key}\n{key}\n{key}\n"),
-            );
+        // Act: only what carries both tags is walked, and judged.
+        let (outcome, transcript) = tagged(
+            "alice",
+            dir.path(),
+            &["given", "#mass"],
+            &format!("{key}\n{key}\n{key}\n"),
+        );
 
-            // Assert: the walk says what it is narrowed to, and that what
-            // remains to review is not narrowed.
-            assert!(matches!(outcome, Outcome::Ok), "{transcript}");
-            assert!(
-                transcript.starts_with(
-                    "showing only what carries #given #mass: 1 of 3 targets and 0 of 0 holds \
-                     are listed; what remains to review is of the whole argument\n"
-                ),
-                "{transcript}"
-            );
-            assert!(transcript.contains("[1/1] fiat:leaf"), "{transcript}");
-            assert!(!transcript.contains("fiat:twin ──"), "{transcript}");
-            assert!(!transcript.contains("objective:root ──"), "{transcript}");
-            assert!(
-                transcript.contains("decisions recorded: 1;"),
-                "{transcript}"
-            );
+        // Assert: the walk says what it is narrowed to, and that what
+        // remains to review is not narrowed.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}");
+        assert!(
+            transcript.starts_with(
+                "showing only what carries #given #mass: 1 of 3 targets and 0 of 0 holds \
+                 are listed; what remains to review is of the whole argument\n"
+            ),
+            "{transcript}"
+        );
+        assert!(transcript.contains("[1/1] fiat:leaf"), "{transcript}");
+        assert!(!transcript.contains("fiat:twin ──"), "{transcript}");
+        assert!(!transcript.contains("objective:root ──"), "{transcript}");
+        assert!(
+            transcript.contains("decisions recorded: 1;"),
+            "{transcript}"
+        );
 
-            // Without the tags, the two others are still to review.
-            let (_, rest) = tagged("alice", dir.path(), &[], "q\n");
-            assert!(rest.contains("[1/2] fiat:twin"), "{format}: {rest}");
-        }
+        // Without the tags, the two others are still to review.
+        let (_, rest) = tagged("alice", dir.path(), &[], "q\n");
+        assert!(rest.contains("[1/2] fiat:twin"), "{rest}");
     }
 
     #[test]
-    fn what_remains_is_counted_over_the_whole_argument_under_a_tag_in_either_format() {
-        for format in [1, 2] {
-            // Arrange
-            let dir = if format == 2 {
-                project_of_format_2(TAGGED)
-            } else {
-                project_with(TAGGED)
-            };
+    fn what_remains_is_counted_over_the_whole_argument_under_a_tag() {
+        // Arrange
+        let dir = project_with(TAGGED);
 
-            // Act: the one target that carries the tag is accepted.
-            let (outcome, transcript) = tagged("alice", dir.path(), &["mass"], "a\n");
+        // Act: the one target that carries the tag is accepted.
+        let (outcome, transcript) = tagged("alice", dir.path(), &["mass"], "a\n");
 
-            // Assert: the twin and the root are still to review, and are
-            // counted; none of what remains carries the tag.
-            assert!(matches!(outcome, Outcome::Ok), "{transcript}");
-            assert!(
-                transcript.ends_with(
-                    "decisions recorded: 1; targets remaining: 2 (0 of them with #mass)\n"
-                ),
-                "{transcript}"
-            );
+        // Assert: the twin and the root are still to review, and are
+        // counted; none of what remains carries the tag.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}");
+        assert!(
+            transcript
+                .ends_with("decisions recorded: 1; targets remaining: 2 (0 of them with #mass)\n"),
+            "{transcript}"
+        );
 
-            // A target that carries the tag and was skipped is counted in
-            // both figures; without a tag there is one figure.
-            let (_, skipped) = tagged("alice", dir.path(), &["#given"], "s\n");
-            assert!(
-                skipped.ends_with(
-                    "decisions recorded: 0; targets remaining: 2 (1 of them with #given)\n"
-                ),
-                "{format}: {skipped}"
-            );
-            let (_, plain) = tagged("alice", dir.path(), &[], "s\ns\n");
-            assert!(
-                plain.ends_with("decisions recorded: 0; targets remaining: 2\n"),
-                "{format}: {plain}"
-            );
-        }
+        // A target that carries the tag and was skipped is counted in
+        // both figures; without a tag there is one figure.
+        let (_, skipped) = tagged("alice", dir.path(), &["#given"], "s\n");
+        assert!(
+            skipped
+                .ends_with("decisions recorded: 0; targets remaining: 2 (1 of them with #given)\n"),
+            "{skipped}"
+        );
+        let (_, plain) = tagged("alice", dir.path(), &[], "s\ns\n");
+        assert!(
+            plain.ends_with("decisions recorded: 0; targets remaining: 2\n"),
+            "{plain}"
+        );
     }
 
     #[test]
@@ -4440,7 +4476,7 @@ fiat leaf {
         // Arrange: bob holds the leaf while it carries `mass`; then the tag
         // is taken off the leaf. The hold keeps the tags it was recorded
         // with, and is in force on a node the filter does not list.
-        let dir = project_of_format_2(TAGGED);
+        let dir = project_with(TAGGED);
         record_from_elsewhere(
             dir.path(),
             "bob",
@@ -4521,8 +4557,7 @@ fiat leaf {
         // Arrange: bob holds the leaf while it carries `given` alone; then
         // the leaf is given `mass` as well. The hold keeps the tags it was
         // recorded with.
-        let dir =
-            project_of_format_2(&TAGGED.replace("fiat leaf #mass #given {", "fiat leaf #given {"));
+        let dir = project_with(&TAGGED.replace("fiat leaf #mass #given {", "fiat leaf #given {"));
         record_from_elsewhere(
             dir.path(),
             "bob",
@@ -4595,7 +4630,7 @@ fiat leaf {
     /// `mass`, which is then taken off it: a hold the filter lists, on a
     /// node it does not.
     fn held_under_a_tag_since_removed() -> (tempfile::TempDir, String) {
-        let dir = project_of_format_2(TAGGED);
+        let dir = project_with(TAGGED);
         record_from_elsewhere(
             dir.path(),
             "bob",
@@ -4696,7 +4731,7 @@ fiat leaf {
         // Arrange: the leaf and the twin both carry `mass`. While alice
         // judges the leaf, the tag is taken off the twin.
         let both = TAGGED.replace("fiat twin #given {", "fiat twin #mass #given {");
-        let dir = project_of_format_2(&both);
+        let dir = project_with(&both);
         // The session reads the clock once when it starts.
         let mut asked = 0;
         let mut now = || -> Timestamp {
@@ -4735,7 +4770,7 @@ fiat leaf {
     fn with_all_and_a_tag_only_the_judged_targets_that_carry_it_are_offered() {
         // Arrange: alice has accepted the leaf, which carries `mass`, and
         // the twin, which does not.
-        let dir = project_of_format_2(TAGGED);
+        let dir = project_with(TAGGED);
         let first = walked("alice", dir.path(), "a\na\nq\n");
         assert_eq!(first.matches("recorded accept of").count(), 2, "{first}");
 
@@ -4773,7 +4808,7 @@ fiat leaf {
     fn a_tag_narrows_the_holds_a_session_starts_with() {
         // Arrange: bob holds the leaf and the twin, which are then taken
         // out with what listed them: two holds fail the overall result.
-        let dir = project_of_format_2(TAGGED);
+        let dir = project_with(TAGGED);
         for (target, instant) in [
             ("leaf", "2026-11-02T00:00:00Z"),
             ("twin", "2026-11-02T00:00:01Z"),
@@ -4822,7 +4857,7 @@ fiat leaf {
         // Arrange: the root lists a structure that bob holds, a counterclaim
         // that is resolved, and one that is marked resolved while nothing it
         // lists defeats it yet.
-        let dir = project_of_format_2(
+        let dir = project_with(
             "objective root {\n    ```\n    the root claim\n    ```\n    supporters: part\n    defeaters:\n        doubt,\n        open\n}\n\n\
              structure part {\n    ```\n    the part claim\n    ```\n    supporters: leaf\n}\n\n\
              fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
@@ -4904,7 +4939,7 @@ fiat leaf {
     fn records_that_do_not_read_fail_the_check_instead_of_hiding_a_defeater() {
         // Arrange: a defeater no hold registers, and a record file with a
         // line that is no record.
-        let dir = project_of_format_2(ARGUED);
+        let dir = project_with(ARGUED);
         fs::create_dir(dir.path().join("records")).expect("the store creates");
         fs::write(
             dir.path().join("records/alice.jsonl"),
@@ -4926,7 +4961,7 @@ fiat leaf {
         // Arrange: alice has accepted `kept`; bob's hold lost its node.
         let after = "objective other {\n    ```\n    another claim\n    ```\n    supporters: kept\n}\n\n\
                      fiat kept {\n    ```\n    something else\n    ```\n}\n";
-        let dir = project_of_format_2(&format!("{CLAIM}\n{after}"));
+        let dir = project_with(&format!("{CLAIM}\n{after}"));
         record_from_elsewhere(
             dir.path(),
             "bob",
@@ -4964,7 +4999,7 @@ fiat leaf {
 
         // Quitting at the hold walks nothing; and with nothing to ask and
         // nothing to walk, that is said once.
-        let dir = project_of_format_2(CLAIM);
+        let dir = project_with(CLAIM);
         walked("alice", dir.path(), "a\na\n");
         let done = walked("alice", dir.path(), "");
         assert_eq!(
@@ -4985,7 +5020,7 @@ fiat leaf {
             "    supporters:\n        base,\n        leaf\n",
             "    supporters: base\n    defeaters: leaf\n",
         );
-        let dir = project_of_format_2(supporter);
+        let dir = project_with(supporter);
         let mut asked = 0;
         let mut now = || -> Timestamp {
             asked += 1;
@@ -5024,19 +5059,12 @@ fiat leaf {
     #[test]
     fn with_all_a_blocked_target_is_not_offered_a_decision() {
         // Arrange: a fiat whose deadline has passed.
-        let dir = project_of_format_2(
+        let dir = project_with(
             "objective root {\n    ```\n    the root claim\n    ```\n    supporters:\n        leaf,\n        old\n}\n\n\
              fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
              fiat old {\n    ```\n    given until the first phase\n    ```\n    until: M0\n}\n",
         );
-        let manifest = dir.path().join("inka.toml");
-        let text = fs::read_to_string(&manifest).expect("the manifest reads");
-        fs::write(
-            &manifest,
-            text.replace("order = [\"M0\"]", "order = [\"M0\", \"M1\"]")
-                .replace("current = \"M0\"", "current = \"M1\""),
-        )
-        .expect("the manifest writes");
+        phases(dir.path(), &["M0", "M1"], "M1");
 
         // Act
         let (outcome, transcript, err) = session("alice", dir.path(), true, &"s\n".repeat(6));
@@ -5052,7 +5080,8 @@ fiat leaf {
 
     /// A project of format 2 holding [`CLAIM`], in which bob holds the leaf.
     fn held_leaf() -> tempfile::TempDir {
-        let dir = project_of_format_2(CLAIM);
+        let dir = project_with(CLAIM);
+        phases(dir.path(), &["M0"], "M0");
         record_from_elsewhere(
             dir.path(),
             "bob",
@@ -5229,48 +5258,6 @@ fiat leaf {
             "{transcript}"
         );
         assert!(!source(dir.path()).contains("until:"));
-    }
-
-    #[test]
-    fn a_phase_an_until_cannot_be_written_with_is_not_offered_and_is_named() {
-        // Arrange: a phase whose name has a space.
-        let dir = held_leaf();
-        let manifest = dir.path().join("inka.toml");
-        let text = fs::read_to_string(&manifest).expect("the manifest reads");
-        fs::write(
-            &manifest,
-            text.replace(
-                "order = [\"M0\"]",
-                "order = [\"M0\", \"phase two\", \"M2\"]",
-            ),
-        )
-        .expect("the manifest writes");
-
-        // Act: she raises a defeater, and picks the second phase on offer.
-        let transcript = walked(
-            "alice",
-            dir.path(),
-            "d\nleaf_is_assumed\nnothing shows it\n\n3\n2\nq\n",
-        );
-
-        // Assert: the phase is left out, which is said, and the numbers are
-        // those of the phases that are offered.
-        assert!(
-            transcript.contains(
-                "not offered, since an `until:` cannot be written with the name: `phase two`\n\
-                 until: [0] none  [1] M0  [2] M2\n"
-            ),
-            "{transcript}"
-        );
-        assert!(
-            transcript.contains("please answer a number from 0 to 2\n"),
-            "{transcript}"
-        );
-        let source =
-            fs::read_to_string(dir.path().join("argument/arg.inka")).expect("the source reads");
-        assert!(source.contains("    until: M2\n"), "{source}");
-        assert!(checked(dir.path()).0);
-        assert!(formatted(dir.path()));
     }
 
     // --- A write of a defeater that fails part way ------------------------------
@@ -5757,22 +5744,7 @@ fiat leaf {
     /// Sets the current phase of the project at `dir`, whose phases become
     /// `M0` and `M1`.
     fn in_phase(dir: &Path, current: &str) {
-        let manifest = dir.join("inka.toml");
-        let text = fs::read_to_string(&manifest).expect("the manifest reads");
-        let phases = text
-            .lines()
-            .map(|line| {
-                if line.starts_with("order = ") {
-                    "order = [\"M0\", \"M1\"]".to_owned()
-                } else if line.starts_with("current = ") {
-                    format!("current = \"{current}\"")
-                } else {
-                    line.to_owned()
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        fs::write(&manifest, phases + "\n").expect("the manifest writes");
+        phases(dir, &["M0", "M1"], current);
     }
 
     const THREE: &str = "objective root {\n    ```\n    the root claim\n    ```\n    supporters: branch\n}\n\n\
@@ -5786,7 +5758,7 @@ fiat leaf {
 
         // Arrange: a project of format 2 whose views can be stored and
         // whose records cannot be written, until the second decision.
-        let dir = project_of_format_2(THREE);
+        let dir = project_with(THREE);
         let store = dir.path().join("records");
         fs::create_dir_all(store.join("views")).expect("the directories create");
         let lock = |locked: bool| {
@@ -5858,7 +5830,7 @@ fiat leaf {
     fn a_hold_another_reviewer_places_while_a_target_is_on_screen_is_shown_before_any_accept() {
         // Arrange: while alice has the leaf on screen, with an accept
         // chosen, bob holds it as another process.
-        let dir = project_of_format_2(CLAIM);
+        let dir = project_with(CLAIM);
         let mut asked = 0;
         let mut now = || -> Timestamp {
             asked += 1;
@@ -5910,7 +5882,7 @@ fiat leaf {
         // Arrange: bob holds the leaf under a root and a branch that are
         // then taken away: the hold is still in force on the leaf, and
         // fails the overall result for the path it lost.
-        let dir = project_of_format_2(THREE);
+        let dir = project_with(THREE);
         record_from_elsewhere(
             dir.path(),
             "bob",
@@ -5955,7 +5927,7 @@ fiat leaf {
     fn a_target_removed_while_its_holds_are_gone_through_gets_no_accept_and_no_failure() {
         // Arrange: bob holds the leaf. While alice, who chose to accept
         // it, is releasing the hold, the leaf is taken out of the argument.
-        let dir = project_of_format_2(CLAIM);
+        let dir = project_with(CLAIM);
         record_from_elsewhere(
             dir.path(),
             "bob",
@@ -6001,7 +5973,7 @@ fiat leaf {
         // Arrange: the leaf is given until M0, the current phase, and bob
         // holds it. While alice, who chose to accept it, is releasing the
         // hold, the project moves on to M1.
-        let dir = project_of_format_2(&CLAIM.replace(
+        let dir = project_with(&CLAIM.replace(
             "    taken as given\n    ```\n",
             "    taken as given\n    ```\n    until: M0\n",
         ));
@@ -6055,7 +6027,7 @@ fiat leaf {
         // it, is releasing the hold, the project moves on to M1 and its
         // evidence is taken away.
         let test = "tests/margin.rs::holds";
-        let dir = project_of_format_2(&format!(
+        let dir = project_with(&format!(
             "objective root {{\n    ```\n    the root claim\n    ```\n    supporters: tested\n}}\n\n\
              bind tested {{\n    ```\n    the margin holds\n    ```\n    test: \"{test}\"\n    until: M0\n}}\n"
         ));
@@ -6122,7 +6094,7 @@ fiat leaf {
         // Arrange: the root rests on a bind whose evidence is not imported.
         let argument = "objective root {\n    ```\n    the root claim\n    ```\n    supporters: shown\n}\n\n\
              bind shown {\n    ```\n    a test shows it\n    ```\n    test: \"t::shown\"\n}\n";
-        let dir = project_of_format_2(argument);
+        let dir = project_with(argument);
 
         // Act: at the bind, try an accept and a dismissal, then place a
         // hold, and leave.
@@ -6167,7 +6139,7 @@ fiat leaf {
     fn a_counterclaim_without_its_evidence_is_said_so_and_takes_a_dismissal_in_the_walk() {
         // Arrange: the root is argued against by a bind whose evidence is
         // not imported.
-        let dir = project_of_format_2(
+        let dir = project_with(
             "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n    defeaters: contrary\n}\n\n\
              fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
              bind contrary {\n    ```\n    a test shows the contrary\n    ```\n    test: \"t::contrary\"\n}\n",
@@ -6260,7 +6232,7 @@ fiat leaf {
             .unwrap_or_default()
             .lines()
             .map(|line| {
-                inka_core::record::v2::Record::from_line(line)
+                serde_json::from_str::<inka_core::record::v2::Record>(line)
                     .expect("a record")
                     .id()
                     .to_string()
@@ -6273,7 +6245,7 @@ fiat leaf {
     {
         // Arrange: bob's hold on the leaf, then a twin of the leaf written
         // under `right`.
-        let dir = project_of_format_2(&halves(false));
+        let dir = project_with(&halves(false));
         let (outcome, said, err) = run_single(
             "bob",
             dir.path(),
@@ -6343,7 +6315,7 @@ fiat leaf {
     fn a_covering_hold_that_stands_on_no_node_is_still_said_to_remain_after_the_release() {
         // Arrange: bob's hold on the leaf, a twin under `right`, and carol's
         // session covering it.
-        let dir = project_of_format_2(&halves(false));
+        let dir = project_with(&halves(false));
         run_single(
             "bob",
             dir.path(),
@@ -6434,7 +6406,7 @@ fiat leaf {
     fn a_held_node_edited_and_moved_is_told_by_check_and_covered_by_a_session() {
         // Arrange: bob's hold on the leaf; then the leaf is edited and moved
         // from `left` to `right`.
-        let dir = project_of_format_2(&halves(false));
+        let dir = project_with(&halves(false));
         run_single(
             "bob",
             dir.path(),
@@ -6488,7 +6460,7 @@ fiat leaf {
     fn a_place_whose_held_text_is_not_stored_is_told_by_check_with_what_a_person_can_do() {
         // Arrange: bob's hold on the leaf; the leaf edited and moved under
         // `right`; and the stored view of the text bob held taken away.
-        let dir = project_of_format_2(&halves(false));
+        let dir = project_with(&halves(false));
         run_single(
             "bob",
             dir.path(),
@@ -6541,7 +6513,7 @@ fiat leaf {
     fn with_all_a_target_that_becomes_blocked_during_the_session_is_not_offered() {
         // Arrange: a fiat given until M0, the current phase. While alice
         // accepts the leaf before it, the project moves on to M1.
-        let dir = project_of_format_2(
+        let dir = project_with(
             "objective root {\n    ```\n    the root claim\n    ```\n    supporters:\n        leaf,\n        old\n}\n\n\
              fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
              fiat old {\n    ```\n    given until the first phase\n    ```\n    until: M0\n}\n",
@@ -6584,7 +6556,7 @@ fiat leaf {
         let argued = "objective root {\n    ```\n    the root claim\n    ```\n    supporters:\n        kept,\n        leaf\n}\n\n\
                       fiat kept {\n    ```\n    kept as given\n    ```\n}\n\n\
                       fiat leaf {\n    ```\n    taken as given\n    ```\n}\n";
-        let dir = project_of_format_2(argued);
+        let dir = project_with(argued);
         let first = walked("alice", dir.path(), "a\nq\n");
         assert!(first.contains("recorded accept of fiat:kept"), "{first}");
         let mut asked = 0;
@@ -6644,7 +6616,7 @@ fiat leaf {
     #[test]
     fn a_counterclaim_is_walked_before_the_node_it_argues_against() {
         // Arrange: the root lists a supporter and a counterclaim.
-        let dir = project_of_format_2(ARGUED);
+        let dir = project_with(ARGUED);
         let before = |transcript: &str, first: &str, second: &str| {
             let at = |target: &str| {
                 transcript
@@ -6712,7 +6684,7 @@ fiat leaf {
     fn a_hold_that_arrives_while_the_holds_of_a_node_are_gone_through_is_asked_about_too() {
         // Arrange: bob holds the leaf. While alice, who chose to accept it,
         // releases his hold, carol places one of her own.
-        let dir = project_of_format_2(CLAIM);
+        let dir = project_with(CLAIM);
         let hold = |approver: &str, comment: &str, instant: &str| {
             record_from_elsewhere(
                 dir.path(),
@@ -6763,7 +6735,7 @@ fiat leaf {
     fn a_hold_placed_on_a_text_that_stands_in_two_places_is_two_holds_and_neither_is_asked_about() {
         // Arrange: `first` and `second` say the same thing, under two
         // roots.
-        let dir = project_of_format_2(
+        let dir = project_with(
             "objective p {\n    ```\n    the first claim\n    ```\n    supporters: first\n}\n\n\
              objective q {\n    ```\n    the second claim\n    ```\n    supporters: second\n}\n\n\
              fiat first {\n    ```\n    taken as given\n    ```\n}\n\n\
@@ -6805,7 +6777,7 @@ fiat leaf {
     fn the_whole_subtree_of_a_counterclaim_comes_before_the_node_it_argues_against() {
         // Arrange: the root lists a supporter and a counterclaim, and the
         // counterclaim an answer.
-        let dir = project_of_format_2(
+        let dir = project_with(
             "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n    defeaters: doubt\n}\n\n\
              fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
              fiat doubt {\n    ```\n    too wide\n    ```\n    defeaters: answer\n}\n\n\
@@ -6831,7 +6803,7 @@ fiat leaf {
     #[test]
     fn a_defeater_raised_in_a_walk_of_every_target_is_walked_next() {
         // Arrange
-        let dir = project_of_format_2(CLAIM);
+        let dir = project_with(CLAIM);
 
         // Act: with `--all`, alice raises a defeater on the leaf; the leaf
         // is shown again, and she skips it and what follows.
@@ -6869,7 +6841,7 @@ fiat leaf {
     fn a_hold_whose_comment_has_the_marker_of_a_value_is_not_turned_into_a_defeater_by_default() {
         // Arrange: bob holds the leaf with a comment that an argument would
         // read as naming a value.
-        let dir = project_of_format_2(CLAIM);
+        let dir = project_with(CLAIM);
         record_from_elsewhere(
             dir.path(),
             "bob",
@@ -6980,7 +6952,7 @@ fiat leaf {
     fn a_hold_released_elsewhere_while_it_is_skipped_does_not_cost_the_accept() {
         // Arrange: bob holds the leaf. While alice, who chose to accept
         // it, has the hold on screen, carol releases it; alice skips it.
-        let dir = project_of_format_2(CLAIM);
+        let dir = project_with(CLAIM);
         record_from_elsewhere(
             dir.path(),
             "bob",
@@ -7048,7 +7020,7 @@ fiat leaf {
         // root. While alice releases the first hold, the branch and the
         // root are taken away: both holds lose the path they recorded, and
         // fail the overall result though they are in force on the leaf.
-        let dir = project_of_format_2(THREE);
+        let dir = project_with(THREE);
         for (approver, instant) in [
             ("bob", "2026-11-02T00:00:00Z"),
             ("carol", "2026-11-02T00:00:01Z"),
@@ -7110,14 +7082,8 @@ fiat leaf {
     fn a_deadline_at_a_phase_named_none_is_told_from_no_deadline() {
         // Arrange: a project with a phase named `none`. Alice accepts the
         // leaf, which has no deadline; then it is given one at that phase.
-        let dir = project_of_format_2(CLAIM);
-        let manifest = dir.path().join("inka.toml");
-        let text = fs::read_to_string(&manifest).expect("the manifest reads");
-        fs::write(
-            &manifest,
-            text.replace("order = [\"M0\"]", "order = [\"M0\", \"none\"]"),
-        )
-        .expect("the manifest writes");
+        let dir = project_with(CLAIM);
+        phases(dir.path(), &["M0", "none"], "M0");
         walked("alice", dir.path(), "a\nq\n");
         fs::write(
             dir.path().join("argument/arg.inka"),
@@ -7140,7 +7106,7 @@ fiat leaf {
     fn a_node_a_defeater_was_written_on_is_shown_again_though_nothing_is_left_to_decide_on_it() {
         // Arrange: `one` is argued against by a defeater, and `two` says
         // the same as `one` and is not. Alice has accepted `one`.
-        let dir = project_of_format_2(
+        let dir = project_with(
             "objective root {\n    ```\n    the root claim\n    ```\n    supporters:\n        one,\n        two\n}\n\n\
              fiat one {\n    ```\n    taken as given\n    ```\n    defeaters: doubt\n}\n\n\
              fiat doubt {\n    ```\n    nothing shows it\n    ```\n}\n\n\
@@ -7191,7 +7157,7 @@ fiat leaf {
     #[test]
     fn the_hold_a_raise_records_is_not_shown_to_its_reviewer_as_one_that_was_there() {
         // Arrange
-        let dir = project_of_format_2(CLAIM);
+        let dir = project_with(CLAIM);
 
         // Act: with `--all`, alice raises a defeater on the leaf; the walk
         // then comes to the new defeater, which carries the hold the raise
@@ -7224,7 +7190,7 @@ fiat leaf {
     #[test]
     fn a_phase_the_project_is_past_is_not_offered_for_the_deadline_of_a_new_defeater() {
         // Arrange: a project of two phases that is in the second.
-        let dir = project_of_format_2(CLAIM);
+        let dir = project_with(CLAIM);
         in_phase(dir.path(), "M1");
 
         // Act: alice raises a defeater on the leaf and takes the one phase
@@ -7259,8 +7225,7 @@ fiat leaf {
     // --- The walk in a project of format 3 (#752) ----------------------------------
 
     /// The manifest of a project of format 3 that names no policy.
-    const FORMAT_3: &str =
-        "[project]\nname = \"review-scenario\"\nformat = 3\n\n[values]\nfiles = []\n";
+    const FORMAT_3: &str = "[project]\nname = \"review-scenario\"\n\n[values]\nfiles = []\n";
 
     /// A one-file project of format 3 holding `argument`, with no policy.
     fn project_of_format_3(argument: &str) -> tempfile::TempDir {
@@ -7278,7 +7243,7 @@ fiat leaf {
         let dir = project_with(argument);
         fs::write(
             dir.path().join("inka.toml"),
-            "[project]\nname = \"review-scenario\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+            "[project]\nname = \"review-scenario\"\n\n[values]\nfiles = []\n\n\
              [policy]\nfile = \"project.inkapolicy\"\n",
         )
         .expect("the manifest writes");
@@ -7479,44 +7444,6 @@ fiat leaf {
     }
 
     #[test]
-    fn a_project_whose_format_changes_under_a_session_ends_it_with_both_formats_named() {
-        // Arrange: a project of format 2 that becomes one of format 3 while
-        // the first judgement of the session is recorded. The clock is read
-        // once when the session starts, and then for each record.
-        let dir = project_of_format_2(CLAIM);
-        let manifest = dir.path().join("inka.toml");
-        let mut read = 0;
-        let mut now = || {
-            read += 1;
-            if read == 2 {
-                fs::write(&manifest, FORMAT_3).expect("the manifest writes");
-            }
-            tick()
-        };
-
-        // Act: alice accepts `leaf`, and would accept `root`.
-        let (outcome, transcript, err) = session_at("alice", dir.path(), false, "a\na\n", &mut now);
-
-        // Assert: the session ends there and fails, naming both formats;
-        // `root` is not shown, and nothing is recorded on the project of
-        // format 3.
-        assert!(matches!(outcome, Outcome::Failed), "{transcript}{err}");
-        assert!(
-            err.contains(
-                "the project was of format 2 when the session started and is of format 3 now: \
-                 the session ends here; start `inka review` again to review it as it is now"
-            ),
-            "{transcript}{err}"
-        );
-        assert!(!transcript.contains("objective:root"), "{transcript}");
-        assert!(
-            records_of(dir.path(), "alice").is_empty(),
-            "{:?}",
-            records_of(dir.path(), "alice")
-        );
-    }
-
-    #[test]
     fn a_hold_that_fails_the_overall_result_is_not_asked_about_again_once_the_reviewer_released_it()
     {
         // Arrange: only signed releases end a hold. bob's hold is on a node
@@ -7558,37 +7485,6 @@ fiat leaf {
             second.contains("the releases do not meet the rule `release *` of the policy"),
             "{second}"
         );
-    }
-
-    #[test]
-    fn a_project_whose_format_changes_while_the_session_starts_ends_it_before_any_question() {
-        // Arrange: a project of format 2 with a defeater to register, that
-        // becomes one of format 3 once the holds of the start are written:
-        // the clock is read for them first.
-        let dir = project_of_format_2(ARGUED);
-        let manifest = dir.path().join("inka.toml");
-        let mut now = || {
-            let instant = tick();
-            fs::write(&manifest, FORMAT_3).expect("the manifest writes");
-            instant
-        };
-
-        // Act
-        let (outcome, transcript, err) = session_at("alice", dir.path(), false, "a\n", &mut now);
-
-        // Assert: the session does not go on under the other format: it
-        // asks nothing, and writes nothing into the project of format 3,
-        // not the holds of its start either.
-        assert!(matches!(outcome, Outcome::Failed), "{transcript}{err}");
-        assert!(
-            err.contains(
-                "the project was of format 2 when the session started and is of format 3 now"
-            ),
-            "{transcript}{err}"
-        );
-        assert!(!transcript.contains(" > "), "{transcript}");
-        assert!(records_of(dir.path(), "alice").is_empty(), "{transcript}");
-        assert!(!transcript.contains("registered"), "{transcript}");
     }
 
     #[test]

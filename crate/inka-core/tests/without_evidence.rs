@@ -1,4 +1,4 @@
-//! A bind of a project of format 2 whose evidence is not imported: hashed
+//! A bind whose evidence is not imported: hashed
 //! with its reference, it takes a hold and an abstain, and, on the con side,
 //! a dismissal; it takes no accept or resolved until its evidence is there
 //! (`spec.md`, Sides, Hashing and Recording).
@@ -32,9 +32,7 @@ fn manifest(evidence: bool) -> String {
     } else {
         ""
     };
-    format!(
-        "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n{files}"
-    )
+    format!("[project]\nname = \"t\"\n\n[values]\nfiles = []\n{files}")
 }
 
 /// Evidence for the test `t::contrary`, whose one execution has `outcome`.
@@ -224,7 +222,7 @@ fn a_bind_without_its_evidence_has_a_hash_and_another_once_the_evidence_is_impor
 
     // Act: the hash without the evidence, and with it.
     let absent = LocalView::of_node(&without.view, node, None)
-        .expect("a bind of format 2 is hashed without its evidence")
+        .expect("a bind is hashed without its evidence")
         .view_hash();
     import(&storage, "pass");
     let with = hash_of(&storage, "contrary");
@@ -757,14 +755,21 @@ fn a_dismissal_is_no_judgement_of_the_reviewer_once_the_bind_is_on_the_pro_side(
 fn a_dismissal_of_a_veriq_bind_no_longer_counts_past_its_deadline() {
     // Arrange: two phases, and the bind on veriq evidence toward M1; its
     // registration hold released, and dismissed in M1.
-    let in_phase = |current: &str| {
-        manifest(false).replace(
-            "order = [\"M1\"]\ncurrent = \"M1\"",
-            &format!("order = [\"M1\", \"M2\"]\ncurrent = \"{current}\""),
-        )
-    };
     let storage = project();
-    storage.put(Path::new(PROJECT).join("inka.toml"), in_phase("M1"));
+    storage.put(
+        Path::new(PROJECT).join("inka.toml"),
+        format!(
+            "{}\n[policy]\nfile = \"project.inkapolicy\"\n",
+            manifest(false)
+        ),
+    );
+    let in_phase = |current: &str| {
+        storage.put(
+            Path::new(PROJECT).join("project.inkapolicy"),
+            format!("phases {{ M1, M2 }}\ncurrent {current}\n"),
+        );
+    };
+    in_phase("M1");
     storage.put(
         Path::new(PROJECT).join("argument").join("a.inka"),
         ARGUMENT.replace(
@@ -786,7 +791,7 @@ fn a_dismissal_of_a_veriq_bind_no_longer_counts_past_its_deadline() {
     );
 
     // Act: the project moves on to M2.
-    storage.put(Path::new(PROJECT).join("inka.toml"), in_phase("M2"));
+    in_phase("M2");
 
     // Assert: expiry is hard, for a dismissal as for any acceptance: the
     // counterclaim stands again. `inka eval` says why, the deadline first,

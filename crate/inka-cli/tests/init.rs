@@ -49,12 +49,28 @@ fn init_creates_a_project_that_checks_and_is_formatted() {
     // A whole line, so a commented-out key would not pass for the key.
     let key = format!("inka-version = \"{}\"", env!("CARGO_PKG_VERSION"));
     assert!(manifest.lines().any(|line| line.trim() == key));
-    // The project names its format, a whole line too: a manifest without the
-    // key is of format 2 today, so only the line shows that init wrote it.
-    assert!(
-        manifest.lines().any(|line| line.trim() == "format = 2"),
-        "{manifest}"
+    // The project names no format, which a manifest does not write, and has
+    // neither phases nor a policy: every target needs one acceptance from
+    // anyone.
+    assert_eq!(
+        manifest,
+        format!(
+            "# inka project definition.\n\
+             # The argument is read by convention: every *.inka under argument/.\n\
+             \n\
+             [project]\n\
+             name = \"demo\"\n\
+             # The version of inka this project uses. An inka of another version stops\n\
+             # instead of computing; change this when the project moves to another one.\n\
+             inka-version = \"{}\"\n\
+             \n\
+             [values]\n\
+             # Values files resolving {{$var}} in descriptions.\n\
+             files = [\"values.toml\"]\n",
+            env!("CARGO_PKG_VERSION")
+        )
     );
+    assert!(!project.join("project.inkapolicy").exists());
     inka()
         .arg("check")
         .arg(&project)
@@ -72,30 +88,90 @@ fn init_creates_a_project_that_checks_and_is_formatted() {
 }
 
 #[test]
-fn the_name_defaults_to_the_directory_and_phases_are_taken_in_order() {
+fn the_name_defaults_to_the_directory_and_phases_are_declared_in_a_policy_to_be_accepted() {
     // Arrange
     let dir = TempDir::new().expect("create a temp dir");
     let project = dir.path().join("aocs-demo");
     fs::create_dir(&project).expect("create the project dir");
 
-    // Act
+    // Act: the policy file is listed with the others, and the user is told
+    // that it is to be accepted.
     inka()
         .current_dir(&project)
         .args(["init", "--phases", "BBM,EM,FM"])
         .assert()
         .success()
         .stdout(common::with_native_separators(
-            "./argument\n./inka.toml\n./values.toml\n./argument/objective.inka\n./.gitattributes\n",
+            "./argument\n./inka.toml\n./values.toml\n./project.inkapolicy\n\
+             ./argument/objective.inka\n./.gitattributes\n",
+        ))
+        .stderr(format!(
+            "note: {} declares the phases, and no one has accepted it yet: accept its parts with \
+             `inka review --policy --as <reviewer>`, since the argument is not established while \
+             its policy is not formal\n",
+            common::with_native_separators("./project.inkapolicy")
         ));
 
-    // Assert
+    // Assert: the manifest names the policy and holds no phases; the policy
+    // declares them, the first as the current one.
     let manifest = fs::read_to_string(project.join("inka.toml")).expect("read the manifest");
     assert!(manifest.contains("name = \"aocs-demo\"\n"), "{manifest}");
     assert!(
-        manifest.contains("order = [\"BBM\", \"EM\", \"FM\"]\n"),
+        manifest.contains("\n[policy]\n") && manifest.contains("\nfile = \"project.inkapolicy\"\n"),
         "{manifest}"
     );
-    assert!(manifest.contains("current = \"BBM\"\n"), "{manifest}");
+    assert!(!manifest.contains("[phases]"), "{manifest}");
+    assert!(!manifest.contains("format"), "{manifest}");
+    assert_eq!(
+        fs::read_to_string(project.join("project.inkapolicy")).expect("read the policy"),
+        "// The phases of the project, in their order, and the phase it is in now.\n\
+         // Advancing the phase is an edit of `current`, accepted like every part of\n\
+         // this policy: `inka review --policy`.\n\
+         phases { BBM, EM, FM }\n\
+         \n\
+         current BBM\n"
+    );
+
+    // The project checks and is formatted as it stands. It is not
+    // established, and `eval` says that the policy is not accepted; once
+    // its parts are accepted, nothing is said of it.
+    inka()
+        .arg("check")
+        .arg(&project)
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("");
+    inka()
+        .args(["fmt", "--check"])
+        .arg(&project)
+        .assert()
+        .success()
+        .stdout("");
+    inka()
+        .arg("eval")
+        .arg(&project)
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("the policy is not accepted"));
+    for part in ["phases", "current", "list"] {
+        inka()
+            .env(
+                "INKA_CONFIG_DIR",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/no-device"),
+            )
+            .args([
+                "review", "--policy", part, "--accept", "--as", "alice", "--path",
+            ])
+            .arg(&project)
+            .assert()
+            .success();
+    }
+    inka()
+        .arg("eval")
+        .arg(&project)
+        .assert()
+        .stdout(predicate::str::contains("the policy is not accepted").not());
 }
 
 #[test]
@@ -196,12 +272,12 @@ fn git_attributes_that_are_there_are_left_and_the_lines_to_add_are_said() {
         .stdout(common::with_native_separators(
             "./argument\n./inka.toml\n./values.toml\n./argument/objective.inka\n",
         ))
-        // The path is written as the machine writes one; the two patterns are
-        // git's, which have `/` everywhere.
+        // The path is written as the machine writes one; the three patterns
+        // are git's, which have `/` everywhere.
         .stderr(format!(
-            "warning: {} already exists and is left as it is; add `records/*.jsonl -text` and \
-             `records/views/** -text` to it, so that git does not convert the line endings of \
-             the records\n",
+            "warning: {} already exists and is left as it is; add `records/*.jsonl -text`, \
+             `records/views/** -text` and `records/policies/** -text` to it, so that git does \
+             not convert the line endings of the records\n",
             common::with_native_separators("./.gitattributes")
         ));
     assert_eq!(
@@ -214,7 +290,8 @@ fn git_attributes_that_are_there_are_left_and_the_lines_to_add_are_said() {
 fn git_attributes_that_have_the_lines_already_are_left_without_a_word() {
     // Arrange
     let dir = TempDir::new().expect("create a temp dir");
-    let attributes = "*.png binary\nrecords/*.jsonl -text\nrecords/views/** -text\n";
+    let attributes = "*.png binary\nrecords/*.jsonl -text\nrecords/views/** -text\n\
+                      records/policies/** -text\n";
     fs::write(dir.path().join(".gitattributes"), attributes).expect("write the attributes");
 
     // Act & Assert

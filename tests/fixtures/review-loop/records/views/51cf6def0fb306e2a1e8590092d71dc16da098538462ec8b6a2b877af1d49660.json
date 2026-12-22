@@ -1,9 +1,10 @@
 {
   "kind": "fiat",
-  "description": "taken as given, at first",
+  "description": "the solar array gives 120 W at Mars",
   "deadline": null,
   "comments": {},
   "supporters": [],
   "defeaters": [],
-  "interface_hash": null
+  "interface_hash": null,
+  "tags": []
 }

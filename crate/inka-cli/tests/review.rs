@@ -32,7 +32,7 @@ fn inka() -> Command {
 fn scenario_project(dir: &Path) {
     fs::write(
         dir.join("inka.toml"),
-        "[project]\nname = \"review-scenario\"\n\n[phases]\norder = [\"M0\", \"M1\"]\ncurrent = \"M0\"\n\n[values]\nfiles = []\n",
+        "[project]\nname = \"review-scenario\"\n\n[values]\nfiles = []\n",
     )
     .expect("the manifest writes");
     fs::create_dir(dir.join("argument")).expect("the argument directory creates");
@@ -395,12 +395,12 @@ fn a_piped_queue_is_coloured_only_when_asked() {
     assert_eq!(console::strip_ansi_codes(&always), auto);
 }
 
-/// Writes a project of format 2: objective root → fiat leaf, with `doubt`
+/// Writes a project without a policy: objective root → fiat leaf, with `doubt`
 /// hung from the root as a defeater, and from the leaf too when asked.
-fn format_2_project(dir: &Path, leaf_is_doubted: bool) {
+fn project_with_a_leaf(dir: &Path, leaf_is_doubted: bool) {
     fs::write(
         dir.join("inka.toml"),
-        "[project]\nname = \"review-format-2\"\nformat = 2\n\n[phases]\norder = [\"M0\"]\ncurrent = \"M0\"\n\n[values]\nfiles = []\n",
+        "[project]\nname = \"review-defeaters\"\n\n[values]\nfiles = []\n",
     )
     .expect("the manifest writes");
     fs::create_dir_all(dir.join("argument")).expect("the argument directory creates");
@@ -418,11 +418,11 @@ fn format_2_project(dir: &Path, leaf_is_doubted: bool) {
 }
 
 #[test]
-fn in_a_project_of_format_2_a_new_defeater_returns_the_node_it_hangs_from_and_no_other() {
+fn a_new_defeater_returns_the_node_it_hangs_from_and_no_other() {
     // Arrange: accept everything, the defeater included: a counterclaim is
     // a target like any other block.
     let dir = tempfile::tempdir().expect("a temp dir creates");
-    format_2_project(dir.path(), false);
+    project_with_a_leaf(dir.path(), false);
     for id in ["root", "leaf", "doubt"] {
         inka()
             .arg("review")
@@ -454,7 +454,7 @@ fn in_a_project_of_format_2_a_new_defeater_returns_the_node_it_hangs_from_and_no
         ));
 
     // Act: hang the same counterclaim from the leaf as well.
-    format_2_project(dir.path(), true);
+    project_with_a_leaf(dir.path(), true);
 
     // Assert: the leaf's local view gained a defeater, so the leaf is stale.
     // The root, which lists the leaf, and the defeater keep their acceptances.

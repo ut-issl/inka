@@ -23,11 +23,7 @@ use lsp_types::{
     TextDocumentItem, Uri, VersionedTextDocumentIdentifier,
 };
 
-pub const MANIFEST: &str = concat!(
-    "[project]\nname = \"t\"\n\n",
-    "[phases]\norder = [\"P0\"]\ncurrent = \"P0\"\n\n",
-    "[values]\nfiles = []\n",
-);
+pub const MANIFEST: &str = "[project]\nname = \"t\"\n\n[values]\nfiles = []\n";
 
 pub const CLEAN_ARGUMENT: &str = concat!(
     "objective root {\n  ```\n  ok\n  ```\n  supporters: leaf\n}\n",

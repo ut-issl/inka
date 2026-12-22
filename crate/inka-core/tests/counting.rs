@@ -1,4 +1,4 @@
-//! The counting rule of format 2, end to end from a project directory:
+//! The counting rule, end to end from a project directory:
 //! which acceptances count for a node, and where a hold is in force.
 //!
 //! Each test writes an argument, records judgements on it the way a review
@@ -8,6 +8,9 @@
 
 use std::fs;
 use std::path::PathBuf;
+
+mod common;
+use common::of_v3;
 
 use inka_core::argument::{Argument, load_argument};
 use inka_core::counting::{Current, Placement, climbed, place, same_approver};
@@ -41,7 +44,7 @@ fn fiat(id: &str, text: &str) -> String {
     block("fiat", id, text, &[], &[])
 }
 
-/// A project of format 2 in a temporary directory.
+/// A project without a policy in a temporary directory.
 struct Project {
     dir: tempfile::TempDir,
     /// A second for each record written, so that no two are the same record.
@@ -53,7 +56,7 @@ impl Project {
         let dir = tempfile::tempdir().expect("a temporary directory");
         fs::write(
             dir.path().join("inka.toml"),
-            "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\", \"M2\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n",
+            "[project]\nname = \"t\"\n\n[values]\nfiles = []\n",
         )
         .expect("the manifest writes");
         fs::create_dir(dir.path().join("argument")).expect("the directory creates");
@@ -117,8 +120,8 @@ impl Project {
             storage: &storage,
             records_dir: &store,
             approver,
-            phase: "M1",
-            policy_canonical: None,
+            phase: &argument.manifest.phases.current,
+            policy_canonical: argument.policy_canonical.as_ref(),
             frontend: Frontend::Review,
             issuers: inka_core::identity::Issuers::shipped(),
             device: None,
@@ -174,10 +177,10 @@ impl Project {
 
     /// Appends a record built in the test.
     fn append(&mut self, fields: RecordFields) -> Record {
-        let record = Record::new(RecordFields {
+        let record = Record::new_v3(of_v3(RecordFields {
             timestamp: self.now(),
             ..fields
-        })
+        }))
         .expect("a valid record");
         self.write_record(&record);
         record
@@ -188,10 +191,10 @@ impl Project {
     /// test issuer for the reviewer the fields name.
     fn append_signed(&mut self, fields: RecordFields, account: &str, device: u8) -> Record {
         let record = test_issuer::signed(
-            RecordFields {
+            of_v3(RecordFields {
                 timestamp: self.now(),
                 ..fields
-            },
+            }),
             account,
             device,
         );
@@ -209,10 +212,10 @@ impl Project {
         display_name: &str,
     ) -> Record {
         let record = test_issuer::signed_as(
-            RecordFields {
+            of_v3(RecordFields {
                 timestamp: self.now(),
                 ..fields
-            },
+            }),
             account,
             device,
             display_name,
@@ -233,8 +236,13 @@ impl Project {
     }
 
     fn records(&self) -> Vec<Record> {
-        records::load_dir(&self.store(), inka_core::identity::Issuers::shipped())
-            .expect("the store loads")
+        records::load(
+            &self.store(),
+            inka_core::manifest::Format::V3,
+            inka_core::identity::Issuers::shipped(),
+        )
+        .expect("the store loads")
+        .into_nodes()
     }
 
     /// The review queue of `reviewer`.
@@ -265,20 +273,10 @@ impl Project {
         (place(hold, &current), climbed(hold, &current))
     }
 
-    /// Makes `current` the current phase.
+    /// Makes `current` the current phase, of `M1`, `M2`, in a policy that is
+    /// formal ([`common::phases`]).
     fn phase(&self, current: &str) {
-        let manifest = self.dir.path().join("inka.toml");
-        let text = fs::read_to_string(&manifest).expect("the manifest reads");
-        let line = text
-            .lines()
-            .find(|line| line.starts_with("current = "))
-            .expect("the manifest names the current phase")
-            .to_owned();
-        fs::write(
-            &manifest,
-            text.replace(&line, &format!("current = \"{current}\"")),
-        )
-        .expect("the manifest writes");
+        common::phases(self.dir.path(), current);
     }
 
     /// The review state the served page gives the node `id` for `reviewer`,
@@ -314,9 +312,7 @@ impl Project {
         };
         fs::write(
             self.dir.path().join("inka.toml"),
-            format!(
-                "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\", \"M2\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n{evidence}"
-            ),
+            format!("[project]\nname = \"t\"\n\n[values]\nfiles = []\n{evidence}"),
         )
         .expect("the manifest writes");
     }
@@ -329,7 +325,7 @@ impl Project {
             inka_core::identity::Issuers::shipped(),
         )
         .expect("the store loads");
-        assert!(matches!(records, Records::V2(_)));
+        assert!(matches!(records, Records::V3 { .. }));
         evaluate(
             &argument.view,
             &argument.manifest.phases,
@@ -355,10 +351,8 @@ fn fields_of(record: &Record) -> RecordFields {
         tags: record.tags().to_vec(),
         approver: record.approver().to_owned(),
         timestamp: record.timestamp().clone(),
-        phase: record
-            .phase()
-            .expect("a record v2 names its phase")
-            .to_owned(),
+        // Empty for a record that names no phase: see [`of_v3`].
+        phase: record.phase().unwrap_or_default().to_owned(),
         until: record.until().map(str::to_owned),
         policy_hash: record.policy_hash().map(str::to_owned),
         frontend: record.frontend(),
@@ -1247,13 +1241,13 @@ fn a_held_leaf() -> (Project, Record) {
 
 /// `hold` as it would have been written had `edges` been above its node.
 fn with_ancestors(hold: &Record, edges: &[(&str, &str)]) -> Record {
-    Record::new(RecordFields {
+    Record::new_v3(of_v3(RecordFields {
         ancestors: edges
             .iter()
             .map(|(lister, listed)| [(*lister).to_owned(), (*listed).to_owned()])
             .collect(),
         ..fields_of(hold)
-    })
+    }))
     .expect("a valid record")
 }
 
@@ -1516,11 +1510,11 @@ fn the_last_judgement_is_the_last_in_the_file_whatever_the_timestamps_say() {
     let earlier: inka_core::record::Timestamp =
         "2025-12-07T08:00:00Z".parse().expect("a valid timestamp");
     assert!(earlier.to_string() < accept.timestamp().to_string());
-    let abstain = Record::new(RecordFields {
+    let abstain = Record::new_v3(of_v3(RecordFields {
         label: Label::Abstain,
         timestamp: earlier,
         ..fields_of(&accept)
-    })
+    }))
     .expect("a valid record");
     project.write_record(&abstain);
 
@@ -1711,6 +1705,7 @@ fn expired() -> BlockedReason {
 fn an_acceptance_counts_until_the_phase_of_its_node_has_passed_and_not_after() {
     // Arrange: everything accepted in M1, the phase `leaf` is given until.
     let mut project = Project::new(&with_a_deadline());
+    project.phase("M1");
     project.accept_all("alice");
     assert_eq!(established(&project.evaluate()), ["leaf", "root"]);
     assert_eq!(project.queue(Some("bob")).blocked, []);
@@ -1749,6 +1744,7 @@ fn an_acceptance_counts_until_the_phase_of_its_node_has_passed_and_not_after() {
 fn a_held_node_past_its_deadline_is_blocked_with_its_holders_and_is_not_offered() {
     // Arrange: `leaf`, given until M1, held by bob in M1.
     let mut project = Project::new(&with_a_deadline());
+    project.phase("M1");
     project.accept_all("alice");
     project.hold("bob", "leaf", "not given");
 
@@ -1803,6 +1799,7 @@ fn a_held_node_past_its_deadline_is_blocked_with_its_holders_and_is_not_offered(
         fiat("held", "the held text"),
         fiat("kept", "beside it"),
     ]);
+    climbed.phase("M1");
     climbed.hold("bob", "held", "not shown");
     climbed.write(&[
         block("objective", "root", "the claim", &["branch"], &[]),
@@ -2160,11 +2157,11 @@ fn a_judgement_written_to_a_store_with_two_files_for_one_approver_is_their_last(
     // before the first: capitals come before small letters. A file system
     // that does not tell case apart cannot hold it, and there is then
     // nothing to test.
-    let by_hand = Record::new(RecordFields {
+    let by_hand = Record::new_v3(of_v3(RecordFields {
         approver: CAPITAL.to_owned(),
         comment: Some("as I said".to_owned()),
         ..fields_of(&accept)
-    })
+    }))
     .expect("a valid record");
     fs::write(
         project.store().join(format!("{CAPITAL}.jsonl")),
@@ -2209,8 +2206,8 @@ fn two_names_are_one_approver_only_when_case_is_all_that_differs_and_both_are_si
             ..fields_of(&small)
         };
         match account {
-            Some(account) => test_issuer::signed(fields, account, 1),
-            None => Record::new(fields).expect("a valid record"),
+            Some(account) => test_issuer::signed(of_v3(fields), account, 1),
+            None => Record::new_v3(of_v3(fields)).expect("a valid record"),
         }
     };
 
@@ -2230,11 +2227,11 @@ fn two_names_are_one_approver_only_when_case_is_all_that_differs_and_both_are_si
     assert!(!same_approver(&small, &with(CAPITAL, Some("1001"))));
     // A signed record that has not been verified is of no approver another
     // record is of.
-    let unverified = Record::new(RecordFields {
+    let unverified = Record::new_v3(of_v3(RecordFields {
         approver: SMALL.to_owned(),
         signature: signed.signature().cloned(),
         ..fields_of(&small)
-    })
+    }))
     .expect("a valid record");
     assert!(unverified.signer().is_none());
     assert!(!same_approver(&signed, &unverified));
@@ -2372,7 +2369,7 @@ fn a_name_is_shown_as_it_was_entered_on_the_record_that_is_shown() {
 // --- Read through the storage it is asked to read through --------------------
 
 #[test]
-fn the_page_of_a_project_of_format_2_counts_the_records_its_reader_holds() {
+fn the_page_of_a_project_counts_the_records_its_reader_holds() {
     use std::path::Path;
 
     use inka_core::argument::load_argument_with;
@@ -2385,7 +2382,7 @@ fn the_page_of_a_project_of_format_2_counts_the_records_its_reader_holds() {
     let project = Path::new("project");
     storage.put(
         "project/inka.toml",
-        "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n",
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n",
     );
     storage.put(
         "project/argument/a.inka",
@@ -2402,7 +2399,7 @@ fn the_page_of_a_project_of_format_2_counts_the_records_its_reader_holds() {
             storage: &storage,
             records_dir: &store,
             approver,
-            phase: "M1",
+            phase: "",
             policy_canonical: None,
             frontend: Frontend::Serve,
             issuers: inka_core::identity::Issuers::shipped(),

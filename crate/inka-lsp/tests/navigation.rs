@@ -337,11 +337,7 @@ const LEAF_LINE: u32 = 14;
 fn chain_project() -> (tempfile::TempDir, PathBuf) {
     let temp = tempfile::tempdir().expect("temp dir");
     std::fs::create_dir_all(temp.path().join("argument")).expect("argument dir");
-    std::fs::write(
-        temp.path().join("inka.toml"),
-        MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
-    )
-    .expect("manifest");
+    std::fs::write(temp.path().join("inka.toml"), MANIFEST).expect("manifest");
     let file = temp.path().join("argument/a.inka");
     std::fs::write(&file, CHAIN).expect("a.inka");
     (temp, file)

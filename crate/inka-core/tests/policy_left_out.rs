@@ -11,7 +11,7 @@ use inka_core::eval::{Evaluation, LeftOutRecord};
 use inka_core::record::v2::Label;
 
 mod common;
-use common::format2::Project;
+use common::format3::Project;
 
 /// `root` rests on `cell`, a `#power` node.
 const ARGUMENT: &str = "\
@@ -73,7 +73,7 @@ fn under(argument: &str, rules: &str) -> Project {
     let project = Project::new(&[argument.to_owned()]);
     fs::write(
         project.dir.path().join("inka.toml"),
-        "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n\
          [policy]\nfile = \"project.inkapolicy\"\n",
     )
     .expect("the manifest writes");

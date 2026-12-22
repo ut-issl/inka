@@ -1,6 +1,6 @@
 //! The one rule that decides whether a node is in a good state — established
 //! on the pro side, defeated on the con side — end to end from a
-//! project directory of format 2:
+//! project directory:
 //!
 //! ```text
 //! good state = the judgement on the node itself ∧ the condition on what it lists
@@ -12,7 +12,7 @@ use inka_core::eval::BlameReason;
 use inka_core::recording::Operation;
 
 mod common;
-use common::format2::{
+use common::format3::{
     Project, bind, blamed, block, block_with, fiat, good, on_hold, reasons, the_hold,
 };
 
@@ -459,7 +459,7 @@ fn a_defeater_past_its_until_is_never_defeated_and_goes_on_stopping() {
         ),
         fiat("answer", "the claim is as strong as the evidence"),
     ];
-    let mut project = Project::new(&argument);
+    let mut project = Project::in_phase("M1", &argument);
     project.accept_all("alice");
     assert!(project.evaluate().is_clean());
 

@@ -13,6 +13,7 @@ use inka_core::graph::Side;
 use inka_core::hash::{LocalView, StoredView, ViewHash};
 use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Label, Record};
+use inka_core::record::v3::Recorded;
 use inka_core::records::StoreError;
 use inka_core::records::{self, Records, VIEWS_DIR};
 use inka_core::review::{self, DecideError, Expected, Operation, Refusal, Reviewer};
@@ -28,19 +29,12 @@ const ARGUMENT: &str = "objective root {\n    ```\n    the claim\n    ```\n    s
      fiat doubt {\n    ```\n    the claim is too strong\n    ```\n    defeaters: answer\n}\n\n\
      fiat answer {\n    ```\n    the claim is as strong as the evidence\n    ```\n}\n";
 
-/// A project of `format` held in memory, whose argument is `argument`.
-fn project(format: u8, argument: &str) -> InMemory {
+/// A project held in memory, whose argument is `argument`.
+fn project(argument: &str) -> InMemory {
     let storage = InMemory::new();
-    let line = if format == 1 {
-        String::new()
-    } else {
-        format!("format = {format}\n")
-    };
     storage.put(
         Path::new(PROJECT).join("inka.toml"),
-        format!(
-            "[project]\nname = \"t\"\n{line}\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n"
-        ),
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n",
     );
     storage.put(Path::new(PROJECT).join("argument").join("a.inka"), argument);
     storage
@@ -158,7 +152,7 @@ fn every_content(storage: &InMemory) -> Vec<(PathBuf, String)> {
         .collect()
 }
 
-/// The lines of the record file of `approver` in a project of format 2.
+/// The lines of the record file of `approver` in a project.
 fn lines(storage: &InMemory, approver: &str) -> Vec<String> {
     let path = Path::new(PROJECT)
         .join("records")
@@ -172,7 +166,7 @@ fn lines(storage: &InMemory, approver: &str) -> Vec<String> {
     })
 }
 
-/// The view stored under `hash` in a project of format 2.
+/// The view stored under `hash` in a project.
 fn stored_view(storage: &InMemory, hash: ViewHash) -> Option<StoredView> {
     let spelled = hash.to_string();
     let hex = spelled.rsplit(':').next().expect("a digest");
@@ -205,7 +199,7 @@ fn as_line(record: &Record) -> String {
 
 #[test]
 fn each_of_the_five_labels_is_recorded_through_the_function_that_applies_an_operation() {
-    let storage = project(2, ARGUMENT);
+    let storage = project(ARGUMENT);
     let view = argument(&storage).view;
     let hash_of = |id: &str| {
         LocalView::of_node(&view, view.node(id).expect("the node"), None)
@@ -293,7 +287,7 @@ fn each_of_the_five_labels_is_recorded_through_the_function_that_applies_an_oper
     ] {
         assert_eq!(record.frontend(), Frontend::ReviewArgs, "{record:?}");
         assert_eq!(record.approver(), approver);
-        assert_eq!(record.phase(), Some("M1"));
+        assert_eq!(record.phase(), None);
         assert_eq!(record.signature(), None);
         assert!(
             lines(&storage, approver).contains(&as_line(record)),
@@ -312,13 +306,11 @@ fn each_of_the_five_labels_is_recorded_through_the_function_that_applies_an_oper
 fn a_reattachment_is_applied_as_its_two_records() {
     // Arrange: a hold on a root that is then replaced: in force on no node.
     let before = project(
-        2,
         "objective root {\n    ```\n    the claim\n    ```\n    supporters: leaf\n}\n\n\
          fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
     );
     let old = taken(&before, "bob", hold("root", "too strong"), 1).remove(0);
     let storage = project(
-        2,
         "objective other {\n    ```\n    another claim\n    ```\n    supporters: leaf\n}\n\n\
          fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
     );
@@ -354,7 +346,7 @@ fn a_reattachment_is_applied_as_its_two_records() {
 
 #[test]
 fn an_operation_the_rules_refuse_writes_nothing_and_returns_the_reason() {
-    let storage = project(2, ARGUMENT);
+    let storage = project(ARGUMENT);
     let placed = taken(&storage, "bob", hold("leaf", "not given at all"), 1).remove(0);
 
     // An acceptance of a node on hold.
@@ -445,7 +437,7 @@ fn an_operation_the_rules_refuse_writes_nothing_and_returns_the_reason() {
 fn a_record_that_lands_after_the_store_was_read_stops_the_operation() {
     // Arrange: the project and its store are read through the storage, as
     // a front end does before it applies an operation.
-    let storage = project(2, ARGUMENT);
+    let storage = project(ARGUMENT);
     let loaded =
         load_argument_with(Path::new(PROJECT), &storage).expect("the project loads through it");
     let store = records::store_dir(Path::new(PROJECT), loaded.view.format);
@@ -460,7 +452,7 @@ fn a_record_that_lands_after_the_store_was_read_stops_the_operation() {
         storage: &storage,
         records_dir: &store,
         approver: "alice",
-        phase: "M1",
+        phase: "",
         policy_canonical: None,
         frontend: Frontend::ReviewArgs,
         issuers: inka_core::identity::Issuers::shipped(),
@@ -543,13 +535,18 @@ fn send(
 fn records_of(storage: &InMemory, approver: &str) -> Vec<Record> {
     lines(storage, approver)
         .iter()
-        .map(|line| Record::from_line(line).expect("a v2 record"))
+        .map(
+            |line| match Recorded::from_line(line).expect("a record v3") {
+                Recorded::Node(record) => record,
+                Recorded::Part(record) => panic!("a record on a node, got {record:?}"),
+            },
+        )
         .collect()
 }
 
 #[test]
 fn a_page_asks_for_every_operation_through_one_request_and_the_server_records_it() {
-    let mut storage = project(2, ARGUMENT);
+    let mut storage = project(ARGUMENT);
     let mut step = |approver: &str, target: Option<&str>, decision: DecisionData, second: u32| {
         let (response, after) = send(&storage, approver, target, decision, second);
         storage = after;
@@ -644,7 +641,7 @@ fn a_page_asks_for_every_operation_through_one_request_and_the_server_records_it
 
 #[test]
 fn a_request_the_rules_or_the_request_itself_rule_out_is_refused_and_writes_nothing() {
-    let storage = project(2, ARGUMENT);
+    let storage = project(ARGUMENT);
     let placed = taken(&storage, "bob", hold("leaf", "not given at all"), 1).remove(0);
     let before = every_content(&storage);
     let refused_with = |target: Option<&str>, decision: DecisionData| {
@@ -724,13 +721,11 @@ fn a_request_the_rules_or_the_request_itself_rule_out_is_refused_and_writes_noth
 #[test]
 fn a_reattachment_asked_for_by_a_page_names_the_destination_as_its_target() {
     let before = project(
-        2,
         "objective root {\n    ```\n    the claim\n    ```\n    supporters: leaf\n}\n\n\
          fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
     );
     let old = taken(&before, "bob", hold("root", "too strong"), 1).remove(0);
     let storage = project(
-        2,
         "objective other {\n    ```\n    another claim\n    ```\n    supporters: leaf\n}\n\n\
          fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
     );
@@ -799,13 +794,12 @@ fn node<'p>(page: &'p serde_json::Value, id: &str) -> &'p serde_json::Value {
 }
 
 #[test]
-fn a_page_of_format_2_gives_each_node_its_side_and_the_holds_in_force_on_it() {
+fn a_page_gives_each_node_its_side_and_the_holds_in_force_on_it() {
     // Arrange: an argument with a node no objective reaches, and a hold on
     // the leaf.
-    let storage = project(
-        2,
-        &format!("{ARGUMENT}\nfiat orphan {{\n    ```\n    reached by nothing\n    ```\n}}\n"),
-    );
+    let storage = project(&format!(
+        "{ARGUMENT}\nfiat orphan {{\n    ```\n    reached by nothing\n    ```\n}}\n"
+    ));
     let placed = taken(&storage, "bob", hold("leaf", "not given at all"), 1).remove(0);
     let source = Path::new(PROJECT).join("argument").join("a.inka");
 
@@ -924,15 +918,28 @@ fn a_page_of_format_2_gives_each_node_its_side_and_the_holds_in_force_on_it() {
 #[test]
 fn a_page_gives_each_node_that_takes_a_record_its_situation() {
     // Arrange
-    let storage = project(
-        2,
-        &format!("{ARGUMENT}\nfiat orphan {{\n    ```\n    reached by nothing\n    ```\n}}\n"),
+    let storage = project(&format!(
+        "{ARGUMENT}\nfiat orphan {{\n    ```\n    reached by nothing\n    ```\n}}\n"
+    ));
+    // A project without a policy has no phases, and offers none.
+    assert_eq!(
+        page(&storage, "carol")["deadlines"],
+        serde_json::json!({"offered": [], "passed": [], "unnamable": []})
+    );
+    storage.put(
+        Path::new(PROJECT).join("inka.toml"),
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    );
+    storage.put(
+        Path::new(PROJECT).join("project.inkapolicy"),
+        "phases { M1 }\ncurrent M1\n",
     );
 
     // Act
     let sent = page(&storage, "carol");
     // The phases a defeater written from the page may name: the one phase
-    // the project has, which it is in.
+    // the policy declares, which the project is in.
     assert_eq!(
         sent["deadlines"],
         serde_json::json!({"offered": ["M1"], "passed": [], "unnamable": []})
@@ -960,7 +967,6 @@ fn a_page_says_which_judgements_a_node_takes_and_which_defeaters_are_not_registe
     // Arrange: a counterclaim that lists nothing, and a bind of the con
     // side whose evidence is not there; no hold registers either.
     let storage = project(
-        2,
         "objective root {\n    ```\n    the claim\n    ```\n    supporters: leaf\n    \
          defeaters: doubt, tested\n}\n\n\
          fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
@@ -1004,7 +1010,7 @@ fn view_path(hash: ViewHash) -> PathBuf {
 #[test]
 fn a_request_about_a_hold_that_names_a_node_or_a_hash_is_refused_before_anything_is_read() {
     // Arrange: a hold on the leaf, and the hash the leaf has.
-    let storage = project(2, ARGUMENT);
+    let storage = project(ARGUMENT);
     let placed = taken(&storage, "bob", hold("leaf", "not given at all"), 1).remove(0);
     let before = every_content(&storage);
     let hash = placed.view_hash().to_string();
@@ -1103,7 +1109,7 @@ impl ReadText for Unreadable<'_> {
 fn a_hold_whose_stored_view_cannot_be_used_is_kept_on_the_page_with_no_text() {
     // Arrange: bob holds the leaf, and alice has accepted the answer, so
     // another view is in the store.
-    let storage = project(2, ARGUMENT);
+    let storage = project(ARGUMENT);
     let placed = taken(&storage, "bob", hold("leaf", "not given at all"), 1).remove(0);
     let other = taken(&storage, "alice", acceptance("answer"), 2).remove(0);
     let path = view_path(placed.view_hash());
@@ -1180,7 +1186,7 @@ const TWINS: &str = "objective p {\n    ```\n    the first claim\n    ```\n    s
 fn holds_on(storage: &InMemory, id: &str) -> Vec<String> {
     node(&page(storage, "carol"), id)["holds"]
         .as_array()
-        .expect("a node of format 2 lists its holds")
+        .expect("a node lists its holds")
         .iter()
         .map(|hold| hold["id"].as_str().expect("an identifier").to_owned())
         .collect()
@@ -1190,7 +1196,7 @@ fn holds_on(storage: &InMemory, id: &str) -> Vec<String> {
 fn a_hold_is_recorded_for_each_place_its_text_stands_so_that_no_parent_can_drop_it_unseen() {
     // Arrange: `first` and `second` have one kind and view hash, under two
     // parents.
-    let storage = project(2, TWINS);
+    let storage = project(TWINS);
 
     // Act: bob holds `first`.
     let written = taken(&storage, "bob", hold("first", "not given"), 1);
@@ -1243,7 +1249,7 @@ fn a_hold_is_recorded_for_each_place_its_text_stands_so_that_no_parent_can_drop_
 #[test]
 fn a_hold_on_a_node_whose_text_stands_nowhere_else_is_the_one_record_it_always_was() {
     // Arrange & Act
-    let storage = project(2, TWINS);
+    let storage = project(TWINS);
     let written = taken(&storage, "bob", hold("alone", "not given"), 1);
 
     // Assert: one record, addressed to the node, with its ancestry.
@@ -1258,7 +1264,6 @@ fn a_hold_on_a_node_whose_text_stands_nowhere_else_is_the_one_record_it_always_w
     // A twin under the same parent is a place the hold already names: the
     // parent lists the text while either stays.
     let together = project(
-        2,
         &TWINS
             .replace(
                 "    supporters: first\n",
@@ -1274,7 +1279,6 @@ fn a_hold_on_a_node_whose_text_stands_nowhere_else_is_the_one_record_it_always_w
 /// in force on no node, and so one that can be reattached.
 fn lost_hold(storage: &InMemory) -> Record {
     let before = project(
-        2,
         "objective gone {\n    ```\n    a claim that was\n    ```\n    supporters: leaf\n}\n\n\
          fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
     );
@@ -1291,7 +1295,7 @@ fn lost_hold(storage: &InMemory) -> Record {
 fn a_reattached_hold_is_recorded_for_each_place_the_text_of_its_destination_stands() {
     // Arrange: a hold with no node, and a destination whose text also
     // stands under another parent.
-    let storage = project(2, TWINS);
+    let storage = project(TWINS);
     let old = lost_hold(&storage);
 
     // Act: it is reattached to `first`.
@@ -1342,8 +1346,8 @@ fn a_reattached_hold_is_recorded_for_each_place_the_text_of_its_destination_stan
 fn a_reattachment_to_a_node_that_changed_side_since_it_was_shown_is_answered_as_changed() {
     // Arrange: a hold of the pro side with no node. The destination was
     // shown on the pro side, and is now listed as a defeater.
-    let hash = hash_of(&project(2, AS_SUPPORTER), "leaf");
-    let storage = project(2, AS_DEFEATER);
+    let hash = hash_of(&project(AS_SUPPORTER), "leaf");
+    let storage = project(AS_DEFEATER);
     let old = lost_hold(&storage);
     let before = every_content(&storage);
     let reattach = || Operation::Reattach {
@@ -1438,9 +1442,9 @@ fn hash_of(storage: &InMemory, id: &str) -> ViewHash {
 fn an_acceptance_is_not_recorded_on_a_node_that_changed_sides_under_the_hash_that_was_shown() {
     // Arrange: the leaf is shown on the pro side; then it is listed as a
     // defeater instead. Its own text is untouched, and so is its hash.
-    let shown = project(2, AS_SUPPORTER);
+    let shown = project(AS_SUPPORTER);
     let hash = hash_of(&shown, "leaf");
-    let storage = project(2, AS_DEFEATER);
+    let storage = project(AS_DEFEATER);
     assert_eq!(hash_of(&storage, "leaf"), hash);
     let before = every_content(&storage);
     let on = |side: Option<Side>| Expected {
@@ -1506,7 +1510,7 @@ fn an_acceptance_is_not_recorded_on_a_node_that_changed_sides_under_the_hash_tha
         );
         assert_eq!(
             error.to_string(),
-            "the side `leaf` was shown on is missing: in a project of format 2 a decision on a \
+            "the side `leaf` was shown on is missing: a decision on a \
              node states the side with the view hash that was shown"
         );
         assert_eq!(every_content(&reading), every_content(storage));
@@ -1535,7 +1539,7 @@ fn an_acceptance_is_not_recorded_on_a_node_that_changed_sides_under_the_hash_tha
         );
         assert_eq!(
             error.to_string(),
-            "the view hash `leaf` was shown with is missing: in a project of format 2 a decision \
+            "the view hash `leaf` was shown with is missing: a decision \
              on a node states the view hash with the side that was shown"
         );
         assert_eq!(every_content(&reading), every_content(storage));
@@ -1545,16 +1549,16 @@ fn an_acceptance_is_not_recorded_on_a_node_that_changed_sides_under_the_hash_tha
     // that was shown — given whole on the command line — names neither.
     let reading = reading_of(&storage);
     let written = try_with(&reading, on(Some(Side::Con))).expect("the node is as shown");
-    assert!(matches!(written, Records::V2(records) if records[0].label() == Label::Resolved));
+    assert!(matches!(written, Records::V3 { nodes, .. } if nodes[0].label() == Label::Resolved));
     let written = try_with(&reading_of(&shown), Expected::default()).expect("nothing was shown");
-    assert!(matches!(written, Records::V2(records) if records[0].label() == Label::Accept));
+    assert!(matches!(written, Records::V3 { nodes, .. } if nodes[0].label() == Label::Accept));
 }
 
 #[test]
 fn a_request_that_states_a_side_and_no_view_hash_is_refused_and_writes_nothing() {
     // Arrange: a node on the con side, and a request that names it with
     // the side it is on and no hash.
-    let storage = project(2, AS_DEFEATER);
+    let storage = project(AS_DEFEATER);
     let before = every_content(&storage);
     let reading = reading_of(&storage);
     let request = r#"{"target":"leaf","view_hash":null,"side":"con","decision":{"label":"accept","comment":null}}"#;
@@ -1586,8 +1590,8 @@ fn a_request_that_states_a_side_and_no_view_hash_is_refused_and_writes_nothing()
 #[test]
 fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_changed() {
     // Arrange: as above; the page showed the leaf on the pro side.
-    let hash = hash_of(&project(2, AS_SUPPORTER), "leaf").to_string();
-    let storage = project(2, AS_DEFEATER);
+    let hash = hash_of(&project(AS_SUPPORTER), "leaf").to_string();
+    let storage = project(AS_DEFEATER);
     let before = every_content(&storage);
     let answer = |storage: &InMemory, request: &str| {
         wire::decide_with(
@@ -1637,7 +1641,7 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
     );
 
     // A request on a node that states no side — the key left out, or
-    // `null` — is refused in a project of format 2, with what is missing,
+    // `null` — is refused, with what is missing,
     // and writes nothing.
     for side in ["", r#","side":null"#] {
         let reading = reading_of(&storage);
@@ -1645,7 +1649,7 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
             answer(&reading, &acceptance(side)),
             DecisionResponse::Refused {
                 comment_required: None,
-                message: "the side `leaf` was shown on is missing: in a project of format 2 a \
+                message: "the side `leaf` was shown on is missing: a \
                           decision on a node states the side with the view hash that was shown"
                     .to_owned()
             },
@@ -1679,7 +1683,7 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
 #[test]
 fn a_label_that_does_not_name_the_side_shown_is_refused_and_writes_nothing() {
     // Arrange: first the leaf is on the con side, as the page showed it.
-    let storage = project(2, AS_DEFEATER);
+    let storage = project(AS_DEFEATER);
     let hash = hash_of(&storage, "leaf").to_string();
     let before = every_content(&storage);
     let answer = |storage: &InMemory, request: &str| {
@@ -1711,7 +1715,7 @@ fn a_label_that_does_not_name_the_side_shown_is_refused_and_writes_nothing() {
     assert_eq!(every_content(&reading), before);
     // And a resolved is for the con side: one on a leaf that is on the pro
     // side, with the hash that was shown, is refused all the same.
-    let storage = project(2, AS_SUPPORTER);
+    let storage = project(AS_SUPPORTER);
     let hash = hash_of(&storage, "leaf").to_string();
     let before = every_content(&storage);
     let reading = reading_of(&storage);
@@ -1733,7 +1737,7 @@ fn a_label_that_does_not_name_the_side_shown_is_refused_and_writes_nothing() {
 fn an_accept_after_a_release_on_the_same_text_is_refused_for_want_of_a_reason_and_says_so() {
     // Arrange: bob holds the leaf as it reads; carol releases the hold,
     // which is a record of hers on the leaf as it reads.
-    let storage = project(2, ARGUMENT);
+    let storage = project(ARGUMENT);
     let placed = taken(&storage, "bob", hold("leaf", "not given at all"), 1).remove(0);
     let (released, storage) = send(
         &storage,
@@ -1813,8 +1817,8 @@ fn without_frontend(record: &Record) -> serde_json::Value {
 #[test]
 fn a_defeater_raised_from_a_page_is_written_as_inka_review_writes_it() {
     // Arrange: the same project twice.
-    let from_page = project(2, ARGUMENT);
-    let from_terminal = project(2, ARGUMENT);
+    let from_page = project(ARGUMENT);
+    let from_terminal = project(ARGUMENT);
 
     // Act: carol raises a defeater on the leaf from a page, and in a
     // terminal, at the same second.
@@ -1884,7 +1888,7 @@ fn a_defeater_raised_from_a_page_is_written_as_inka_review_writes_it() {
 #[test]
 fn a_hold_turned_into_a_defeater_from_a_page_is_released_in_the_same_step() {
     // Arrange
-    let storage = project(2, ARGUMENT);
+    let storage = project(ARGUMENT);
     let placed = taken(&storage, "bob", hold("leaf", "goes too far"), 1).remove(0);
 
     // Act
@@ -1914,7 +1918,7 @@ fn a_hold_turned_into_a_defeater_from_a_page_is_released_in_the_same_step() {
 #[test]
 fn a_defeater_is_not_written_on_a_block_the_page_showed_as_it_no_longer_reads() {
     // Arrange: the page showed the leaf; it was edited since.
-    let storage = project(2, ARGUMENT);
+    let storage = project(ARGUMENT);
     let shown = hash_of(&storage, "leaf").to_string();
     storage.put(
         Path::new(PROJECT).join("argument").join("a.inka"),
@@ -1997,7 +2001,7 @@ impl inka_core::storage::Storage for LeavesTheSource<'_> {
 #[test]
 fn a_defeater_whose_write_failed_part_way_is_answered_with_what_it_left_and_what_to_do() {
     // Arrange
-    let storage = project(2, ARGUMENT);
+    let storage = project(ARGUMENT);
     let reading = reading_of(&storage);
     let request = DecisionRequest {
         target: Some("leaf".to_owned()),
@@ -2092,10 +2096,10 @@ impl inka_core::storage::Storage for ChangesWhileRead<'_> {
 #[test]
 fn a_defeater_whose_values_read_otherwise_while_it_is_written_is_not_written() {
     // Arrange: the project has a value, which the defeater's text names.
-    let storage = project(2, ARGUMENT);
+    let storage = project(ARGUMENT);
     storage.put(
         Path::new(PROJECT).join("inka.toml"),
-        "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = [\"values.toml\"]\n",
+        "[project]\nname = \"t\"\n\n[values]\nfiles = [\"values.toml\"]\n",
     );
     let values = Path::new(PROJECT).join("values.toml");
     storage.put(&values, "mass = \"12 kg\"\n");
@@ -2191,7 +2195,7 @@ impl inka_core::storage::Storage for RewritesAfterReading<'_> {
 fn a_stored_view_rewritten_after_it_was_validated_stops_the_write() {
     // Arrange: alice's acceptance of the leaf has stored its view; bob is
     // to place a hold on the same view.
-    let storage = project(2, ARGUMENT);
+    let storage = project(ARGUMENT);
     let (accepted, storage) = send(
         &storage,
         "alice",
@@ -2241,7 +2245,6 @@ fn a_stored_view_rewritten_after_it_was_validated_stops_the_write() {
 fn a_hold_turned_into_a_defeater_in_a_namespace_names_it_by_its_full_id() {
     // Arrange: the leaf is in `power`, with a hold on it.
     let storage = project(
-        2,
         "objective root {\n    ```\n    the claim\n    ```\n    supporters: power::leaf\n}\n",
     );
     storage.put(

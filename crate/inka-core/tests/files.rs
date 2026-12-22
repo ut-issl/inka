@@ -17,6 +17,16 @@ use inka_core::storage::{InMemory, WorkingTree};
 use inka_core::wire::{self, DecisionRequest, DecisionResponse};
 use serde_json::{Value, json};
 
+/// The record on a node that `line` is.
+fn node_record(line: &str) -> Record {
+    match inka_core::record::v3::Recorded::from_line(line).expect("a record") {
+        inka_core::record::v3::Recorded::Node(record) => record,
+        inka_core::record::v3::Recorded::Part(record) => {
+            panic!("a record on a node, got {record:?}")
+        }
+    }
+}
+
 /// The fixtures of the repository a page is compared on.
 const FIXTURES: [&str; 3] = ["aocs", "dogfood", "review-loop"];
 
@@ -467,12 +477,12 @@ fn a_session_under_a_certificate_alone_decides_as_the_device_does_and_the_key_co
         .lines()
         .last()
         .expect("a line");
-    let record = Record::from_line(line).expect("a record");
+    let record = node_record(line);
     let signature = record.signature().expect("addressed to the key");
     assert_eq!(signature.key_id, device.key_id());
     assert_eq!(signature.sig, inka_core::identity::UNSIGNED_SIG);
     let signed = device
-        .sign(record.fields().expect("a record v2"))
+        .sign(record.v3_fields().expect("a record v3"))
         .expect("the key signs");
     assert_eq!(signed.id(), record.id(), "signing keeps the identifier");
 
@@ -563,7 +573,7 @@ fn a_certificate_alone_registers_a_defeater_whose_hold_rule_keeps_signed_holds()
     let files: Files = [
         (
             "inka.toml",
-            "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+            "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n\
              [policy]\nfile = \"project.inkapolicy\"\n",
         ),
         (
@@ -752,9 +762,9 @@ fn the_unsigned_record_signed_with_the_key_is_the_record_the_key_writes() {
         .lines()
         .last()
         .expect("a line");
-    let record = Record::from_line(unsigned_line).expect("an unsigned record");
+    let record = node_record(unsigned_line);
     assert!(record.signature().is_none());
-    let mut fields = record.fields().expect("a record v2");
+    let mut fields = record.v3_fields().expect("a record v3");
     fields.signature = None;
     let signed = device.sign(fields).expect("the key signs");
 
@@ -767,9 +777,10 @@ fn the_unsigned_record_signed_with_the_key_is_the_record_the_key_writes() {
 
     // The fields of a signed record keep its signature: built again from
     // them, it is the same line.
-    let read = Record::from_line(signed_line).expect("a signed record");
+    let read = node_record(signed_line);
     assert!(read.signature().is_some());
-    let again = Record::new(read.fields().expect("a record v2")).expect("the fields make a record");
+    let again =
+        Record::new_v3(read.v3_fields().expect("a record v3")).expect("the fields make a record");
     assert_eq!(again.signature(), read.signature());
     assert_eq!(
         serde_json::to_string(&again).expect("a record serializes"),
@@ -926,13 +937,13 @@ fn a_start_under_a_certificate_alone_covers_on_the_start_made_again() {
                     .expect("UTF-8")
                     .lines()
                     .map(|line| {
-                        let record = Record::from_line(line).expect("a record");
+                        let record = node_record(line);
                         if record.signature().is_some_and(|signature| {
                             signature.sig == inka_core::identity::UNSIGNED_SIG
                         }) {
                             serde_json::to_string(
                                 &device
-                                    .sign(record.fields().expect("a record v2"))
+                                    .sign(record.v3_fields().expect("a record v3"))
                                     .expect("the key signs"),
                             )
                             .expect("a record serializes")
@@ -1067,14 +1078,14 @@ fn a_start_under_a_certificate_alone_signed_by_the_key_is_what_the_device_writes
             .expect("UTF-8")
             .lines()
             .map(|line| {
-                let record = Record::from_line(line).expect("a record");
+                let record = node_record(line);
                 if record
                     .signature()
                     .is_some_and(|signature| signature.sig == inka_core::identity::UNSIGNED_SIG)
                 {
                     serde_json::to_string(
                         &device
-                            .sign(record.fields().expect("a record v2"))
+                            .sign(record.v3_fields().expect("a record v3"))
                             .expect("the key signs"),
                     )
                     .expect("a record serializes")
@@ -1539,43 +1550,6 @@ fn a_listing_of_the_project_wants_the_files_the_snapshot_hands_a_page() {
 }
 
 #[test]
-fn a_project_of_format_2_is_handed_nothing_from_where_format_3_stores_versions() {
-    // Arrange: a project of format 2 with a regular file where a project of
-    // format 3 keeps the versions of its policy, and then a directory with
-    // a file named as a version is.
-    let dir = copy_of("aocs");
-    let policies = dir.path().join("records/policies");
-    let handed = |dir: &Path| {
-        files::snapshot(&WorkingTree::new(dir), dir).map(|files| {
-            files
-                .keys()
-                .filter(|name| name.starts_with("records/policies"))
-                .cloned()
-                .collect::<Vec<_>>()
-        })
-    };
-    let none: Vec<String> = Vec::new();
-
-    // Act
-    fs::create_dir_all(dir.path().join("records")).expect("the store is made");
-    fs::write(&policies, "not a directory").expect("the file writes");
-    let beside_a_file = handed(dir.path());
-    fs::remove_file(&policies).expect("the file is removed");
-    fs::create_dir(&policies).expect("the directory is made");
-    fs::write(policies.join("0a.inkapolicy"), "current a\n").expect("the file writes");
-    let beside_a_directory = handed(dir.path());
-    let wanted = wanted_of(dir.path());
-
-    // Assert: the path is not looked at, as the project on the disk loads
-    // without it; and a page that reads a listing fetches the same files.
-    assert_eq!(beside_a_file, Ok(none.clone()));
-    assert_eq!(beside_a_directory, Ok(none));
-    let snapshot =
-        files::snapshot(&WorkingTree::new(dir.path()), dir.path()).expect("the project reads");
-    assert_eq!(wanted, snapshot.keys().cloned().collect::<Vec<_>>());
-}
-
-#[test]
 fn a_listing_wants_what_the_manifest_names_through_a_parent_and_not_outside() {
     // Arrange: the manifest names the values through `argument/..`, and an
     // evidence file above the project and one by an absolute path.
@@ -1686,7 +1660,7 @@ fn the_check_of_one_step_is_of_the_records_alone_and_says_nothing_of_the_version
 }
 
 /// A manifest of format 3 that names a policy file, and one of format 2.
-const OF_FORMAT_3: &str = "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+const OF_FORMAT_3: &str = "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n\
                            [policy]\nfile = \"project.inkapolicy\"\n";
 const OF_FORMAT_2: &str = "[project]\nname = \"t\"\n\n[phases]\norder = [\"M1\"]\n\
                            current = \"M1\"\n\n[values]\nfiles = []\n";

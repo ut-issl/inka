@@ -267,9 +267,14 @@ fn policy_files_are_the_regular_inkapolicy_files_of_the_root_in_path_order() {
     let actual = policy_paths(&reader);
 
     // Assert
+    // Between them, the policy the fixture has on the disk.
     assert_eq!(
         actual,
-        [root.join("a.inkapolicy"), root.join("z.inkapolicy")]
+        [
+            root.join("a.inkapolicy"),
+            root.join("project.inkapolicy"),
+            root.join("z.inkapolicy")
+        ]
     );
 }
 

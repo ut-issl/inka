@@ -279,7 +279,7 @@ fn entries(declared: &[Declared], own: Option<&str>, listed: &[String]) -> Vec<C
         .collect()
 }
 
-/// The phases of `phases.order`, in that order, the current one marked.
+/// The phases of the policy, in their order, the current one marked.
 fn phases(root: &Path, reader: &dyn ReadText) -> Vec<Candidate> {
     let Some(manifest) = manifest(root, reader) else {
         return Vec::new();

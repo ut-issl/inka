@@ -1,10 +1,8 @@
 [project]
 name = "defeaters"
-format = 2
-
-[phases]
-order = ["P0", "P1"]
-current = "P0"
 
 [values]
 files = []
+
+[policy]
+file = "project.inkapolicy"

@@ -877,9 +877,9 @@ pub enum Refusal {
     )]
     AlreadyRecorded { id: RecordId, label: Label },
     /// A node was shown, by its hash, and the side it was shown on is not
-    /// stated: in a project of format 2 what was shown is both.
+    /// stated: what was shown is both.
     #[error(
-        "the side `{id}` was shown on is missing: in a project of format 2 a decision on a \
+        "the side `{id}` was shown on is missing: a decision on a \
          node states the side with the view hash that was shown"
     )]
     SideMissing { id: String },
@@ -887,7 +887,7 @@ pub enum Refusal {
     /// what was shown is missing, and the text that was judged is not
     /// identified.
     #[error(
-        "the view hash `{id}` was shown with is missing: in a project of format 2 a decision on \
+        "the view hash `{id}` was shown with is missing: a decision on \
          a node states the view hash with the side that was shown"
     )]
     HashMissing { id: String },

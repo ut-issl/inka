@@ -1,9 +1,10 @@
 {
   "kind": "fiat",
-  "description": "the pointing error at Mars is not known yet",
+  "description": "taken as given, at first",
   "deadline": null,
   "comments": {},
   "supporters": [],
   "defeaters": [],
-  "interface_hash": null
+  "interface_hash": null,
+  "tags": []
 }

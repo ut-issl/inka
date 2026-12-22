@@ -922,6 +922,15 @@ pub enum ReadError {
     Record(#[from] RecordError),
 }
 
+/// What a record of the version `found`, which is not 3, is told.
+fn not_of_format_3(found: u64) -> String {
+    if found == RECORD_VERSION {
+        crate::manifest::RECORD_V2_MOVED.to_owned()
+    } else {
+        format!("record version {found} is not read: this inka reads the record v3")
+    }
+}
+
 /// A record that breaks a v2 invariant.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RecordError {
@@ -964,11 +973,10 @@ pub enum RecordError {
         "`key_id`, `sig` and `cert` are all present on a signed record and all `null` on an unsigned one"
     )]
     PartialSignature,
-    /// A record v2 read where a project of format 3 reads its records.
-    #[error(
-        "record version {found} is not read in a project of format 3: format 3 reads the record \
-         v3, and a project moved to it reviews its argument again"
-    )]
+    /// A record of another version than 3 read where a project reads its
+    /// records: a record v2 is told how to move
+    /// ([`crate::manifest::RECORD_V2_MOVED`]).
+    #[error("{}", not_of_format_3(*found))]
     NotOfFormat3 { found: u64 },
     /// A record v3 on a part of the policy where a record on a node is
     /// read.

@@ -167,9 +167,9 @@ expression: stdout
   ],
   "holds": [
     {
-      "id": "sha256:cf9e5f03c057a55b484642eee0e874b987be8d8850c4455eac79409837941d7e",
+      "id": "sha256:5b3692baeadae25619fbdbf427a5924ad54ec6fe5e9cc32ae43003a0aed23427",
       "target": "fiat:held_leaf",
-      "view_hash": "sha256:4b987450ff1351ac2314ba15832944b34a3c5fa9a3e78d1523365858d9d7e806",
+      "view_hash": "sha256:a58e4dc59b1965e5ad30c487f025ba8c53946e4d5ccf46d3270158ab1a1bb858",
       "by": {
         "reviewer": "sato",
         "display_name": null,
@@ -190,7 +190,8 @@ expression: stdout
         "comments": {},
         "supporters": [],
         "defeaters": [],
-        "interface_hash": null
+        "interface_hash": null,
+        "tags": []
       }
     }
   ]

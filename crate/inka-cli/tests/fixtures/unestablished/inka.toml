@@ -4,14 +4,12 @@
 
 [project]
 name = "unestablished"
-format = 2
-
-[phases]
-order = ["M1", "M2", "M3"]
-current = "M3"
 
 [values]
 files = []
 
 [evidence]
 files = ["evidence.json"]
+
+[policy]
+file = "project.inkapolicy"

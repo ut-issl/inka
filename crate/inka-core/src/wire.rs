@@ -2137,7 +2137,7 @@ mod tests {
         .map(|_| ())
     }
 
-    const MANIFEST: &str = "[project]\nname = \"t\"\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n";
+    const MANIFEST: &str = "[project]\nname = \"t\"\n\n[values]\nfiles = []\n";
 
     fn block(keyword: &str, id: &str, children: &[&str]) -> String {
         let children = if children.is_empty() {
@@ -2185,7 +2185,7 @@ mod tests {
             storage: &WorkingTree::new(dir),
             records_dir: &records_dir,
             approver: "iwata",
-            phase: "M1",
+            phase: "",
             policy_canonical: None,
             frontend: crate::record::v2::Frontend::Serve,
             issuers: crate::identity::Issuers::shipped(),
@@ -2322,7 +2322,7 @@ mod tests {
                 storage: &WorkingTree::new(dir.path()),
                 records_dir: &records_dir,
                 approver: "iwata",
-                phase: "M1",
+                phase: "",
                 policy_canonical: None,
                 frontend: crate::record::v2::Frontend::Serve,
                 issuers: crate::identity::Issuers::shipped(),
@@ -2457,7 +2457,7 @@ mod tests {
                 storage: &WorkingTree::new(dir.path()),
                 records_dir: &records_dir,
                 approver: "iwata",
-                phase: "M1",
+                phase: "",
                 policy_canonical: None,
                 frontend: crate::record::v2::Frontend::Serve,
                 issuers: crate::identity::Issuers::shipped(),
@@ -2636,11 +2636,7 @@ mod tests {
         // Arrange: a project of format 2 whose root is argued against by
         // `doubt`, which is answered by `answer`; nothing supports either.
         let dir = tempfile::tempdir().expect("a temporary directory");
-        fs::write(
-            dir.path().join("inka.toml"),
-            MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
-        )
-        .expect("the manifest is written");
+        fs::write(dir.path().join("inka.toml"), MANIFEST).expect("the manifest is written");
         fs::create_dir(dir.path().join("argument")).expect("the argument directory is created");
         fs::write(
             dir.path().join("argument/a.inka"),
@@ -2675,11 +2671,7 @@ mod tests {
         // Arrange: no objective reaches `orphan`, so it may name `x` in both
         // of its lists and the project still checks, with the warning.
         let dir = tempfile::tempdir().expect("a temporary directory");
-        fs::write(
-            dir.path().join("inka.toml"),
-            MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
-        )
-        .expect("the manifest is written");
+        fs::write(dir.path().join("inka.toml"), MANIFEST).expect("the manifest is written");
         fs::create_dir(dir.path().join("argument")).expect("the argument directory is created");
         fs::write(
             dir.path().join("argument/a.inka"),
@@ -2756,11 +2748,14 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temporary directory");
         fs::write(
             dir.path().join("inka.toml"),
-            MANIFEST
-                .replace("[\"M1\"]", "[\"M1\", \"M2\"]")
-                .replace("current = \"M1\"", "current = \"M2\""),
+            format!("{MANIFEST}\n[policy]\nfile = \"project.inkapolicy\"\n"),
         )
         .expect("the manifest is written");
+        fs::write(
+            dir.path().join("project.inkapolicy"),
+            "phases { M1, M2 }\ncurrent M2\n",
+        )
+        .expect("the policy is written");
         fs::create_dir(dir.path().join("argument")).expect("the argument directory is created");
         fs::write(
             dir.path().join("argument/a.inka"),
@@ -2857,11 +2852,13 @@ mod tests {
             Some(1),
             "{answer}"
         );
-        let records = crate::records::load_dir(
+        let records = crate::records::load(
             &dir.path().join(crate::records::RECORDS_DIR),
+            crate::manifest::Format::V3,
             crate::identity::Issuers::shipped(),
         )
-        .expect("the store reads");
+        .expect("the store reads")
+        .into_nodes();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].approver(), "iwata");
         assert_eq!(records[0].label(), crate::record::v2::Label::Accept);
@@ -2874,7 +2871,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temporary directory");
         fs::write(
             dir.path().join("inka.toml"),
-            "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n[policy]\n\
+            "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n[policy]\n\
              file = \"project.inkapolicy\"\n",
         )
         .expect("the manifest is written");

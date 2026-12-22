@@ -18,7 +18,8 @@ use assert_cmd::Command;
 use inka_core::identity::test_issuer::{self, Grant};
 use inka_core::identity::{Provider, sign};
 use inka_core::public_log::{GENESIS, Kind, LogRow, certificate_hash};
-use inka_core::record::v2::{Record, RecordFields};
+use inka_core::record::v2::Record;
+use inka_core::record::v3::NodeFields;
 use serde_json::json;
 use ssh_key::HashAlg;
 
@@ -211,7 +212,7 @@ impl Sandbox {
         fs::create_dir_all(project.join("argument")).expect("the directories create");
         fs::write(
             project.join("inka.toml"),
-            "[project]\nname = \"argued\"\nformat = 2\n\n[phases]\norder = [\"M0\", \"M1\"]\ncurrent = \"M0\"\n\n[values]\nfiles = []\n",
+            "[project]\nname = \"argued\"\n\n[values]\nfiles = []\n",
         )
         .expect("the manifest writes");
         fs::write(
@@ -308,7 +309,7 @@ impl Sandbox {
             .assert()
             .success();
         let lines = self.lines(approver);
-        Record::from_line(lines.last().expect("a line")).expect("a record")
+        serde_json::from_str::<Record>(lines.last().expect("a line")).expect("a record")
     }
 
     fn records(&self, approver: &str) -> PathBuf {
@@ -354,25 +355,10 @@ impl Sandbox {
             valid_before,
         }
         .issue(key.public_key(), &test_issuer::current());
-        let fields = RecordFields {
-            target: unsigned.target().clone(),
-            view_hash: unsigned.view_hash(),
-            side: unsigned.side(),
-            label: unsigned.label(),
-            comment: unsigned.comment().map(str::to_owned),
-            re: unsigned.re(),
-            ancestors: unsigned.ancestors().to_vec(),
-            tags: unsigned.tags().to_vec(),
-            approver: unsigned.approver().to_owned(),
+        let fields = NodeFields {
             timestamp: instant(at).parse().expect("a timestamp"),
-            phase: unsigned
-                .phase()
-                .expect("a record v2 names its phase")
-                .to_owned(),
-            until: unsigned.until().map(str::to_owned),
-            policy_hash: unsigned.policy_hash().map(str::to_owned),
-            frontend: unsigned.frontend(),
             signature: None,
+            ..unsigned.v3_fields().expect("a record v3")
         };
         let record = sign(fields, &key, &certificate).expect("the fields make a record");
         self.replace_last(approver, &record);
@@ -767,7 +753,7 @@ fn in_a_project_of_format_3_the_records_added_on_nodes_and_on_parts_are_checked(
     let project = sandbox.project();
     fs::write(
         project.join("inka.toml"),
-        "[project]\nname = \"argued\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+        "[project]\nname = \"argued\"\n\n[values]\nfiles = []\n\n\
          [policy]\nfile = \"project.inkapolicy\"\n",
     )
     .expect("the manifest writes");

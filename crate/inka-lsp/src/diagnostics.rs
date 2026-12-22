@@ -194,11 +194,7 @@ mod tests {
     use super::*;
     use inka_core::storage::DiskText;
 
-    const MANIFEST: &str = concat!(
-        "[project]\nname = \"t\"\n\n",
-        "[phases]\norder = [\"P0\"]\ncurrent = \"P0\"\n\n",
-        "[values]\nfiles = []\n",
-    );
+    const MANIFEST: &str = "[project]\nname = \"t\"\n\n[values]\nfiles = []\n";
 
     fn project_with(files: &[(&str, &str)]) -> tempfile::TempDir {
         let temp = tempfile::tempdir().expect("temp dir");
@@ -296,7 +292,7 @@ mod tests {
         )]);
         std::fs::write(
             temp.path().join("inka.toml"),
-            "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+            "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n\
              [policy]\nfile = \"project.inkapolicy\"\n",
         )
         .expect("manifest of format 3");
@@ -335,7 +331,7 @@ mod tests {
         )]);
         std::fs::write(
             temp.path().join("inka.toml"),
-            "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+            "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n\
              [policy]\nfile = \"project.inkapolicy\"\n",
         )
         .expect("manifest");
@@ -360,7 +356,7 @@ mod tests {
         )]);
         std::fs::write(
             temp.path().join("inka.toml"),
-            "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+            "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n\
              [policy]\nfile = \"project.inkapolicy\"\n",
         )
         .expect("manifest");

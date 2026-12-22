@@ -5,9 +5,5 @@
 [project]
 name = "no-evidence"
 
-[phases]
-order = ["M1"]
-current = "M1"
-
 [values]
 files = []

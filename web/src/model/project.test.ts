@@ -189,7 +189,7 @@ describe('a session', () => {
       target: 'fiat:worry',
       label: 'hold',
       comment: 'registered from source',
-      approver: 'e2e',
+      reviewer: 'e2e',
       frontend: 'serve',
     })
   })
@@ -205,7 +205,7 @@ describe('a session', () => {
     const signCall = fetcher.mock.calls.find(([called]) => String(called).endsWith('/api/sign'))
     const asked = JSON.parse((signCall?.[1] as RequestInit).body as string) as { records: string[] }
     expect(asked.records.map((line) => JSON.parse(line) as Record<string, unknown>)).toEqual([
-      expect.objectContaining({ target: 'fiat:worry', approver: 'iwata', sig: '-' }),
+      expect.objectContaining({ target: 'fiat:worry', reviewer: 'iwata', sig: '-' }),
     ])
     expect(JSON.parse(writesOf(fetcher)[0]?.append[0] ?? '')).toMatchObject({ target: 'fiat:worry', sig: 'U0lHTkVE' })
   })
@@ -244,7 +244,7 @@ describe('a decision', () => {
     // The stored view goes whole; the record file only as the line appended.
     expect(Object.keys(body.files).every((path) => path.startsWith('records/views/'))).toBe(true)
     expect(body.append).toHaveLength(1)
-    expect(JSON.parse(body.append[0] ?? '')).toMatchObject({ approver: 'e2e', frontend: 'serve', sig: null })
+    expect(JSON.parse(body.append[0] ?? '')).toMatchObject({ reviewer: 'e2e', frontend: 'serve', sig: null })
     expect(fetcher.mock.calls.some(([called]) => String(called).endsWith('/api/sign'))).toBe(false)
   })
 
@@ -258,10 +258,10 @@ describe('a decision', () => {
     const signCall = fetcher.mock.calls.find(([called]) => String(called).endsWith('/api/sign'))
     const asked = JSON.parse((signCall?.[1] as RequestInit).body as string) as { records: string[] }
     expect(asked.records).toHaveLength(1)
-    expect(JSON.parse(asked.records[0] ?? '')).toMatchObject({ approver: 'iwata', sig: '-' })
+    expect(JSON.parse(asked.records[0] ?? '')).toMatchObject({ reviewer: 'iwata', sig: '-' })
     const [, init] = fetcher.mock.calls.at(-1) as [string, RequestInit]
     const body = JSON.parse(init.body as string) as { append: string[] }
-    expect(JSON.parse(body.append[0] ?? '')).toMatchObject({ approver: 'iwata', sig: 'U0lHTkVE' })
+    expect(JSON.parse(body.append[0] ?? '')).toMatchObject({ reviewer: 'iwata', sig: 'U0lHTkVE' })
   })
 
   test('on a project that changed since it was read is answered as such', async () => {

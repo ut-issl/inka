@@ -13,7 +13,7 @@ use inka_core::records;
 use inka_core::review::{Operation, QueueState, ReviewQueue, derive_queue};
 
 mod common;
-use common::format2::{Project, good, reasons};
+use common::format3::{Project, good, reasons};
 
 /// `root` rests on `bus`, which rests on `cell`; `refuted` and `doubt` argue
 /// against `root`. `refuted` is a bind whose test fails, so a `resolved`
@@ -77,7 +77,7 @@ fn project_declaring(declarations: &str, rules: &str) -> Project {
     let mut project = Project::new(&[ARGUMENT.to_owned()]);
     fs::write(
         project.dir.path().join("inka.toml"),
-        "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n[evidence]\n\
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n[evidence]\n\
          files = [\"evidence.json\"]\n\n[policy]\nfile = \"project.inkapolicy\"\n",
     )
     .expect("the manifest writes");

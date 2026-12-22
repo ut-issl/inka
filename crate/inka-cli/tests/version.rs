@@ -35,7 +35,7 @@ fn project(version: &str, values: &str) -> TempDir {
         dir.path().join("inka.toml"),
         format!(
             "[project]\nname = \"demo\"\ninka-version = \"{version}\"\n\n\
-             [phases]\norder = [\"P0\"]\ncurrent = \"P0\"\n\n\
+             \
              [values]\nfiles = [{values}]\n"
         ),
     )
@@ -147,7 +147,7 @@ fn serve_stops_on_another_version_whatever_else_the_manifest_gets_wrong() {
     fs::write(
         dir.path().join("inka.toml"),
         "[project]\nname = \"demo\"\ninka-version = \"0.0.0\"\n\n\
-         [phases]\norder = []\ncurrent = \"P0\"\n\n[values]\nfiles = []\n",
+         [values]\nfiles = []\n",
     )
     .expect("write inka.toml");
 

@@ -54,7 +54,7 @@ fn project() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("a temp dir creates");
     fs::write(
         dir.path().join("inka.toml"),
-        "[project]\nname = \"accounts\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+        "[project]\nname = \"accounts\"\n\n[values]\nfiles = []\n\n\
          [policy]\nfile = \"project.inkapolicy\"\n",
     )
     .expect("the manifest writes");
@@ -537,7 +537,7 @@ fn a_project_without_a_policy_is_refused() {
     let dir = tempfile::tempdir().expect("a temp dir creates");
     fs::write(
         dir.path().join("inka.toml"),
-        "[project]\nname = \"plain\"\nformat = 3\n\n[values]\nfiles = []\n",
+        "[project]\nname = \"plain\"\n\n[values]\nfiles = []\n",
     )
     .expect("the manifest writes");
     fs::create_dir(dir.path().join("argument")).expect("the argument directory creates");

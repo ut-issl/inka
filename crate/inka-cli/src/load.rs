@@ -91,7 +91,7 @@ mod tests {
         let dir = Path::new("nowhere-on-disk");
         reader.put(
             dir.join("inka.toml"),
-            "[project]\nname = \"t\"\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n",
+            "[project]\nname = \"t\"\n\n[values]\nfiles = []\n",
         );
         reader.put(
             dir.join("argument/a.inka"),

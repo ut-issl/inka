@@ -74,8 +74,12 @@ pub enum Command {
         /// The project name; defaults to the directory's name.
         #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
         name: Option<String>,
-        /// The phases in order, comma-separated; the first is the current one.
-        #[arg(long, value_delimiter = ',', num_args = 1.., default_value = "M0")]
+        /// The phases in order, comma-separated; the first is the current
+        /// one. They are declared in a policy file, which is to be accepted
+        /// with `inka review --policy`. Without the flag the project has no
+        /// phases and no policy: every target needs one acceptance from
+        /// anyone.
+        #[arg(long, value_delimiter = ',', num_args = 1..)]
         phases: Vec<String>,
     },
     /// Log in with GitHub, or Google with --provider google, and receive a

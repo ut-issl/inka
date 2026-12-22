@@ -99,13 +99,14 @@ fiat leaf {
 ";
 
 #[test]
-fn renaming_ids_retagging_and_adding_a_file_comment_leaves_every_hash_alone() {
-    // Arrange: the same three contracts under different names and tags, in a
-    // file that carries a file comment.
+fn renaming_ids_and_adding_a_file_comment_leaves_every_hash_alone() {
+    // Arrange: the same three contracts under different names, in a file
+    // that carries a file comment. The tags are those of `ARGUMENT`: a tag
+    // is part of what is hashed (`hash_v3.rs`).
     let renamed = "\
 // A file comment, which belongs to no node.
 
-objective survival #mission #reviewed {
+objective survival #safety {
   ```
   the satellite survives its first orbit
   ```

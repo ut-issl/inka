@@ -1,4 +1,4 @@
-# A project of format 2 for the browser tests of a review
+# A project for the browser tests of a review
 # (`web/e2e/format-2.spec.ts`): an objective on one ground and one doubt.
 # Its records were made by inka and are committed with it: `alice`
 # registered the doubt in a session, `bob` holds the ground, and `bob` and
@@ -6,11 +6,6 @@
 
 [project]
 name = "format-2-review"
-format = 2
-
-[phases]
-order = ["M1"]
-current = "M1"
 
 [values]
 files = []

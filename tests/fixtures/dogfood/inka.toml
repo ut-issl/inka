@@ -4,14 +4,12 @@
 
 [project]
 name = "inka-dogfood"
-# How the project's hashes and records are laid out.
-format = 2
 
-[phases]
-# The total order of phases is declared here (fresh comparison and --forecast
-# need it). This project reuses the roadmap milestones as its phases.
-order = ["M0", "M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10"]
-current = "M0"
+[policy]
+# The policy declares the total order of phases and the current one (fresh
+# comparison and --forecast need the order). This project reuses the roadmap
+# milestones as its phases.
+file = "project.inkapolicy"
 
 # The argument itself is read by convention: every *.inka under argument/.
 # Which files form the argument is not configuration — splitting and renaming
@@ -25,6 +23,3 @@ files = ["values.toml"]
 # Test evidence the Rust adapter emitted from a real `capsula run` of
 # inka's own tests, delivered per docs/en/design/test-evidence.md.
 files = ["evidence/test-evidence.json"]
-
-# [policy]
-# Policy location and format are settled in M3 (undecided).

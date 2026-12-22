@@ -185,7 +185,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temporary directory");
         fs::write(
             dir.path().join("inka.toml"),
-            "[project]\nname = \"t\"\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n",
+            "[project]\nname = \"t\"\n\n[values]\nfiles = []\n",
         )
         .expect("the manifest is written");
         fs::create_dir(dir.path().join("argument")).expect("the argument directory is created");
@@ -207,7 +207,8 @@ mod tests {
         // Assert
         assert_eq!(argument.view.roots, ["root"]);
         assert_eq!(argument.view.nodes.len(), 2);
-        assert_eq!(argument.manifest.phases.current, "M1");
+        assert!(argument.manifest.phases.is_empty());
+        assert_eq!(argument.view.format, crate::manifest::Format::V3);
         assert_eq!(argument.warnings, []);
     }
 

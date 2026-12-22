@@ -1264,14 +1264,12 @@ fn converted(
 mod tests {
     use super::*;
 
-    const MANIFEST_OF_FORMAT_2: &str = "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n";
-    const MANIFEST_OF_FORMAT_3: &str =
-        "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n";
+    const MANIFEST: &str = "[project]\nname = \"t\"\n\n[values]\nfiles = []\n";
 
-    /// A project of format 2 whose one node is `leaf`.
-    fn project_of_format_2() -> tempfile::TempDir {
+    /// A project without a policy whose one node is `leaf`.
+    fn project_without_a_policy() -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("a temporary directory");
-        std::fs::write(dir.path().join("inka.toml"), MANIFEST_OF_FORMAT_2).expect("the manifest");
+        std::fs::write(dir.path().join("inka.toml"), MANIFEST).expect("the manifest");
         std::fs::create_dir(dir.path().join("argument")).expect("the directory");
         std::fs::write(
             dir.path().join("argument/a.inka"),
@@ -1291,11 +1289,9 @@ mod tests {
         }
     }
 
-    /// A request that appends one record v2 of `iwata` to a record file its
-    /// state saw missing. The state says nothing of the manifest.
-    fn appending_a_record_v2() -> WriteRequest {
-        use inka_core::record::v2::RecordFields;
-        let record = Record::new(RecordFields {
+    /// The fields of a record of `iwata` on `leaf`, as a record v2 has them.
+    fn fields_of_v2() -> inka_core::record::v2::RecordFields {
+        inka_core::record::v2::RecordFields {
             target: "fiat:leaf".parse().expect("a target"),
             view_hash: "sha256:46cfe84b61664b78e7a65838113d1969e348a105508d33931c5aacf59dcbff29"
                 .parse()
@@ -1313,30 +1309,79 @@ mod tests {
             policy_hash: None,
             frontend: Frontend::Serve,
             signature: None,
-        })
-        .expect("a record v2");
+        }
+    }
+
+    /// A request that appends `record`, one of `iwata`, to a record file its
+    /// state saw missing. The state says nothing of the manifest.
+    fn appending(record: &Record) -> WriteRequest {
         let mut state = WireState::default();
         state.files.insert("records/iwata.jsonl".to_owned(), None);
         WriteRequest {
             state,
             files: BTreeMap::new(),
-            append: vec![serde_json::to_string(&record).expect("JSON")],
+            append: vec![serde_json::to_string(record).expect("JSON")],
         }
+    }
+
+    /// A request that appends one record v3 of `iwata` on `leaf`.
+    fn appending_a_record() -> WriteRequest {
+        let fields = fields_of_v2();
+        let record = Record::new_v3(v3::NodeFields {
+            target: fields.target,
+            view_hash: fields.view_hash,
+            side: fields.side,
+            label: fields.label,
+            comment: fields.comment,
+            re: fields.re,
+            ancestors: fields.ancestors,
+            tags: fields.tags,
+            reviewer: fields.approver,
+            timestamp: fields.timestamp,
+            phase: None,
+            until: fields.until,
+            policy_hash: fields.policy_hash,
+            frontend: fields.frontend,
+            signature: fields.signature,
+        })
+        .expect("a record v3");
+        appending(&record)
+    }
+
+    #[test]
+    fn a_record_v2_is_not_written_to_the_store() {
+        // Arrange: the judgement as format 2 wrote it.
+        let dir = project_without_a_policy();
+        let request = appending(&Record::new(fields_of_v2()).expect("a record v2"));
+
+        // Act
+        let outcome = written(&iwata(), dir.path(), &request);
+
+        // Assert: refused, and nothing is written.
+        let Err(message) = &outcome else {
+            panic!("a refusal: {outcome:?}");
+        };
+        assert!(message.contains("a record v2 is not written"), "{message}");
+        assert!(!dir.path().join("records").exists());
     }
 
     #[test]
     fn a_manifest_the_page_did_not_read_that_changes_before_the_write_makes_it_a_change() {
-        // Arrange: a write that appends a record v2, on a state without the
-        // manifest. The server reads the format, 2, and admits the record;
-        // before the files are written the manifest becomes one of format
-        // 3, whose store takes no record v2.
-        let dir = project_of_format_2();
+        // Arrange: a write that appends a record, on a state without the
+        // manifest. The server reads the manifest and admits the record;
+        // before the files are written the manifest becomes another, which
+        // names a policy.
+        let dir = project_without_a_policy();
         let manifest = dir.path().join("inka.toml");
-        let request = appending_a_record_v2();
+        let request = appending_a_record();
 
         // Act
         let outcome = written_through(&iwata(), dir.path(), &request, |state, files| {
-            std::fs::write(&manifest, MANIFEST_OF_FORMAT_3).expect("the manifest changes");
+            std::fs::write(
+                &manifest,
+                format!("{MANIFEST}\n[policy]\nfile = \"project.inkapolicy\"\n"),
+            )
+            .expect("the manifest changes");
             WorkingTree::new(dir.path()).write(state, files)
         });
 
@@ -1351,8 +1396,8 @@ mod tests {
     #[test]
     fn a_manifest_the_page_did_not_read_that_stays_as_it_is_lets_the_write_through() {
         // Arrange
-        let dir = project_of_format_2();
-        let request = appending_a_record_v2();
+        let dir = project_without_a_policy();
+        let request = appending_a_record();
 
         // Act
         let outcome = written(&iwata(), dir.path(), &request);
@@ -1371,7 +1416,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temporary directory");
         std::fs::write(
             dir.path().join("inka.toml"),
-            "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+            "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n\
              [policy]\nfile = \"project.inkapolicy\"\n",
         )
         .expect("the manifest");
@@ -1493,7 +1538,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temporary directory");
         std::fs::write(
             dir.path().join("inka.toml"),
-            format!("{MANIFEST_OF_FORMAT_3}\n[policy]\nfile = \"project.inkapolicy\"\n"),
+            format!("{MANIFEST}\n[policy]\nfile = \"project.inkapolicy\"\n"),
         )
         .expect("the manifest");
         std::fs::write(dir.path().join("project.inkapolicy"), ROLE).expect("the policy");
@@ -1597,7 +1642,7 @@ mod tests {
         std::fs::write(dir.path().join("other.inkapolicy"), ROLE).expect("the other policy");
         std::fs::write(
             dir.path().join("inka.toml"),
-            format!("{MANIFEST_OF_FORMAT_3}\n[policy]\nfile = \"other.inkapolicy\"\n"),
+            format!("{MANIFEST}\n[policy]\nfile = \"other.inkapolicy\"\n"),
         )
         .expect("the manifest");
 

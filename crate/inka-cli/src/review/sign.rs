@@ -481,8 +481,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir creates");
         fs::write(
             dir.path().join("inka.toml"),
-            "[project]\nname = \"sign\"\nformat = 2\n\n[phases]\norder = [\"M0\"]\ncurrent = \
-             \"M0\"\n\n[values]\nfiles = []\n",
+            "[project]\nname = \"sign\"\n\n[values]\nfiles = []\n",
         )
         .expect("the manifest writes");
         fs::create_dir(dir.path().join("argument")).expect("the directory creates");
@@ -496,7 +495,7 @@ mod tests {
         let dir = project();
         fs::write(
             dir.path().join("inka.toml"),
-            "[project]\nname = \"sign\"\nformat = 3\n\n[values]\nfiles = []\n\n[policy]\nfile = \
+            "[project]\nname = \"sign\"\n\n[values]\nfiles = []\n\n[policy]\nfile = \
              \"project.inkapolicy\"\n",
         )
         .expect("the manifest writes");
@@ -648,12 +647,9 @@ mod tests {
         let text = fs::read_to_string(dir.join(format!("records/{approver}.jsonl")))
             .expect("the records read");
         let line = text.lines().last().expect("a record");
-        // A record v2 in a project of format 2, a record v3 in one of
-        // format 3.
-        inka_core::record::v2::Record::from_line(line)
-            .map(|record| record.id())
-            .or_else(|_| inka_core::record::v3::Recorded::from_line(line).map(|record| record.id()))
+        inka_core::record::v3::Recorded::from_line(line)
             .expect("a record")
+            .id()
             .to_string()
     }
 
@@ -919,7 +915,7 @@ mod tests {
             assert_eq!(signed[field], original[field], "{field}");
         }
         assert_eq!(signed["label"], "hold");
-        assert_eq!(signed["approver"], "iwata");
+        assert_eq!(signed["reviewer"], "iwata");
         assert_eq!(signed["frontend"], "review");
         assert!(signed["sig"].is_string(), "{signed}");
         assert_eq!(signed["re"], serde_json::Value::Null);
@@ -939,7 +935,7 @@ mod tests {
         };
         fs::write(
             dir.path().join("inka.toml"),
-            format!("[project]\nname = \"sign\"\nformat = 3\n\n[values]\nfiles = []\n{section}"),
+            format!("[project]\nname = \"sign\"\n\n[values]\nfiles = []\n{section}"),
         )
         .expect("the manifest writes");
         dir

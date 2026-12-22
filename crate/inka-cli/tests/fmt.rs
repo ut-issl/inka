@@ -281,13 +281,10 @@ fn a_fence_is_reindented_only_when_its_contract_survives() {
     );
 }
 
-/// A formatted project of `format` with `files` besides, each by its path
+/// A formatted project with `files` besides, each by its path
 /// written with `/`.
-fn project_of_format(format: u8, files: &[(&str, &[u8])]) -> TempDir {
+fn project_holding(files: &[(&str, &[u8])]) -> TempDir {
     let dir = project(&[("leaf.inka", FORMATTED)]);
-    let manifest = fs::read_to_string(dir.path().join("inka.toml")).expect("read the manifest");
-    let manifest = manifest.replacen("[project]\n", &format!("[project]\nformat = {format}\n"), 1);
-    fs::write(dir.path().join("inka.toml"), manifest).expect("write the manifest");
     for (path, content) in files {
         let path = dir.path().join(path);
         fs::create_dir_all(path.parent().expect("a parent")).expect("create the directories");
@@ -297,20 +294,17 @@ fn project_of_format(format: u8, files: &[(&str, &[u8])]) -> TempDir {
 }
 
 #[test]
-fn fmt_gives_the_record_files_of_format_2_lf_line_endings_and_changes_nothing_else() {
+fn fmt_gives_the_record_files_lf_line_endings_and_changes_nothing_else() {
     // Arrange: a record file with CRLF, and with carriage returns that no
     // line feed follows, in a line and at the end of the last one; a stored
     // view with CRLF; and files that are left as they are.
-    let dir = project_of_format(
-        2,
-        &[
-            ("records/alice.jsonl", b"one\r\ntw\ro\r\nthree\r"),
-            ("records/bob.jsonl", b"one\ntwo\n"),
-            ("records/views/ab.json", b"{\r\n  \"a\": 1\r\n}\r\n"),
-            ("records/notes.txt", b"notes\r\n"),
-            ("approvals/carol.jsonl", b"one\r\n"),
-        ],
-    );
+    let dir = project_holding(&[
+        ("records/alice.jsonl", b"one\r\ntw\ro\r\nthree\r"),
+        ("records/bob.jsonl", b"one\ntwo\n"),
+        ("records/views/ab.json", b"{\r\n  \"a\": 1\r\n}\r\n"),
+        ("records/notes.txt", b"notes\r\n"),
+        ("approvals/carol.jsonl", b"one\r\n"),
+    ]);
     let read_back = |path: &str| fs::read(dir.path().join(path)).expect("read back");
 
     // Act & Assert: `--check` names the two, and writes nothing.
@@ -354,7 +348,7 @@ fn fmt_gives_the_record_files_of_format_2_lf_line_endings_and_changes_nothing_el
 fn a_project_whose_path_starts_with_a_dash_is_formatted_after_the_end_of_the_options() {
     // Arrange: the command `inka eval` names for such a project.
     let parent = TempDir::new().expect("create a temp dir");
-    let dir = project_of_format(2, &[("records/alice.jsonl", b"one\r\n")]);
+    let dir = project_holding(&[("records/alice.jsonl", b"one\r\n")]);
     let project = parent.path().join("-proj");
     fs::rename(dir.path(), &project).expect("move the project");
 
@@ -377,7 +371,7 @@ fn a_project_whose_path_starts_with_a_dash_is_formatted_after_the_end_of_the_opt
 fn a_view_that_is_a_link_to_an_argument_file_is_not_rewritten_in_two_ways() {
     // Arrange: an argument file that is not formatted and has CRLF, and a
     // stored view that is a link to it.
-    let dir = project_of_format(2, &[]);
+    let dir = project_holding(&[]);
     let leaf = dir.path().join("argument").join("leaf.inka");
     let crlf = UNFORMATTED.replace('\n', "\r\n");
     fs::write(&leaf, &crlf).expect("write the argument");
@@ -412,7 +406,7 @@ fn a_directory_of_views_that_links_lead_to_twice_is_listed_once() {
     // macOS gives up after a few more than 16 here, where the temporary
     // directory is itself reached through a link — and fails with a loop.
     const LEVELS: usize = 10;
-    let dir = project_of_format(2, &[]);
+    let dir = project_holding(&[]);
     let views = dir.path().join("records").join("views");
     fs::create_dir_all(&views).expect("create the views");
     let level = |at: usize| dir.path().join("elsewhere").join(format!("d{at}"));
@@ -460,7 +454,7 @@ fn a_record_file_or_view_whose_kind_cannot_be_found_out_fails_the_run() {
         ("records/views", "records/views/ab.json"),
     ] {
         // Arrange
-        let dir = project_of_format(2, &[(file, b"one\r\n")]);
+        let dir = project_holding(&[(file, b"one\r\n")]);
         let closed = dir.path().join(closed);
         fs::set_permissions(&closed, fs::Permissions::from_mode(0o600)).expect("close it");
         let open = || {
@@ -599,7 +593,7 @@ fn the_policy_a_project_of_format_3_names_is_formatted_where_it_is() {
     let manifest = dir.path().join("inka.toml");
     fs::write(
         &manifest,
-        "[project]\nname = \"demo\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+        "[project]\nname = \"demo\"\n\n[values]\nfiles = []\n\n\
          [policy]\nfile = \"config/review.inkapolicy\"\n",
     )
     .expect("write the manifest");
@@ -630,7 +624,7 @@ fn the_policy_a_project_of_format_3_names_in_the_root_is_formatted_once() {
     let dir = project(&[("done.inka", FORMATTED)]);
     fs::write(
         dir.path().join("inka.toml"),
-        "[project]\nname = \"demo\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+        "[project]\nname = \"demo\"\n\n[values]\nfiles = []\n\n\
          [policy]\nfile = \"project.inkapolicy\"\n",
     )
     .expect("write the manifest");
@@ -656,7 +650,7 @@ fn a_stored_version_of_the_policy_with_crlf_is_reported_by_check_and_repaired_by
     )]);
     fs::write(
         dir.path().join("inka.toml"),
-        "[project]\nname = \"demo\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+        "[project]\nname = \"demo\"\n\n[values]\nfiles = []\n\n\
          [policy]\nfile = \"project.inkapolicy\"\n",
     )
     .expect("write the manifest");

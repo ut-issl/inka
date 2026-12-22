@@ -1284,7 +1284,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir creates");
         fs::write(
             dir.path().join("inka.toml"),
-            "[project]\nname = \"parts\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+            "[project]\nname = \"parts\"\n\n[values]\nfiles = []\n\n\
              [policy]\nfile = \"project.inkapolicy\"\n",
         )
         .expect("the manifest writes");
@@ -1764,7 +1764,7 @@ mod tests {
             piped(dir.path(), &request(PolicyForm::Interactive { all: false }));
         fs::write(
             dir.path().join("inka.toml"),
-            "[project]\nname = \"parts\"\nformat = 3\n\n[values]\nfiles = []\n",
+            "[project]\nname = \"parts\"\n\n[values]\nfiles = []\n",
         )
         .expect("the manifest writes");
         let (without, why) = piped(dir.path(), &request(PolicyForm::List));

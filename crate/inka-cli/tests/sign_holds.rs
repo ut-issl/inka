@@ -31,8 +31,7 @@ fn project() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("a temp dir creates");
     fs::write(
         dir.path().join("inka.toml"),
-        "[project]\nname = \"sign\"\nformat = 2\n\n[phases]\norder = [\"M0\"]\ncurrent = \
-         \"M0\"\n\n[values]\nfiles = []\n",
+        "[project]\nname = \"sign\"\n\n[values]\nfiles = []\n",
     )
     .expect("the manifest writes");
     fs::create_dir(dir.path().join("argument")).expect("the directory creates");

@@ -197,8 +197,8 @@ fn a_block_that_names_one_block_in_both_lists_exports_two_edges_with_two_ids() {
     let dir = tempfile::TempDir::new().expect("create a temp dir");
     std::fs::write(
         dir.path().join("inka.toml"),
-        "[project]\nname = \"demo\"\nformat = 2\n\n\
-         [phases]\norder = [\"P0\"]\ncurrent = \"P0\"\n\n[values]\nfiles = []\n",
+        "[project]\nname = \"demo\"\n\n\
+         [values]\nfiles = []\n",
     )
     .expect("write inka.toml");
     std::fs::create_dir(dir.path().join("argument")).expect("create argument/");

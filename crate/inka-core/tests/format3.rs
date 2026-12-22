@@ -1,7 +1,8 @@
-//! Format 3 as far as it is built: a project names it, reads the policy that
-//! `[policy]` names, and takes its phases from the policy
+//! Format 3, the only format: a project names no format, reads the policy
+//! that `[policy]` names, and takes its phases from the policy
 //! (`docs/en/design/policy-language.md`). It hashes under the hash v3, and
-//! records the record v3.
+//! records the record v3. What format 2 had — the key `format`, `[phases]`
+//! in the manifest, the record v2 — is an error that says how to move.
 
 use std::fs;
 
@@ -10,22 +11,21 @@ use inka_core::graph;
 use inka_core::project::load_project;
 
 mod common;
-use common::format2::{Project, fiat, good};
+use common::format3::{Project, fiat, good};
 
-/// The manifest of a project of format 3, with `[policy]` when `policy` is
-/// given.
+/// The manifest of a project, with `[policy]` when `policy` is given.
 fn manifest(policy: Option<&str>) -> String {
     let policy = policy.map_or_else(String::new, |file| {
         format!("\n[policy]\nfile = \"{file}\"\n")
     });
     format!(
-        "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n[evidence]\n\
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n[evidence]\n\
          files = [\"evidence.json\"]\n{policy}"
     )
 }
 
-/// A project of format 3 with `argument` and, when given, the policy `text`
-/// in `project.inkapolicy`.
+/// A project with `argument` and, when given, the policy `text` in
+/// `project.inkapolicy`.
 fn format_3(argument: &[String], policy: Option<&str>) -> Project {
     let project = Project::new(argument);
     let dir = project.dir.path();
@@ -102,7 +102,7 @@ fn an_until_names_a_phase_of_the_policy() {
 }
 
 #[test]
-fn an_until_is_an_error_in_a_project_of_format_3_without_a_policy() {
+fn an_until_is_an_error_in_a_project_without_a_policy() {
     // Arrange
     let project = format_3(&[root_with("leaf"), leaf_until("design")], None);
 
@@ -123,8 +123,16 @@ fn an_until_is_an_error_in_a_project_of_format_3_without_a_policy() {
     );
 }
 
+/// The messages a project that does not load is rejected with.
+fn rejected_with(project: &Project) -> Vec<String> {
+    let rejected = load_argument(project.dir.path()).expect_err("the project is refused");
+    (rejected.diagnostics.errors.iter())
+        .map(|error| error.message.clone())
+        .collect()
+}
+
 #[test]
-fn phases_in_the_manifest_of_format_3_are_an_error() {
+fn phases_in_the_manifest_are_an_error_that_says_how_to_move() {
     // Arrange
     let project = format_3(&[root_with("leaf"), fiat("leaf", "the leaf")], None);
     let path = project.dir.path().join("inka.toml");
@@ -136,19 +144,82 @@ fn phases_in_the_manifest_of_format_3_are_an_error() {
     .expect("the manifest writes");
 
     // Act
-    let rejected = load_argument(project.dir.path()).expect_err("[phases] is refused");
+    let messages = rejected_with(&project);
 
     // Assert
-    let messages: Vec<&str> = rejected
-        .diagnostics
-        .errors
-        .iter()
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(
+        messages[0].ends_with(inka_core::manifest::PHASES_MOVED),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn a_named_format_is_an_error_whichever_it_is() {
+    for (format, said) in [
+        (1, inka_core::manifest::FORMAT_1_MOVED),
+        (2, inka_core::manifest::FORMAT_2_MOVED),
+        (3, inka_core::manifest::FORMAT_3_NAMED),
+    ] {
+        // Arrange
+        let project = format_3(&[root_with("leaf"), fiat("leaf", "the leaf")], None);
+        let path = project.dir.path().join("inka.toml");
+        let text = fs::read_to_string(&path).expect("the manifest reads");
+        fs::write(
+            &path,
+            text.replace(
+                "name = \"t\"\n",
+                &format!("name = \"t\"\nformat = {format}\n"),
+            ),
+        )
+        .expect("the manifest writes");
+
+        // Act
+        let messages = rejected_with(&project);
+
+        // Assert: the project does not load, and the one error says what
+        // to do.
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(messages[0].contains(said), "{messages:?}");
+    }
+}
+
+#[test]
+fn check_says_that_a_stored_view_of_format_2_is_to_be_removed() {
+    // Arrange: a stored view of the hash v3, and the same view as format 2
+    // stored it, without `tags`, under the hash v2 of its content.
+    let mut project = format_3(&[root_with("leaf"), fiat("leaf", "the leaf")], None);
+    let written = project.accept("alice", "leaf");
+    let views = project.store().join(inka_core::records::VIEWS_DIR);
+    let of_v3 = inka_core::records::load_view(&project.store(), written.view_hash())
+        .expect("the view reads")
+        .expect("the view is stored");
+    let of_v2 = inka_core::hash::StoredView {
+        tags: None,
+        ..of_v3
+    };
+    let hash = of_v2
+        .view_hash()
+        .expect("a view of the hash v2")
+        .to_string();
+    let name = format!("{}.json", hash.trim_start_matches("sha256:"));
+    fs::write(
+        views.join(&name),
+        serde_json::to_string(&of_v2).expect("the view serializes"),
+    )
+    .expect("the view writes");
+
+    // Act
+    let found = inka_core::records::check(project.dir.path(), inka_core::manifest::Format::V3);
+
+    // Assert: the view of format 2 alone, by its file.
+    let messages: Vec<&str> = (found.errors.iter())
         .map(|error| error.message.as_str())
         .collect();
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(messages[0].contains(&name), "{messages:?}");
     assert!(
-        messages
-            .iter()
-            .any(|message| message.contains("[phases] is not read in format 3")),
+        messages[0].ends_with(inka_core::manifest::VIEW_V2_MOVED),
         "{messages:?}"
     );
 }
@@ -247,7 +318,7 @@ fn a_record_in_a_project_of_format_3_without_phases_names_no_phase() {
 }
 
 #[test]
-fn check_says_that_format_3_is_experimental() {
+fn check_does_not_say_that_format_3_is_experimental() {
     // Arrange
     let project = format_3(&[root_with("leaf"), fiat("leaf", "the leaf")], None);
 
@@ -257,13 +328,8 @@ fn check_says_that_format_3_is_experimental() {
         .expect("the project loads");
     let warnings = graph::check(&loaded).warnings;
 
-    // Assert
-    assert!(
-        warnings
-            .iter()
-            .any(|warning| warning.message.starts_with("format 3 is experimental")),
-        "{warnings:?}"
-    );
+    // Assert: nothing is said of the format, the only one there is.
+    assert_eq!(warnings, []);
 }
 
 #[test]

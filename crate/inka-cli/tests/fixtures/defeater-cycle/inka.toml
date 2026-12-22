@@ -1,10 +1,5 @@
 [project]
 name = "defeater-cycle"
-format = 2
-
-[phases]
-order = ["P0", "P1"]
-current = "P0"
 
 [values]
 files = []

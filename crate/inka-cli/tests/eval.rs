@@ -256,7 +256,7 @@ fn evidence_project() -> tempfile::TempDir {
     std::fs::create_dir_all(dir.join("argument")).expect("the fixture should be creatable");
     std::fs::write(
         dir.join("inka.toml"),
-        "[project]\nname = \"evidence-clean\"\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n\
+        "[project]\nname = \"evidence-clean\"\n\n\
          [values]\nfiles = []\n\n[evidence]\nfiles = [\"evidence.json\"]\n",
     )
     .expect("the manifest should be writable");
@@ -303,7 +303,7 @@ fn accepted_project() -> tempfile::TempDir {
     std::fs::create_dir_all(dir.join("argument")).expect("the fixture should be creatable");
     std::fs::write(
         dir.join("inka.toml"),
-        "[project]\nname = \"clean\"\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n\
+        "[project]\nname = \"clean\"\n\n\
          [values]\nfiles = []\n",
     )
     .expect("the manifest should be writable");
@@ -328,7 +328,7 @@ fn a_node_whose_acceptances_do_not_meet_a_rule_of_the_policy_is_blamed_for_the_r
     std::fs::create_dir_all(dir.join("argument")).expect("the fixture should be creatable");
     std::fs::write(
         dir.join("inka.toml"),
-        "[project]\nname = \"ruled\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+        "[project]\nname = \"ruled\"\n\n[values]\nfiles = []\n\n\
          [policy]\nfile = \"project.inkapolicy\"\n",
     )
     .expect("the manifest should be writable");
@@ -385,7 +385,7 @@ fn a_policy_that_is_not_formal_is_reported_and_the_argument_is_not_established()
     std::fs::create_dir_all(dir.join("argument")).expect("the fixture should be creatable");
     std::fs::write(
         dir.join("inka.toml"),
-        "[project]\nname = \"ruled\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+        "[project]\nname = \"ruled\"\n\n[values]\nfiles = []\n\n\
          [policy]\nfile = \"project.inkapolicy\"\n",
     )
     .expect("the manifest should be writable");

@@ -8,9 +8,10 @@
 [project]
 name = "hostile-text"
 
-[phases]
-order = ["M1", "M2"]
-current = "M1"
-
 [values]
 files = []
+
+[policy]
+# The phases an `until:` of the argument names. `founder` accepted its parts,
+# so the policy is formal.
+file = "project.inkapolicy"

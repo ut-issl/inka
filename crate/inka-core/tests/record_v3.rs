@@ -25,7 +25,7 @@ use inka_core::storage::{Entry, FileWrite, Read, ReadText, Storage, WorkingTree,
 use serde::Deserialize;
 
 mod common;
-use common::format2::{Project, fiat};
+use common::format3::{Project, fiat};
 use common::golden_dir;
 
 /// A policy with a part of every kind: a role, `phases`, `current`, rules,
@@ -49,7 +49,7 @@ fn format_3(policy: Option<&str>) -> Project {
     fs::write(
         dir.join("inka.toml"),
         format!(
-            "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n[evidence]\n\
+            "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n[evidence]\n\
              files = [\"evidence.json\"]\n{section}"
         ),
     )
@@ -539,8 +539,8 @@ fn a_stored_version_that_is_not_text_stops_the_load_and_the_error_names_the_file
 }
 
 #[test]
-fn a_record_v2_in_a_project_of_format_3_is_an_error_that_names_the_version() {
-    // Arrange: a well-formed record v2 in the store of a project of format 3.
+fn a_record_v2_in_the_store_is_an_error_that_says_how_to_move() {
+    // Arrange: a well-formed record v2 in the store of a project.
     let project = format_3(Some(POLICY));
     let record = Record::new(RecordFields {
         target: "fiat:leaf".parse().expect("a target"),
@@ -579,10 +579,16 @@ fn a_record_v2_in_a_project_of_format_3_is_an_error_that_names_the_version() {
         panic!("a malformed line: {error}");
     };
     assert_eq!(*line, 1);
-    assert!(
-        message.contains("record version 2 is not read in a project of format 3"),
-        "{message}"
-    );
+    assert_eq!(message, inka_core::manifest::RECORD_V2_MOVED);
+    for words in [
+        "format 3 reads no record v2",
+        "remove the old records",
+        "review the argument again with `inka review`",
+        "https://www.space.t.u-tokyo.ac.jp/inka/migrating-to-format-3/",
+    ] {
+        assert!(message.contains(words), "{message}");
+    }
+    assert!(error.to_string().contains("sato.jsonl"), "{error}");
     // Recording refuses too: the store does not load.
     let refused = on_node(
         &project,

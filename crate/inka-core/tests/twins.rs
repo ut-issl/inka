@@ -16,7 +16,7 @@ use inka_core::storage::{EntryKind, InMemory, ReadText};
 
 const PROJECT: &str = "project";
 
-const MANIFEST: &str = "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n";
+const MANIFEST: &str = "[project]\nname = \"t\"\n\n[values]\nfiles = []\n";
 
 /// The root rests on `left` and `right`; `left` on `leaf`, `right` on
 /// `other` and, when `twin`, on a fiat of the same text as `leaf`.
@@ -528,10 +528,10 @@ fn edited_moved_and_removed() -> String {
 
 fn the_hold(storage: &InMemory, id: RecordId) -> Record {
     let reading = reading_of(storage);
-    let store = records::store_dir(Path::new(PROJECT), inka_core::manifest::Format::V2);
+    let store = records::store_dir(Path::new(PROJECT), inka_core::manifest::Format::V3);
     let recorded = records::load_with(
         &store,
-        inka_core::manifest::Format::V2,
+        inka_core::manifest::Format::V3,
         &reading,
         inka_core::identity::Issuers::shipped(),
     )

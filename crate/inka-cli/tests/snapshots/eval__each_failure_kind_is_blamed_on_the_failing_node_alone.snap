@@ -16,4 +16,4 @@ blame:
   objective:root: no acceptance covers the current content
   bind:tested: no imported test evidence provides `tests/hash_props.rs`
 holds:
-  sha256:cf9e5f03c057a55b484642eee0e874b987be8d8850c4455eac79409837941d7e by ? sato on the command line on fiat:held_leaf: the margin calculation omits thermal losses (in force on held_leaf)
+  sha256:5b3692baeadae25619fbdbf427a5924ad54ec6fe5e9cc32ae43003a0aed23427 by ? sato on the command line on fiat:held_leaf: the margin calculation omits thermal losses (in force on held_leaf)

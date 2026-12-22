@@ -4,8 +4,7 @@
 //! A policy selects nodes by tag, so in format 3 the tags of a node are part
 //! of what an acceptance of it covers. These fix the promises that come with
 //! that: retagging a node asks for that node to be accepted again and no
-//! other, two nodes that differ in their tags only are two contracts, and in
-//! format 2 the tags stay out of every hash.
+//! other, and two nodes that differ in their tags only are two contracts.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -16,20 +15,14 @@ use inka_core::hash::{InterfaceHash, LocalView};
 /// Stands in for a real evidence provider.
 const INTERFACE: InterfaceHash = InterfaceHash::from_bytes([0x11; 32]);
 
-/// The manifest of a project of `format`, each with the phases it takes.
-fn manifest(format: u8) -> String {
-    let phases = if format == 2 {
-        "[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n"
-    } else {
-        ""
-    };
-    format!("[project]\nname = \"t\"\nformat = {format}\n\n{phases}[values]\nfiles = []\n")
-}
-
-/// Every node's view hash by id, for the argument in a project of `format`.
-fn hashes(format: u8, argument: &str) -> BTreeMap<String, String> {
+/// Every node's view hash by id, for the argument in a project.
+fn hashes(argument: &str) -> BTreeMap<String, String> {
     let dir = tempfile::tempdir().expect("a temporary directory");
-    fs::write(dir.path().join("inka.toml"), manifest(format)).expect("the manifest is written");
+    fs::write(
+        dir.path().join("inka.toml"),
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n",
+    )
+    .expect("the manifest is written");
     fs::create_dir(dir.path().join("argument")).expect("the argument directory is created");
     fs::write(dir.path().join("argument/a.inka"), argument).expect("the argument is written");
 
@@ -109,11 +102,11 @@ fn edited(from: &str, to: &str) -> String {
 #[test]
 fn adding_a_tag_changes_the_hash_of_that_node_only() {
     // Arrange
-    let before = hashes(3, BASE);
+    let before = hashes(BASE);
 
     // Act: `checked` is listed by `power`, and `eclipse` argues against it.
-    let on_a_supporter = hashes(3, &edited("bind checked {", "bind checked #ci {"));
-    let on_a_defeater = hashes(3, &edited("fiat eclipse {", "fiat eclipse #eps {"));
+    let on_a_supporter = hashes(&edited("bind checked {", "bind checked #ci {"));
+    let on_a_defeater = hashes(&edited("fiat eclipse {", "fiat eclipse #eps {"));
 
     // Assert
     assert_eq!(changed(&before, &on_a_supporter), ["checked"]);
@@ -123,11 +116,11 @@ fn adding_a_tag_changes_the_hash_of_that_node_only() {
 #[test]
 fn removing_a_tag_changes_the_hash_of_that_node_only() {
     // Arrange
-    let before = hashes(3, BASE);
+    let before = hashes(BASE);
 
     // Act
-    let one_of_two = hashes(3, &edited("power #eps #safety {", "power #eps {"));
-    let the_only_one = hashes(3, &edited("thermal #thermal {", "thermal {"));
+    let one_of_two = hashes(&edited("power #eps #safety {", "power #eps {"));
+    let the_only_one = hashes(&edited("thermal #thermal {", "thermal {"));
 
     // Assert
     assert_eq!(changed(&before, &one_of_two), ["power"]);
@@ -137,10 +130,10 @@ fn removing_a_tag_changes_the_hash_of_that_node_only() {
 #[test]
 fn changing_a_tag_changes_the_hash_of_that_node_only() {
     // Arrange
-    let before = hashes(3, BASE);
+    let before = hashes(BASE);
 
     // Act
-    let after = hashes(3, &edited("power #eps #safety {", "power #eps #mission {"));
+    let after = hashes(&edited("power #eps #safety {", "power #eps #mission {"));
 
     // Assert
     assert_eq!(changed(&before, &after), ["power"]);
@@ -149,10 +142,10 @@ fn changing_a_tag_changes_the_hash_of_that_node_only() {
 #[test]
 fn reordering_the_tags_changes_nothing() {
     // Arrange
-    let before = hashes(3, BASE);
+    let before = hashes(BASE);
 
     // Act
-    let after = hashes(3, &edited("power #eps #safety {", "power #safety #eps {"));
+    let after = hashes(&edited("power #eps #safety {", "power #safety #eps {"));
 
     // Assert
     assert_eq!(changed(&before, &after), Vec::<String>::new());
@@ -189,39 +182,10 @@ fiat plain {
 ";
 
     // Act
-    let hashes = hashes(3, argument);
+    let hashes = hashes(argument);
 
     // Assert
     assert_ne!(hashes["bus"], hashes["backup"]);
     assert_ne!(hashes["bus"], hashes["plain"]);
     assert_ne!(hashes["backup"], hashes["plain"]);
-}
-
-#[test]
-fn in_format_2_the_tags_are_in_no_hash() {
-    // Arrange
-    let before = hashes(2, BASE);
-
-    // Act
-    let after = hashes(
-        2,
-        &edited("power #eps #safety {", "power #mission {")
-            .replace("thermal #thermal {", "thermal {"),
-    );
-
-    // Assert
-    assert_eq!(changed(&before, &after), Vec::<String>::new());
-}
-
-#[test]
-fn format_3_hashes_every_node_under_a_layout_of_its_own() {
-    // Arrange & Act
-    let format_2 = hashes(2, BASE);
-    let format_3 = hashes(3, BASE);
-
-    // Assert: a node without tags has another hash too, so no acceptance of
-    // format 2 counts in format 3.
-    for (id, hash) in &format_3 {
-        assert_ne!(Some(hash), format_2.get(id), "{id}");
-    }
 }

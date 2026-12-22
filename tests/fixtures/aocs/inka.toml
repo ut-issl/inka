@@ -4,10 +4,9 @@
 [project]
 name = "aocs-example"
 
-[phases]
-# Satellite-development phases.
-order = ["BBM", "EM", "FM"]
-current = "EM"
+[policy]
+# The satellite-development phases, and the phase the project is in.
+file = "project.inkapolicy"
 
 [values]
 # Values file resolving {$var} in descriptions

@@ -1,6 +1,7 @@
-//! What an edit does to a v2 view hash, end to end from a project directory.
+//! What an edit of a defeater does to a view hash, end to end from a project
+//! directory.
 //!
-//! `hash.rs` fixes this for v1. Under format 2 a node's local view also holds
+//! `hash.rs` fixes this for the supporters. A node's local view also holds
 //! its direct defeaters, so these fix the two promises that come with them:
 //! hanging a counterclaim from a node asks for that node to be accepted again
 //! and no other, and rewording a counterclaim asks for it and the nodes that
@@ -15,15 +16,12 @@ use inka_core::hash::{InterfaceHash, LocalView};
 /// Stands in for a real evidence provider.
 const INTERFACE: InterfaceHash = InterfaceHash::from_bytes([0x11; 32]);
 
-/// Every node's view hash by id, for the argument in a project of `format`.
-fn hashes(format: u8, argument: &str) -> BTreeMap<String, String> {
+/// Every node's view hash by id, for the argument in a project.
+fn hashes(argument: &str) -> BTreeMap<String, String> {
     let dir = tempfile::tempdir().expect("a temporary directory");
     fs::write(
         dir.path().join("inka.toml"),
-        format!(
-            "[project]\nname = \"t\"\nformat = {format}\n\n\
-             [phases]\norder = [\"M1\", \"M2\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n"
-        ),
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n",
     )
     .expect("the manifest is written");
     fs::create_dir(dir.path().join("argument")).expect("the argument directory is created");
@@ -128,7 +126,7 @@ fn edited(from: &str, to: &str) -> String {
 /// `BASE` is written so that `doubt` is listed nowhere: it is the block the
 /// tests hang from somewhere. Listing it changes no text of its own.
 fn base() -> BTreeMap<String, String> {
-    hashes(2, BASE)
+    hashes(BASE)
 }
 
 #[test]
@@ -168,7 +166,7 @@ fn adding_a_defeater_to_a_node_changes_that_node_only() {
     for (node, argument) in cases {
         // Assert: the node that lists it, and nothing else — not the nodes
         // that list that node, and not the defeater, whose text is as it was.
-        assert_eq!(changed(&base(), &hashes(2, &argument)), [node], "{node}");
+        assert_eq!(changed(&base(), &hashes(&argument)), [node], "{node}");
     }
 }
 
@@ -182,7 +180,7 @@ fn adding_a_defeater_to_a_defeater_changes_that_defeater_only() {
 
     // Assert: `power`, which lists `eclipse`, keeps its hash, and so does
     // `root` above it.
-    assert_eq!(changed(&base(), &hashes(2, &argument)), ["eclipse"]);
+    assert_eq!(changed(&base(), &hashes(&argument)), ["eclipse"]);
 }
 
 #[test]
@@ -195,10 +193,7 @@ fn editing_a_defeaters_text_changes_the_defeater_and_the_nodes_that_list_it() {
 
     // Assert: `root`, the parent of `power`, keeps its hash, and so do the
     // nodes `eclipse` lists.
-    assert_eq!(
-        changed(&base(), &hashes(2, &argument)),
-        ["eclipse", "power"]
-    );
+    assert_eq!(changed(&base(), &hashes(&argument)), ["eclipse", "power"]);
 }
 
 #[test]
@@ -211,7 +206,7 @@ fn editing_a_defeater_of_a_defeater_stops_at_the_defeater_that_lists_it() {
 
     // Assert: not `power`, two lists up.
     assert_eq!(
-        changed(&base(), &hashes(2, &argument)),
+        changed(&base(), &hashes(&argument)),
         ["battery_sized", "eclipse"]
     );
 }
@@ -229,8 +224,8 @@ fn a_comment_on_the_defeaters_property_or_on_an_entry_changes_the_node_that_list
     );
 
     // Assert: a comment is content of the node it is written on.
-    let on_property = hashes(2, &on_property);
-    let on_entry = hashes(2, &on_entry);
+    let on_property = hashes(&on_property);
+    let on_entry = hashes(&on_entry);
     assert_eq!(changed(&base(), &on_property), ["power"]);
     assert_eq!(changed(&base(), &on_entry), ["power"]);
     // The two anchors are told apart.
@@ -253,9 +248,9 @@ fn renaming_a_defeater_and_reordering_the_list_change_nothing() {
     assert_ne!(two, reordered);
 
     // Act
-    let two = hashes(2, &two);
-    let reordered = hashes(2, &reordered);
-    let renamed = hashes(2, &renamed);
+    let two = hashes(&two);
+    let reordered = hashes(&reordered);
+    let renamed = hashes(&renamed);
 
     // Assert: ids and the order of a list are filing, not contract.
     assert_eq!(changed(&two, &reordered), [] as [&str; 0]);
@@ -274,5 +269,5 @@ fn listing_a_block_as_a_supporter_or_as_a_defeater_is_not_the_same_view() {
 
     // Assert: `power` changes, and `thermal` does not although it is now on
     // the con side — the side of a node is not hashed.
-    assert_eq!(changed(&base(), &hashes(2, &moved)), ["power"]);
+    assert_eq!(changed(&base(), &hashes(&moved)), ["power"]);
 }

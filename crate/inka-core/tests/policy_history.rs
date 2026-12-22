@@ -26,7 +26,7 @@ use inka_core::records;
 use inka_core::storage::{Committed, InMemory, Parent, Range, Step, WorkingTree};
 
 mod common;
-use common::format2::Project;
+use common::format3::Project;
 
 /// `root` rests on `cell`.
 const ARGUMENT: &str = "\
@@ -70,7 +70,7 @@ fn founded() -> Project {
     let mut project = Project::new(&[ARGUMENT.to_owned()]);
     fs::write(
         project.dir.path().join("inka.toml"),
-        "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n\
          [policy]\nfile = \"project.inkapolicy\"\n",
     )
     .expect("the manifest writes");
@@ -808,7 +808,7 @@ fn taking_the_policy_away_fails_the_step_that_does_it_and_no_step_after_it() {
         files.insert(manifest.clone(), text.as_bytes().to_vec());
         files
     };
-    let unnamed = with("[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n");
+    let unnamed = with("[project]\nname = \"t\"\n\n[values]\nfiles = []\n");
     let format_2 = with(
         "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\n\
          current = \"M1\"\n\n[values]\nfiles = []\n",
@@ -859,7 +859,7 @@ fn a_first_version_is_no_restart() {
     let mut project = Project::new(&[ARGUMENT.to_owned()]);
     fs::write(
         project.dir.path().join("inka.toml"),
-        "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n\
          [policy]\nfile = \"project.inkapolicy\"\n",
     )
     .expect("the manifest writes");
@@ -1095,7 +1095,7 @@ fn a_version_is_the_same_replaced_version_whichever_case_its_hex_digits_are_writ
 /// The manifest of `founded`, with `file` as the policy file it names.
 fn manifest_naming(file: &str) -> String {
     format!(
-        "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n\
          [policy]\nfile = \"{file}\"\n"
     )
 }
@@ -1446,9 +1446,12 @@ fn a_state_the_check_cannot_read_is_never_taken_for_one_without_a_policy() {
             Is::ManifestNotRead,
             with(&manifest, b"[project\n"),
         ),
+        // Nothing in it says it is of another format than 3, the format of
+        // a manifest that names none: it has a policy this inka cannot
+        // find.
         (
             "a manifest that is TOML and has no `[project]`",
-            Is::NoPolicy,
+            Is::ManifestNotRead,
             with(&manifest, b"[later]\nkey = 1\n"),
         ),
         (
@@ -1471,8 +1474,20 @@ fn a_state_the_check_cannot_read_is_never_taken_for_one_without_a_policy() {
         ),
         (
             "a manifest that names no format, with a key this inka does not know",
-            Is::NoPolicy,
+            Is::ManifestNotRead,
             with(&manifest, b"[project]\nname = \"t\"\n\n[later]\nkey = 1\n"),
+        ),
+        // `[phases]` says format 2 where no format is named: every project
+        // of format 2 had it.
+        (
+            "a manifest that names no format and has `[phases]`, with a key this inka does not \
+             know",
+            Is::NoPolicy,
+            with(
+                &manifest,
+                b"[project]\nname = \"t\"\n\n[phases]\norder = [\"M1\"]\n\
+                  current = \"M1\"\n\n[later]\nkey = 1\n",
+            ),
         ),
         (
             "a manifest of format 3 with a key this inka does not know",
@@ -1483,12 +1498,32 @@ fn a_state_the_check_cannot_read_is_never_taken_for_one_without_a_policy() {
             ),
         ),
         (
+            "a manifest that names format 3, with a key this inka does not know",
+            Is::ManifestNotRead,
+            with(
+                &manifest,
+                format!("{founded_manifest}\n[later]\nkey = 1\n")
+                    .replace("name = \"t\"\n", "name = \"t\"\nformat = 3\n")
+                    .as_bytes(),
+            ),
+        ),
+        (
+            "a manifest that names format 3 and has `[phases]`",
+            Is::ManifestNotRead,
+            with(
+                &manifest,
+                format!("{founded_manifest}\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n")
+                    .replace("name = \"t\"\n", "name = \"t\"\nformat = 3\n")
+                    .as_bytes(),
+            ),
+        ),
+        (
             "a manifest of a format this inka does not know",
             Is::NoPolicy,
             with(
                 &manifest,
                 founded_manifest
-                    .replace("format = 3", "format = 9")
+                    .replace("name = \"t\"\n", "name = \"t\"\nformat = 9\n")
                     .as_bytes(),
             ),
         ),
@@ -1498,17 +1533,37 @@ fn a_state_the_check_cannot_read_is_never_taken_for_one_without_a_policy() {
             with(
                 &manifest,
                 founded_manifest
-                    .replace("format = 3", "format = 3\ninka-version = \"0.0.0\"")
+                    .replace("name = \"t\"\n", "name = \"t\"\ninka-version = \"0.0.0\"\n")
                     .as_bytes(),
             ),
         ),
-        // The format it names.
+        // A commit made while a project of format 3 named its format.
+        (
+            "a manifest that names format 3",
+            Is::Read,
+            with(
+                &manifest,
+                founded_manifest
+                    .replace("name = \"t\"\n", "name = \"t\"\nformat = 3\n")
+                    .as_bytes(),
+            ),
+        ),
+        // The format it names, or has the `[phases]` of.
         (
             "a manifest of format 2",
             Is::NoPolicy,
             with(
                 &manifest,
                 b"[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\n\
+                  current = \"M1\"\n\n[values]\nfiles = []\n",
+            ),
+        ),
+        (
+            "a manifest of format 2 that does not name its format",
+            Is::NoPolicy,
+            with(
+                &manifest,
+                b"[project]\nname = \"t\"\n\n[phases]\norder = [\"M1\"]\n\
                   current = \"M1\"\n\n[values]\nfiles = []\n",
             ),
         ),

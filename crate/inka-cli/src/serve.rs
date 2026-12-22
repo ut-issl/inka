@@ -1101,7 +1101,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temporary directory");
         std::fs::write(
             dir.path().join("inka.toml"),
-            "[project]\nname = \"t\"\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n",
+            "[project]\nname = \"t\"\n\n[values]\nfiles = []\n",
         )
         .expect("the manifest is written");
         std::fs::create_dir(dir.path().join("argument")).expect("the directory is created");
@@ -1573,13 +1573,15 @@ mod tests {
         let written = records(dir.path());
         assert_eq!(written.len(), 1);
         let record = &written[0];
-        assert_eq!(record["v"], 2);
+        assert_eq!(record["v"], 3);
         assert_eq!(record["target"], "fiat:leaf");
         assert_eq!(record["view_hash"], hash.as_str());
         assert_eq!(record["side"], "pro");
         assert_eq!(record["label"], "accept");
-        assert_eq!(record["approver"], "iwata");
-        assert_eq!(record["phase"], "M1");
+        assert_eq!(record["reviewer"], "iwata");
+        // The project has no policy, and so no phase and no version of one.
+        assert_eq!(record["phase"], serde_json::Value::Null);
+        assert_eq!(record["policy_hash"], serde_json::Value::Null);
         assert_eq!(record["frontend"], "serve");
         // And the next page reflects it.
         let page = send(app, Method::GET, PAGE_PATH, &[("host", HOST)], None).await;
@@ -1609,7 +1611,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let written = records(dir.path());
         assert_eq!(written.len(), 1);
-        let record = inka_core::record::v2::Record::from_line(&written[0].to_string())
+        let record = serde_json::from_str::<inka_core::record::v2::Record>(&written[0].to_string())
             .expect("the line reads")
             .verified(inka_core::identity::Issuers::shipped())
             .expect("the line verifies");
@@ -1681,7 +1683,7 @@ mod tests {
     #[tokio::test]
     async fn a_signing_server_reads_its_own_signed_acceptance_and_abstain_as_its_own() {
         // Arrange
-        let dir = project_of_format_2();
+        let dir = project_with_a_defeater();
 
         // Act: iwata's signing server accepts `answer`; sato holds `leaf`,
         // and iwata's server abstains on that hold.
@@ -1718,13 +1720,13 @@ mod tests {
         }
     }
 
-    /// A project of format 2: a root with a supporter and a counterclaim
+    /// A project without a policy: a root with a supporter and a counterclaim
     /// that an answer defeats.
-    fn project_of_format_2() -> tempfile::TempDir {
+    fn project_with_a_defeater() -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("a temporary directory");
         std::fs::write(
             dir.path().join("inka.toml"),
-            "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n",
+            "[project]\nname = \"t\"\n\n[values]\nfiles = []\n",
         )
         .expect("the manifest is written");
         std::fs::create_dir(dir.path().join("argument")).expect("the directory is created");
@@ -1791,7 +1793,7 @@ mod tests {
         serde_json::from_str(&body_of(response).await).expect("the answer is JSON")
     }
 
-    /// The records of `approver` in a project of format 2.
+    /// The records of `approver`.
     fn records_of(dir: &Path, approver: &str) -> Vec<serde_json::Value> {
         std::fs::read_to_string(dir.join("records").join(format!("{approver}.jsonl")))
             .unwrap_or_default()
@@ -1804,38 +1806,25 @@ mod tests {
     /// certificate of the test issuer, which the binary of the tests trusts.
     /// With `tampered`, a comment is added to it after it was signed.
     fn sign_as_carol(dir: &Path, tampered: bool) {
-        use inka_core::record::v2::{Record, RecordFields};
+        use inka_core::record::v2::Record;
+        use inka_core::record::v3::NodeFields;
         let iwata = dir.join("records").join("iwata.jsonl");
-        let written = Record::from_line(
+        let written = serde_json::from_str::<Record>(
             std::fs::read_to_string(&iwata)
                 .expect("iwata's file")
                 .trim_end(),
         )
         .expect("the record reads");
         std::fs::remove_file(&iwata).expect("the file is removed");
-        let fields = RecordFields {
-            target: written.target().clone(),
-            view_hash: written.view_hash(),
-            side: written.side(),
-            label: written.label(),
+        let fields = NodeFields {
+            reviewer: "carol".to_owned(),
             comment: None,
-            re: None,
-            ancestors: written.ancestors().to_vec(),
-            tags: written.tags().to_vec(),
-            approver: "carol".to_owned(),
-            timestamp: written.timestamp().clone(),
-            phase: written
-                .phase()
-                .expect("a record v2 names its phase")
-                .to_owned(),
-            until: None,
-            policy_hash: None,
-            frontend: written.frontend(),
             signature: None,
+            ..written.v3_fields().expect("a record v3")
         };
         let signed = inka_core::identity::test_issuer::signed(fields.clone(), "1001", 1);
         let record = if tampered {
-            Record::new(RecordFields {
+            Record::new_v3(NodeFields {
                 comment: Some("added afterwards".to_owned()),
                 signature: signed.signature().cloned(),
                 ..fields
@@ -1854,7 +1843,7 @@ mod tests {
     #[tokio::test]
     async fn a_signed_store_is_read_by_the_page_and_the_decisions_and_refused_when_changed() {
         // Arrange: the leaf accepted by carol, signed.
-        let dir = project_of_format_2();
+        let dir = project_with_a_defeater();
         let accept = serde_json::json!({"label": "accept", "comment": null});
         assert_eq!(
             decide_as("iwata", dir.path(), Some("leaf"), accept.clone()).await["outcome"],
@@ -1881,7 +1870,7 @@ mod tests {
         assert_eq!(records_of(dir.path(), "bob").len(), 1);
 
         // Arrange: the signed record changed without being signed again.
-        let dir = project_of_format_2();
+        let dir = project_with_a_defeater();
         assert_eq!(
             decide_as(
                 "iwata",
@@ -1944,7 +1933,7 @@ mod tests {
         std::fs::create_dir(dir.path().join("argument")).expect("creates");
         std::fs::write(
             dir.path().join("inka.toml"),
-            "[project]\nname = \"moved\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n",
+            "[project]\nname = \"moved\"\n\n[values]\nfiles = []\n",
         )
         .expect("writes");
         let source = |leaf: &str, left: &str, right: &str| {
@@ -1986,7 +1975,7 @@ mod tests {
             crate::review::now(),
         )
         .expect("a hold");
-        let hold = inka_core::record::v2::Record::from_line(
+        let hold = serde_json::from_str::<inka_core::record::v2::Record>(
             std::fs::read_to_string(dir.path().join("records/bob.jsonl"))
                 .expect("reads")
                 .trim_end(),
@@ -2043,7 +2032,7 @@ mod tests {
         std::fs::create_dir(dir.path().join("argument")).expect("creates");
         std::fs::write(
             dir.path().join("inka.toml"),
-            "[project]\nname = \"moved\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n",
+            "[project]\nname = \"moved\"\n\n[values]\nfiles = []\n",
         )
         .expect("writes");
         let source = |leaf: &str, left: &str, right: &str| {
@@ -2117,7 +2106,7 @@ mod tests {
         std::fs::create_dir(dir.path().join("argument")).expect("creates");
         std::fs::write(
             dir.path().join("inka.toml"),
-            "[project]\nname = \"twins\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n",
+            "[project]\nname = \"twins\"\n\n[values]\nfiles = []\n",
         )
         .expect("writes");
         let source = |twin: &str| {
@@ -2156,7 +2145,7 @@ mod tests {
             crate::review::now(),
         )
         .expect("a hold");
-        let hold = inka_core::record::v2::Record::from_line(
+        let hold = serde_json::from_str::<inka_core::record::v2::Record>(
             std::fs::read_to_string(dir.path().join("records/bob.jsonl"))
                 .expect("reads")
                 .trim_end(),
@@ -2218,7 +2207,7 @@ mod tests {
     #[tokio::test]
     async fn a_recording_server_registers_the_defeaters_at_start_and_a_read_only_one_warns() {
         // Arrange: two defeaters in the source, and no record.
-        let dir = project_of_format_2();
+        let dir = project_with_a_defeater();
 
         // Act & Assert: a read-only server writes nothing, and says which
         // are missing.
@@ -2270,9 +2259,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_page_of_format_2_is_given_sides_holds_and_states_and_asks_for_every_operation() {
+    async fn a_page_is_given_sides_holds_and_states_and_asks_for_every_operation() {
         // Arrange
-        let dir = project_of_format_2();
+        let dir = project_with_a_defeater();
         // What came of a decision; the records it wrote are named beside it.
         let recorded = serde_json::json!("recorded");
         let accept = |label: &str| serde_json::json!({"label": label, "comment": null});
@@ -2440,7 +2429,7 @@ mod tests {
         // Assert: whatever was recorded, it was recorded as the server's reviewer.
         assert!(!dir.path().join("records/mallory.jsonl").exists());
         for record in records(dir.path()) {
-            assert_eq!(record["approver"], "iwata");
+            assert_eq!(record["reviewer"], "iwata");
         }
     }
 
@@ -2474,7 +2463,7 @@ mod tests {
         let dir = project();
         std::fs::write(
             dir.path().join("inka.toml"),
-            "[project]\nname = \"t\"\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = [\"values.toml\"]\n",
+            "[project]\nname = \"t\"\n\n[values]\nfiles = [\"values.toml\"]\n",
         )
         .expect("the manifest is written");
         std::fs::write(dir.path().join("values.toml"), "mass = \"12 kg\"\n")
@@ -3094,7 +3083,7 @@ mod tests {
     #[tokio::test]
     async fn a_recording_server_writes_a_defeater_raised_from_its_page() {
         // Arrange
-        let dir = project_of_format_2();
+        let dir = project_with_a_defeater();
 
         // Act
         let answer = decide_as("iwata", dir.path(), Some("leaf"), raise()).await;
@@ -3117,7 +3106,7 @@ mod tests {
     #[tokio::test]
     async fn a_read_only_server_writes_no_defeater() {
         // Arrange
-        let dir = project_of_format_2();
+        let dir = project_with_a_defeater();
         let before = source_of(dir.path());
         let body = serde_json::json!({
             "target": "leaf",
@@ -3147,7 +3136,7 @@ mod tests {
     #[tokio::test]
     async fn a_defeater_that_does_not_come_from_the_server_s_own_page_is_refused() {
         // Arrange: each request is one header away from a valid one.
-        let dir = project_of_format_2();
+        let dir = project_with_a_defeater();
         let before = source_of(dir.path());
         let body = serde_json::json!({
             "target": "leaf",
@@ -3658,13 +3647,13 @@ mod tests {
     /// The record of `line` said again with a comment: another record, one
     /// line, as a page sends it.
     fn said_again(line: &[u8]) -> String {
-        let record = inka_core::record::v2::Record::from_line(
+        let record = serde_json::from_str::<inka_core::record::v2::Record>(
             std::str::from_utf8(line).expect("UTF-8").trim_end(),
         )
         .expect("a record");
-        let mut fields = record.fields().expect("a record v2");
+        let mut fields = record.v3_fields().expect("a record v3");
         fields.comment = Some("said again".to_owned());
-        serde_json::to_string(&inka_core::record::v2::Record::new(fields).expect("a record"))
+        serde_json::to_string(&inka_core::record::v2::Record::new_v3(fields).expect("a record"))
             .expect("a record serializes")
     }
 
@@ -4161,11 +4150,12 @@ mod tests {
 
         // Assert
         assert_eq!(response.status(), StatusCode::OK);
-        let record =
-            inka_core::record::v2::Record::from_line(records(dir.path())[0].to_string().as_str())
-                .expect("a record")
-                .verified(inka_core::identity::Issuers::shipped())
-                .expect("it verifies");
+        let record = serde_json::from_str::<inka_core::record::v2::Record>(
+            records(dir.path())[0].to_string().as_str(),
+        )
+        .expect("a record")
+        .verified(inka_core::identity::Issuers::shipped())
+        .expect("it verifies");
         assert_eq!(record.signature().expect("signed").key_id, device.key_id());
     }
 
@@ -4175,7 +4165,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temporary directory");
         std::fs::write(
             dir.path().join("inka.toml"),
-            "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+            "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n\
              [policy]\nfile = \"project.inkapolicy\"\n",
         )
         .expect("the manifest is written");
@@ -4750,54 +4740,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_record_on_a_part_is_not_written_to_a_project_of_format_2() {
-        // Arrange: a record on a part made for a project of format 3, sent
-        // to a server over a project of format 2.
-        let of_format_3 = project_of_format_3();
-        let page = snapshot_of(recording(of_format_3.path())).await;
-        let decided = decided_on_part(
-            &files_of_snapshot(&page),
-            "iwata",
-            &serde_json::json!({"label": "accept", "part": "current", "comment": null}),
-            None,
-        );
-        let dir = project_of_format_2();
-        let snapshot = snapshot_of(recording(dir.path())).await;
-
-        // Act
-        let response = send(
-            recording(dir.path()),
-            Method::POST,
-            WRITE_PATH,
-            &OWN_PAGE,
-            Some(&write_body(&snapshot, &decided.writes)),
-        )
-        .await;
-
-        // Assert
-        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        let said = body_of(response).await;
-        assert!(
-            said.contains(
-                "a record v3 is not written to the records of this project, whose format holds \
-                 records v2"
-            ),
-            "{said}"
-        );
-        assert!(!dir.path().join("records").exists());
-    }
-
-    #[tokio::test]
-    async fn a_manifest_of_another_format_since_the_page_read_it_makes_the_write_a_change() {
-        // Arrange: a page of a project of format 2 decides, and writes a
-        // record v2. Before it is written the manifest becomes one of
-        // format 3, whose store takes no record v2.
-        let dir = project_of_format_2();
+    async fn a_manifest_changed_since_the_page_read_it_makes_the_write_a_change() {
+        // Arrange: a page of a project decides, and writes a record. Before
+        // it is written the manifest becomes another.
+        let dir = project_with_a_defeater();
         let snapshot = snapshot_of(recording(dir.path())).await;
         let decided = decided_on(&files_of_snapshot(&snapshot), "iwata", None);
         std::fs::write(
             dir.path().join("inka.toml"),
-            "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n",
+            "[project]\nname = \"another\"\n\n[values]\nfiles = []\n",
         )
         .expect("the manifest is written");
 
@@ -4811,8 +4762,7 @@ mod tests {
         )
         .await;
 
-        // Assert: the project changed, which the page reads again for; it is
-        // not told that its record is of the wrong version.
+        // Assert: the project changed, which the page reads again for.
         assert_eq!(response.status(), StatusCode::CONFLICT);
         let said = body_of(response).await;
         assert!(

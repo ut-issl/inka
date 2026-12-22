@@ -57,7 +57,7 @@ fn project() -> tempfile::TempDir {
     let path = dir.path();
     fs::write(
         path.join("inka.toml"),
-        "[project]\nname = \"who\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+        "[project]\nname = \"who\"\n\n[values]\nfiles = []\n\n\
          [policy]\nfile = \"project.inkapolicy\"\n",
     )
     .expect("the manifest writes");

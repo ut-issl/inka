@@ -115,11 +115,8 @@ struct TempProject {
     root: PathBuf,
 }
 
-const MANIFEST_WITHOUT_VALUES: &str = concat!(
-    "[project]\nname = \"t\"\n\n",
-    "[phases]\norder = [\"P0\"]\ncurrent = \"P0\"\n\n",
-    "[values]\nfiles = []\n",
-);
+const MANIFEST_WITHOUT_VALUES: &str =
+    concat!("[project]\nname = \"t\"\n\n", "", "[values]\nfiles = []\n",);
 
 const PLAIN_FIAT_BLOCK: &str = "fiat a {\n  ```\n  plain text\n  ```\n}\n";
 
@@ -672,13 +669,10 @@ fn load_project_with_reads_unoverlaid_files_from_the_disk() {
 
 #[test]
 fn namespaced_defeaters_are_qualified_as_supporters_are() {
-    // Arrange: format 2, defeaters local, fully qualified and at the root,
+    // Arrange: defeaters local, fully qualified and at the root,
     // on a structure, a bind and a fiat.
     let project = TempProject::new("argument-namespace-defeaters");
-    project.write(
-        "inka.toml",
-        &MANIFEST_WITHOUT_VALUES.replace("name = \"t\"\n", "name = \"t\"\nformat = 2\n"),
-    );
+    project.write("inka.toml", MANIFEST_WITHOUT_VALUES);
     project.write(
         "argument/root.inka",
         "objective goal {\n```\ngoal\n```\nsupporters: power::bus_ok\n}\n\nfiat doubt {\n```\ndoubt\n```\n}\n",

@@ -1,0 +1,4 @@
+// Satellite-development phases.
+phases { BBM, EM, FM }
+
+current EM
