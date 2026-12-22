@@ -192,6 +192,91 @@ fn reads_a_selector_with_mode_tags_and_exceptions() {
 }
 
 #[test]
+fn reads_a_namespace_in_a_selector_after_except_and_in_a_part() {
+    // Arrange & Act
+    let parse = parse_clean(
+        "release fiat power::* #eps except power::heritage::*, power::bus { require: holder }\n\
+         accept policy rule power::eps::* { require: any(1) }",
+    );
+
+    // Assert: the namespace is held without its `::*`, and the span covers
+    // the whole pattern.
+    let rules: Vec<&Rule> = parse
+        .policy
+        .declarations
+        .iter()
+        .map(|declaration| match &declaration.kind {
+            DeclarationKind::Rule(rule) => &**rule,
+            other => panic!("expected a rule, got {other:?}"),
+        })
+        .collect();
+    let Target::Nodes(selector) = &rules[0].target.value else {
+        panic!("expected a selector");
+    };
+    assert_eq!(
+        selector.mode.as_ref().map(|mode| mode.value),
+        Some(Mode::Fiat)
+    );
+    assert_eq!(selector.pattern.value, Pattern::Namespace("power".into()));
+    assert_eq!(
+        (selector.pattern.span.start, selector.pattern.span.end),
+        (13, 21)
+    );
+    assert_eq!(selector.tags[0].value, "eps");
+    let except: Vec<&Pattern> = selector.except.iter().map(|entry| &entry.value).collect();
+    assert_eq!(
+        except,
+        [
+            &Pattern::Namespace("power::heritage".into()),
+            &Pattern::Id("power::bus".into())
+        ]
+    );
+    assert_eq!(
+        rules[1].target.value,
+        Target::Policy(Some(Part::Rule {
+            pattern: Some(Pattern::Namespace("power::eps".into())),
+            tags: Vec::new(),
+        }))
+    );
+}
+
+#[test]
+fn reads_a_clause_word_before_a_double_colon_as_a_segment_of_an_id() {
+    // Arrange & Act: after a mode, and after `policy rule`.
+    for rule in [
+        "accept structure when::* { require: any(1) }",
+        "accept policy rule when::* { require: any(1) }",
+        "accept structure held::bus { require: any(1) }",
+        "accept * except except::* { require: any(1) }",
+    ] {
+        let parse = parse_clean(rule);
+
+        // Assert: it prints as it was written.
+        assert_eq!(
+            super::print::policy(&parse.policy, false).lines().next(),
+            Some(rule.split(" {").next().expect("a heading").to_owned() + " {").as_deref(),
+            "{rule}"
+        );
+    }
+}
+
+#[test]
+fn reads_a_mode_word_before_a_namespace_as_the_namespace() {
+    // Arrange & Act: no pattern follows `structure`, so it is no mode.
+    let parse = parse_clean("accept structure::* { require: any(1) }");
+
+    // Assert
+    let Target::Nodes(selector) = &only_rule(&parse).target.value else {
+        panic!("expected a selector");
+    };
+    assert_eq!(selector.mode, None);
+    assert_eq!(
+        selector.pattern.value,
+        Pattern::Namespace("structure".into())
+    );
+}
+
+#[test]
 fn reads_a_mode_word_alone_as_a_node_id() {
     // Arrange & Act
     let parse = parse_clean("accept bind { require: any(1) }");
@@ -372,7 +457,7 @@ accept * {
 
 #[test]
 fn reports_each_kind_of_syntax_error_with_its_position() {
-    let cases: [(&str, &str, (usize, usize)); 12] = [
+    let cases: [(&str, &str, (usize, usize)); 13] = [
         (
             "role lead { alice bob }",
             "expected `,` or `}`, found `bob`",
@@ -419,9 +504,14 @@ fn reports_each_kind_of_syntax_error_with_its_position() {
             (0, 8),
         ),
         (
-            "accept power::* { require: any(1) }",
-            "a pattern with a namespace (`ns::*`) is not supported yet; write `*` or a full id",
-            (0, 7),
+            "accept power:: { require: any(1) }",
+            "expected an id or `*` after `::`, found `{`",
+            (0, 15),
+        ),
+        (
+            "accept power::*::bus { require: any(1) }",
+            "expected `{` to open the body of the rule, found `::`",
+            (0, 15),
         ),
         (
             "accept * { require: owner(rule) }",
@@ -847,6 +937,40 @@ role r {
     }
 
     #[test]
+    fn sorts_the_patterns_of_except_by_their_text_as_written() {
+        // Arrange: `*` sorts before every id, and a namespace by its text
+        // with `::*`, so after the ids its text starts with.
+        let written = "accept * except power::heritage::*, power::bus, power::*, cell, * \
+                       { require: any(1) }";
+
+        // Act
+        let canonical = canon(written);
+
+        // Assert
+        assert_eq!(
+            canonical.parts[0].name,
+            "rule:accept * except *, cell, power::*, power::bus, power::heritage::*"
+        );
+        assert_eq!(
+            canonical.version,
+            canon(
+                "accept * except *, cell, power::*, power::bus, power::heritage::* \
+                 { require: any(1) }"
+            )
+            .version
+        );
+    }
+
+    #[test]
+    fn a_namespace_and_the_id_it_is_written_from_are_different_rules() {
+        // Act & Assert
+        assert_ne!(
+            canon("accept power::* { require: any(1) }").version,
+            canon("accept power { require: any(1) }").version
+        );
+    }
+
+    #[test]
     fn prints_every_part_selector_and_reads_it_back() {
         // Arrange
         let input = "\
@@ -879,6 +1003,14 @@ accept policy rule {
 }
 
 accept policy rule heritage_bus #power #eps {
+    require: any(1)
+}
+
+accept policy rule power::heritage::* #power {
+    require: any(1)
+}
+
+resolved bind power::* #eps except power::heritage::*, power::bus {
     require: any(1)
 }
 ";
