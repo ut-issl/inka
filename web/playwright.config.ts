@@ -18,10 +18,10 @@ import { defineConfig, devices } from '@playwright/test'
  * - a recording pair (`--as e2e`) on a throwaway copy of that fixture, for the
  *   tests that record decisions, so nothing they decide is written into the
  *   repository and the read-only tests never see a decision control;
- * - a recording pair on a throwaway copy of `e2e/fixtures/format-2`, for the
- *   review of a project of format 2;
+ * - a recording pair on a throwaway copy of `e2e/fixtures/holds`, for the
+ *   review of a project in which reviewers hold nodes;
  * - a recording pair on a throwaway copy of `e2e/fixtures/policy`, a project
- *   of format 3 with a policy, for the policy page.
+ *   with a policy, for the policy page.
  *
  * A ninth server stands alone: an `inka serve` that serves the built bundle
  * itself, under the content security policy it sets, on a throwaway copy of
@@ -38,7 +38,7 @@ import { defineConfig, devices } from '@playwright/test'
 const READ_ONLY = { serve: 'http://127.0.0.1:8787', frontend: 'http://localhost:5187' }
 const RECORDING = { serve: 'http://127.0.0.1:8788', frontend: 'http://localhost:5188' }
 const HOSTILE = { serve: 'http://127.0.0.1:8789' }
-const FORMAT_2 = { serve: 'http://127.0.0.1:8790', frontend: 'http://localhost:5190' }
+const HOLDS = { serve: 'http://127.0.0.1:8790', frontend: 'http://localhost:5190' }
 const POLICY = { serve: 'http://127.0.0.1:8791', frontend: 'http://localhost:5191' }
 
 /**
@@ -78,7 +78,7 @@ export default defineConfig({
   projects: [
     {
       name: 'read-only',
-      testIgnore: /(recording|hostile|format-2|policy)\.spec\.ts$/,
+      testIgnore: /(recording|hostile|holds|policy)\.spec\.ts$/,
       use: { ...devices['Desktop Chrome'], baseURL: READ_ONLY.frontend },
     },
     {
@@ -89,11 +89,11 @@ export default defineConfig({
       use: { ...devices['Desktop Chrome'], baseURL: RECORDING.frontend },
     },
     {
-      name: 'format-2',
-      testMatch: /format-2\.spec\.ts$/,
+      name: 'holds',
+      testMatch: /holds\.spec\.ts$/,
       // One project, mutated by each decision: its tests run in order.
       fullyParallel: false,
-      use: { ...devices['Desktop Chrome'], baseURL: FORMAT_2.frontend },
+      use: { ...devices['Desktop Chrome'], baseURL: HOLDS.frontend },
     },
     {
       name: 'policy',
@@ -138,9 +138,9 @@ export default defineConfig({
       stdout: 'ignore',
     },
     {
-      command: 'node e2e/format-2-server.mjs 8790 e2e',
+      command: 'node e2e/holds-server.mjs 8790 e2e',
       env: NO_DEVICE,
-      url: `${FORMAT_2.serve}/api/files`,
+      url: `${HOLDS.serve}/api/files`,
       reuseExistingServer: false,
       timeout: 600_000,
       stdout: 'ignore',
@@ -155,7 +155,7 @@ export default defineConfig({
     },
     frontend(READ_ONLY),
     frontend(RECORDING),
-    frontend(FORMAT_2),
+    frontend(HOLDS),
     frontend(POLICY),
   ],
 })

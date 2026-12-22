@@ -1,8 +1,8 @@
 import { expect, type Locator, type Page, test } from '@playwright/test'
 
 /**
- * A review of format 2, against an `inka serve --as e2e` on a throwaway copy
- * of `e2e/fixtures/format-2`, where `bob` holds the ground. The tests share
+ * A review with holds, against an `inka serve --as e2e` on a throwaway copy
+ * of `e2e/fixtures/holds`, where `bob` holds the ground. The tests share
  * that one project and run in order.
  */
 

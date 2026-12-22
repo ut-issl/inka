@@ -17,8 +17,8 @@ import { ReviewSurface } from './ReviewSurface'
 const reviewer = { approver: 'iwata', display_name: null, token: 'the-token', certificate: null }
 const HASH = `sha256:${'0'.repeat(64)}`
 
-/** A page of format 2: the root rests on a leaf and is argued against by a doubt. */
-function format2(): Snapshot {
+/** A page: the root rests on a leaf and is argued against by a doubt. */
+function basePage(): Snapshot {
   const page = snapshot([
     node('root', { mode: 'objective', root: true }),
     node('leaf', { mode: 'fiat' }),
@@ -191,7 +191,7 @@ function where(): string {
 
 afterEach(() => vi.unstubAllGlobals())
 
-describe('the review of a project of format 2', () => {
+describe('the review of a project', () => {
   test.each([
     ['pro', ['Accept', 'Place hold', 'Abstain', 'Raise defeater']],
     ['con_without_shape', ['Place hold', 'Abstain', 'Answer defeater']],
@@ -199,7 +199,7 @@ describe('the review of a project of format 2', () => {
     ['pro_without_evidence', ['Place hold', 'Abstain', 'Raise defeater']],
     ['con_without_evidence', ['Place hold', 'Abstain', 'Dismiss', 'Answer defeater']],
   ] as const)('a node in the situation %s offers the words of that situation', (situation, offered) => {
-    const page = format2()
+    const page = basePage()
     find(page, 'leaf').situation = situation
     find(page, 'leaf').side = situation.startsWith('pro') ? 'pro' : 'con'
     renderAt('/review/leaf', page)
@@ -213,7 +213,7 @@ describe('the review of a project of format 2', () => {
   })
 
   test('the header names the side and the status by the words of a review', () => {
-    const page = format2()
+    const page = basePage()
     find(page, 'leaf').status = {
       state: 'blamed',
       reasons: [{ cause: 'on_hold', by: unsigned('sato'), comment: 'no', target: 'fiat:leaf' }],
@@ -235,15 +235,15 @@ describe('the review of a project of format 2', () => {
     // and the one read again before the accept.
     const user = userEvent.setup()
     const fetcher = answer()
-    const first = format2()
+    const first = basePage()
     find(first, 'leaf').holds = [
       hold('sha256:aa', 'sato', 'not given'),
       hold('sha256:bb', 'abe', 'too strong', { same_as_now: true }),
     ]
-    const afterOne = format2()
+    const afterOne = basePage()
     find(afterOne, 'leaf').holds = [hold('sha256:bb', 'abe', 'too strong', { same_as_now: true })]
-    const afterBoth = format2()
-    const readAgain = format2()
+    const afterBoth = basePage()
+    const readAgain = basePage()
     renderAt('/review/leaf', [first, afterOne, afterBoth, readAgain])
 
     // Act: step 1, Accept. Nothing is sent yet.
@@ -296,9 +296,9 @@ describe('the review of a project of format 2', () => {
       fetcher.mockImplementationOnce(() => Promise.resolve(Response.json(body)))
     }
     vi.stubGlobal('fetch', fetcher)
-    const first = format2()
+    const first = basePage()
     find(first, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given', { same_as_now: true })]
-    const afterRelease = format2()
+    const afterRelease = basePage()
     renderAt('/review/leaf', [first, afterRelease, structuredClone(afterRelease)])
 
     // Act
@@ -324,7 +324,7 @@ describe('the review of a project of format 2', () => {
   test('records no accept while a hold is left in place, and says so', async () => {
     const user = userEvent.setup()
     const fetcher = answer()
-    const page = format2()
+    const page = basePage()
     find(page, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given')]
     // The page read again is a new reading of the same project.
     renderAt('/review/leaf', [page, structuredClone(page)])
@@ -339,7 +339,7 @@ describe('the review of a project of format 2', () => {
   test('keeps the comment of a judgement as a draft for the content on screen, until it is recorded', async () => {
     const user = userEvent.setup()
     const fetcher = answer({ outcome: 'recorded', records: ['sha256:hold'] })
-    const page = format2()
+    const page = basePage()
     page.project = 'p'
     renderAt('/review/leaf', page)
     await user.type(screen.getByLabelText('Comment'), 'the source is not cited')
@@ -350,7 +350,7 @@ describe('the review of a project of format 2', () => {
 
     // Not under another content of the target.
     cleanup()
-    const reworded = format2()
+    const reworded = basePage()
     reworded.project = 'p'
     find(reworded, 'leaf').view_hash = `sha256:${'1'.repeat(64)}`
     renderAt('/review/leaf', reworded)
@@ -369,9 +369,9 @@ describe('the review of a project of format 2', () => {
   test('records no accept on a target that is gone by step 5, and says so', async () => {
     const user = userEvent.setup()
     const fetcher = answer()
-    const page = format2()
+    const page = basePage()
     find(page, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given')]
-    const gone = format2()
+    const gone = basePage()
     gone.nodes = gone.nodes.filter((candidate) => candidate.id !== 'leaf')
     renderAt('/review/leaf', [page, gone, structuredClone(gone)])
 
@@ -384,7 +384,7 @@ describe('the review of a project of format 2', () => {
   })
 
   test('a bind whose evidence is not there says so in its heading, and why', () => {
-    const page = format2()
+    const page = basePage()
     const leaf = find(page, 'leaf')
     leaf.mode = 'bind'
     leaf.situation = 'pro_without_evidence'
@@ -404,19 +404,19 @@ describe('the review of a project of format 2', () => {
     expect(none).not.toHaveTextContent('no imported test evidence provides')
 
     // A node whose evidence is there says nothing of it.
-    renderAt('/review/root', format2())
+    renderAt('/review/root', basePage())
     expect(screen.getAllByRole('article').at(-1)!.querySelector('header')).not.toHaveTextContent('Evidence not there')
   })
 
   test('records a dismissal only with its reason', async () => {
     const user = userEvent.setup()
     const fetcher = answer({ outcome: 'recorded', records: ['sha256:new'] })
-    const page = format2()
+    const page = basePage()
     const doubt = find(page, 'doubt')
     doubt.mode = 'bind'
     doubt.situation = 'con_without_evidence'
     doubt.without_evidence = { cause: 'veriq_not_evaluated' }
-    renderAt('/review/doubt', [page, format2()])
+    renderAt('/review/doubt', [page, basePage()])
 
     expect(screen.getByRole('button', { name: 'Dismiss' })).toBeDisabled()
     await user.type(screen.getByLabelText('Comment'), 'the unit was scrapped')
@@ -434,7 +434,7 @@ describe('the review of a project of format 2', () => {
   })
 
   test('a hold placed on a bind whose evidence was not there shows the reference its text was hashed with', () => {
-    const page = format2()
+    const page = basePage()
     page.failing_holds = [
       failing('sha256:held', {
         target: 'bind:gone',
@@ -450,8 +450,8 @@ describe('the review of a project of format 2', () => {
     const user = userEvent.setup()
     // The server names the record it wrote.
     const fetcher = answer({ outcome: 'recorded', records: ['sha256:new'] })
-    const before = format2()
-    const after = format2()
+    const before = basePage()
+    const after = basePage()
     // The page read after the record has the reviewer's own new hold.
     find(after, 'leaf').holds = [hold('sha256:new', 'iwata', 'not shown')]
     renderAt('/review/leaf', [before, after])
@@ -471,7 +471,7 @@ describe('the review of a project of format 2', () => {
   test('an abstain on a hold is recorded about the hold, and names no node', async () => {
     const user = userEvent.setup()
     const fetcher = answer()
-    const page = format2()
+    const page = basePage()
     find(page, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given')]
     renderAt('/review/leaf', page)
 
@@ -487,7 +487,7 @@ describe('the review of a project of format 2', () => {
   test('a target the reviewer has judged offers Change decision, which asks for the reason', async () => {
     const user = userEvent.setup()
     answer()
-    const page = format2()
+    const page = basePage()
     find(page, 'leaf').own = { label: 'accept', comment: 'fine' }
     renderAt('/review/leaf', page)
 
@@ -505,18 +505,18 @@ describe('the review of a project of format 2', () => {
   test('says before and after a release what is left on a defeater that stands', async () => {
     const user = userEvent.setup()
     answer()
-    const page = format2()
+    const page = basePage()
     // Who holds it, and who would were one hold released, as the core says.
     find(page, 'doubt').holds = [
       hold('sha256:aa', 'sato', 'raised', { target: 'fiat:doubt', remaining_holders: [unsigned('abe')] }),
       hold('sha256:bb', 'abe', 'raised too', { target: 'fiat:doubt', remaining_holders: [unsigned('sato')] }),
     ]
     find(page, 'doubt').holders = [unsigned('sato'), unsigned('abe')]
-    const after = format2()
+    const after = basePage()
     find(after, 'doubt').holds = [hold('sha256:bb', 'abe', 'raised too', { target: 'fiat:doubt' })]
     find(after, 'doubt').holders = [unsigned('abe')]
 
-    const none = format2()
+    const none = basePage()
     renderAt('/review/doubt', [page, after, none])
 
     expect(screen.getByText(/2 holds remain on fiat:doubt: by \? sato in inka serve, \? abe in inka serve/)).toBeInTheDocument()
@@ -545,7 +545,7 @@ describe('the review of a project of format 2', () => {
     // Arrange: the page in hand still lists the hold just released.
     const user = userEvent.setup()
     answer()
-    const page = format2()
+    const page = basePage()
     find(page, 'doubt').holds = [
       hold('sha256:aa', 'sato', 'raised', { target: 'fiat:doubt' }),
       hold('sha256:bb', 'abe', 'raised too', { target: 'fiat:doubt' }),
@@ -567,12 +567,12 @@ describe('the review of a project of format 2', () => {
     // and the page read after it lists the hold as released and in force.
     const user = userEvent.setup()
     answer()
-    const page = format2()
+    const page = basePage()
     find(page, 'doubt').holds = [
       hold('sha256:aa', 'sato', 'raised', { target: 'fiat:doubt' }),
       hold('sha256:bb', 'abe', 'raised too', { target: 'fiat:doubt' }),
     ]
-    const after = format2()
+    const after = basePage()
     find(after, 'doubt').holds = [
       hold('sha256:aa', 'sato', 'raised', { target: 'fiat:doubt', released: true, unmet: ['release *'] }),
       hold('sha256:bb', 'abe', 'raised too', { target: 'fiat:doubt', remaining_holders: [unsigned('sato')] }),
@@ -595,7 +595,7 @@ describe('the review of a project of format 2', () => {
   test('a judgement left waiting is dropped when the target is left, and that is said', async () => {
     const user = userEvent.setup()
     answer()
-    const page = format2()
+    const page = basePage()
     find(page, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given')]
     renderAt('/review/leaf', page)
 
@@ -612,9 +612,9 @@ describe('the review of a project of format 2', () => {
   test('starts with a hold that fails the overall result, and goes on to the queue after an abstain', async () => {
     const user = userEvent.setup()
     const fetcher = answer()
-    const page = format2()
+    const page = basePage()
     page.failing_holds = [failing('sha256:ff')]
-    const after = format2()
+    const after = basePage()
     after.failing_holds = [failing('sha256:ff', { abstained: true })]
     renderAt('/review', [page, after])
 
@@ -645,7 +645,7 @@ describe('the review of a project of format 2', () => {
   test('reattaches a hold only to a node the page offers for it', async () => {
     const user = userEvent.setup()
     const fetcher = answer()
-    const page = format2()
+    const page = basePage()
     page.failing_holds = [failing('sha256:ff', { destinations: ['leaf'] })]
     renderAt('/review/hold/sha256%3Aff', page)
 
@@ -669,9 +669,9 @@ describe('the review of a project of format 2', () => {
   test("a hold of the reviewer's own placed before is taken up like any other", async () => {
     const user = userEvent.setup()
     answer({ outcome: 'recorded', records: ['sha256:new'] })
-    const before = format2()
+    const before = basePage()
     find(before, 'leaf').holds = [hold('sha256:old', 'iwata', 'placed last week')]
-    const after = format2()
+    const after = basePage()
     find(after, 'leaf').holds = [
       hold('sha256:old', 'iwata', 'placed last week'),
       hold('sha256:new', 'iwata', 'not shown'),
@@ -689,11 +689,11 @@ describe('the review of a project of format 2', () => {
   test('goes on to the queue after a release that does not end a failing hold, which stays listed', async () => {
     const user = userEvent.setup()
     const fetcher = answer()
-    const page = format2()
+    const page = basePage()
     page.failing_holds = [failing('sha256:ff')]
     // The release is recorded and does not meet the `release` rule on the
     // hold: the hold still fails the overall result.
-    const after = format2()
+    const after = basePage()
     after.failing_holds = [failing('sha256:ff', { released: true, unmet: ['release *'] })]
     renderAt('/review', [page, after])
     expect(where()).toBe('/review/hold/sha256%3Aff')
@@ -719,7 +719,7 @@ describe('the review of a project of format 2', () => {
   })
 
   test('a failing hold the reviewer released without ending it is not asked about on a later page read', () => {
-    const page = format2()
+    const page = basePage()
     page.failing_holds = [
       failing('sha256:ff', { released: true, unmet: ['release *'] }),
       failing('sha256:gg', { comment: 'too weak' }),
@@ -739,9 +739,9 @@ describe('the review of a project of format 2', () => {
     // first; while the second is on screen, a page read on the window coming
     // back says they released it elsewhere, without ending it.
     const user = userEvent.setup()
-    const page = format2()
+    const page = basePage()
     page.failing_holds = [failing('sha256:ff'), failing('sha256:gg'), failing('sha256:hh')]
-    const refreshed = format2()
+    const refreshed = basePage()
     refreshed.failing_holds = [
       failing('sha256:ff'),
       failing('sha256:gg', { released: true, unmet: ['release *'] }),
@@ -765,7 +765,7 @@ describe('the review of a project of format 2', () => {
   })
 
   test('a hold the reviewer released without ending it, opened, still takes its operations and says so', () => {
-    const page = format2()
+    const page = basePage()
     page.failing_holds = [failing('sha256:ff', { released: true, unmet: ['release *'] })]
     renderAt('/review/hold/sha256%3Aff', page)
 
@@ -780,7 +780,7 @@ describe('the review of a project of format 2', () => {
   test('a comment typed for a release goes with the hold to a reattachment, and back', async () => {
     const user = userEvent.setup()
     answer()
-    const page = format2()
+    const page = basePage()
     page.failing_holds = [failing('sha256:ff')]
     renderAt('/review/hold/sha256%3Aff', page)
 
@@ -793,7 +793,7 @@ describe('the review of a project of format 2', () => {
   })
 
   test('says under a hold that fails the overall result each release of it the policy leaves out', () => {
-    const page = format2()
+    const page = basePage()
     page.failing_holds = [failing('sha256:ff')]
     page.left_out = [
       {
@@ -814,7 +814,7 @@ describe('the review of a project of format 2', () => {
   })
 
   test('leaves a release left out of a failing hold still in force on a node to the panel of that node', () => {
-    const page = format2()
+    const page = basePage()
     page.failing_holds = [failing('sha256:ff', { in_force_on: ['leaf'], lost_at: ['gone'] })]
     page.left_out = [
       {
@@ -833,7 +833,7 @@ describe('the review of a project of format 2', () => {
   })
 
   test('a hold the reviewer abstained on, opened, still takes its operations and says so', () => {
-    const page = format2()
+    const page = basePage()
     page.failing_holds = [failing('sha256:ff', { abstained: true })]
     renderAt('/review/hold/sha256%3Aff', page)
 
@@ -847,9 +847,9 @@ describe('the review of a project of format 2', () => {
     // Arrange: the leaf leaves the walk once its hold is released.
     const user = userEvent.setup()
     const fetcher = answer()
-    const first = format2()
+    const first = basePage()
     find(first, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given')]
-    const afterRelease = format2()
+    const afterRelease = basePage()
     afterRelease.queue = { walk: ['doubt', 'root'], groups: [{ state: 'not_accepted', targets: ['doubt', 'root'] }] }
     renderAt('/review', [first, afterRelease, structuredClone(afterRelease)])
     await waitFor(() => expect(where()).toBe('/review/leaf'))
@@ -876,9 +876,9 @@ describe('the review of a project of format 2', () => {
     // Arrange
     const user = userEvent.setup()
     const fetcher = answers({ outcome: 'recorded' }, refusal)
-    const first = format2()
+    const first = basePage()
     find(first, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given')]
-    const afterRelease = format2()
+    const afterRelease = basePage()
     renderAt('/review/leaf', [first, afterRelease, structuredClone(afterRelease)])
 
     // Act
@@ -906,7 +906,7 @@ describe('the review of a project of format 2', () => {
     // answer held back.
     const user = userEvent.setup()
     const { fetcher, answer: letThrough } = heldAnswer()
-    const page = format2()
+    const page = basePage()
     renderAt('/review/leaf', [page, structuredClone(page)])
     await user.click(screen.getByRole('button', { name: 'Accept' }))
     await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1))
@@ -926,7 +926,7 @@ describe('the review of a project of format 2', () => {
   test('moves nobody on when a write about a hold finishes after its screen was left', async () => {
     const user = userEvent.setup()
     const { answer: letThrough } = heldAnswer()
-    const page = format2()
+    const page = basePage()
     page.failing_holds = [failing('sha256:ff')]
     renderAt('/review/hold/sha256%3Aff', page)
     await user.click(screen.getByRole('button', { name: 'Abstain' }))
@@ -944,7 +944,7 @@ describe('the review of a project of format 2', () => {
   test('goes through the holds that fail the overall result in order, and on to the first target', async () => {
     const user = userEvent.setup()
     answer()
-    const page = format2()
+    const page = basePage()
     page.failing_holds = [failing('sha256:ff'), failing('sha256:gg', { comment: 'too weak' })]
     renderAt('/review', page)
     await waitFor(() => expect(where()).toBe('/review/hold/sha256%3Aff'))
@@ -962,7 +962,7 @@ describe('the review of a project of format 2', () => {
     // Arrange
     const user = userEvent.setup()
     const fetcher = answers(NEEDS_REASON, { outcome: 'recorded' })
-    const page = format2()
+    const page = basePage()
     page.failing_holds = [failing('sha256:ff', { by: unsigned('iwata') })]
     renderAt('/review/hold/sha256%3Aff', page)
 
@@ -995,7 +995,7 @@ describe('the review of a project of format 2', () => {
           }),
       )
     vi.stubGlobal('fetch', fetcher)
-    const page = format2()
+    const page = basePage()
     page.failing_holds = [failing('sha256:ff', { by: unsigned('iwata') })]
     renderAt('/review/hold/sha256%3Aff', page)
     await user.click(screen.getByRole('button', { name: 'Abstain' }))
@@ -1020,7 +1020,7 @@ describe('the review of a project of format 2', () => {
   test('records nothing more about a hold when the reason asked for is not given', async () => {
     const user = userEvent.setup()
     const fetcher = answers(NEEDS_REASON)
-    const page = format2()
+    const page = basePage()
     page.failing_holds = [failing('sha256:ff', { by: unsigned('iwata') })]
     renderAt('/review/hold/sha256%3Aff', page)
 
@@ -1039,7 +1039,7 @@ describe('the review of a project of format 2', () => {
     const user = userEvent.setup()
     const fetcher = answer()
     const EDITED = `sha256:${'1'.repeat(64)}`
-    const page = format2()
+    const page = basePage()
     page.failing_holds = [failing('sha256:ff', { destinations: ['leaf', 'root'] })]
     const edited = structuredClone(page)
     find(edited, 'leaf').view_hash = EDITED
@@ -1074,7 +1074,7 @@ describe('the review of a project of format 2', () => {
   test('drops the choice of a node to reattach to once the node is no longer offered', async () => {
     const user = userEvent.setup()
     answer()
-    const page = format2()
+    const page = basePage()
     page.failing_holds = [failing('sha256:ff', { destinations: ['leaf', 'root'] })]
     const moved = structuredClone(page)
     moved.failing_holds = [failing('sha256:ff', { destinations: ['root'] })]
@@ -1094,7 +1094,7 @@ describe('the review of a project of format 2', () => {
   test.each(PAYLOADS)('shows %s as text when the choice of a node to reattach to is dropped', async (_name, payload) => {
     const user = userEvent.setup()
     answer()
-    const page = format2()
+    const page = basePage()
     page.nodes.push(snapshot([node(payload, { mode: 'fiat' })]).nodes[0]!)
     find(page, payload).side = 'pro'
     page.failing_holds = [failing('sha256:ff', { destinations: [payload] })]
@@ -1115,9 +1115,9 @@ describe('the review of a project of format 2', () => {
     // Arrange: the release is recorded; the reading of step 5 fails.
     const user = userEvent.setup()
     const fetcher = answer()
-    const first = format2()
+    const first = basePage()
     find(first, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given')]
-    const afterRelease = format2()
+    const afterRelease = basePage()
     renderAt('/review/leaf', [first, afterRelease, FAILS])
 
     // Act
@@ -1140,9 +1140,9 @@ describe('the review of a project of format 2', () => {
       .mockImplementationOnce(() => Promise.resolve(Response.json({ outcome: 'recorded' })))
       .mockImplementation(() => new Promise(() => {}))
     vi.stubGlobal('fetch', fetcher)
-    const first = format2()
+    const first = basePage()
     find(first, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given')]
-    const afterRelease = format2()
+    const afterRelease = basePage()
     renderAt('/review/leaf', [first, afterRelease, structuredClone(afterRelease)])
     await user.click(screen.getByRole('button', { name: 'Accept' }))
     await user.type(screen.getByLabelText('Comment'), 'given')
@@ -1164,19 +1164,19 @@ describe('the review of a project of format 2', () => {
   })
 
   test('each side has a background of its own, and the word in the header says it', () => {
-    renderAt('/review/doubt', format2())
+    renderAt('/review/doubt', basePage())
     const con = screen.getByRole('article')
     expect(con).toHaveClass('local--side-con')
     expect(con.querySelector('header')).toHaveTextContent('con')
 
-    renderAt('/review/leaf', format2())
+    renderAt('/review/leaf', basePage())
     const pro = screen.getAllByRole('article')[1]!
     expect(pro).toHaveClass('local--side-pro')
     expect(pro).not.toHaveClass('local--side-con')
   })
 
   test('the defeaters a node lists are set apart and say whether each still stands', () => {
-    renderAt('/review/root', format2())
+    renderAt('/review/root', basePage())
 
     const listed = screen.getByRole('list', { name: 'defeaters' })
     expect(listed).toHaveTextContent('Defeater standing')
@@ -1187,7 +1187,7 @@ describe('the review of a project of format 2', () => {
     // jsdom lays nothing out: what is held here is the state the narrow
     // layout draws from; the layout itself is the browser tests'.
     const user = userEvent.setup()
-    renderAt('/review/leaf', format2())
+    renderAt('/review/leaf', basePage())
     const surface = screen.getByRole('region', { name: 'Review target' }).parentElement!
     const open = screen.getByRole('button', { name: 'Queue and nodes' })
     expect(surface).not.toHaveClass('is-drawer-open')
@@ -1210,7 +1210,7 @@ describe('the review of a project of format 2', () => {
 
   test('the drawer takes the keyboard when it opens, gives it back when it closes, and closes on the entry shown', async () => {
     const user = userEvent.setup()
-    renderAt('/review/leaf', format2())
+    renderAt('/review/leaf', basePage())
     const surface = screen.getByRole('region', { name: 'Review target' }).parentElement!
     const open = screen.getByRole('button', { name: 'Queue and nodes' })
 
@@ -1248,7 +1248,7 @@ describe('the review of a project of format 2', () => {
       removeEventListener: () => {},
     }))
     const user = userEvent.setup()
-    const page = format2()
+    const page = basePage()
     find(page, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given', { same_as_now: true, text: null })]
     renderAt('/review/leaf', page)
 
@@ -1272,7 +1272,7 @@ describe('the review of a project of format 2', () => {
       removeEventListener: () => {},
     }))
     const user = userEvent.setup()
-    const page = format2()
+    const page = basePage()
     find(page, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given', { same_as_now: true })]
     renderAt('/review/leaf', page)
     expect(screen.getByRole('article')).toBeVisible()
@@ -1303,7 +1303,7 @@ describe('the review of a project of format 2', () => {
       removeEventListener: () => {},
     }))
     const user = userEvent.setup()
-    const page = format2()
+    const page = basePage()
     find(page, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given'), hold('sha256:bb', 'abe', 'not checked')]
     find(page, 'root').holds = [hold('sha256:cc', 'sato', 'too strong', { target: 'objective:root' })]
     renderAt('/review/leaf', page)
@@ -1328,7 +1328,7 @@ describe('the review of a project of format 2', () => {
 
   test('only the row of buttons of the step on screen is the one kept at the bottom edge', async () => {
     const user = userEvent.setup()
-    const page = format2()
+    const page = basePage()
     find(page, 'leaf').own = { label: 'accept', comment: 'fine' }
     renderAt('/review/leaf', page)
     const rows = () => document.querySelectorAll('.decision__actions--step')
@@ -1352,7 +1352,7 @@ describe('the review of a project of format 2', () => {
   })
 
   test('a node on neither side says so in its heading', () => {
-    const page = format2()
+    const page = basePage()
     find(page, 'leaf').side = null
     delete find(page, 'leaf').situation
     renderAt('/review/leaf', page)
@@ -1361,7 +1361,7 @@ describe('the review of a project of format 2', () => {
   })
 
   test('a lost branch is named as a hold that fails the overall result', () => {
-    const page = format2()
+    const page = basePage()
     page.failing_holds = [failing('sha256:ff', { without_target: false, in_force_on: ['leaf'], lost_at: ['gone'] })]
     renderAt('/review/hold/sha256%3Aff', page)
 
@@ -1370,7 +1370,7 @@ describe('the review of a project of format 2', () => {
   })
 
   test('a read-only server shows everything, says why it offers nothing, and offers nothing', () => {
-    const page = format2()
+    const page = basePage()
     find(page, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given')]
     page.failing_holds = [failing('sha256:ff')]
     renderAt('/review/leaf', page, false)
@@ -1382,7 +1382,7 @@ describe('the review of a project of format 2', () => {
   })
 
   test('says which defeaters are not registered', () => {
-    const page = format2()
+    const page = basePage()
     page.unregistered = ['doubt']
     renderAt('/review/leaf', page)
 
@@ -1390,7 +1390,7 @@ describe('the review of a project of format 2', () => {
   })
 
   test('says which places a hold does not reach, and what covers them', () => {
-    const page = format2()
+    const page = basePage()
     page.uncovered = [{ hold: 'sha256:aa', node: 'fiat:twin', listers: ['structure:right'] }]
     // A read-only server: a recording one covers them as it starts.
     renderAt('/review/leaf', page, false)
@@ -1400,12 +1400,12 @@ describe('the review of a project of format 2', () => {
     expect(note).toHaveTextContent('hold sha256:aa does not cover fiat:twin under structure:right')
 
     // A second page, without the key, adds no notice of its own.
-    renderAt('/review/leaf', format2(), false)
+    renderAt('/review/leaf', basePage(), false)
     expect(screen.queryAllByRole('note', { name: 'Places a hold does not reach' })).toHaveLength(1)
   })
 
   test('says which places no session can cover, and does not promise to cover them', () => {
-    const page = format2()
+    const page = basePage()
     page.uncovered = [
       { hold: 'sha256:aa', node: 'fiat:twin', listers: ['structure:right'] },
       { hold: 'sha256:bb', node: 'fiat:leaf', listers: ['structure:right'], text_not_stored: true },
@@ -1425,7 +1425,7 @@ describe('the review of a project of format 2', () => {
   })
 
   test('promises no session when no place can be covered by one', () => {
-    const page = format2()
+    const page = basePage()
     page.uncovered = [{ hold: 'sha256:bb', node: 'fiat:leaf', listers: ['structure:right'], text_not_stored: true }]
     renderAt('/review/leaf', page, false)
 
@@ -1435,7 +1435,7 @@ describe('the review of a project of format 2', () => {
   })
 
   test.each(PAYLOADS)('shows %s as text in the places a hold does not reach', (_name, payload) => {
-    const page = format2()
+    const page = basePage()
     page.uncovered = [
       { hold: payload, node: payload, listers: [payload, payload] },
       { hold: payload, node: payload, listers: [payload], text_not_stored: true },
@@ -1448,7 +1448,7 @@ describe('the review of a project of format 2', () => {
   })
 
   test('shows what changed since the reviewer accepted, line by line, below the local view', () => {
-    const page = format2()
+    const page = basePage()
     find(page, 'leaf').changed_since_accepted = {
       description: {
         before: 'one\ntwo',
@@ -1480,8 +1480,8 @@ describe('the review of a project of format 2', () => {
     expect(view.compareDocumentPosition(changed) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
-  test.each(PAYLOADS)('shows %s as text wherever a review of format 2 puts it', (_name, payload) => {
-    const page = format2()
+  test.each(PAYLOADS)('shows %s as text wherever a review puts it', (_name, payload) => {
+    const page = basePage()
     page.unregistered = [payload]
     const leaf = find(page, 'leaf')
     leaf.own = { label: 'accept', comment: payload }
@@ -1507,7 +1507,7 @@ describe('the review of a project of format 2', () => {
     expect(main.textContent).toContain(payload.split('\n')[0])
 
     // And on the screen of a hold that fails the overall result.
-    const other = format2()
+    const other = basePage()
     other.failing_holds = [
       failing(payload, { by: signed(payload, payload), target: payload, comment: payload, text: stored(payload), lost_at: [payload] }),
     ]

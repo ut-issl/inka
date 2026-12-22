@@ -4,7 +4,7 @@ import type { HoldData } from '../generated/HoldData'
 import type { Judge } from '../generated/Judge'
 import type { NodeData } from '../generated/NodeData'
 import { node, signed, snapshot, unsigned } from '../test/factory'
-import { holdNotes, remainingAfter, remainingHolds, statusName } from './format2'
+import { holdNotes, remainingAfter, remainingHolds, statusName } from './review'
 import { groupHeading, reviewLabel } from './wording'
 
 /** A defeater that stands with `holds` in force on it, held, as the core says, by `holders`. */

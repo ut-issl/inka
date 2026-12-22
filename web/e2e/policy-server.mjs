@@ -1,8 +1,8 @@
 /**
  * Starts the `inka serve` the tests of the policy page run against: one that
  * records unsigned, on a throwaway copy of `e2e/fixtures/policy`, so that
- * nothing a test decides is ever written into the repository. The fixture is
- * of format 3 and has a policy no one has accepted.
+ * nothing a test decides is ever written into the repository. The fixture
+ * has a policy no one has accepted.
  */
 
 import { spawn } from 'node:child_process'

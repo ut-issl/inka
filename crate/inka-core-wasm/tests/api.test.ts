@@ -171,9 +171,9 @@ test("a version replaced that is not a choice, and a request that is not a decis
   expect(() => core.decideOnPart(aocs(), "e2e", request, "2026-12-15T09:00:00Z")).toThrow(TypeError);
 });
 
-test("a project of format 2 has no policy to review, and takes no record on a part", () => {
+test("a project without a policy has no policy to review, and takes no record on a part", () => {
   const sentence = "the project has no policy: a part of the policy is recorded on in format 3 only";
-  const files = filesOf(join(repository, "web/e2e/fixtures/format-2"));
+  const files = filesOf(join(repository, "web/e2e/fixtures/holds"));
   const onPart = JSON.stringify({
     version: `sha256:${"0".repeat(64)}`,
     replaced: { kind: "no_version" },

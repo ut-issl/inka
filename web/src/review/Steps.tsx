@@ -35,7 +35,7 @@ import {
   stoppingHolds,
   targetOf,
   type Judgement,
-} from '../model/format2'
+} from '../model/review'
 import { previewText } from '../model/session'
 import { person, reviewDetail } from '../model/wording'
 import { neutralize } from '../text/neutralize'

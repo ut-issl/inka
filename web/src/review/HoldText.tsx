@@ -13,7 +13,7 @@ import type { HoldData } from '../generated/HoldData'
 import type { StoredEntry } from '../generated/StoredEntry'
 import type { StoredView } from '../generated/StoredView'
 import { Description } from '../components/Description'
-import { EVIDENCE_NOT_THERE, holdLine, holdNotes } from '../model/format2'
+import { EVIDENCE_NOT_THERE, holdLine, holdNotes } from '../model/review'
 import { neutralize } from '../text/neutralize'
 
 /** Who placed `hold`, on what and why, and the text it was placed on. */

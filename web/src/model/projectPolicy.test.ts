@@ -57,7 +57,7 @@ const ARGUMENT =
   'fiat cell {\n    ```\n    the cell is charged\n    ```\n}\n'
 const POLICY = 'role lead { alice }\n\naccept fiat * {\n    require: role(lead)\n}\n'
 
-/** A project of format 3 whose policy no one has accepted; without `policy`, one that names none. */
+/** A project whose policy no one has accepted; without `policy`, one that names none. */
 function project(policy: string | null = POLICY): Map<string, Uint8Array> {
   // Bytes of this realm's `Uint8Array`, which is the one the core checks for.
   const bytes = (text: string) => new Uint8Array(Buffer.from(text, 'utf8'))

@@ -2,7 +2,7 @@
 
 import type { ReviewState } from '../generated/ReviewState'
 import type { Status } from '../generated/Status'
-import { statusName } from '../model/format2'
+import { statusName } from '../model/review'
 import { reviewLabel } from '../model/wording'
 
 /**

@@ -112,16 +112,16 @@ function repositoryOf(name: string): Repository {
 }
 
 /**
- * `format-2` with a defeater no record registers, as the native fixture
- * `format-2-new-defeater` is: a session that starts on it registers the
+ * `holds` with a defeater no record registers, as the native fixture
+ * `holds-new-defeater` is: a session that starts on it registers the
  * defeater, so the start writes records.
  */
 function repositoryWithNewDefeater(): Repository {
-  const files = filesUnder(join(repository, 'web/e2e/fixtures/format-2'))
+  const files = filesUnder(join(repository, 'web/e2e/fixtures/holds'))
   const path = 'argument/review.inka'
   const text = new TextDecoder().decode(files.get(path))
   const more = `${text.replace('defeaters: doubt\n', 'defeaters: doubt, worry\n')}\nfiat worry {\n    \`\`\`\n    The ground may not last.\n    \`\`\`\n}\n`
-  if (more === text) throw new Error('the root of format-2 has one defeater')
+  if (more === text) throw new Error('the root of holds has one defeater')
   files.set(path, new TextEncoder().encode(more))
   const made = new Repository()
   made.commitFiles('main', files)

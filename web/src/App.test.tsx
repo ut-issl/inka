@@ -174,7 +174,7 @@ describe('App', () => {
     expect(screen.queryByRole('status', { name: 'The policy is not accepted' })).toBeNull()
   })
 
-  test('says in one line that a page of format 2 could not be read again, until it is', async () => {
+  test('says in one line that a page could not be read again, until it is', async () => {
     // Arrange: read once, then the server cannot be reached, then it can.
     const built = snapshot([node('a', { mode: 'objective', root: true })])
     built.nodes[0]!.side = 'pro'
@@ -206,7 +206,7 @@ describe('App', () => {
     await waitFor(() => expect(screen.queryByText(/could not be read again/)).not.toBeInTheDocument())
   })
 
-  test('opens the walk of format 2 on a failing hold once the server says who records, also when it says so late', async () => {
+  test('opens the walk on a failing hold once the server says who records, also when it says so late', async () => {
     // Arrange: a page with a hold that fails the overall result, read
     // before the session answers.
     window.location.hash = ''
