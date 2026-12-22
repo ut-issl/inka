@@ -65,7 +65,7 @@ npm test        # pkg-test/ with the golden replays, then vitest
 
 The package is built with `--target web`, which a bundler such as Vite loads and Node loads through `initSync`, so
 one build serves both. `npm test` builds `pkg-test/` with the features `golden`, which adds the exports
-`replayHashV2`, `replayRecordV2`, `replayHashV3`, `replayRecordV3` and `replayPolicyV1` for the tests only, and
+`replayHashV3`, `replayRecordV3` and `replayPolicyV1` for the tests only, and
 `test-issuer`, which trusts the test issuer keys beside the shipped ones so that a session signing under a test
 certificate is compared.
 
@@ -78,9 +78,9 @@ The vitest suites (`tests/`):
   `tests/native/`. Beside the fixtures it makes
   `format-2-new-defeater`, `format-2` with a defeater no record registers, so that a start places a hold. The Wasm
   build is handed the same files and requests and must answer the same bytes.
-- `golden.test.ts`: every vector of `tests/golden/hash/v2`, `tests/golden/record/v2`, `tests/golden/hash/v3`,
-  `tests/golden/record/v3` and `tests/golden/policy/v1` replays under the Wasm build, through the replays the native
-  build runs too (`inka_core::golden`).
+- `golden.test.ts`: every vector of `tests/golden/hash/v3`, `tests/golden/record/v3` and `tests/golden/policy/v1`
+  replays under the Wasm build, through the replays the native build runs too (`inka_core::golden`). The vectors of
+  v1 and v2 are not replayed: those layouts are no longer computed.
 - `api.test.ts`: what is refused.
 - `outside.test.ts`: a key imported into Node's WebCrypto signs the drafts of the signing session, and the records
   `recordWithSignature` makes are those the native build writes with the key itself (`decide-keyed`), byte for byte;

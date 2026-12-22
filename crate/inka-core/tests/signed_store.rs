@@ -13,7 +13,8 @@ use inka_core::graph::Side;
 use inka_core::hash::LocalView;
 use inka_core::identity::{Issuers, SignatureError, test_issuer};
 use inka_core::record::Timestamp;
-use inka_core::record::v2::{Frontend, Record, RecordFields};
+use inka_core::record::v2::{Frontend, Record};
+use inka_core::record::v3::NodeFields;
 use inka_core::records::{self, Records, StoreError};
 use inka_core::review::{self, DecideError, Expected, Operation, Raise, Reviewer};
 use inka_core::storage::{EntryKind, InMemory, ReadText};
@@ -87,7 +88,7 @@ fn apply(
 ) -> Result<Records, DecideError> {
     let reading = reading_of(storage);
     let argument = argument(&reading);
-    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
+    let store = records::store_dir(Path::new(PROJECT));
     let reviewer = Reviewer {
         storage: &reading,
         records_dir: &store,
@@ -129,17 +130,17 @@ fn signed_accept(storage: &InMemory) -> Record {
     };
     let written = written.into_nodes().remove(0);
     test_issuer::signed(
-        common::of_v3(RecordFields {
-            approver: "carol".to_owned(),
+        NodeFields {
+            reviewer: "carol".to_owned(),
             ..fields_of(&written)
-        }),
+        },
         "1001",
         1,
     )
 }
 
-fn fields_of(record: &Record) -> RecordFields {
-    RecordFields {
+fn fields_of(record: &Record) -> NodeFields {
+    NodeFields {
         target: record.target().clone(),
         view_hash: record.view_hash(),
         side: record.side(),
@@ -148,10 +149,10 @@ fn fields_of(record: &Record) -> RecordFields {
         re: record.re(),
         ancestors: record.ancestors().to_vec(),
         tags: record.tags().to_vec(),
-        approver: record.approver().to_owned(),
+        reviewer: record.approver().to_owned(),
         timestamp: record.timestamp().clone(),
         // Empty for a record that names no phase: see `common::of_v3`.
-        phase: record.phase().unwrap_or_default().to_owned(),
+        phase: record.phase().map(str::to_owned),
         until: record.until().map(str::to_owned),
         policy_hash: record.policy_hash().map(str::to_owned),
         frontend: record.frontend(),
@@ -161,11 +162,11 @@ fn fields_of(record: &Record) -> RecordFields {
 
 /// `record` with a comment added after it was signed.
 fn tampered(record: &Record) -> Record {
-    Record::new_v3(common::of_v3(RecordFields {
+    Record::new_v3(NodeFields {
         comment: Some("added afterwards".to_owned()),
         signature: record.signature().cloned(),
         ..fields_of(record)
-    }))
+    })
     .expect("a valid record")
 }
 
@@ -247,7 +248,7 @@ fn a_store_with_a_signed_record_is_read_under_the_issuer_keys_given() {
         // Recorded where the test issuer keys are.
         let trusted = apply(&storage, "bob", operation, &test_issuer::issuers(), second);
         assert!(
-            matches!(trusted, Ok(Records::V3 { .. })),
+            matches!(trusted, Ok(Records { .. })),
             "{shown}: {trusted:?}"
         );
         assert_ne!(everything(&storage), before, "{shown}");

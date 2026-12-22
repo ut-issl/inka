@@ -1,38 +1,33 @@
-//! Tags written twice on one block, which a project of format 3 rejects.
+//! Tags written twice on one block, which a project rejects.
 //!
-//! In format 3 the tags of a node are part of its hash v3, as a list sorted
+//! The tags of a node are part of its hash v3, as a list sorted
 //! bytewise. A policy reads the tags of a node as a set, so `#eps #eps` asks
 //! of a node what `#eps` does; were both accepted, the two spellings would
 //! still be two contracts with two hashes. `inka check` rejects the
-//! repetition instead, so the hash never sees one. Format 2 hashes no tag
-//! and keeps accepting it.
+//! repetition instead, so the hash never sees one.
 
 use std::collections::HashSet;
 
 use crate::ast::Block;
 use crate::interpolate::RenderedDescription;
-use crate::manifest::Format;
 use crate::source::Error;
 
 /// One error per tag a block writes again, anchored at the repetition, in
-/// block order; none in a project of `format` 2.
+/// block order.
 #[must_use]
-pub fn check(blocks: &[Block<RenderedDescription>], format: Format) -> Vec<Error> {
-    match format {
-        Format::V2 => Vec::new(),
-        Format::V3 => blocks
-            .iter()
-            .flat_map(|block| {
-                let mut seen = HashSet::new();
-                block
-                    .common()
-                    .tags
-                    .iter()
-                    .filter(move |tag| !seen.insert(tag.value.as_str()))
-                    .map(|tag| Error::new(tag.span, format!("duplicate tag `#{}`", tag.value)))
-            })
-            .collect(),
-    }
+pub fn check(blocks: &[Block<RenderedDescription>]) -> Vec<Error> {
+    blocks
+        .iter()
+        .flat_map(|block| {
+            let mut seen = HashSet::new();
+            block
+                .common()
+                .tags
+                .iter()
+                .filter(move |tag| !seen.insert(tag.value.as_str()))
+                .map(|tag| Error::new(tag.span, format!("duplicate tag `#{}`", tag.value)))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -99,7 +94,7 @@ fiat once #eps #safety {
         let blocks = blocks(SOURCE);
 
         // Act
-        let errors = check(&blocks, Format::V3);
+        let errors = check(&blocks);
 
         // Assert: every occurrence after the first, each at its own place;
         // the same tag on two blocks is no repetition.
@@ -123,17 +118,5 @@ fiat once #eps #safety {
             .map(|error| error.span.expect("anchored").start)
             .collect();
         assert_eq!(starts, [at("#eps", 1), at("#safety", 1), at("#eps", 2)]);
-    }
-
-    #[test]
-    fn a_repeated_tag_is_not_reported_in_format_2() {
-        // Arrange
-        let blocks = blocks(SOURCE);
-
-        // Act
-        let errors = check(&blocks, Format::V2);
-
-        // Assert
-        assert_eq!(errors, [] as [Error; 0]);
     }
 }

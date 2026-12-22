@@ -323,7 +323,6 @@ mod tests {
                 },
             ],
             roots: vec!["root".to_owned()],
-            format: inka_core::manifest::Format::V2,
             declared_at: std::collections::BTreeMap::new(),
         }
     }
@@ -574,7 +573,6 @@ mod tests {
     fn a_project_of_format_2_keys_the_list_comments_by_the_names_it_writes() {
         // Arrange: the comments on both list properties of the objective.
         let mut view = view();
-        view.format = inka_core::manifest::Format::V2;
         view.nodes[0]
             .comments
             .properties

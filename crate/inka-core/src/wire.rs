@@ -112,7 +112,7 @@ pub struct Snapshot {
     pub policy_not_formal: Option<NotFormal>,
     /// The hash of the version of the policy in the file: the page then
     /// offers the review of its parts ([`PolicyPage`]). `None`, and left
-    /// out of the JSON, without a policy, and in a project of format 2.
+    /// out of the JSON, without a policy.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub policy_version: Option<String>,
@@ -989,10 +989,10 @@ pub fn decide_in<S: Storage>(
     let Ok(argument) = load_argument_with(project_dir, storage) else {
         return refused("the project does not check; nothing can be decided on it".to_owned());
     };
-    let records_dir = records::store_dir(project_dir, argument.view.format);
+    let records_dir = records::store_dir(project_dir);
     // Read for the state: a decision is conditional on the records it was
     // made beside, whoever wrote them.
-    if let Err(error) = review::check_store(&records_dir, argument.view.format, storage, issuers) {
+    if let Err(error) = review::check_store(&records_dir, storage, issuers) {
         return refused(error.to_string());
     }
     // The write is conditional on the state as these reads left it. A
@@ -1167,8 +1167,8 @@ pub fn policy_page_with(
     if argument.policy_canonical.is_none() {
         return unavailable(ReviewError::NoPolicy.to_string());
     }
-    let store = records::store_dir(project_dir, argument.view.format);
-    let loaded = match records::load_with(&store, argument.view.format, reader, issuers) {
+    let store = records::store_dir(project_dir);
+    let loaded = match records::load_with(&store, reader, issuers) {
         Ok(loaded) => loaded,
         Err(error) => return unavailable(error.to_string()),
     };
@@ -1265,8 +1265,8 @@ pub fn decide_on_part_in<S: Storage>(
     if policy.version.to_string() != version {
         return DecisionResponse::Changed;
     }
-    let records_dir = records::store_dir(project_dir, argument.view.format);
-    if let Err(error) = review::check_store(&records_dir, argument.view.format, storage, issuers) {
+    let records_dir = records::store_dir(project_dir);
+    if let Err(error) = review::check_store(&records_dir, storage, issuers) {
         return refused(error.to_string());
     }
     // As in `decide_in`: the write is conditional on the state as these
@@ -1276,11 +1276,10 @@ pub fn decide_on_part_in<S: Storage>(
     // the request states is not read: a release of a hold on a formal
     // version is not refused for a choice nothing reads. Whether it is
     // formal is read from the store as the decision reads it.
-    let formal =
-        match records::load_to_record_with(&records_dir, argument.view.format, storage, issuers) {
-            Ok(loaded) => Formality::of_canonical(policy, &loaded).is_formal(policy.version),
-            Err(error) => return refused(error.to_string()),
-        };
+    let formal = match records::load_to_record_with(&records_dir, storage, issuers) {
+        Ok(loaded) => Formality::of_canonical(policy, &loaded).is_formal(policy.version),
+        Err(error) => return refused(error.to_string()),
+    };
     let replaced = if formal {
         Replaced::None
     } else {
@@ -1548,7 +1547,7 @@ pub fn page_with(
             });
         }
     };
-    let store = records::store_dir(project_dir, argument.view.format);
+    let store = records::store_dir(project_dir);
     match review::page_for(&argument, &store, reader, reviewer, issuers) {
         Ok(mut page) => {
             if *choice != QueueChoice::default() {
@@ -2854,7 +2853,6 @@ mod tests {
         );
         let records = crate::records::load(
             &dir.path().join(crate::records::RECORDS_DIR),
-            crate::manifest::Format::V3,
             crate::identity::Issuers::shipped(),
         )
         .expect("the store reads")
@@ -2925,7 +2923,6 @@ mod tests {
             assert_eq!(*defeaters, None);
             let stored = crate::records::load(
                 &dir.path().join(crate::records::RECORDS_DIR),
-                crate::manifest::Format::V3,
                 crate::identity::Issuers::shipped(),
             )
             .expect("the store reads");
@@ -2933,7 +2930,6 @@ mod tests {
                 panic!("one record on a node: {stored:?}");
             };
             assert_eq!(*records, [record.id().to_string()]);
-            assert_eq!(record.version(), 3);
             assert_eq!(record.policy_hash(), Some(version.to_string().as_str()));
             assert_eq!(record.phase(), phase);
             let line = fs::read_to_string(dir.path().join("records/iwata.jsonl"))

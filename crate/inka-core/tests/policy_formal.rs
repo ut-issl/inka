@@ -1742,11 +1742,7 @@ fn a_record_that_names_a_formal_version_in_uppercase_hex_keeps_its_role() {
     // written here as she made it, but for the spelling of the version.
     let project = founded(FIRST);
     let formal = version(&project);
-    let fields = project
-        .fork()
-        .accept("alice", "cell")
-        .v3_fields()
-        .expect("a record v3");
+    let fields = project.fork().accept("alice", "cell").v3_fields();
     assert_eq!(fields.policy_hash.as_deref(), Some(formal.as_str()));
     let spelled = in_uppercase(&formal);
     let record = Record::new_v3(NodeFields {
@@ -1864,7 +1860,7 @@ fn a_release_made_in_a_role_counts_though_a_later_one_was_made_after_leaving_it(
 
     // Act: a second release of his, which names the version he is no chief
     // in, written past the rules of recording: the hold is ended already.
-    let fields = release.v3_fields().expect("a record v3");
+    let fields = release.v3_fields();
     let later = Record::new_v3(NodeFields {
         policy_hash: Some(left),
         comment: Some("once more".to_owned()),

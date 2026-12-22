@@ -544,8 +544,8 @@ pub fn record_to_sign(line: &str) -> Result<Vec<u8>, JsValue> {
     outside::record_signed_data(&record).map_err(|failure| error(&failure.to_string()))
 }
 
-/// The record on a node `line` holds, in the layout it names: a record v2,
-/// or the record v3 on a node a project of format 3 keeps.
+/// The record on a node `line` holds: the record v3 on a node a project
+/// keeps.
 fn drafted(line: &str) -> Result<Record, JsValue> {
     inka_core::record::v3::node_from_line(line)
         .map_err(|failure| error(&failure.to_string()))?
@@ -603,28 +603,6 @@ pub fn certificate_summary(certificate: &str) -> Result<String, JsValue> {
         JsValue::from(thrown)
     })?;
     serde_json::to_string(&summary).map_err(|failure| error(&failure.to_string()))
-}
-
-/// Replays one vector of `tests/golden/hash/v2/`, given as its text.
-///
-/// # Errors
-///
-/// Throws an `Error` naming what does not hold.
-#[cfg(feature = "golden")]
-#[wasm_bindgen(js_name = replayHashV2)]
-pub fn replay_hash_v2(text: &str) -> Result<(), JsValue> {
-    inka_core::golden::replay_hash_v2(text).map_err(|failure| error(&failure))
-}
-
-/// Replays one vector of `tests/golden/record/v2/`, given as its text.
-///
-/// # Errors
-///
-/// Throws an `Error` naming what does not hold.
-#[cfg(feature = "golden")]
-#[wasm_bindgen(js_name = replayRecordV2)]
-pub fn replay_record_v2(text: &str) -> Result<(), JsValue> {
-    inka_core::golden::replay_record_v2(text).map_err(|failure| error(&failure))
 }
 
 /// Replays one vector of `tests/golden/hash/v3/`, given as its text.

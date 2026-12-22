@@ -1,12 +1,12 @@
-//! The record v2, its store under `records/`, the local views stored beside
-//! the records, and the frozen v2 record vectors.
+//! The record on a node, its store under `records/`, and the local views
+//! stored beside the records.
 //!
-//! The golden half replays
-//! `tests/golden/record/v2/`: each vector freezes one stored line, the
-//! canonical bytes it reduces to and its identifier, all three computed from
-//! the text of the specification by a program other than inka. The directory
-//! is append-only, guarded in CI, and a failure is never fixed by updating a
-//! file.
+//! The file is named after the record v2, whose tests these were: the rules
+//! of a record on a node, of the store and of the stored views are those the
+//! record v3 on a node keeps, and are tested here on it. The frozen vectors
+//! of the record v2 under `tests/golden/record/v2/` are no longer replayed:
+//! the record v2 is not read. Those of the record v3 are replayed in
+//! `record_v3.rs`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,18 +16,36 @@ use inka_core::hash::{
     InterfaceHash, LocalView, StoredEntry, StoredEvidence, StoredView, StoredViewError, ViewHash,
 };
 use inka_core::identity::{self, Issuers, Provider, SignatureError, test_issuer};
-use inka_core::manifest::Format;
 use inka_core::record::Target;
-use inka_core::record::v2::{
-    Frontend, Label, Record, RecordError, RecordFields, RecordId, Signature,
-};
+use inka_core::record::v2::{Frontend, Label, ReadError, Record, RecordError, RecordId, Signature};
+use inka_core::record::v3::{NodeFields, Recorded};
 use inka_core::records::{self, RECORDS_DIR, StoreError, VIEWS_DIR};
 use inka_core::storage::{InMemory, LOCK_FILE, Pinned, WorkingTree};
 use inka_core::view::{Deadline, EvidenceKind, Mode};
-use serde::Deserialize;
 
 mod common;
-use common::golden_dir;
+
+/// Reads one stored line as a record on a node.
+fn read_line(line: &str) -> Result<Record, ReadError> {
+    match Recorded::from_line(line)? {
+        Recorded::Node(record) => Ok(record),
+        Recorded::Part(record) => panic!("a record on a node: {record:?}"),
+    }
+}
+
+/// The records on nodes under `records_dir`, read from the working tree.
+fn load_dir(records_dir: &Path, issuers: &Issuers) -> Result<Vec<Record>, StoreError> {
+    records::load(records_dir, issuers).map(records::Records::into_nodes)
+}
+
+/// As [`load_dir`], read through `reader`.
+fn load_dir_with(
+    records_dir: &Path,
+    reader: &dyn inka_core::storage::ReadText,
+    issuers: &Issuers,
+) -> Result<Vec<Record>, StoreError> {
+    records::load_with(records_dir, reader, issuers).map(records::Records::into_nodes)
+}
 
 /// The working tree a store under `records_dir` is written through. These
 /// tests have a records directory and no project around it, so the tree is
@@ -41,7 +59,7 @@ fn tree(records_dir: &Path) -> WorkingTree {
     WorkingTree::new(root)
 }
 
-/// Appends one v2 record to the store on disk, as one operation.
+/// Appends one record to the store on disk, as one operation.
 fn append(records_dir: &Path, record: &Record) -> Result<(), StoreError> {
     records::append(&tree(records_dir), records_dir, record)
 }
@@ -79,8 +97,8 @@ fn hold_id() -> RecordId {
 }
 
 /// The fields of an unsigned accept on a pro-side fiat, by `approver`.
-fn fields(approver: &str) -> RecordFields {
-    RecordFields {
+fn fields(approver: &str) -> NodeFields {
+    NodeFields {
         target: Target::new(Mode::Fiat, "mass_margin").expect("a valid target"),
         view_hash: VIEW_HASH.parse().expect("a valid digest"),
         side: Side::Pro,
@@ -89,9 +107,9 @@ fn fields(approver: &str) -> RecordFields {
         re: None,
         ancestors: vec![["root".to_owned(), "mass_margin".to_owned()]],
         tags: vec!["mass".to_owned()],
-        approver: approver.to_owned(),
+        reviewer: approver.to_owned(),
         timestamp: "2026-12-07T08:30:00Z".parse().expect("a valid timestamp"),
-        phase: "M3".to_owned(),
+        phase: Some("M3".to_owned()),
         until: None,
         policy_hash: None,
         frontend: Frontend::Review,
@@ -100,28 +118,28 @@ fn fields(approver: &str) -> RecordFields {
 }
 
 /// Valid fields for a record of `label`.
-fn fields_of(label: Label) -> RecordFields {
+fn fields_of(label: Label) -> NodeFields {
     let base = fields("iwata");
     match label {
         Label::Accept => base,
-        Label::Resolved => RecordFields {
+        Label::Resolved => NodeFields {
             label,
             side: Side::Con,
             ..base
         },
-        Label::Hold => RecordFields {
+        Label::Hold => NodeFields {
             label,
             comment: Some("the margin math is wrong".to_owned()),
             ..base
         },
-        Label::Abstain => RecordFields { label, ..base },
-        Label::Release => RecordFields {
+        Label::Abstain => NodeFields { label, ..base },
+        Label::Release => NodeFields {
             label,
             comment: Some("the math was redone".to_owned()),
             re: Some(hold_id()),
             ..base
         },
-        Label::Dismiss => RecordFields {
+        Label::Dismiss => NodeFields {
             label,
             side: Side::Con,
             comment: Some("the evidence cannot be gathered".to_owned()),
@@ -140,17 +158,17 @@ fn signature() -> Signature {
 
 /// The record `fields` describe, really signed: with the device key 1 of the
 /// GitHub account 1001, under a certificate of the test issuer.
-fn signed(fields: RecordFields) -> Record {
+fn signed(fields: NodeFields) -> Record {
     test_issuer::signed(fields, "1001", 1)
 }
 
 /// The record `fields` describe, signed with the same key as [`signed`] does
 /// but under a renewed certificate: another validity, from the issuer key
 /// that was replaced since.
-fn renewed(fields: RecordFields) -> Record {
+fn renewed(fields: NodeFields) -> Record {
     let key = test_issuer::device_key(1);
     let certificate = test_issuer::Grant {
-        reviewer: &fields.approver,
+        reviewer: &fields.reviewer,
         provider: Provider::GitHub,
         account: "1001",
         display_name: "Iwata",
@@ -169,12 +187,12 @@ const LABELS: [Label; 5] = [
     Label::Release,
 ];
 
-fn record(fields: RecordFields) -> Record {
-    Record::new(fields).expect("a valid record")
+fn record(fields: NodeFields) -> Record {
+    Record::new_v3(fields).expect("a valid record")
 }
 
-fn error(fields: RecordFields) -> RecordError {
-    Record::new(fields).expect_err("the fields break an invariant")
+fn error(fields: NodeFields) -> RecordError {
+    Record::new_v3(fields).expect_err("the fields break an invariant")
 }
 
 #[test]
@@ -192,7 +210,7 @@ fn a_record_of_each_label_is_written_and_read_back_unchanged_signed_and_unsigned
 
             // Act
             append(dir.path(), &original).expect("the record appends");
-            let loaded = records::load_dir(dir.path(), inka_core::identity::Issuers::shipped())
+            let loaded = load_dir(dir.path(), inka_core::identity::Issuers::shipped())
                 .expect("the store loads");
 
             // Assert
@@ -202,7 +220,7 @@ fn a_record_of_each_label_is_written_and_read_back_unchanged_signed_and_unsigned
             let text = fs::read_to_string(dir.path().join("iwata.jsonl")).expect("the file");
             assert_eq!(text.lines().count(), 1);
             assert_eq!(
-                Record::from_line(text.trim_end()).expect("the line parses"),
+                read_line(text.trim_end()).expect("the line parses"),
                 original
             );
         }
@@ -218,10 +236,10 @@ fn every_key_is_written_with_the_absent_ones_as_null() {
     assert_eq!(
         line,
         format!(
-            "{{\"v\":2,\"target\":\"fiat:mass_margin\",\"view_hash\":\"{VIEW_HASH}\",\
+            "{{\"v\":3,\"target\":\"fiat:mass_margin\",\"view_hash\":\"{VIEW_HASH}\",\
              \"side\":\"pro\",\"label\":\"accept\",\"comment\":null,\"re\":null,\
              \"ancestors\":[[\"root\",\"mass_margin\"]],\"tags\":[\"mass\"],\
-             \"approver\":\"iwata\",\"timestamp\":\"2026-12-07T08:30:00Z\",\"phase\":\"M3\",\
+             \"reviewer\":\"iwata\",\"timestamp\":\"2026-12-07T08:30:00Z\",\"phase\":\"M3\",\
              \"until\":null,\"policy_hash\":null,\"frontend\":\"review\",\"key_id\":null,\
              \"sig\":null,\"cert\":null}}"
         )
@@ -238,7 +256,7 @@ fn the_four_front_ends_are_spelled_as_decided() {
     ]
     .into_iter()
     .map(|frontend| {
-        let record = record(RecordFields {
+        let record = record(NodeFields {
             frontend,
             ..fields("iwata")
         });
@@ -255,14 +273,14 @@ fn the_four_front_ends_are_spelled_as_decided() {
 fn a_release_needs_re_and_only_a_release_or_an_abstain_takes_one() {
     // A release without `re` ends nothing.
     assert_eq!(
-        error(RecordFields {
+        error(NodeFields {
             re: None,
             ..fields_of(Label::Release)
         }),
         RecordError::ReleaseWithoutRe
     );
     // An abstain may refer to a hold, or to none.
-    record(RecordFields {
+    record(NodeFields {
         re: Some(hold_id()),
         ..fields_of(Label::Abstain)
     });
@@ -270,7 +288,7 @@ fn a_release_needs_re_and_only_a_release_or_an_abstain_takes_one() {
     // A judgement on a node refers to no hold.
     for label in [Label::Accept, Label::Resolved, Label::Hold, Label::Dismiss] {
         assert_eq!(
-            error(RecordFields {
+            error(NodeFields {
                 re: Some(hold_id()),
                 ..fields_of(label)
             }),
@@ -283,14 +301,14 @@ fn a_release_needs_re_and_only_a_release_or_an_abstain_takes_one() {
 fn a_hold_a_release_and_a_dismissal_must_say_why() {
     for label in [Label::Hold, Label::Release, Label::Dismiss] {
         assert_eq!(
-            error(RecordFields {
+            error(NodeFields {
                 comment: None,
                 ..fields_of(label)
             }),
             RecordError::MissingComment { label }
         );
         assert_eq!(
-            error(RecordFields {
+            error(NodeFields {
                 comment: Some("  ".to_owned()),
                 ..fields_of(label)
             }),
@@ -302,7 +320,7 @@ fn a_hold_a_release_and_a_dismissal_must_say_why() {
 #[test]
 fn an_accept_is_on_the_pro_side_and_a_resolved_on_the_con_side() {
     assert_eq!(
-        error(RecordFields {
+        error(NodeFields {
             side: Side::Con,
             ..fields_of(Label::Accept)
         }),
@@ -312,7 +330,7 @@ fn an_accept_is_on_the_pro_side_and_a_resolved_on_the_con_side() {
         }
     );
     assert_eq!(
-        error(RecordFields {
+        error(NodeFields {
             side: Side::Pro,
             ..fields_of(Label::Resolved)
         }),
@@ -323,7 +341,7 @@ fn an_accept_is_on_the_pro_side_and_a_resolved_on_the_con_side() {
     );
     // A dismissal sets aside a counterclaim: it is on the con side only.
     assert_eq!(
-        error(RecordFields {
+        error(NodeFields {
             side: Side::Pro,
             ..fields_of(Label::Dismiss)
         }),
@@ -336,7 +354,7 @@ fn an_accept_is_on_the_pro_side_and_a_resolved_on_the_con_side() {
     // A hold, an abstain and a release are on either side.
     for label in [Label::Hold, Label::Abstain, Label::Release] {
         for side in [Side::Pro, Side::Con] {
-            record(RecordFields {
+            record(NodeFields {
                 side,
                 ..fields_of(label)
             });
@@ -351,14 +369,14 @@ fn a_dismissal_that_breaks_a_rule_of_its_label_is_refused_when_read() {
     let broken = |field: &str, value: serde_json::Value| {
         let mut line = line.clone();
         line[field] = value;
-        Record::from_line(&line.to_string())
+        read_line(&line.to_string())
             .expect_err("the line breaks a rule of its label")
             .to_string()
     };
 
     // Act & Assert
     assert!(
-        Record::from_line(&line.to_string()).is_ok(),
+        read_line(&line.to_string()).is_ok(),
         "the dismissal itself reads"
     );
     assert_eq!(
@@ -391,7 +409,7 @@ fn a_dismissal_that_breaks_a_rule_of_its_label_is_refused_when_read() {
 
 #[test]
 fn a_signature_is_all_three_fields_or_none() {
-    let signed = serde_json::to_value(record(RecordFields {
+    let signed = serde_json::to_value(record(NodeFields {
         signature: Some(signature()),
         ..fields("iwata")
     }))
@@ -400,7 +418,7 @@ fn a_signature_is_all_three_fields_or_none() {
     for field in ["key_id", "sig", "cert"] {
         let mut partial = signed.clone();
         partial[field] = serde_json::Value::Null;
-        let error = Record::from_line(&partial.to_string()).expect_err("a partial signature");
+        let error = read_line(&partial.to_string()).expect_err("a partial signature");
         assert!(
             error.to_string().contains("all present"),
             "{field}: {error}"
@@ -412,11 +430,11 @@ fn a_signature_is_all_three_fields_or_none() {
 fn two_records_that_differ_only_in_sig_and_cert_have_the_same_identifier() {
     // Arrange
     let unsigned = record(fields("iwata"));
-    let signed = record(RecordFields {
+    let signed = record(NodeFields {
         signature: Some(signature()),
         ..fields("iwata")
     });
-    let renewed = record(RecordFields {
+    let renewed = record(NodeFields {
         signature: Some(Signature {
             sig: "another-signature".to_owned(),
             cert: "a-renewed-certificate".to_owned(),
@@ -434,12 +452,12 @@ fn two_records_that_differ_only_in_sig_and_cert_have_the_same_identifier() {
 }
 
 /// One change to the fields of a record.
-type Edit = fn(&mut RecordFields);
+type Edit = fn(&mut NodeFields);
 
 #[test]
 fn a_change_of_any_other_field_changes_the_identifier() {
     // Arrange: the fields of a release, which uses every field, signed.
-    let base = RecordFields {
+    let base = NodeFields {
         signature: Some(signature()),
         until: Some("FM".to_owned()),
         policy_hash: Some(VIEW_HASH.to_owned()),
@@ -463,11 +481,11 @@ fn a_change_of_any_other_field_changes_the_identifier() {
         }),
         ("ancestors", |f| f.ancestors = Vec::new()),
         ("tags", |f| f.tags = Vec::new()),
-        ("approver", |f| f.approver = "tanaka".to_owned()),
+        ("reviewer", |f| f.reviewer = "tanaka".to_owned()),
         ("timestamp", |f| {
             f.timestamp = "2026-12-07T08:30:01Z".parse().expect("a valid timestamp");
         }),
-        ("phase", |f| f.phase = "M4".to_owned()),
+        ("phase", |f| f.phase = Some("M4".to_owned())),
         ("until", |f| f.until = None),
         ("policy_hash", |f| f.policy_hash = None),
         ("frontend", |f| f.frontend = Frontend::ReviewArgs),
@@ -491,18 +509,18 @@ fn a_change_of_any_other_field_changes_the_identifier() {
 #[test]
 fn a_tag_is_what_the_argument_can_write_and_an_ancestor_is_a_block_id() {
     // A tag need not start as an identifier does; an ancestor must.
-    let tagged = record(RecordFields {
+    let tagged = record(NodeFields {
         tags: vec!["2fa".to_owned(), "-legacy".to_owned(), "mass".to_owned()],
         ..fields("iwata")
     });
     assert_eq!(tagged.tags(), ["2fa", "-legacy", "mass"]);
-    let read_back = Record::from_line(&serde_json::to_string(&tagged).expect("serializes"))
+    let read_back = read_line(&serde_json::to_string(&tagged).expect("serializes"))
         .expect("the stored line reads");
     assert_eq!(read_back, tagged);
 
     for tag in ["", "two words", "#mass", "mass.margin"] {
         assert_eq!(
-            error(RecordFields {
+            error(NodeFields {
                 tags: vec![tag.to_owned()],
                 ..fields("iwata")
             }),
@@ -512,7 +530,7 @@ fn a_tag_is_what_the_argument_can_write_and_an_ancestor_is_a_block_id() {
     }
     for id in ["2fa", "-legacy", "sub/root", ""] {
         assert_eq!(
-            error(RecordFields {
+            error(NodeFields {
                 ancestors: vec![[id.to_owned(), "mass_margin".to_owned()]],
                 ..fields("iwata")
             }),
@@ -525,21 +543,21 @@ fn a_tag_is_what_the_argument_can_write_and_an_ancestor_is_a_block_id() {
 #[test]
 fn a_blank_phase_a_control_character_and_a_path_in_an_ancestor_are_refused_when_written() {
     assert_eq!(
-        error(RecordFields {
-            phase: " ".to_owned(),
+        error(NodeFields {
+            phase: Some(" ".to_owned()),
             ..fields("iwata")
         }),
         RecordError::Blank { field: "phase" }
     );
     assert_eq!(
-        error(RecordFields {
+        error(NodeFields {
             until: Some("M3\u{1}".to_owned()),
             ..fields("iwata")
         }),
         RecordError::ControlCharacters { field: "until" }
     );
     assert_eq!(
-        error(RecordFields {
+        error(NodeFields {
             ancestors: vec![["sub/root".to_owned(), "mass_margin".to_owned()]],
             ..fields("iwata")
         }),
@@ -574,7 +592,7 @@ fn a_blank_phase_a_control_character_and_a_path_in_an_ancestor_are_refused_when_
     for (name, line, expected) in cases {
         assert_ne!(line, good, "{name}: the line was changed");
         // Read as a stored line, and read from a file of the store.
-        let read = Record::from_line(&line).expect_err("the line breaks an invariant");
+        let read = read_line(&line).expect_err("the line breaks an invariant");
         assert!(read.to_string().contains(expected), "{name}: {read}");
         let (_, at, message, _dir) = malformed(&format!("{line}\n"));
         assert_eq!(at, 1, "{name}");
@@ -584,16 +602,16 @@ fn a_blank_phase_a_control_character_and_a_path_in_an_ancestor_are_refused_when_
 
 #[test]
 fn a_record_of_another_version_says_so_however_it_is_read() {
-    // Arrange: a v1 record, which has none of the keys v2 added.
+    // Arrange: a v1 record, which has none of the keys added since.
     let v1 = format!(
         "{{\"v\":1,\"target\":\"fiat:mass_margin\",\"view_hash\":\"{VIEW_HASH}\",\
-         \"label\":\"approve\",\"comment\":null,\"approver\":\"iwata\",\"key_id\":\"iwata\",\
+         \"label\":\"approve\",\"comment\":null,\"reviewer\":\"iwata\",\"key_id\":\"iwata\",\
          \"timestamp\":\"2026-09-10T08:30:00Z\",\"phase\":\"M3\",\"until\":null,\
          \"policy_hash\":null,\"sig\":\"\"}}"
     );
 
     // Act: as a stored line, as text, and as a value.
-    let from_line = Record::from_line(&v1).expect_err("v1 is not this layout");
+    let from_line = read_line(&v1).expect_err("v1 is not this layout");
     let from_text = serde_json::from_str::<Record>(&v1).expect_err("v1 is not this layout");
     let value: serde_json::Value = serde_json::from_str(&v1).expect("it is JSON");
     let from_value = serde_json::from_value::<Record>(value).expect_err("v1 is not this layout");
@@ -605,18 +623,18 @@ fn a_record_of_another_version_says_so_however_it_is_read() {
         from_value.to_string(),
     ] {
         assert!(
-            message.contains("record version 1 is not supported"),
+            message.contains("record version 1 is not read"),
             "{message}"
         );
     }
-    // A v2 record still reads either way, and what is wrong with one is
+    // A record v3 still reads either way, and what is wrong with one is
     // still said.
     let good = line_of(fields("iwata"));
     assert_eq!(
-        serde_json::from_str::<Record>(&good).expect("a v2 record deserializes"),
-        Record::from_line(&good).expect("and reads as a line")
+        serde_json::from_str::<Record>(&good).expect("a record v3 deserializes"),
+        read_line(&good).expect("and reads as a line")
     );
-    let unknown = good.replace("\"v\":2,", "\"v\":2,\"note\":1,");
+    let unknown = good.replace("\"v\":3,", "\"v\":3,\"note\":1,");
     let error = serde_json::from_str::<Record>(&unknown).expect_err("unknown keys are fatal");
     assert!(error.to_string().contains("unknown field"), "{error}");
 }
@@ -633,7 +651,7 @@ fn a_key_given_twice_is_refused_however_the_record_is_read() {
 
     // Act: as a stored line, from a file of the store, as text, and from a
     // reader.
-    let from_line = Record::from_line(&twice).expect_err("a key is there twice");
+    let from_line = read_line(&twice).expect_err("a key is there twice");
     let (_, at, in_the_store, _dir) = malformed(&format!("{twice}\n"));
     let from_text = serde_json::from_str::<Record>(&twice).expect_err("a key is there twice");
     let from_reader =
@@ -650,9 +668,9 @@ fn a_key_given_twice_is_refused_however_the_record_is_read() {
         assert!(message.contains("duplicate field `frontend`"), "{message}");
     }
     // The version is a key like any other.
-    let two_versions = good.replace("\"v\":2,", "\"v\":2,\"v\":2,");
+    let two_versions = good.replace("\"v\":3,", "\"v\":3,\"v\":3,");
     assert_ne!(two_versions, good);
-    assert!(Record::from_line(&two_versions).is_err());
+    assert!(read_line(&two_versions).is_err());
     let error = serde_json::from_str::<Record>(&two_versions).expect_err("two versions");
     assert!(error.to_string().contains("duplicate field `v`"), "{error}");
 }
@@ -662,7 +680,7 @@ fn a_key_given_twice_is_refused_however_the_record_is_read() {
 fn malformed(text: &str) -> (PathBuf, usize, String, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("a temporary directory");
     fs::write(dir.path().join("iwata.jsonl"), text).expect("the file writes");
-    match records::load_dir(dir.path(), inka_core::identity::Issuers::shipped())
+    match load_dir(dir.path(), inka_core::identity::Issuers::shipped())
         .expect_err("the store does not read")
     {
         StoreError::MalformedLine {
@@ -674,7 +692,7 @@ fn malformed(text: &str) -> (PathBuf, usize, String, tempfile::TempDir) {
     }
 }
 
-fn line_of(fields: RecordFields) -> String {
+fn line_of(fields: NodeFields) -> String {
     serde_json::to_string(&record(fields)).expect("serializes")
 }
 
@@ -684,7 +702,7 @@ fn line_of(fields: RecordFields) -> String {
 fn unverified(text: &str, issuers: &Issuers) -> (usize, SignatureError, String) {
     let dir = tempfile::tempdir().expect("a temporary directory");
     fs::write(dir.path().join("iwata.jsonl"), text).expect("the file writes");
-    let error = records::load_dir(dir.path(), issuers).expect_err("the store does not read");
+    let error = load_dir(dir.path(), issuers).expect_err("the store does not read");
     let shown = error.to_string();
     match error {
         StoreError::Unverified { path, line, reason } => {
@@ -700,7 +718,7 @@ fn a_signed_record_that_does_not_verify_is_a_loud_read_error_with_the_file_and_t
     // Arrange: an unsigned accept, then a signed hold whose comment was
     // changed after it was signed.
     let hold = signed(fields_of(Label::Hold));
-    let changed = record(RecordFields {
+    let changed = record(NodeFields {
         comment: Some("a comment the signer never saw".to_owned()),
         signature: hold.signature().cloned(),
         ..fields_of(Label::Hold)
@@ -738,7 +756,7 @@ fn a_signed_record_loads_only_under_the_issuer_keys_passed_in() {
     // trusted, and fails where none is.
     let dir = tempfile::tempdir().expect("a temporary directory");
     fs::write(dir.path().join("iwata.jsonl"), &text).expect("the file writes");
-    let loaded = records::load_dir(dir.path(), &test_issuer::issuers()).expect("the store loads");
+    let loaded = load_dir(dir.path(), &test_issuer::issuers()).expect("the store loads");
     let signer = loaded[0].signer().expect("verified");
     assert_eq!(
         (signer.provider(), signer.account()),
@@ -750,26 +768,6 @@ fn a_signed_record_loads_only_under_the_issuer_keys_passed_in() {
     assert!(
         shown.contains("does not verify under any of the issuer keys inka trusts"),
         "{shown}"
-    );
-}
-
-#[test]
-fn a_signed_record_whose_fields_are_placeholders_fails_to_load() {
-    // The golden vector of a signed record holds placeholders for `sig` and
-    // `cert`: it reads as a record, and does not load from a store.
-    let vector = vectors()
-        .into_iter()
-        .find(|(path, _)| path.ends_with("accept-signed.toml"))
-        .expect("the vector")
-        .1;
-    Record::from_line(&vector.line).expect("the line reads");
-
-    let (line, reason, _) = unverified(&format!("{}\n", vector.line), Issuers::shipped());
-
-    assert_eq!(line, 1);
-    assert!(
-        matches!(reason, SignatureError::UnreadableCertificate(_)),
-        "{reason}"
     );
 }
 
@@ -787,7 +785,7 @@ fn a_release_without_re_is_a_loud_read_error_with_the_file_and_the_line() {
     assert_eq!(path, dir.path().join("iwata.jsonl"));
     assert_eq!(line, 2);
     assert!(message.contains("`re` is required"), "{message}");
-    let shown = records::load_dir(dir.path(), inka_core::identity::Issuers::shipped())
+    let shown = load_dir(dir.path(), inka_core::identity::Issuers::shipped())
         .expect_err("still unreadable")
         .to_string();
     assert!(shown.contains("iwata.jsonl:2:"), "{shown}");
@@ -798,7 +796,7 @@ fn a_v1_record_is_rejected_with_an_error_that_names_the_version() {
     // Arrange: a line of the record v1, which format 1 had.
     let v1 = format!(
         "{{\"v\":1,\"target\":\"fiat:mass_margin\",\"view_hash\":\"{VIEW_HASH}\",\
-         \"label\":\"approve\",\"comment\":null,\"approver\":\"iwata\",\"key_id\":\"iwata\",\
+         \"label\":\"approve\",\"comment\":null,\"reviewer\":\"iwata\",\"key_id\":\"iwata\",\
          \"timestamp\":\"2026-09-10T08:30:00Z\",\"phase\":\"M3\",\"until\":null,\
          \"policy_hash\":null,\"sig\":\"\"}}\n"
     );
@@ -808,10 +806,9 @@ fn a_v1_record_is_rejected_with_an_error_that_names_the_version() {
     // Assert: the version, not the first field the layouts disagree on.
     assert_eq!(line, 1);
     assert!(
-        message.contains("record version 1 is not supported"),
+        message.contains("record version 1 is not read: this inka reads the record v3"),
         "{message}"
     );
-    assert!(message.contains("no compatibility"), "{message}");
 }
 
 #[test]
@@ -826,7 +823,7 @@ fn anything_malformed_fails_with_its_line() {
         ),
         (
             "an unknown field",
-            format!("{}\n", good.replace("\"v\":2,", "\"v\":2,\"note\":1,")),
+            format!("{}\n", good.replace("\"v\":3,", "\"v\":3,\"note\":1,")),
             1,
             "unknown field",
         ),
@@ -860,7 +857,7 @@ fn an_optional_key_left_out_reads_as_null_and_is_the_same_record() {
     assert_ne!(short, whole);
 
     // Act
-    let read = Record::from_line(&short).expect("the optional keys may be left out");
+    let read = read_line(&short).expect("the optional keys may be left out");
 
     // Assert: the canonical bytes spell them as `null` either way.
     assert_eq!(read, record(fields("iwata")));
@@ -878,8 +875,8 @@ fn a_record_must_sit_in_the_file_of_its_approver() {
     .expect("the file writes");
 
     // Act
-    let error = records::load_dir(dir.path(), inka_core::identity::Issuers::shipped())
-        .expect_err("the wrong file");
+    let error =
+        load_dir(dir.path(), inka_core::identity::Issuers::shipped()).expect_err("the wrong file");
 
     // Assert
     assert!(matches!(
@@ -899,8 +896,8 @@ fn the_records_of_one_operation_are_appended_as_one_piece_in_the_order_given() {
         serde_json::to_string(&first).expect("JSON"),
     )
     .expect("the file writes");
-    let hold = record(RecordFields {
-        approver: "Iwata".to_owned(),
+    let hold = record(NodeFields {
+        reviewer: "Iwata".to_owned(),
         ..fields_of(Label::Hold)
     });
     let release = record(fields_of(Label::Release));
@@ -923,8 +920,7 @@ fn the_records_of_one_operation_are_appended_as_one_piece_in_the_order_given() {
     );
     assert_eq!(entries(dir.path()), ["iwata.jsonl"]);
     assert_eq!(
-        records::load_dir(dir.path(), inka_core::identity::Issuers::shipped())
-            .expect("the store loads"),
+        load_dir(dir.path(), inka_core::identity::Issuers::shipped()).expect("the store loads"),
         vec![first, hold, release]
     );
 }
@@ -947,8 +943,8 @@ fn two_lines_with_the_same_identifier_are_read_as_one_record() {
     assert_eq!(text.lines().count(), 5, "every line is kept in the file");
 
     // Act
-    let loaded = records::load_dir(dir.path(), inka_core::identity::Issuers::shipped())
-        .expect("the store loads");
+    let loaded =
+        load_dir(dir.path(), inka_core::identity::Issuers::shipped()).expect("the store loads");
 
     // Assert: each once, the first line of each kept, in stored order.
     assert_eq!(loaded, vec![plain.clone(), signed.clone(), hold.clone()]);
@@ -964,8 +960,8 @@ fn two_lines_with_the_same_identifier_are_read_as_one_record() {
         text.lines().last(),
         Some(serde_json::to_string(&plain).expect("JSON").as_str())
     );
-    let loaded = records::load_dir(dir.path(), inka_core::identity::Issuers::shipped())
-        .expect("the store loads");
+    let loaded =
+        load_dir(dir.path(), inka_core::identity::Issuers::shipped()).expect("the store loads");
     assert_eq!(loaded, vec![plain, signed, hold]);
 }
 
@@ -977,15 +973,14 @@ fn a_store_that_is_not_there_is_empty_and_the_views_beside_the_records_are_not_r
 
     // Act & Assert
     assert_eq!(
-        records::load_dir(&missing, inka_core::identity::Issuers::shipped()).expect("no store yet"),
+        load_dir(&missing, inka_core::identity::Issuers::shipped()).expect("no store yet"),
         []
     );
     fs::create_dir_all(missing.join(VIEWS_DIR)).expect("the directory creates");
     fs::write(missing.join(VIEWS_DIR).join("x.json"), "not a record").expect("writes");
     fs::write(missing.join("README.md"), "notes").expect("writes");
     assert_eq!(
-        records::load_dir(&missing, inka_core::identity::Issuers::shipped())
-            .expect("only jsonl is read"),
+        load_dir(&missing, inka_core::identity::Issuers::shipped()).expect("only jsonl is read"),
         []
     );
 }
@@ -998,16 +993,16 @@ fn an_email_address_is_an_approver_and_its_records_are_read_back_from_its_file()
     let dir = tempfile::tempdir().expect("a temporary directory");
     let email = "shun.iwata+inka@example-lab.ac.jp";
     let accept = record(fields(email));
-    let hold = record(RecordFields {
-        approver: email.to_owned(),
+    let hold = record(NodeFields {
+        reviewer: email.to_owned(),
         ..fields_of(Label::Hold)
     });
 
     // Act
     append(dir.path(), &accept).expect("the record appends");
     append(dir.path(), &hold).expect("the record appends");
-    let loaded = records::load_dir(dir.path(), inka_core::identity::Issuers::shipped())
-        .expect("the store loads");
+    let loaded =
+        load_dir(dir.path(), inka_core::identity::Issuers::shipped()).expect("the store loads");
 
     // Assert: one file, named after the address as it is written.
     assert!(dir.path().join(format!("{email}.jsonl")).is_file());
@@ -1167,12 +1162,12 @@ fn a_second_spelling_of_a_name_is_appended_to_the_file_the_approver_has() {
     append(dir.path(), &first).expect("the record appends");
 
     // Act: another under a second spelling, and a third under the first.
-    let second = record(RecordFields {
-        approver: "Alice@Example.com".to_owned(),
+    let second = record(NodeFields {
+        reviewer: "Alice@Example.com".to_owned(),
         ..fields_of(Label::Hold)
     });
-    let third = record(RecordFields {
-        approver: "alice@example.com".to_owned(),
+    let third = record(NodeFields {
+        reviewer: "alice@example.com".to_owned(),
         ..fields_of(Label::Abstain)
     });
     append(dir.path(), &second).expect("the record appends");
@@ -1181,8 +1176,8 @@ fn a_second_spelling_of_a_name_is_appended_to_the_file_the_approver_has() {
     // Assert: one file, named as the name was first entered, holding the
     // three in the order they were written, each with its own spelling.
     assert_eq!(entries(dir.path()), ["alice@example.com.jsonl"]);
-    let loaded = records::load_dir(dir.path(), inka_core::identity::Issuers::shipped())
-        .expect("the store loads");
+    let loaded =
+        load_dir(dir.path(), inka_core::identity::Issuers::shipped()).expect("the store loads");
     assert_eq!(loaded, vec![first, second, third]);
     let spelled: Vec<&str> = loaded.iter().map(Record::approver).collect();
     assert_eq!(
@@ -1202,7 +1197,7 @@ fn a_second_spelling_of_a_name_is_appended_to_the_file_the_approver_has() {
     assert!(other.path().join("Bob.jsonl").is_file());
     assert_eq!(entries(other.path()).len(), 1);
     assert_eq!(
-        records::load_dir(other.path(), inka_core::identity::Issuers::shipped())
+        load_dir(other.path(), inka_core::identity::Issuers::shipped())
             .expect("loads")
             .len(),
         2
@@ -1219,8 +1214,8 @@ fn two_files_whose_names_differ_only_in_case_are_read_as_one_approver_capitals_f
     // its timestamp, by a day: were records put in order of time, at any
     // point, it would come last.
     let small = record(fields("alice@example.com"));
-    let capital = record(RecordFields {
-        approver: "Alice@Example.com".to_owned(),
+    let capital = record(NodeFields {
+        reviewer: "Alice@Example.com".to_owned(),
         timestamp: "2026-12-08T08:30:00Z".parse().expect("a valid timestamp"),
         ..fields_of(Label::Hold)
     });
@@ -1235,7 +1230,7 @@ fn two_files_whose_names_differ_only_in_case_are_read_as_one_approver_capitals_f
     }
 
     // Act
-    let loaded = records::load_dir(dir.path(), inka_core::identity::Issuers::shipped())
+    let loaded = load_dir(dir.path(), inka_core::identity::Issuers::shipped())
         .expect("two files of one approver are no error");
 
     // Assert: files in the byte order of their names, capitals before small
@@ -1247,8 +1242,8 @@ fn two_files_whose_names_differ_only_in_case_are_read_as_one_approver_capitals_f
     assert_eq!(small.label(), Label::Accept);
     // Its timestamp is the earliest of the three: it is last because of
     // where it was written, not because of when.
-    let third = record(RecordFields {
-        approver: "ALICE@example.com".to_owned(),
+    let third = record(NodeFields {
+        reviewer: "ALICE@example.com".to_owned(),
         timestamp: "2026-12-06T08:30:00Z".parse().expect("a valid timestamp"),
         ..fields_of(Label::Abstain)
     });
@@ -1258,8 +1253,7 @@ fn two_files_whose_names_differ_only_in_case_are_read_as_one_approver_capitals_f
     // Assert: the abstain is the last record read for the approver, after
     // the accept. It went to the last of the two files in that order, the
     // other is as it was, and no third file is made.
-    let loaded =
-        records::load_dir(dir.path(), inka_core::identity::Issuers::shipped()).expect("loads");
+    let loaded = load_dir(dir.path(), inka_core::identity::Issuers::shipped()).expect("loads");
     assert_eq!(loaded.last(), Some(&third));
     assert_eq!(loaded, vec![capital.clone(), small.clone(), third.clone()]);
     assert_eq!(entries(dir.path()).len(), 2);
@@ -1279,8 +1273,7 @@ fn a_record_in_a_file_of_another_name_is_still_refused() {
     )
     .expect("the file writes");
     assert!(matches!(
-        records::load_dir(dir.path(), inka_core::identity::Issuers::shipped())
-            .expect_err("the wrong file"),
+        load_dir(dir.path(), inka_core::identity::Issuers::shipped()).expect_err("the wrong file"),
         StoreError::ApproverMismatch { line: 1, .. }
     ));
 }
@@ -1289,7 +1282,7 @@ fn a_record_in_a_file_of_another_name_is_still_refused() {
 
 const INTERFACE: InterfaceHash = InterfaceHash::from_bytes([0x11; 32]);
 
-/// A local view of each kind, in format 2, with entries in both lists where
+/// A local view of each kind, with entries in both lists where
 /// the kind takes them.
 fn local_views(deadline: &Deadline) -> Vec<LocalView<'_>> {
     let supporters = ["the cells keep 80 % of their capacity", "  indented\n"];
@@ -1381,7 +1374,7 @@ fn a_stored_view_has_the_shape_the_documents_give() {
     store_view(dir.path(), hash, &local.stored()).expect("the view is stored");
 
     // Assert: normalized text, each list in the order the hash reads it,
-    // anchors under the names the v2 layout hashes.
+    // anchors under the names the layout hashes.
     let text = fs::read_to_string(view_path(dir.path(), hash)).expect("the file is there");
     assert_eq!(
         text,
@@ -1413,7 +1406,8 @@ fn a_stored_view_has_the_shape_the_documents_give() {
       "comment": null
     }
   ],
-  "interface_hash": null
+  "interface_hash": null,
+  "tags": []
 }
 "#
     );
@@ -1653,7 +1647,7 @@ fn a_stored_view_that_does_not_recompute_is_reported_with_the_reason() {
     fs::write(&path, edited).expect("the edit writes");
 
     // Act
-    let findings = records::check(dir.path(), Format::V3);
+    let findings = records::check(dir.path());
 
     // Assert
     assert_eq!(findings.errors.len(), 1, "{findings:?}");
@@ -1677,7 +1671,7 @@ fn project_with_a_stored_view() -> (tempfile::TempDir, PathBuf) {
 fn an_intact_store_has_nothing_to_report() {
     let (dir, _) = project_with_a_stored_view();
 
-    assert!(records::check(dir.path(), Format::V3).is_empty());
+    assert!(records::check(dir.path()).is_empty());
 }
 
 #[test]
@@ -1688,7 +1682,7 @@ fn an_edited_stored_view_is_reported_naming_the_file() {
     fs::write(&path, text.replace("taken as given", "taken as proven")).expect("the edit writes");
 
     // Act
-    let findings = records::check(dir.path(), Format::V3);
+    let findings = records::check(dir.path());
 
     // Assert
     assert_eq!(findings.errors.len(), 1, "{findings:?}");
@@ -1712,7 +1706,7 @@ fn a_file_among_the_views_that_is_not_a_view_is_reported() {
     .expect("the file writes");
 
     // Act
-    let findings = records::check(dir.path(), Format::V3);
+    let findings = records::check(dir.path());
 
     // Assert: both named; the intact one is not.
     let messages: Vec<&str> = findings
@@ -1802,13 +1796,9 @@ fn a_decision_from_the_served_page_is_a_record_that_names_that_front_end() {
 /// The records on nodes of the store at `records_dir`, as a project reads
 /// them.
 fn nodes_of(records_dir: &Path) -> Vec<Record> {
-    records::load(
-        records_dir,
-        Format::V3,
-        inka_core::identity::Issuers::shipped(),
-    )
-    .expect("the store loads")
-    .into_nodes()
+    records::load(records_dir, inka_core::identity::Issuers::shipped())
+        .expect("the store loads")
+        .into_nodes()
 }
 
 /// A project whose argument is `source`.
@@ -2165,7 +2155,7 @@ fn a_record_written_between_the_check_and_the_append_stops_the_append() {
     let dir = in_memory_store();
     let first = record(fields("iwata"));
     records::append(&storage, dir, &first).expect("the record appends");
-    records::load_dir_with(dir, &storage, inka_core::identity::Issuers::shipped())
+    load_dir_with(dir, &storage, inka_core::identity::Issuers::shipped())
         .expect("the store is checked");
     let checked = Pinned::new(&storage);
 
@@ -2186,7 +2176,7 @@ fn a_record_written_between_the_check_and_the_append_stops_the_append() {
     );
     assert_eq!(held(&storage, &dir.join("iwata.jsonl")), Some(line(&first)));
     assert_eq!(
-        records::load_dir_with(dir, &storage, inka_core::identity::Issuers::shipped())
+        load_dir_with(dir, &storage, inka_core::identity::Issuers::shipped())
             .expect("the store loads"),
         vec![first, meanwhile]
     );
@@ -2198,13 +2188,13 @@ fn two_first_records_of_one_approver_under_two_spellings_do_not_make_two_files()
     // record of the same approver, entered in two ways.
     let storage = InMemory::new();
     let dir = in_memory_store();
-    records::load_dir_with(dir, &storage, inka_core::identity::Issuers::shipped())
+    load_dir_with(dir, &storage, inka_core::identity::Issuers::shipped())
         .expect("an empty store is checked");
     let one = Pinned::new(&storage);
     let other = Pinned::new(&storage);
     let small = record(fields("alice@example.com"));
-    let capital = record(RecordFields {
-        approver: "Alice@Example.com".to_owned(),
+    let capital = record(NodeFields {
+        reviewer: "Alice@Example.com".to_owned(),
         ..fields_of(Label::Hold)
     });
 
@@ -2223,7 +2213,7 @@ fn two_first_records_of_one_approver_under_two_spellings_do_not_make_two_files()
     assert_eq!(held(&storage, &dir.join("Alice@Example.com.jsonl")), None);
 
     // Act: the second tries again, on the store as it is now.
-    records::load_dir_with(dir, &storage, inka_core::identity::Issuers::shipped())
+    load_dir_with(dir, &storage, inka_core::identity::Issuers::shipped())
         .expect("the store is checked");
     records::append(&Pinned::new(&storage), dir, &capital).expect("the record appends");
 
@@ -2235,7 +2225,7 @@ fn two_first_records_of_one_approver_under_two_spellings_do_not_make_two_files()
     );
     assert_eq!(held(&storage, &dir.join("Alice@Example.com.jsonl")), None);
     assert_eq!(
-        records::load_dir_with(dir, &storage, inka_core::identity::Issuers::shipped())
+        load_dir_with(dir, &storage, inka_core::identity::Issuers::shipped())
             .expect("the store loads"),
         vec![small, capital]
     );
@@ -2251,7 +2241,7 @@ fn a_view_and_its_record_are_written_together_and_a_stored_view_is_never_written
     let stored = local.stored();
     let view_path = view_path(dir, hash);
     // The record names the view it is written with.
-    let first = record(RecordFields {
+    let first = record(NodeFields {
         view_hash: hash,
         ..fields("iwata")
     });
@@ -2268,7 +2258,7 @@ fn a_view_and_its_record_are_written_together_and_a_stored_view_is_never_written
     // Assert: both are there, and they are linked: the view is found by
     // the hash the persisted record names, and recomputes to it.
     assert_eq!(held(&storage, &dir.join("iwata.jsonl")), Some(line(&first)));
-    let persisted = records::load_dir_with(dir, &storage, inka_core::identity::Issuers::shipped())
+    let persisted = load_dir_with(dir, &storage, inka_core::identity::Issuers::shipped())
         .expect("the store loads");
     assert_eq!(persisted, std::slice::from_ref(&first));
     let named = persisted[0].view_hash();
@@ -2291,7 +2281,7 @@ fn a_view_and_its_record_are_written_together_and_a_stored_view_is_never_written
     for path in [view_path.clone(), dir.join("iwata.jsonl")] {
         fresh.put(&path, storage.get(&path).expect("the file is there"));
     }
-    let second = record(RecordFields {
+    let second = record(NodeFields {
         view_hash: hash,
         ..fields_of(Label::Hold)
     });
@@ -2320,7 +2310,7 @@ fn a_view_that_does_not_hash_to_the_name_it_is_given_is_not_published() {
     let local = LocalView::fiat("taken as given", None);
     let hash = local.view_hash();
     let other = LocalView::fiat("something else", None).stored();
-    let entry = record(RecordFields {
+    let entry = record(NodeFields {
         view_hash: hash,
         ..fields("iwata")
     });
@@ -2440,7 +2430,7 @@ fn a_view_that_appears_between_the_check_and_the_write_stops_the_write() {
     let local = LocalView::fiat("taken as given", None);
     let hash = local.view_hash();
     let view_path = view_path(dir, hash);
-    records::load_dir_with(dir, &storage, inka_core::identity::Issuers::shipped())
+    load_dir_with(dir, &storage, inka_core::identity::Issuers::shipped())
         .expect("the store is checked");
     let checked = Pinned::new(&storage);
 
@@ -2475,7 +2465,7 @@ fn a_view_that_appears_between_the_check_and_the_write_stops_the_write() {
     // The same when what appears is another view altogether: the listing
     // of the views is part of what the write is conditional on.
     let storage = InMemory::new();
-    records::load_dir_with(dir, &storage, inka_core::identity::Issuers::shipped())
+    load_dir_with(dir, &storage, inka_core::identity::Issuers::shipped())
         .expect("the store is checked");
     let checked = Pinned::new(&storage);
     storage.put(dir.join(VIEWS_DIR).join("another.json"), "{}");
@@ -2491,7 +2481,7 @@ fn a_view_that_appears_between_the_check_and_the_write_stops_the_write() {
     assert_eq!(held(&storage, &dir.join("iwata.jsonl")), None);
 }
 
-/// A project of format 2 held in memory under `project`: `root` rests on
+/// A project held in memory under `project`: `root` rests on
 /// `leaf`.
 fn project_in_memory() -> InMemory {
     let storage = InMemory::new();
@@ -2519,14 +2509,9 @@ fn accept_leaf_after(
 
     let project = Path::new("project");
     let argument = load_argument_with(project, storage).expect("the project loads");
-    let store = records::store_dir(project, argument.view.format);
-    review::check_store(
-        &store,
-        argument.view.format,
-        storage,
-        inka_core::identity::Issuers::shipped(),
-    )
-    .expect("the store reads");
+    let store = records::store_dir(project);
+    review::check_store(&store, storage, inka_core::identity::Issuers::shipped())
+        .expect("the store reads");
     let reviewer = Reviewer {
         storage,
         records_dir: &store,
@@ -2628,7 +2613,7 @@ fn a_write_to_a_working_tree_leaves_only_the_files_of_the_store_and_the_lock() {
     let records_dir = dir.path().join(RECORDS_DIR);
     let local = LocalView::fiat("taken as given", None);
     let hash = local.view_hash();
-    let written = record(RecordFields {
+    let written = record(NodeFields {
         view_hash: hash,
         ..fields("iwata")
     });
@@ -2641,8 +2626,8 @@ fn a_write_to_a_working_tree_leaves_only_the_files_of_the_store_and_the_lock() {
     .expect("the view and the record are written");
 
     // Assert: the record names a view that is stored, and it is that view.
-    let persisted = records::load_dir(&records_dir, inka_core::identity::Issuers::shipped())
-        .expect("the store loads");
+    let persisted =
+        load_dir(&records_dir, inka_core::identity::Issuers::shipped()).expect("the store loads");
     assert_eq!(persisted, [written]);
     let named = persisted[0].view_hash();
     let view = records::load_view(&records_dir, named)
@@ -2670,107 +2655,11 @@ fn a_write_to_a_working_tree_leaves_only_the_files_of_the_store_and_the_lock() {
     // A reader of the project sees neither the lock nor anything else that
     // is not a record.
     assert_eq!(
-        records::load_dir(&records_dir, inka_core::identity::Issuers::shipped())
+        load_dir(&records_dir, inka_core::identity::Issuers::shipped())
             .expect("loads")
             .len(),
         1
     );
-}
-
-// --- Golden vectors -------------------------------------------------------
-
-/// One frozen vector: a stored line, the canonical bytes it reduces to, and
-/// the identifier those hash to.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Vector {
-    line: String,
-    canonical: String,
-    id: String,
-}
-
-fn vectors() -> Vec<(PathBuf, Vector)> {
-    let dir = golden_dir().join("record/v2");
-    let mut files: Vec<PathBuf> = fs::read_dir(&dir)
-        .unwrap_or_else(|error| panic!("{} should be readable: {error}", dir.display()))
-        .map(|entry| entry.expect("a directory entry should be readable").path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "toml"))
-        .collect();
-    files.sort();
-    files
-        .into_iter()
-        .map(|path| {
-            let text = fs::read_to_string(&path).expect("a vector reads");
-            let vector =
-                toml::from_str(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-            (path, vector)
-        })
-        .collect()
-}
-
-#[test]
-fn every_recorded_vector_still_reads_writes_and_reduces_to_its_recorded_values() {
-    let vectors = vectors();
-    assert!(
-        !vectors.is_empty(),
-        "the v2 layout should be frozen by vectors"
-    );
-
-    for (path, vector) in &vectors {
-        let name = path.display();
-
-        // Act
-        let record = Record::from_line(&vector.line)
-            .unwrap_or_else(|error| panic!("{name}: the line should read: {error}"));
-
-        // Assert
-        assert_eq!(
-            serde_json::to_string(&record).expect("serializes"),
-            vector.line,
-            "{name}: a record is written back as it was stored"
-        );
-        assert_eq!(
-            String::from_utf8(record.canonical_bytes()).expect("UTF-8"),
-            vector.canonical,
-            "{name}: the canonical bytes are frozen"
-        );
-        assert_eq!(record.id().to_string(), vector.id, "{name}: the identifier");
-    }
-}
-
-#[test]
-fn the_vector_set_covers_every_label_a_signed_record_and_a_reference_to_a_hold() {
-    // Arrange & Act
-    let records: Vec<Record> = vectors()
-        .iter()
-        .map(|(_, vector)| Record::from_line(&vector.line).expect("the line reads"))
-        .collect();
-
-    // Assert
-    for label in LABELS {
-        assert!(
-            records.iter().any(|record| record.label() == label),
-            "{label:?}"
-        );
-    }
-    assert!(records.iter().any(|record| record.signature().is_some()));
-    assert!(records.iter().any(|record| record.signature().is_none()));
-    // Each `re` names a recorded hold by its identifier.
-    let holds: Vec<RecordId> = records
-        .iter()
-        .filter(|record| record.label() == Label::Hold)
-        .map(Record::id)
-        .collect();
-    let referring: Vec<&Record> = records.iter().filter(|r| r.re().is_some()).collect();
-    assert_eq!(referring.len(), 2, "a release and an abstain on a hold");
-    for record in referring {
-        assert!(holds.contains(&record.re().expect("checked")));
-    }
-    // Two vectors are one record under two certificates.
-    let mut ids: Vec<RecordId> = records.iter().map(Record::id).collect();
-    ids.sort_unstable();
-    ids.dedup();
-    assert_eq!(ids.len(), records.len() - 1);
 }
 
 /// An unsigned judge, as a record made in `frontend` is shown.

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use assert_cmd::Command;
 use inka_core::identity::Provider;
 use inka_core::identity::test_issuer::{self, Grant};
-use inka_core::record::v2::{Record, RecordFields};
+use inka_core::record::v2::Record;
 use inka_core::record::v3::NodeFields;
 use predicates::prelude::*;
 use serde_json::Value;
@@ -605,32 +605,15 @@ fn a_record_v2_under_records_is_refused_and_told_how_to_move() {
     // by bob as format 2 wrote it, in his file.
     let dir = project();
     accept(dir.path(), "alice", "leaf").success();
-    let written = serde_json::from_str::<Record>(&lines(dir.path(), "alice")[0].to_string())
-        .expect("the accept reads");
-    let fields = fields_of(&written);
-    let of_v2 = Record::new(RecordFields {
-        target: fields.target,
-        view_hash: fields.view_hash,
-        side: fields.side,
-        label: fields.label,
-        comment: fields.comment,
-        re: fields.re,
-        ancestors: fields.ancestors,
-        tags: fields.tags,
-        approver: "bob".to_owned(),
-        timestamp: fields.timestamp,
-        phase: "M0".to_owned(),
-        until: fields.until,
-        policy_hash: fields.policy_hash,
-        frontend: fields.frontend,
-        signature: None,
-    })
-    .expect("a record v2");
-    fs::write(
-        dir.path().join("records/bob.jsonl"),
-        format!("{}\n", serde_json::to_string(&of_v2).expect("JSON")),
-    )
-    .expect("the record writes");
+    let mut of_v2 = lines(dir.path(), "alice")[0].clone();
+    let keys = of_v2.as_object_mut().expect("a record is an object");
+    keys.insert("v".to_owned(), 2.into());
+    keys.remove("reviewer");
+    keys.insert("approver".to_owned(), "bob".into());
+    keys.insert("phase".to_owned(), "M0".into());
+    keys.insert("policy_hash".to_owned(), serde_json::Value::Null);
+    fs::write(dir.path().join("records/bob.jsonl"), format!("{of_v2}\n"))
+        .expect("the record writes");
 
     // Act & Assert: every command that reads the store names the line and
     // says how to move, and nothing more is recorded into it.
@@ -1169,7 +1152,7 @@ fn a_node_no_objective_reaches_takes_no_record() {
 fn fields_of(record: &Record) -> NodeFields {
     NodeFields {
         signature: None,
-        ..record.v3_fields().expect("a record v3")
+        ..record.v3_fields()
     }
 }
 

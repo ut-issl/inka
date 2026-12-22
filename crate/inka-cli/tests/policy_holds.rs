@@ -198,7 +198,7 @@ fn hold_part(dir: &Path, reviewer: &str, part: &str, comment: &str) -> String {
 
     let argument = inka_core::argument::load_argument(dir)
         .unwrap_or_else(|rejected| panic!("the project loads: {:?}", rejected.diagnostics));
-    let store = inka_core::records::store_dir(dir, argument.view.format);
+    let store = inka_core::records::store_dir(dir);
     let storage = inka_core::storage::WorkingTree::new(dir);
     let reviewer = inka_core::review::Reviewer {
         storage: &storage,

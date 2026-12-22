@@ -430,6 +430,12 @@ Limits:
 
 ## Hashing (v2)
 
+The hash v2 is the layout of format 2. inka no longer computes it: no project is
+read as format 2, and no record that is read refers to a hash v2. Its vectors
+under `tests/golden/hash/v2/` stay as they were frozen, and nothing replays
+them. The layout is described here because the hash v3 is defined as the hash
+v2 with what the next section adds.
+
 - Normalization of a rendered description, in order: NFC; CRLF/CR→LF; strip
   per-line trailing whitespace; drop leading/trailing blank lines; strip common
   space indent; join with `\n`. Idempotent. Internal newlines and spacing are
@@ -547,6 +553,12 @@ the items it refers to added.
   are.
 
 ## Records (v2)
+
+The record v2 is the layout of format 2. inka no longer reads or writes it: a
+line of it is refused, as [Records (v3)](#records-v3) says. Its vectors under
+`tests/golden/record/v2/` stay as they were frozen, and nothing replays them.
+The layout is described here because the record v3 is defined as the record
+v2 with the differences the next section lists.
 
 - Labels. Five state a judgement. `accept` and `resolved` agree to the shape
   of the argument in the local view — it fails to stand if one of its

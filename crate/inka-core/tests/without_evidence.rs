@@ -112,14 +112,9 @@ fn apply_on(
     second: u32,
 ) -> Result<Vec<Record>, DecideError> {
     let argument = load_argument_with(Path::new(PROJECT), storage).expect("the project loads");
-    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
-    review::check_store(
-        &store,
-        argument.view.format,
-        storage,
-        inka_core::identity::Issuers::shipped(),
-    )
-    .expect("the store reads");
+    let store = records::store_dir(Path::new(PROJECT));
+    review::check_store(&store, storage, inka_core::identity::Issuers::shipped())
+        .expect("the store reads");
     let reviewer = Reviewer {
         storage,
         records_dir: &store,
@@ -152,7 +147,7 @@ fn refusal(error: DecideError) -> Refusal {
 fn page(storage: &InMemory, reviewer: &str) -> serde_json::Value {
     let reading = reading_of(storage);
     let argument = load_argument_with(Path::new(PROJECT), &reading).expect("the project loads");
-    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
+    let store = records::store_dir(Path::new(PROJECT));
     let page = review::page(
         &argument,
         &store,
@@ -566,14 +561,9 @@ fn a_hold_on_a_bind_stays_in_force_after_its_evidence_is_imported_and_only_the_s
 fn evaluation(storage: &InMemory) -> Evaluation {
     let reading = reading_of(storage);
     let argument = load_argument_with(Path::new(PROJECT), &reading).expect("the project loads");
-    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
-    let records = records::load_with(
-        &store,
-        argument.view.format,
-        &reading,
-        inka_core::identity::Issuers::shipped(),
-    )
-    .expect("the store reads");
+    let store = records::store_dir(Path::new(PROJECT));
+    let records = records::load_with(&store, &reading, inka_core::identity::Issuers::shipped())
+        .expect("the store reads");
     evaluate(
         &argument.view,
         &argument.manifest.phases,

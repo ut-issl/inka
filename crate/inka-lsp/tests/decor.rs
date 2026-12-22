@@ -823,16 +823,12 @@ fn a_lens_follows_a_hold_from_its_record_to_its_release() {
 
     // Act: a release that names the hold, which no command writes yet.
     let store = temp.path().join(records::RECORDS_DIR);
-    let hold = records::load(
-        &store,
-        inka_core::manifest::Format::V3,
-        inka_core::identity::Issuers::shipped(),
-    )
-    .map(inka_core::records::Records::into_nodes)
-    .expect("the store loads")
-    .into_iter()
-    .find(|record| record.label() == Label::Hold)
-    .expect("the hold was written");
+    let hold = records::load(&store, inka_core::identity::Issuers::shipped())
+        .map(inka_core::records::Records::into_nodes)
+        .expect("the store loads")
+        .into_iter()
+        .find(|record| record.label() == Label::Hold)
+        .expect("the hold was written");
     let release = RecordV2::new_v3(inka_core::record::v3::NodeFields {
         label: Label::Release,
         comment: Some("the goal was narrowed in review".to_owned()),
@@ -840,7 +836,7 @@ fn a_lens_follows_a_hold_from_its_record_to_its_release() {
         reviewer: "carol".to_owned(),
         timestamp: "2026-11-05T00:00:00Z".parse().expect("valid timestamp"),
         signature: None,
-        ..hold.v3_fields().expect("a record v3")
+        ..hold.v3_fields()
     })
     .expect("a valid release");
     records::append(&WorkingTree::new(temp.path()), &store, &release).expect("the release appends");
@@ -874,7 +870,7 @@ fn a_policy_that_is_not_formal_is_one_lens_above_the_verdicts() {
     let before = request_lenses(&client, 2, &uri);
     let argument = inka_core::argument::load_argument(temp.path()).expect("the project loads");
     let policy = argument.policy_canonical.as_ref().expect("a policy");
-    let store = inka_core::records::store_dir(temp.path(), argument.view.format);
+    let store = inka_core::records::store_dir(temp.path());
     let storage = WorkingTree::new(temp.path());
     let reviewer = inka_core::review::Reviewer {
         storage: &storage,
@@ -948,7 +944,7 @@ fn record_on_part(
 ) {
     let argument = inka_core::argument::load_argument(root).expect("the project loads");
     let policy = argument.policy_canonical.as_ref().expect("a policy");
-    let store = inka_core::records::store_dir(root, argument.view.format);
+    let store = inka_core::records::store_dir(root);
     let storage = WorkingTree::new(root);
     let reviewer = inka_core::review::Reviewer {
         storage: &storage,
@@ -1098,7 +1094,7 @@ fn a_signed_record_that_does_not_verify_is_one_loud_lens_until_it_is_replaced() 
         re: None,
         reviewer: "carol".to_owned(),
         signature: None,
-        ..written.v3_fields().expect("a record v3")
+        ..written.v3_fields()
     };
     let signed = inka_core::identity::test_issuer::signed(fields.clone(), "1001", 1);
     let tampered = RecordV2::new_v3(inka_core::record::v3::NodeFields {
@@ -1331,7 +1327,7 @@ fn found_policy(root: &Path, founder: &str) {
         .policy_canonical
         .as_ref()
         .expect("the project has a policy");
-    let store = inka_core::records::store_dir(root, argument.view.format);
+    let store = inka_core::records::store_dir(root);
     let storage = inka_core::storage::WorkingTree::new(root);
     let reviewer = inka_core::review::Reviewer {
         storage: &storage,

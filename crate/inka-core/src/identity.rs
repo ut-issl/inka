@@ -34,14 +34,13 @@ use ssh_key::{Algorithm, Certificate, Fingerprint, HashAlg, PrivateKey, PublicKe
 
 use crate::record::Timestamp;
 use crate::record::v2::{
-    ApproverNameError, Record, RecordError, RecordFields, Signature, approver_name, same_name,
+    ApproverNameError, Record, RecordError, Signature, approver_name, same_name,
 };
 use crate::record::v3::{NodeFields, PartFields, PartRecord};
 
 /// A record as a signature sees it: the bytes signed, who it names as its
 /// reviewer, the instant it states, and the three fields of its signature.
-/// A record v2, a record v3 on a node and a record on a part are signed and
-/// verified alike.
+/// A record on a node and a record on a part are signed and verified alike.
 pub trait Signable {
     /// The bytes the signature is over.
     fn canonical_bytes(&self) -> Vec<u8>;
@@ -112,16 +111,6 @@ pub trait Unsigned: Clone {
     ///
     /// Returns the [`RecordError`] of fields that make no record.
     fn build(self, signature: Option<Signature>) -> Result<Self::Record, RecordError>;
-}
-
-impl Unsigned for RecordFields {
-    type Record = Record;
-    fn reviewer(&self) -> &str {
-        &self.approver
-    }
-    fn build(self, signature: Option<Signature>) -> Result<Record, RecordError> {
-        Record::new(RecordFields { signature, ..self })
-    }
 }
 
 impl Unsigned for NodeFields {
@@ -937,20 +926,14 @@ impl Device {
         }
     }
 
-    /// [`Device::sign`] of the fields of `record`, in the layout it is
-    /// written in: the record a page drafted, signed by this device.
+    /// [`Device::sign`] of the fields of `record`: the record a page
+    /// drafted, signed by this device.
     ///
     /// # Errors
     ///
     /// As [`sign`].
     pub fn sign_record(&self, record: &Record) -> Result<Record, SignError> {
-        match (record.v3_fields(), record.fields()) {
-            (Some(fields), _) => self.sign(fields),
-            (None, Some(fields)) => self.sign(fields),
-            (None, None) => Err(SignError::Record(RecordError::UnsupportedVersion {
-                found: record.version(),
-            })),
-        }
+        self.sign(record.v3_fields())
     }
 }
 
@@ -1148,15 +1131,16 @@ mod tests {
     };
     use crate::graph::Side;
     use crate::record::Target;
-    use crate::record::v2::{Frontend, Label, Record, RecordFields, Signature};
+    use crate::record::v2::{Frontend, Label, Record, Signature};
+    use crate::record::v3::NodeFields;
     use crate::view::Mode;
 
     /// 2026-12-07T08:30:00Z, the timestamp of [`fields`].
     const AT: u64 = 1_796_632_200;
 
     /// The fields of an unsigned accept by `iwata` at [`AT`].
-    fn fields() -> RecordFields {
-        RecordFields {
+    fn fields() -> NodeFields {
+        NodeFields {
             target: Target::new(Mode::Fiat, "mass_margin").expect("a valid target"),
             view_hash: "sha256:46cfe84b61664b78e7a65838113d1969e348a105508d33931c5aacf59dcbff29"
                 .parse()
@@ -1167,9 +1151,9 @@ mod tests {
             re: None,
             ancestors: vec![["root".to_owned(), "mass_margin".to_owned()]],
             tags: Vec::new(),
-            approver: "iwata".to_owned(),
+            reviewer: "iwata".to_owned(),
             timestamp: "2026-12-07T08:30:00Z".parse().expect("a valid timestamp"),
-            phase: "M3".to_owned(),
+            phase: Some("M3".to_owned()),
             until: None,
             policy_hash: None,
             frontend: Frontend::Review,
@@ -1225,7 +1209,7 @@ mod tests {
     fn with_signature(record: &Record, change: impl FnOnce(&mut Signature)) -> Record {
         let mut signature = record.signature().cloned().expect("a signed record");
         change(&mut signature);
-        Record::new(RecordFields {
+        Record::new_v3(NodeFields {
             signature: Some(signature),
             ..fields()
         })
@@ -1293,7 +1277,7 @@ mod tests {
 
     #[test]
     fn an_unsigned_record_has_no_signer_and_nothing_to_verify() {
-        let record = Record::new(fields()).expect("a valid record");
+        let record = Record::new_v3(fields()).expect("a valid record");
 
         assert_eq!(verify(&record, &Issuers::none()), Ok(None));
         assert!(record.signer().is_none());
@@ -1365,7 +1349,7 @@ mod tests {
     fn a_changed_record_does_not_match_its_signature() {
         // Arrange: the same signature on a record with a comment added.
         let original = signed();
-        let changed = Record::new(RecordFields {
+        let changed = Record::new_v3(NodeFields {
             comment: Some("added afterwards".to_owned()),
             signature: original.signature().cloned(),
             ..fields()
@@ -1702,7 +1686,7 @@ mod tests {
         }
         .issue(key().public_key(), &test_issuer::current());
         sign(
-            RecordFields {
+            NodeFields {
                 timestamp: timestamp.parse().expect("a valid timestamp"),
                 ..fields()
             },
@@ -1785,8 +1769,8 @@ mod tests {
     fn same_reviewer_needs_the_name_the_provider_and_the_account_alike() {
         let signer = |grant: Grant<'_>| {
             let record = sign(
-                RecordFields {
-                    approver: grant.reviewer.to_owned(),
+                NodeFields {
+                    reviewer: grant.reviewer.to_owned(),
                     ..fields()
                 },
                 &key(),

@@ -1146,14 +1146,15 @@ mod tests {
 
     use crate::graph::Side;
     use crate::record::Target;
-    use crate::record::v2::{Frontend, RecordFields};
+    use crate::record::v2::Frontend;
+    use crate::record::v3::NodeFields;
 
     const HELD_HASH: &str =
         "sha256:59481b66866b8ca5f21be852caa2f692a757841d5f58221fa189b2e12a6b42a5";
 
     /// A hold on the fiat `n0` with `ancestors` recorded above it.
     fn hold(ancestors: Vec<[String; 2]>) -> Record {
-        Record::new(RecordFields {
+        Record::new_v3(NodeFields {
             target: Target::new(Mode::Fiat, "n0").expect("a valid target"),
             view_hash: HELD_HASH.parse().expect("a valid digest"),
             side: Side::Pro,
@@ -1162,9 +1163,9 @@ mod tests {
             re: None,
             ancestors,
             tags: Vec::new(),
-            approver: "bob".to_owned(),
+            reviewer: "bob".to_owned(),
             timestamp: "2026-12-07T08:30:00Z".parse().expect("a valid timestamp"),
-            phase: "M1".to_owned(),
+            phase: Some("M1".to_owned()),
             until: None,
             policy_hash: None,
             frontend: Frontend::Review,

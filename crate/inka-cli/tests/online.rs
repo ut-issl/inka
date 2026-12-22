@@ -358,7 +358,7 @@ impl Sandbox {
         let fields = NodeFields {
             timestamp: instant(at).parse().expect("a timestamp"),
             signature: None,
-            ..unsigned.v3_fields().expect("a record v3")
+            ..unsigned.v3_fields()
         };
         let record = sign(fields, &key, &certificate).expect("the fields make a record");
         self.replace_last(approver, &record);

@@ -1115,7 +1115,7 @@ fn apply_through<S: inka_core::storage::Storage>(
     let project = std::path::Path::new("project");
     let argument =
         inka_core::argument::load_argument_with(project, storage).expect("the project loads");
-    let store = inka_core::records::store_dir(project, argument.view.format);
+    let store = inka_core::records::store_dir(project);
     let reviewer = Reviewer {
         storage: through,
         records_dir: &store,
@@ -1177,14 +1177,9 @@ fn a_record_that_lands_after_the_store_was_checked_stops_the_operation_and_nothi
     .expect("the hold is placed")
     .remove(0);
     let store = std::path::Path::new("project/records");
-    inka_core::records::load_with(
-        store,
-        inka_core::manifest::Format::V3,
-        &storage,
-        inka_core::identity::Issuers::shipped(),
-    )
-    .map(inka_core::records::Records::into_nodes)
-    .expect("the store is checked");
+    inka_core::records::load_with(store, &storage, inka_core::identity::Issuers::shipped())
+        .map(inka_core::records::Records::into_nodes)
+        .expect("the store is checked");
     let checked = Pinned::new(&storage);
 
     // Act: carol releases the hold through the same storage, and then the
@@ -1218,14 +1213,9 @@ fn a_record_that_lands_after_the_store_was_checked_stops_the_operation_and_nothi
     assert_eq!(held(&storage), before);
 
     // Act & Assert: checked again, the same operation is recorded.
-    inka_core::records::load_with(
-        store,
-        inka_core::manifest::Format::V3,
-        &storage,
-        inka_core::identity::Issuers::shipped(),
-    )
-    .map(inka_core::records::Records::into_nodes)
-    .expect("the store is checked");
+    inka_core::records::load_with(store, &storage, inka_core::identity::Issuers::shipped())
+        .map(inka_core::records::Records::into_nodes)
+        .expect("the store is checked");
     let written = apply_through(
         &storage,
         &Pinned::new(&storage),
@@ -1286,14 +1276,9 @@ fn the_two_records_of_a_reattachment_are_one_conditional_write() {
 
     // Act: the store is checked, another record lands, and the
     // reattachment is asked for.
-    inka_core::records::load_with(
-        store,
-        inka_core::manifest::Format::V3,
-        &storage,
-        inka_core::identity::Issuers::shipped(),
-    )
-    .map(inka_core::records::Records::into_nodes)
-    .expect("the store is checked");
+    inka_core::records::load_with(store, &storage, inka_core::identity::Issuers::shipped())
+        .map(inka_core::records::Records::into_nodes)
+        .expect("the store is checked");
     let checked = Pinned::new(&storage);
     apply_through(&storage, &storage, "dave", acceptance("leaf", None), 2)
         .expect("the approval is recorded");

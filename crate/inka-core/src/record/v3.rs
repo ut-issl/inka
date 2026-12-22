@@ -1,11 +1,10 @@
-//! The record v3: what a project of format 3 reads and writes.
+//! The record v3: what a project reads and writes.
 //!
-//! A record v3 is the record v2 with the differences `spec.md` →
-//! *Records (v3)* lists, frozen by the golden vectors under
-//! `tests/golden/record/v3/`:
+//! A record v3 is laid out as `spec.md` → *Records (v3)* says, frozen by the
+//! golden vectors under `tests/golden/record/v3/`:
 //!
 //! - `v` is 3, and a record on a node refers to a hash v3;
-//! - the field `approver` is named `reviewer`;
+//! - the reviewer is named by the field `reviewer`;
 //! - `phase` is `null` in a project without phases;
 //! - `policy_hash` names a version of the policy: on a node, the version in
 //!   the file when the record was written; on a part, the version it
@@ -15,14 +14,13 @@
 //!   `ancestors` and `tags` empty (`null`, `[]`, `[]`), and the labels
 //!   `accept`, `hold`, `abstain` and `release` only.
 //!
-//! A record v3 on a node says what a record v2 says of a node, and is held
-//! in the same type, [`Record`], so everything that reads the records on
-//! nodes reads both layouts alike; the type knows which layout it is written
-//! in. A record on a part is a [`PartRecord`]. A line of a store of format 3
-//! is either: [`Recorded`] reads one.
+//! A record v3 on a node is a [`Record`], the type of [`super::v2`], and a
+//! record on a part is a [`PartRecord`]. A line of a store is either:
+//! [`Recorded`] reads one.
 //!
-//! A project of format 3 reads no record v2: a line of another version is
-//! refused by its version, before any of its fields is read.
+//! No record v2 is read: a line of another version is refused by its
+//! version, before any of its fields is read, and a record v2 is told how to
+//! move the project.
 
 use std::fmt;
 use std::str::FromStr;
@@ -119,9 +117,7 @@ impl FromStr for Part {
 )]
 pub struct InvalidPart(pub String);
 
-/// Everything a record v3 on a node is built from: the fields of a record
-/// v2 ([`super::v2::RecordFields`]), with `reviewer` for `approver` and a
-/// `phase` that may be `None`.
+/// Everything a record v3 on a node is built from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeFields {
     /// Where the record is addressed.
@@ -437,9 +433,7 @@ impl PartRecord {
     }
 }
 
-/// One line of a store of format 3: a record v3 on a node or on a part. A
-/// store of format 2 holds records on nodes only, which are read as
-/// [`Recorded::Node`] where the two are read alike.
+/// One line of a store: a record v3 on a node or on a part.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Recorded {
     Node(Record),
@@ -455,29 +449,18 @@ impl Serialize for Recorded {
     }
 }
 
-/// Reads one line a session wrote on a node, in the layout the line names:
-/// a record v2, or a record v3 on a node. What a page drafts, and a key
-/// signs afterwards, is read here whichever format its project is of;
-/// `None` for a record v3 on a part of the policy, which no page writes.
-///
-/// Which of the two a store holds is its project's to say: a store is read
-/// through [`crate::records`], which holds every line to the format.
+/// Reads one line a session wrote on a node: what a page drafts, and a key
+/// signs afterwards. `None` for a record on a part of the policy, which no
+/// page writes.
 ///
 /// # Errors
 ///
-/// As [`Record::from_line`] for a line that does not name version 3, and as
-/// [`Recorded::from_line`] for one that does.
+/// As [`Recorded::from_line`].
 pub fn node_from_line(line: &str) -> Result<Option<Record>, ReadError> {
-    let Keys(keys) = serde_json::from_str(line).map_err(ReadError::Json)?;
-    if keys.get("v").and_then(serde_json::Value::as_u64) != Some(RECORD_VERSION) {
-        return Record::from_line(line).map(Some);
-    }
-    Ok(
-        match Recorded::from_value(serde_json::Value::Object(keys))? {
-            Recorded::Node(record) => Some(record),
-            Recorded::Part(_) => None,
-        },
-    )
+    Ok(match Recorded::from_line(line)? {
+        Recorded::Node(record) => Some(record),
+        Recorded::Part(_) => None,
+    })
 }
 
 impl Recorded {

@@ -55,7 +55,7 @@ use crate::graph::Side;
 use crate::hash::{InterfaceHash, LocalView, LocalViewError, StoredView, ViewHash};
 use crate::identity::{Device, Issuers, SignError, SignatureError};
 use crate::judge::{Judge, judges_of};
-use crate::manifest::{Format, PhasesSection};
+use crate::manifest::PhasesSection;
 use crate::policy::ast::Policy;
 use crate::policy::canonical::Canonical;
 use crate::record::v2::{self, Frontend};
@@ -659,7 +659,7 @@ pub fn page_for(
         policy,
         ..
     } = argument;
-    let records = records::load_with(records_dir, view.format, reader, issuers)?;
+    let records = records::load_with(records_dir, reader, issuers)?;
     let evaluation = evaluate(view, &manifest.phases, policy.as_ref(), &records, evidence)?;
     let queue = derive_queue_for(
         view,
@@ -980,11 +980,10 @@ fn holds_by_id(records: &[v2::Record]) -> HashMap<String, &v2::Record> {
 /// Returns the [`StoreError`] reading the records reports.
 pub fn check_store(
     records_dir: &Path,
-    format: Format,
     reader: &dyn ReadText,
     issuers: &Issuers,
 ) -> Result<(), StoreError> {
-    records::load_to_record_with(records_dir, format, reader, issuers).map(|_| ())
+    records::load_to_record_with(records_dir, reader, issuers).map(|_| ())
 }
 
 /// Who is deciding, and where their decisions are kept: everything a record
@@ -1006,8 +1005,7 @@ pub struct Reviewer<'a, S = WorkingTree> {
     /// The policy in the file of a project of format 3, as the argument was
     /// read with it ([`crate::argument::Argument::policy_canonical`]): a record v3 on
     /// a node names its version, and a record on a part names one of its
-    /// parts and stores it. `None` in a project without a policy, and in
-    /// every project of format 2.
+    /// parts and stores it. `None` in a project without a policy.
     pub policy_canonical: Option<&'a Canonical>,
     /// The front end the decision is made in, which a record names.
     pub frontend: Frontend,
@@ -1090,7 +1088,7 @@ pub enum DecideError {
     #[error("`{id}` is on neither side: no objective reaches it, so nothing can be recorded on it")]
     NoSide { id: String },
     /// A record on a part of the policy was asked for in a project that
-    /// has no policy, or of format 2.
+    /// has no policy.
     #[error("the project has no policy: a part of the policy is recorded on in format 3 only")]
     NoPolicy,
     /// The policy in the file has no part of that name.
@@ -1312,13 +1310,13 @@ pub fn apply<S: Storage>(
             raise,
             timestamp,
         )
-        .map(|written| Records::on_nodes_of(argument.view.format, written));
+        .map(Records::on_nodes_of);
     }
     // An operation that records a judgement and leaves the argument as it
     // is: it is decided on the view, the evidence and what the policy says
     // of holds.
     recording::apply_to(reviewer, argument, expected.into(), operation, timestamp)
-        .map(|written| Records::on_nodes_of(argument.view.format, written))
+        .map(Records::on_nodes_of)
 }
 
 /// A step of what a session does when it starts.
@@ -1551,9 +1549,8 @@ fn start_notes<S: Storage>(
     let argument = crate::argument::load_argument_with(project_dir, storage).map_err(|_| {
         before("the project does not check; run `inka check` to see why".to_owned())
     })?;
-    let format = argument.view.format;
-    let store = records::store_dir(project_dir, format);
-    check_store(&store, format, storage, issuers).map_err(|error| before(error.to_string()))?;
+    let store = records::store_dir(project_dir);
+    check_store(&store, storage, issuers).map_err(|error| before(error.to_string()))?;
     let reviewer = Reviewer {
         storage,
         records_dir: &store,
@@ -1566,8 +1563,8 @@ fn start_notes<S: Storage>(
     };
     let file = format!(
         "{}/{}.jsonl",
-        records::store_name(format),
-        records::file_stem_with(&store, format, approver, storage)
+        records::RECORDS_DIR,
+        records::file_stem_with(&store, approver, storage)
     );
     // Covering would read back the drafts a certificate alone writes, which
     // do not load until signed.
@@ -1687,7 +1684,6 @@ mod tests {
             nodes,
             edges,
             roots,
-            format: crate::manifest::Format::V2,
             declared_at: std::collections::BTreeMap::new(),
         }
     }
@@ -1707,7 +1703,7 @@ mod tests {
         label: v2::Label,
         comment: Option<&str>,
     ) -> Record {
-        Record::new(v2::RecordFields {
+        Record::new_v3(crate::record::v3::NodeFields {
             target: Target::new(kind, id).expect("a valid target"),
             view_hash: hash,
             side: Side::Pro,
@@ -1716,9 +1712,9 @@ mod tests {
             re: None,
             ancestors: Vec::new(),
             tags: Vec::new(),
-            approver: approver.to_owned(),
+            reviewer: approver.to_owned(),
             timestamp: "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
-            phase: "M1".to_owned(),
+            phase: Some("M1".to_owned()),
             until: None,
             policy_hash: None,
             frontend: Frontend::Review,
@@ -1747,7 +1743,7 @@ mod tests {
             view,
             phases,
             None,
-            &Records::V2(records.to_vec()),
+            &Records::on_nodes_of(records.to_vec()),
             evidence,
             reviewer,
         )
@@ -2257,7 +2253,7 @@ mod tests {
             &view,
             &phases("M1"),
             None,
-            &Records::V2(records.clone()),
+            &Records::on_nodes_of(records.clone()),
             &EvidenceSet::default(),
         )
         .expect("evaluation runs");

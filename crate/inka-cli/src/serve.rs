@@ -360,20 +360,16 @@ pub fn run(
         return Ok(Outcome::Failed);
     }
 
-    // Where decisions are recorded follows the project's format, which is
-    // known only while the project checks.
     // The directory records go to, and the file in it that is the
-    // reviewer's, which under format 2 may spell their name in another case.
-    let store = load_project_view(project_dir, err, color)?.map(|argument| {
-        let format = argument.view.format;
+    // reviewer's, which may spell their name in another case.
+    let store = load_project_view(project_dir, err, color)?.map(|_| {
         let file = options.reviewer.as_ref().map(|reviewer| {
             inka_core::records::file_stem(
-                &inka_core::records::store_dir(project_dir, format),
-                format,
+                &inka_core::records::store_dir(project_dir),
                 &reviewer.approver,
             )
         });
-        (inka_core::records::store_name(format), file)
+        (inka_core::records::RECORDS_DIR, file)
     });
     if store.is_none() {
         writeln!(
@@ -1820,7 +1816,7 @@ mod tests {
             reviewer: "carol".to_owned(),
             comment: None,
             signature: None,
-            ..written.v3_fields().expect("a record v3")
+            ..written.v3_fields()
         };
         let signed = inka_core::identity::test_issuer::signed(fields.clone(), "1001", 1);
         let record = if tampered {
@@ -1953,7 +1949,7 @@ mod tests {
         let storage = inka_core::storage::WorkingTree::new(dir.path());
         let argument =
             inka_core::argument::load_argument_with(dir.path(), &storage).expect("it loads");
-        let store = inka_core::records::store_dir(dir.path(), argument.view.format);
+        let store = inka_core::records::store_dir(dir.path());
         inka_core::review::apply(
             &inka_core::review::Reviewer {
                 storage: &storage,
@@ -2052,7 +2048,7 @@ mod tests {
         let storage = inka_core::storage::WorkingTree::new(dir.path());
         let argument =
             inka_core::argument::load_argument_with(dir.path(), &storage).expect("it loads");
-        let store = inka_core::records::store_dir(dir.path(), argument.view.format);
+        let store = inka_core::records::store_dir(dir.path());
         let written = inka_core::review::apply(
             &inka_core::review::Reviewer {
                 storage: &storage,
@@ -2122,7 +2118,7 @@ mod tests {
         let storage = inka_core::storage::WorkingTree::new(dir.path());
         let argument =
             inka_core::argument::load_argument_with(dir.path(), &storage).expect("it loads");
-        let store = inka_core::records::store_dir(dir.path(), argument.view.format);
+        let store = inka_core::records::store_dir(dir.path());
         let reviewer = inka_core::review::Reviewer {
             storage: &storage,
             records_dir: &store,
@@ -3651,7 +3647,7 @@ mod tests {
             std::str::from_utf8(line).expect("UTF-8").trim_end(),
         )
         .expect("a record");
-        let mut fields = record.v3_fields().expect("a record v3");
+        let mut fields = record.v3_fields();
         fields.comment = Some("said again".to_owned());
         serde_json::to_string(&inka_core::record::v2::Record::new_v3(fields).expect("a record"))
             .expect("a record serializes")
@@ -4202,14 +4198,12 @@ mod tests {
         assert_eq!(written, Some(StatusCode::OK));
         let stored = inka_core::records::load(
             &dir.path().join("records"),
-            inka_core::manifest::Format::V3,
             inka_core::identity::Issuers::shipped(),
         )
         .expect("the store loads");
         let [record] = stored.on_nodes() else {
             panic!("one record: {stored:?}");
         };
-        assert_eq!(record.version(), 3);
         assert_eq!(record.target().to_string(), "fiat:doubt");
         assert_eq!(record.signature().expect("signed").key_id, device.key_id());
         assert!(record.signer().is_some(), "verified as it was loaded");
@@ -4217,35 +4211,35 @@ mod tests {
 
     #[tokio::test]
     async fn a_record_of_another_version_than_the_format_holds_is_not_written() {
-        // Arrange: a page of a project of format 3, and a record v2 of the
-        // session's reviewer, made in `inka serve` now.
+        // Arrange: a page of a project, and a record v2 of the session's
+        // reviewer, as format 2 wrote one in `inka serve`, made now.
         let dir = project_of_format_3();
         let app = || recording(dir.path());
         let snapshot = snapshot_of(app()).await;
-        let v2 = inka_core::record::v2::Record::new(inka_core::record::v2::RecordFields {
-            target: "fiat:doubt".parse().expect("a target"),
-            view_hash: "sha256:46cfe84b61664b78e7a65838113d1969e348a105508d33931c5aacf59dcbff29"
-                .parse()
-                .expect("a hash"),
-            side: inka_core::graph::Side::Con,
-            label: inka_core::record::v2::Label::Hold,
-            comment: Some("why".to_owned()),
-            re: None,
-            ancestors: Vec::new(),
-            tags: Vec::new(),
-            approver: "iwata".to_owned(),
-            timestamp: crate::review::now(),
-            phase: "pdr".to_owned(),
-            until: None,
-            policy_hash: None,
-            frontend: inka_core::record::v2::Frontend::Serve,
-            signature: None,
-        })
-        .expect("a record v2");
+        let v2 = serde_json::json!({
+            "v": 2,
+            "target": "fiat:doubt",
+            "view_hash": "sha256:46cfe84b61664b78e7a65838113d1969e348a105508d33931c5aacf59dcbff29",
+            "side": "con",
+            "label": "hold",
+            "comment": "why",
+            "re": null,
+            "ancestors": [],
+            "tags": [],
+            "approver": "iwata",
+            "timestamp": crate::review::now(),
+            "phase": "pdr",
+            "until": null,
+            "policy_hash": null,
+            "frontend": "serve",
+            "key_id": null,
+            "sig": null,
+            "cert": null,
+        });
         let mut writes = Files::new();
         writes.insert(
             "records/iwata.jsonl".to_owned(),
-            format!("{}\n", serde_json::to_string(&v2).expect("JSON")).into_bytes(),
+            format!("{v2}\n").into_bytes(),
         );
 
         // Act
@@ -4258,14 +4252,11 @@ mod tests {
         )
         .await;
 
-        // Assert: refused, with the versions named, and nothing written.
+        // Assert: refused, with how to move, and nothing written.
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let said = body_of(response).await;
         assert!(
-            said.contains(
-                "a record v2 is not written to the records of this project, whose format holds \
-                 records v3"
-            ),
+            said.contains(inka_core::manifest::RECORD_V2_MOVED),
             "{said}"
         );
         assert!(!dir.path().join("records/iwata.jsonl").exists());
@@ -4354,7 +4345,6 @@ mod tests {
         );
         let stored = inka_core::records::load(
             &dir.path().join("records"),
-            inka_core::manifest::Format::V3,
             inka_core::identity::Issuers::shipped(),
         )
         .expect("the store loads");

@@ -1,4 +1,4 @@
-//! The interactive review of a project, of format 2 or 3: the holds that fail the
+//! The interactive review of a project: the holds that fail the
 //! overall result first, then one target at a time, each in a fixed order —
 //! the judgement on the node, then each hold in force on it.
 //!
@@ -388,9 +388,8 @@ pub fn uncovered(project_dir: &Path) -> Result<Vec<Uncovered>, String> {
     let Ok(argument) = inka_core::argument::load_argument(project_dir) else {
         return Ok(Vec::new());
     };
-    let format = argument.view.format;
-    let store = records::store_dir(project_dir, format);
-    match records::load(&store, format, inka_core::identity::Issuers::shipped()) {
+    let store = records::store_dir(project_dir);
+    match records::load(&store, inka_core::identity::Issuers::shipped()) {
         Ok(recorded) => {
             let ruling = HoldRuling::of(&argument, &recorded).map_err(|error| error.to_string())?;
             Ok(core_review::uncovered(&ruling, recorded.on_nodes())
@@ -450,10 +449,8 @@ pub fn unregistered(project_dir: &Path) -> Result<Vec<String>, String> {
     let Ok(argument) = inka_core::argument::load_argument(project_dir) else {
         return Ok(Vec::new());
     };
-    let format = argument.view.format;
     match records::load(
-        &records::store_dir(project_dir, format),
-        format,
+        &records::store_dir(project_dir),
         inka_core::identity::Issuers::shipped(),
     ) {
         Ok(recorded) => {

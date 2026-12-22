@@ -84,7 +84,7 @@ fn apply(
 ) -> Result<Vec<Record>, DecideError> {
     let storage = &reading_of(project);
     let argument = load_argument_with(Path::new(PROJECT), storage).expect("the project loads");
-    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
+    let store = records::store_dir(Path::new(PROJECT));
     let reviewer = Reviewer {
         storage,
         records_dir: &store,
@@ -113,14 +113,9 @@ fn apply(
 fn uncovered(storage: &InMemory) -> Vec<review::Uncovered> {
     let reading = reading_of(storage);
     let argument = load_argument_with(Path::new(PROJECT), &reading).expect("the project loads");
-    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
-    let recorded = records::load_with(
-        &store,
-        argument.view.format,
-        &reading,
-        inka_core::identity::Issuers::shipped(),
-    )
-    .expect("the store reads");
+    let store = records::store_dir(Path::new(PROJECT));
+    let recorded = records::load_with(&store, &reading, inka_core::identity::Issuers::shipped())
+        .expect("the store reads");
     let ruling = inka_core::counting::HoldRuling::of(&argument, &recorded).expect("the holds read");
     review::uncovered(&ruling, recorded.on_nodes())
 }
@@ -129,7 +124,7 @@ fn uncovered(storage: &InMemory) -> Vec<review::Uncovered> {
 fn page(storage: &InMemory) -> serde_json::Value {
     let reading = reading_of(storage);
     let argument = load_argument_with(Path::new(PROJECT), &reading).expect("the project loads");
-    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
+    let store = records::store_dir(Path::new(PROJECT));
     let page = review::page(
         &argument,
         &store,
@@ -528,15 +523,10 @@ fn edited_moved_and_removed() -> String {
 
 fn the_hold(storage: &InMemory, id: RecordId) -> Record {
     let reading = reading_of(storage);
-    let store = records::store_dir(Path::new(PROJECT), inka_core::manifest::Format::V3);
-    let recorded = records::load_with(
-        &store,
-        inka_core::manifest::Format::V3,
-        &reading,
-        inka_core::identity::Issuers::shipped(),
-    )
-    .expect("the store reads")
-    .into_nodes();
+    let store = records::store_dir(Path::new(PROJECT));
+    let recorded = records::load_with(&store, &reading, inka_core::identity::Issuers::shipped())
+        .expect("the store reads")
+        .into_nodes();
     recorded
         .into_iter()
         .find(|record| record.id() == id)

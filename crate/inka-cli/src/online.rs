@@ -18,7 +18,6 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use inka_core::identity::Issuers;
-use inka_core::manifest::Format;
 use inka_core::public_log::{Finding, PublicLog};
 use inka_core::signed::added_since;
 use inka_core::source::{Diagnostics, Error, SourceMap};
@@ -50,19 +49,12 @@ pub struct At<'a> {
 /// Propagates any I/O error from writing to `err`.
 pub fn check(
     project_dir: &Path,
-    format: Format,
     reader: &dyn ReadText,
     at: At<'_>,
     err: &mut impl Write,
     color: bool,
 ) -> io::Result<Result<(), Outcome>> {
-    let errors = match findings(
-        project_dir,
-        format,
-        reader,
-        at,
-        &auth::Endpoints::of_this_build,
-    ) {
+    let errors = match findings(project_dir, reader, at, &auth::Endpoints::of_this_build) {
         Ok(errors) if errors.is_empty() => return Ok(Ok(())),
         Ok(errors) => errors,
         Err(reason) => vec![reason],
@@ -80,7 +72,6 @@ pub fn check(
 /// the check cannot be made, as the `Err`.
 fn findings(
     project_dir: &Path,
-    format: Format,
     reader: &dyn ReadText,
     at: At<'_>,
     endpoints: &dyn Fn() -> Result<auth::Endpoints, String>,
@@ -89,7 +80,7 @@ fn findings(
     let cannot = |reason: &dyn std::fmt::Display| {
         format!("the records added since `{since}` cannot be checked online: {reason}")
     };
-    let added = added_since(project_dir, format, reader, Issuers::shipped(), at.commit)
+    let added = added_since(project_dir, reader, Issuers::shipped(), at.commit)
         .map_err(|error| error.to_string())?;
     if let Some(reason) = added.unread {
         return Err(cannot(&format_args!(
@@ -150,7 +141,8 @@ mod tests {
 
     use inka_core::graph::Side;
     use inka_core::identity::test_issuer;
-    use inka_core::record::v2::{Frontend, Label, Record, RecordFields};
+    use inka_core::record::v2::{Frontend, Label, Record};
+    use inka_core::record::v3::NodeFields;
     use inka_core::storage::{InMemory, Unread};
 
     use super::*;
@@ -158,7 +150,7 @@ mod tests {
     /// An accept of `fiat:leaf` by `alice`, signed under a certificate of
     /// the test issuer.
     fn signed_accept() -> Record {
-        let fields = RecordFields {
+        let fields = NodeFields {
             target: "fiat:leaf".parse().expect("a target"),
             view_hash: "sha256:46cfe84b61664b78e7a65838113d1969e348a105508d33931c5aacf59dcbff29"
                 .parse()
@@ -169,9 +161,9 @@ mod tests {
             re: None,
             ancestors: Vec::new(),
             tags: Vec::new(),
-            approver: "alice".to_owned(),
+            reviewer: "alice".to_owned(),
             timestamp: "2026-12-07T00:00:00Z".parse().expect("a timestamp"),
-            phase: "M0".to_owned(),
+            phase: Some("M0".to_owned()),
             until: None,
             policy_hash: None,
             frontend: Frontend::Review,
@@ -204,7 +196,6 @@ mod tests {
         // Act
         let found = findings(
             project,
-            Format::V2,
             &storage,
             At {
                 named: "main",
@@ -279,7 +270,6 @@ mod tests {
         // Act
         let found = findings(
             project,
-            Format::V2,
             &reader,
             At {
                 named: "main",

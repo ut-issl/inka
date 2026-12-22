@@ -213,7 +213,7 @@ impl PolicyReview {
 /// Why the parts of a policy could not be reviewed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ReviewError {
-    /// The project is of format 2, or names no policy.
+    /// The project names no policy.
     #[error("the project has no policy: a part of the policy is recorded on in format 3 only")]
     NoPolicy,
     /// The version stated as replaced is not a formal version: not stored,
@@ -231,8 +231,7 @@ pub enum ReviewError {
 ///
 /// # Errors
 ///
-/// Returns [`ReviewError::NoPolicy`] in a project of format 2 or without a
-/// policy.
+/// Returns [`ReviewError::NoPolicy`] in a project without a policy.
 pub fn proposal(argument: &Argument, records: &Records) -> Result<Proposal, ReviewError> {
     let policy = (argument.policy_canonical.as_ref()).ok_or(ReviewError::NoPolicy)?;
     let formality = Formality::of_canonical(policy, records);
@@ -288,7 +287,7 @@ fn proposal_of(policy: &Canonical, records: &Records, formality: &Formality) -> 
 ///
 /// # Errors
 ///
-/// Returns [`ReviewError::NoPolicy`] in a project of format 2 or without a
+/// Returns [`ReviewError::NoPolicy`] in a project without a
 /// policy, [`ReviewError::ReplacedVersionNotFormal`] when the version
 /// stated is not a formal version of the store, and
 /// [`ReviewError::Effect`] when what the rules change cannot be computed.

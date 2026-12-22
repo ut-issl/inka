@@ -70,7 +70,7 @@ pub fn run(
             let findings = graph::check_with(&project, single_points);
             // The record store is checked without reading a record: what a
             // project of format 2 keeps beside its records must be intact.
-            let store = records::check(project_dir, project.format());
+            let store = records::check(project_dir);
             // A defeater lives in the source, where it can be removed
             // without a trace: each one is mirrored by a hold, which a
             // review session writes when it starts.

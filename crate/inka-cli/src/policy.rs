@@ -217,8 +217,8 @@ fn convert_through(
         Ok(text) => text,
         Err(error) => return Ok(Err(cannot_read(&error))),
     };
-    let store = records::store_dir(project_dir, argument.view.format);
-    let stored = match records::load_with(&store, argument.view.format, &tree, Issuers::shipped()) {
+    let store = records::store_dir(project_dir);
+    let stored = match records::load_with(&store, &tree, Issuers::shipped()) {
         Ok(stored) => stored,
         Err(error) => return Ok(Err(Failure::Refused(error.to_string()))),
     };

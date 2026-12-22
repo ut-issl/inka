@@ -191,7 +191,7 @@ pub fn accept_parts(
         .policy_canonical
         .as_ref()
         .expect("the project has a policy");
-    let store = inka_core::records::store_dir(dir, argument.view.format);
+    let store = inka_core::records::store_dir(dir);
     let storage = inka_core::storage::WorkingTree::new(dir);
     let reviewer = inka_core::review::Reviewer {
         storage: &storage,

@@ -1,8 +1,7 @@
 //! What may be recorded, and when: the rules every front end records
-//! through, in the one place they are applied. A project of format 2 writes
-//! the record v2, and one of format 3 the record v3, which on a node names
-//! the version of the policy in the file; a record on a part of the policy
-//! is written by [`apply_on_part`].
+//! through, in the one place they are applied. A project writes the record
+//! v3, which on a node names the version of the policy in the file; a record
+//! on a part of the policy is written by [`apply_on_part`].
 //!
 //! [`apply`] takes an [`Operation`] and either writes the records it stands
 //! for or refuses it with a [`Refusal`] that says what is missing. Nothing
@@ -47,10 +46,9 @@ use crate::graph::Side;
 use crate::hash::ViewHash;
 use crate::identity::Unsigned;
 use crate::judge::Judge;
-use crate::manifest::Format;
 use crate::manifest::PhasesSection;
 use crate::policy::formal::Formality;
-use crate::record::v2::{Label, Record, RecordFields, RecordId};
+use crate::record::v2::{Label, Record, RecordId};
 use crate::record::v3::{NodeFields, Part, PartFields, PartRecord};
 use crate::record::{Target, Timestamp};
 use crate::records::{self, Records};
@@ -353,9 +351,9 @@ pub(crate) fn raise<S: Storage>(
     let view = &argument.view;
     let store = reviewer.records_dir;
     // As in `apply`: the store is read into the state, which is then held.
-    records::load_to_record_with(store, view.format, reviewer.storage, reviewer.issuers)?;
+    records::load_to_record_with(store, reviewer.storage, reviewer.issuers)?;
     let storage = &Pinned::new(reviewer.storage);
-    let loaded = records::load_to_record_with(store, view.format, storage, reviewer.issuers)?;
+    let loaded = records::load_to_record_with(store, storage, reviewer.issuers)?;
 
     if let Some(from) = raise.from_hold {
         in_force_on_the_node(&loaded, argument, from, &raise.on)?;
@@ -577,12 +575,8 @@ pub fn unregistrable<S: Storage>(
     argument: &Argument,
     timestamp: Timestamp,
 ) -> Result<Vec<Unregistrable>, DecideError> {
-    let loaded = records::load_to_record_with(
-        reviewer.records_dir,
-        argument.view.format,
-        reviewer.storage,
-        reviewer.issuers,
-    )?;
+    let loaded =
+        records::load_to_record_with(reviewer.records_dir, reviewer.storage, reviewer.issuers)?;
     let ruling = HoldRuling::of(argument, &loaded).map_err(decide_error)?;
     let state = State {
         reviewer,
@@ -1069,57 +1063,34 @@ impl<S> State<'_, S> {
     /// first. Appending it would succeed and mean nothing, so it is refused,
     /// whatever its label.
     fn candidate(&self, said: Said) -> Result<Record, DecideError> {
-        // Every record a reviewer writes is built here, in the layout of the
-        // project's format, so every one is signed when the reviewer has a
+        // Every record a reviewer writes is built here, so every one is signed when the reviewer has a
         // device to sign with; and checked as it will be read, so a record
         // that would not load is never written.
-        let record = match self.view.format {
-            Format::V2 => built(
-                self.reviewer,
-                RecordFields {
-                    target: said.target,
-                    view_hash: said.view_hash,
-                    side: said.side,
-                    label: said.label,
-                    comment: said.comment,
-                    re: said.re,
-                    ancestors: said.ancestors,
-                    tags: said.tags,
-                    approver: self.reviewer.approver.to_owned(),
-                    timestamp: self.timestamp.clone(),
-                    phase: self.reviewer.phase.to_owned(),
-                    until: None,
-                    policy_hash: None,
-                    frontend: self.reviewer.frontend,
-                    signature: None,
-                },
-            )?,
-            // A record v3 on a node names the version of the policy in the
-            // file, and no phase in a project without phases.
-            Format::V3 => built(
-                self.reviewer,
-                NodeFields {
-                    target: said.target,
-                    view_hash: said.view_hash,
-                    side: said.side,
-                    label: said.label,
-                    comment: said.comment,
-                    re: said.re,
-                    ancestors: said.ancestors,
-                    tags: said.tags,
-                    reviewer: self.reviewer.approver.to_owned(),
-                    timestamp: self.timestamp.clone(),
-                    phase: phase_of(self.reviewer),
-                    until: None,
-                    policy_hash: self
-                        .reviewer
-                        .policy_canonical
-                        .map(|policy| policy.version.to_string()),
-                    frontend: self.reviewer.frontend,
-                    signature: None,
-                },
-            )?,
-        };
+        // A record on a node names the version of the policy in the file,
+        // and no phase in a project without phases.
+        let record = built(
+            self.reviewer,
+            NodeFields {
+                target: said.target,
+                view_hash: said.view_hash,
+                side: said.side,
+                label: said.label,
+                comment: said.comment,
+                re: said.re,
+                ancestors: said.ancestors,
+                tags: said.tags,
+                reviewer: self.reviewer.approver.to_owned(),
+                timestamp: self.timestamp.clone(),
+                phase: phase_of(self.reviewer),
+                until: None,
+                policy_hash: self
+                    .reviewer
+                    .policy_canonical
+                    .map(|policy| policy.version.to_string()),
+                frontend: self.reviewer.frontend,
+                signature: None,
+            },
+        )?;
         let id = record.id();
         if self.existing.iter().any(|earlier| earlier.id() == id) {
             return Err(Refusal::AlreadyRecorded {
@@ -1707,9 +1678,9 @@ fn apply_ruled<'a, S: Storage>(
     // state is held as it then is, and the rules read the store through
     // that: whatever is written from here on, through this storage or any
     // other, is not in the state the write is conditional on, and stops it.
-    records::load_to_record_with(store, view.format, reviewer.storage, reviewer.issuers)?;
+    records::load_to_record_with(store, reviewer.storage, reviewer.issuers)?;
     let storage = &Pinned::new(reviewer.storage);
-    let loaded = records::load_to_record_with(store, view.format, storage, reviewer.issuers)?;
+    let loaded = records::load_to_record_with(store, storage, reviewer.issuers)?;
     let ruling = ruled(&loaded)?;
     let state = State {
         reviewer,
@@ -1904,7 +1875,7 @@ pub enum Replaced {
 ///
 /// # Errors
 ///
-/// Returns [`DecideError::NoPolicy`] in a project of format 2 or without a
+/// Returns [`DecideError::NoPolicy`] in a project without a
 /// policy, [`DecideError::UnknownPart`] when the policy has no such part,
 /// [`DecideError::AmbiguousPart`] when it has more than one of that name,
 /// [`DecideError::PartUnderCertificateAlone`] when the reviewer's device
@@ -1930,9 +1901,9 @@ pub fn apply_on_part<S: Storage>(
     }
     let store = reviewer.records_dir;
     // As in `apply`: the store is read into the state, which is then held.
-    records::load_to_record_with(store, Format::V3, reviewer.storage, reviewer.issuers)?;
+    records::load_to_record_with(store, reviewer.storage, reviewer.issuers)?;
     let storage = &Pinned::new(reviewer.storage);
-    let existing = records::load_to_record_with(store, Format::V3, storage, reviewer.issuers)?;
+    let existing = records::load_to_record_with(store, storage, reviewer.issuers)?;
     let found = Formality::of_canonical(policy, &existing);
     let named = if found.is_formal(policy.version) {
         Some(policy.version)

@@ -2225,7 +2225,7 @@ impl Sandbox {
                 reviewer: approver.to_owned(),
                 timestamp: timestamp.parse().expect("a timestamp"),
                 signature: None,
-                ..written.v3_fields().expect("a record v3")
+                ..written.v3_fields()
             },
             "1001",
             device,
@@ -3065,10 +3065,9 @@ fn the_commit_that_moves_a_project_to_format_3_fails_the_check_once_and_no_step_
         .expect("the accept is written");
     let fields = serde_json::from_str::<Record>(&written)
         .expect("the accept reads")
-        .v3_fields()
-        .expect("a record v3");
+        .v3_fields();
     fs::remove_dir_all(project.join("records")).expect("the store is removed");
-    let of_v2 = Record::new(inka_core::record::v2::RecordFields {
+    let of_v2 = Record::new_v3(inka_core::record::v3::NodeFields {
         target: fields.target,
         // Any hash: the view it names is the one stored beside it.
         view_hash: fields.view_hash,
@@ -3078,9 +3077,9 @@ fn the_commit_that_moves_a_project_to_format_3_fails_the_check_once_and_no_step_
         re: fields.re,
         ancestors: fields.ancestors,
         tags: fields.tags,
-        approver: "alice".to_owned(),
+        reviewer: "alice".to_owned(),
         timestamp: fields.timestamp,
-        phase: "M0".to_owned(),
+        phase: Some("M0".to_owned()),
         until: fields.until,
         policy_hash: None,
         frontend: fields.frontend,

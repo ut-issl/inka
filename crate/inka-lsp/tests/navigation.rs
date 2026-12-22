@@ -397,24 +397,15 @@ fn evaluation(root: &Path) -> inka_core::eval::Evaluation {
 /// what that approver's records establish without anyone else's.
 fn evaluation_of(root: &Path, approver: Option<&str>) -> inka_core::eval::Evaluation {
     let argument = inka_core::argument::load_argument(root).expect("the project loads");
-    let format = argument.view.format;
-    let records = inka_core::records::load(
-        &inka_core::records::store_dir(root, format),
-        format,
+    let mut records = inka_core::records::load(
+        &inka_core::records::store_dir(root),
         inka_core::identity::Issuers::shipped(),
     )
     .expect("the records load");
-    let records = match (records, approver) {
-        (inka_core::records::Records::V2(records), Some(approver)) => {
-            let own: Vec<_> = records
-                .into_iter()
-                .filter(|record| record.approver() == approver)
-                .collect();
-            assert!(!own.is_empty(), "{approver} has records");
-            inka_core::records::Records::V2(own)
-        }
-        (records, _) => records,
-    };
+    if let Some(approver) = approver {
+        records.nodes.retain(|record| record.approver() == approver);
+        assert!(!records.nodes.is_empty(), "{approver} has records");
+    }
     inka_core::eval::evaluate(
         &argument.view,
         &argument.manifest.phases,

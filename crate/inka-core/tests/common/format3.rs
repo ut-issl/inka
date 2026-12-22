@@ -6,9 +6,8 @@ use std::path::PathBuf;
 
 use inka_core::argument::{Argument, load_argument};
 use inka_core::eval::{BlameReason, Evaluation, HoldStanding, evaluate};
-use inka_core::manifest::Format;
 use inka_core::record::Timestamp;
-use inka_core::record::v2::{Frontend, Record, RecordFields};
+use inka_core::record::v2::{Frontend, Record};
 use inka_core::record::v3::NodeFields;
 use inka_core::recording::{self, Operation};
 use inka_core::records::{self, RECORDS_DIR};
@@ -330,26 +329,13 @@ impl Project {
         )
     }
 
-    /// Appends a record built in the test, past the rules: the fields make
-    /// a record v3 on a node, which names no phase when `phase` is empty.
-    pub fn append(&mut self, fields: RecordFields) -> Record {
+    /// Appends a record built in the test, past the rules, at the next
+    /// instant of the project.
+    pub fn append(&mut self, fields: NodeFields) -> Record {
         let timestamp = self.now();
         let record = Record::new_v3(NodeFields {
-            target: fields.target,
-            view_hash: fields.view_hash,
-            side: fields.side,
-            label: fields.label,
-            comment: fields.comment,
-            re: fields.re,
-            ancestors: fields.ancestors,
-            tags: fields.tags,
-            reviewer: fields.approver,
             timestamp,
-            phase: (!fields.phase.is_empty()).then_some(fields.phase),
-            until: fields.until,
-            policy_hash: fields.policy_hash,
-            frontend: fields.frontend,
-            signature: fields.signature,
+            ..fields
         })
         .expect("a valid record");
         let storage = inka_core::storage::WorkingTree::new(self.dir.path());
@@ -366,12 +352,8 @@ impl Project {
     /// policy, and the stored versions they name.
     #[allow(dead_code)]
     pub fn all_records(&self) -> inka_core::records::Records {
-        records::load(
-            &self.store(),
-            Format::V3,
-            inka_core::identity::Issuers::shipped(),
-        )
-        .expect("the store loads")
+        records::load(&self.store(), inka_core::identity::Issuers::shipped())
+            .expect("the store loads")
     }
 
     /// Applies `operation` on a part of the policy in the file for
@@ -480,12 +462,8 @@ impl Project {
 
     pub fn evaluate(&self) -> Evaluation {
         let argument = self.argument();
-        let records = records::load(
-            &self.store(),
-            argument.view.format,
-            inka_core::identity::Issuers::shipped(),
-        )
-        .expect("the store loads");
+        let records = records::load(&self.store(), inka_core::identity::Issuers::shipped())
+            .expect("the store loads");
         evaluate(
             &argument.view,
             &argument.manifest.phases,

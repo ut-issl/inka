@@ -455,7 +455,7 @@ pub fn snapshot(reader: &dyn ReadText, project_dir: &Path) -> Result<Files, Snap
         )
     };
     walk(&project_dir.join("argument"), "inka", true, &mut files)?;
-    let store = crate::records::store_dir(project_dir, crate::manifest::Format::V2);
+    let store = crate::records::store_dir(project_dir);
     walk(&store, "jsonl", false, &mut files)?;
     walk(
         &store.join(crate::records::VIEWS_DIR),
@@ -463,10 +463,10 @@ pub fn snapshot(reader: &dyn ReadText, project_dir: &Path) -> Result<Files, Snap
         false,
         &mut files,
     )?;
-    // The stored versions of the policy of a project of format 3: whether
-    // the policy in the file is formal, and the roles a reviewer held, are
-    // read from them with the records. A project of format 2 has none, and
-    // whatever is at that path is not looked at, as on the disk.
+    // The stored versions of the policy: whether the policy in the file is
+    // formal, and the roles a reviewer held, are read from them with the
+    // records. Nothing is computed for a project whose manifest does not
+    // read, and its versions are not looked at.
     if stores_versions(manifest.as_deref()) {
         walk(
             &store.join(crate::records::POLICIES_DIR),
@@ -490,11 +490,11 @@ fn parsed(bytes: Option<&[u8]>) -> Option<crate::manifest::Manifest> {
         .and_then(|text| crate::manifest::parse_manifest(text).ok())
 }
 
-/// Whether the project of the manifest `bytes` stores the versions of its
-/// policy: one of format 3 does. A manifest that does not read names no
-/// format, and nothing is computed for its project.
+/// Whether the versions of the policy the project of the manifest `bytes`
+/// stores are read: they are unless the manifest does not read, and then
+/// nothing is computed for its project.
 fn stores_versions(bytes: Option<&[u8]>) -> bool {
-    parsed(bytes).is_some_and(|manifest| manifest.project.format == crate::manifest::Format::V3)
+    parsed(bytes).is_some()
 }
 
 /// The values and evidence files the manifest `bytes` names, as written in
@@ -1054,10 +1054,10 @@ mod tests {
 
     /// A registration hold, as a start writes one.
     fn registration() -> review::StartRecord {
-        let line = r#"{"v":2,"target":"fiat:attitude_rule","view_hash":"sha256:616a184ea5006c3bf952c8620be0246b15d38627b5ea55c2214975721a552590","side":"pro","label":"hold","comment":"registered from source","re":null,"ancestors":[["shading","attitude_rule"],["power","shading"],["mission","power"]],"tags":[],"approver":"alice","timestamp":"2026-12-11T16:43:24Z","phase":"M1","until":null,"policy_hash":null,"frontend":"review","key_id":null,"sig":null,"cert":null}"#;
+        let line = r#"{"v":3,"target":"fiat:attitude_rule","view_hash":"sha256:616a184ea5006c3bf952c8620be0246b15d38627b5ea55c2214975721a552590","side":"pro","label":"hold","comment":"registered from source","re":null,"ancestors":[["shading","attitude_rule"],["power","shading"],["mission","power"]],"tags":[],"reviewer":"alice","timestamp":"2026-12-11T16:43:24Z","phase":"M1","until":null,"policy_hash":null,"frontend":"review","key_id":null,"sig":null,"cert":null}"#;
         review::StartRecord {
             covering: false,
-            record: crate::record::v2::Record::from_line(line).expect("a record"),
+            record: serde_json::from_str(line).expect("a record"),
             file: "records/alice.jsonl".to_owned(),
         }
     }

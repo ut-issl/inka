@@ -2,10 +2,9 @@
 //!
 //! A project keeps its records under `records/` — one `<name>.jsonl` per
 //! approver, append-only — and, beside them, the local view each record
-//! refers to, under `records/views/`. A project of format 2 keeps records
-//! v2; one of format 3 keeps records v3, on nodes and on parts of the
-//! policy, and the versions of the policy those on parts were written under,
-//! under `records/policies/`. Append-only is the storage-side shape
+//! refers to, under `records/views/`. The records are records v3, on nodes
+//! and on parts of the policy, and the versions of the policy those on parts
+//! were written under are kept under `records/policies/`. Append-only is the storage-side shape
 //! of accountability: a judgement, once written, is never edited in place;
 //! a change of mind is a new record.
 //!
@@ -13,12 +12,12 @@
 //! ([`crate::storage`]): a write is conditional on what was read, and
 //! nothing here touches the file system itself.
 //!
-//! Loading is loud on purpose: a line that is not a well-formed record of the
-//! version the project's format reads fails with the file and the line,
+//! Loading is loud on purpose: a line that is not a well-formed record v3
+//! fails with the file and the line,
 //! never a skip, since a silently dropped
 //! record would change what the argument appears to have agreed without
 //! anyone noticing. A v1 line is such a line, refused by its version, as is
-//! a v2 line in a project of format 3, and so
+//! a v2 line, which is told how to move the project, and so
 //! is a signed record whose signature does not verify under the issuer keys
 //! the caller trusts ([`Issuers`]): every signed record loaded is verified,
 //! and carries who signed it ([`v2::Record::signer`]). Two
@@ -38,10 +37,9 @@ use std::sync::{Mutex, PoisonError};
 
 use crate::hash::{StoredView, ViewHash};
 use crate::identity::{Issuers, SignatureError};
-use crate::manifest::Format;
 use crate::policy::canonical;
 use crate::record::v2::{self, RecordId};
-use crate::record::v3::{self, PartRecord, Recorded};
+use crate::record::v3::{PartRecord, Recorded};
 use crate::source::{Diagnostics, Error};
 use crate::storage::{DiskText, EntryKind, FileWrite, ReadText, Storage, WriteError};
 
@@ -53,70 +51,52 @@ pub const RECORDS_DIR: &str = "records";
 pub const VIEWS_DIR: &str = "views";
 
 /// The directory the stored versions of the policy live under, inside the
-/// records directory of a project of format 3.
+/// records directory.
 pub const POLICIES_DIR: &str = "policies";
 
 /// The extension of a stored version of the policy.
 pub const POLICY_EXTENSION: &str = "inkapolicy";
 
-/// The name of the directory a project of `format` keeps its records in.
+/// The directory the project at `project_dir` keeps its records in.
 #[must_use]
-pub const fn store_name(format: Format) -> &'static str {
-    match format {
-        Format::V2 | Format::V3 => RECORDS_DIR,
-    }
+pub fn store_dir(project_dir: &Path) -> PathBuf {
+    project_dir.join(RECORDS_DIR)
 }
 
-/// The directory the project at `project_dir`, of `format`, keeps its
-/// records in.
-#[must_use]
-pub fn store_dir(project_dir: &Path, format: Format) -> PathBuf {
-    project_dir.join(store_name(format))
-}
-
-/// The records of a store, in the version its project's format reads.
+/// The records of a store, each once: those on nodes, and apart from them
+/// those on parts of the policy, each in the order they were read.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Records {
-    /// The v2 records of a project of format 2, each once.
-    V2(Vec<v2::Record>),
-    /// The v3 records of a project of format 3, each once: those on nodes,
-    /// and apart from them those on parts of the policy, each in the order
-    /// they were read.
-    V3 {
-        nodes: Vec<v2::Record>,
-        parts: Vec<PartRecord>,
-        /// The versions of the policy stored beside the records, each with
-        /// its canonical text, in the order of their file names: what is
-        /// read to say which versions are formal, and so which roles a
-        /// reviewer held (`policy-language.md` → Reviewing the policy).
-        versions: Vec<(ViewHash, String)>,
-    },
+pub struct Records {
+    pub nodes: Vec<v2::Record>,
+    pub parts: Vec<PartRecord>,
+    /// The versions of the policy stored beside the records, each with its
+    /// canonical text, in the order of their file names: what is read to
+    /// say which versions are formal, and so which roles a reviewer held
+    /// (`policy-language.md` → Reviewing the policy).
+    pub versions: Vec<(ViewHash, String)>,
 }
 
 impl Records {
-    /// No records, in the version `format` reads.
+    /// No records.
     #[must_use]
-    pub fn empty(format: Format) -> Self {
-        Self::of(format, Vec::new())
+    pub fn empty() -> Self {
+        Self::of(Vec::new())
     }
 
-    /// The records on nodes `written` in a store of `format`, as they are
-    /// handed back from a write: nothing on a part.
+    /// The records on nodes `written`, as they are handed back from a
+    /// write: nothing on a part.
     #[must_use]
-    pub fn on_nodes_of(format: Format, written: Vec<v2::Record>) -> Self {
-        match format {
-            Format::V2 => Records::V2(written),
-            Format::V3 => Records::V3 {
-                nodes: written,
-                parts: Vec::new(),
-                versions: Vec::new(),
-            },
+    pub fn on_nodes_of(written: Vec<v2::Record>) -> Self {
+        Self {
+            nodes: written,
+            parts: Vec::new(),
+            versions: Vec::new(),
         }
     }
 
-    /// The records `read` from a store of `format`, sorted into those on
-    /// nodes and those on parts.
-    fn of(format: Format, read: Vec<Recorded>) -> Self {
+    /// The records `read` from a store, sorted into those on nodes and
+    /// those on parts.
+    fn of(read: Vec<Recorded>) -> Self {
         let mut nodes = Vec::new();
         let mut parts = Vec::new();
         for record in read {
@@ -125,93 +105,81 @@ impl Records {
                 Recorded::Part(record) => parts.push(record),
             }
         }
-        match format {
-            Format::V2 => Records::V2(nodes),
-            Format::V3 => Records::V3 {
-                nodes,
-                parts,
-                versions: Vec::new(),
-            },
+        Self {
+            nodes,
+            parts,
+            versions: Vec::new(),
         }
     }
 
-    /// The records on nodes, whatever the version: what an evaluation of
-    /// the argument and a review read.
+    /// The records on nodes: what an evaluation of the argument and a
+    /// review read.
     #[must_use]
     pub fn on_nodes(&self) -> &[v2::Record] {
-        match self {
-            Records::V2(records) | Records::V3 { nodes: records, .. } => records,
-        }
+        &self.nodes
     }
 
     /// As [`Records::on_nodes`], taken.
     #[must_use]
     pub fn into_nodes(self) -> Vec<v2::Record> {
-        match self {
-            Records::V2(records) | Records::V3 { nodes: records, .. } => records,
-        }
+        self.nodes
     }
 
-    /// The records on parts of the policy: none in a project of format 2.
+    /// The records on parts of the policy.
     #[must_use]
     pub fn on_parts(&self) -> &[PartRecord] {
-        match self {
-            Records::V2(_) => &[],
-            Records::V3 { parts, .. } => parts,
-        }
+        &self.parts
     }
 
     /// The versions of the policy stored beside the records, each with its
-    /// canonical text: none in a project of format 2.
+    /// canonical text.
     #[must_use]
     pub fn versions(&self) -> &[(ViewHash, String)] {
-        match self {
-            Records::V2(_) => &[],
-            Records::V3 { versions, .. } => versions,
-        }
+        &self.versions
     }
 }
 
-/// Loads the records in `store`, the record directory of a project of
-/// `format`, from the working tree, verifying signed records under
-/// `issuers`.
+/// Loads the records in `store`, the record directory of a project, from
+/// the working tree, verifying signed records under `issuers`.
 ///
 /// # Errors
 ///
 /// As [`load_with`].
-pub fn load(store: &Path, format: Format, issuers: &Issuers) -> Result<Records, StoreError> {
-    load_with(store, format, &DiskText, issuers)
+pub fn load(store: &Path, issuers: &Issuers) -> Result<Records, StoreError> {
+    load_with(store, &DiskText, issuers)
 }
 
-/// Loads the records in `store`, the record directory of a project of
-/// `format`, read through `reader`, verifying signed records under
-/// `issuers`.
+/// Loads the records in `store`, the record directory of a project, read
+/// through `reader`, verifying signed records under `issuers`.
 ///
-/// In a project of format 3 the versions of the policy stored beside the
-/// records are read with them ([`Records::versions`]).
+/// The versions of the policy stored beside the records are read with them
+/// ([`Records::versions`]).
+///
+/// The records do not depend on the stored views, and neither does a read
+/// of them: an evaluation, a page and the language server read the records
+/// whatever is wrong with the directory of the views, which `inka check`
+/// reports ([`check`]). A caller that goes on to record reads through
+/// [`load_to_record_with`] instead.
 ///
 /// # Errors
 ///
 /// Returns the [`StoreError`] reading the store reports: see
-/// [`load_dir_with`], and [`StoreError::BrokenVersion`] for a stored
+/// [`load_lines_with`], and [`StoreError::BrokenVersion`] for a stored
 /// version that is not the one its name says.
 pub fn load_with(
     store: &Path,
-    format: Format,
     reader: &dyn ReadText,
     issuers: &Issuers,
 ) -> Result<Records, StoreError> {
-    let read = load_lines_with(store, format, reader, issuers)?
+    let read = load_lines_with(store, reader, issuers)?
         .into_iter()
         .map(|placed| placed.record)
         .collect();
-    let mut records = Records::of(format, read);
+    let mut records = Records::of(read);
     // The stored versions are read with the records: whether the policy in
     // the file is formal, and the roles a reviewer held, are read from the
     // store alone.
-    if let Records::V3 { versions, .. } = &mut records {
-        *versions = load_versions_with(store, reader)?;
-    }
+    records.versions = load_versions_with(store, reader)?;
     Ok(records)
 }
 
@@ -253,25 +221,26 @@ fn load_versions_with(
 }
 
 /// As [`load_with`], for a caller that goes on to record through `reader`:
-/// under format 2 the stored views must be there to list
-/// ([`load_dir_to_record_with`]).
+/// the directory of the stored views is listed too, for the state alone.
+/// The write is then conditional on which views are stored, so one that
+/// appears afterwards stops it; and a store whose views cannot be listed is
+/// not written to.
 ///
 /// # Errors
 ///
 /// As [`load_with`], and [`StoreError::Read`] when the directory of the
-/// stored views cannot be listed.
+/// stored views is there and cannot be listed.
 pub fn load_to_record_with(
     store: &Path,
-    format: Format,
     reader: &dyn ReadText,
     issuers: &Issuers,
 ) -> Result<Records, StoreError> {
-    let records = load_with(store, format, reader, issuers)?;
+    let records = load_with(store, reader, issuers)?;
     list_views(store, reader)?;
     Ok(records)
 }
 
-/// Appends one v2 record to its approver's file under `records_dir`,
+/// Appends one record to its approver's file under `records_dir`,
 /// through `storage`: [`record`] with that one record and no view.
 ///
 /// # Errors
@@ -341,7 +310,7 @@ pub fn store_view<S: Storage>(
 /// inka itself never makes a second file for an approver. Should two be
 /// there all the same — which only a file system that tells case apart
 /// allows, and only when something else put them there — the records go to
-/// the last of them in the order [`load_dir`] reads them, so that they are
+/// the last of them in the order [`load_lines_with`] reads them, so that they are
 /// the last records read for their approver, as records just written must
 /// be.
 ///
@@ -628,32 +597,23 @@ fn write<S: Storage>(
         })
 }
 
-/// The stem of the file under `store`, the record directory of a project of
-/// `format`, that a record of `approver` written now goes in, as the working
+/// The stem of the file under `store`, the record directory of a project,
+/// that a record of `approver` written now goes in, as the working
 /// tree has it: what follows `<store>/` and precedes `.jsonl`. That is the
 /// name as the approver's file has it, which may differ from `approver` in
 /// the case of its letters (see [`record`]). A store that cannot be listed gives the
 /// name as entered: this is for saying where a record went or will go, and
 /// the write itself reports what is wrong with the store.
 #[must_use]
-pub fn file_stem(store: &Path, format: Format, approver: &str) -> String {
-    file_stem_with(store, format, approver, &DiskText)
+pub fn file_stem(store: &Path, approver: &str) -> String {
+    file_stem_with(store, approver, &DiskText)
 }
 
 /// [`file_stem`], with the store listed through `reader`: the storage a
 /// record is written through, so that the file named is the one written.
 #[must_use]
-pub fn file_stem_with(
-    store: &Path,
-    format: Format,
-    approver: &str,
-    reader: &dyn ReadText,
-) -> String {
-    match format {
-        Format::V2 | Format::V3 => {
-            file_owner(store, approver, reader).unwrap_or_else(|_| approver.to_owned())
-        }
-    }
+pub fn file_stem_with(store: &Path, approver: &str, reader: &dyn ReadText) -> String {
+    file_owner(store, approver, reader).unwrap_or_else(|_| approver.to_owned())
 }
 
 /// The stem of the file the records of `approver` go in: that of the last
@@ -680,8 +640,25 @@ fn file_owner(
     Ok(existing.unwrap_or_else(|| approver.to_owned()))
 }
 
-/// Loads every v2 record under a records directory, file by file in sorted
-/// path order, each record once.
+/// One record of either kind as it was read, with where it stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacedLine {
+    /// The record: on a node or on a part.
+    pub record: Recorded,
+    /// Its file, by the path the core forms for it.
+    pub path: PathBuf,
+    /// Its line in the file, from 1: the first line of the record, when it
+    /// stands on several.
+    pub line: usize,
+    /// The line as it was read and verified, without the line feed that
+    /// ends it: what is compared with the history, so that it is the line
+    /// the record was read from and not what the file holds by then.
+    pub source: Vec<u8>,
+}
+
+/// Loads every record under `records_dir`, the record directory of a
+/// project, read through `reader`, file by file in sorted path order, each
+/// record once, with where it stands.
 ///
 /// The order of the records is the order everything that asks for "the last
 /// record" goes by: files in the byte order of their paths, and the lines of
@@ -702,104 +679,15 @@ fn file_owner(
 /// # Errors
 ///
 /// Returns [`StoreError::Read`] when the directory or a file in it cannot be
-/// read, [`StoreError::MalformedLine`] when a line is not a well-formed v2
-/// record — a blank line, an unknown or missing field, a v1 record, a release
-/// without `re` — [`StoreError::ApproverMismatch`] when a record names an
+/// read, [`StoreError::MalformedLine`] when a line is not a well-formed
+/// record v3 — a blank line, an unknown or missing field, a release without
+/// `re`, a record of another version, which the error names, a record v2
+/// among them — [`StoreError::ApproverMismatch`] when a record names an
 /// approver other than the one whose file it sits in, and
 /// [`StoreError::Unverified`] when a signed record does not verify under
 /// `issuers`.
-pub fn load_dir(records_dir: &Path, issuers: &Issuers) -> Result<Vec<v2::Record>, StoreError> {
-    load_dir_with(records_dir, &DiskText, issuers)
-}
-
-/// As [`load_dir`], read through `reader`.
-///
-/// The records do not depend on the stored views, and neither does a read
-/// of them: an evaluation, a page and the language server read the records
-/// whatever is wrong with the directory of the views, which `inka check`
-/// reports ([`check`]). A caller that goes on to record reads through
-/// [`load_dir_to_record_with`] instead.
-///
-/// # Errors
-///
-/// As [`load_dir`].
-pub fn load_dir_with(
-    records_dir: &Path,
-    reader: &dyn ReadText,
-    issuers: &Issuers,
-) -> Result<Vec<v2::Record>, StoreError> {
-    Ok(load_placed_with(records_dir, reader, issuers)?
-        .into_iter()
-        .map(|placed| placed.record)
-        .collect())
-}
-
-/// One record as it was read, with where it stands.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Placed {
-    pub record: v2::Record,
-    /// Its file, by the path the core forms for it.
-    pub path: PathBuf,
-    /// Its line in the file, from 1.
-    pub line: usize,
-    /// The line as it was read and verified, without the line feed that
-    /// ends it: what is compared with the history, so that it is the line
-    /// the record was read from and not what the file holds by then.
-    pub source: Vec<u8>,
-}
-
-/// As [`load_dir_with`], each record with its file and its line: the first
-/// line of the record, when it stands on several.
-///
-/// # Errors
-///
-/// As [`load_dir`].
-pub fn load_placed_with(
-    records_dir: &Path,
-    reader: &dyn ReadText,
-    issuers: &Issuers,
-) -> Result<Vec<Placed>, StoreError> {
-    Ok(load_lines_with(records_dir, Format::V2, reader, issuers)?
-        .into_iter()
-        .filter_map(|placed| match placed.record {
-            Recorded::Node(record) => Some(Placed {
-                record,
-                path: placed.path,
-                line: placed.line,
-                source: placed.source,
-            }),
-            Recorded::Part(_) => None,
-        })
-        .collect())
-}
-
-/// One record of either kind as it was read, with where it stands: as
-/// [`Placed`], for a store of any format.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlacedLine {
-    /// The record: on a node, of the version the format reads, or, in
-    /// format 3, on a part.
-    pub record: Recorded,
-    /// Its file, by the path the core forms for it.
-    pub path: PathBuf,
-    /// Its line in the file, from 1.
-    pub line: usize,
-    /// The line as it was read and verified, without its line feed.
-    pub source: Vec<u8>,
-}
-
-/// Loads every record under `records_dir`, the record directory of a
-/// project of `format`, in the order of [`load_dir`], each once, with where
-/// it stands.
-///
-/// # Errors
-///
-/// As [`load_dir`]; in a project of format 3, a line that is not a record
-/// v3 — a record v2 among them — is a [`StoreError::MalformedLine`] that
-/// names its version.
 pub fn load_lines_with(
     records_dir: &Path,
-    format: Format,
     reader: &dyn ReadText,
     issuers: &Issuers,
 ) -> Result<Vec<PlacedLine>, StoreError> {
@@ -807,9 +695,7 @@ pub fn load_lines_with(
     let mut records = Vec::new();
     for file in files_with_extension(records_dir, "jsonl", reader)? {
         // Every line is a record: a blank one is an error.
-        for (index, (record, source)) in load_file(&file, format, reader, issuers)?
-            .into_iter()
-            .enumerate()
+        for (index, (record, source)) in load_file(&file, reader, issuers)?.into_iter().enumerate()
         {
             if seen.insert(record.id()) {
                 records.push(PlacedLine {
@@ -825,7 +711,7 @@ pub fn load_lines_with(
 }
 
 /// The records that [`load_lines_with`] would keep from the record store
-/// of a project of `format` that held `files`, each by the path the core
+/// of a project that held `files`, each by the path the core
 /// forms for it: the files
 /// directly under `records_dir` named `*.jsonl`, in sorted path order, each
 /// record's first line kept and every later one of the same identifier left
@@ -834,7 +720,6 @@ pub fn load_lines_with(
 #[must_use]
 pub fn placed_in(
     records_dir: &Path,
-    format: Format,
     files: &BTreeMap<PathBuf, Vec<u8>>,
     issuers: &Issuers,
 ) -> Vec<PlacedLine> {
@@ -848,7 +733,7 @@ pub fn placed_in(
         {
             continue;
         }
-        let Ok(parsed) = parse_file(file, format, content, issuers) else {
+        let Ok(parsed) = parse_file(file, content, issuers) else {
             continue;
         };
         for (index, (record, source)) in parsed.into_iter().enumerate() {
@@ -865,28 +750,8 @@ pub fn placed_in(
     records
 }
 
-/// As [`load_dir_with`], for a caller that goes on to record through
-/// `reader`: the directory of the stored views is listed too, for the state
-/// alone. The write is then conditional on which views are stored, so one
-/// that appears afterwards stops it; and a store whose views cannot be
-/// listed is not written to.
-///
-/// # Errors
-///
-/// As [`load_dir`], and [`StoreError::Read`] when the directory of the
-/// stored views is there and cannot be listed.
-pub fn load_dir_to_record_with(
-    records_dir: &Path,
-    reader: &dyn ReadText,
-    issuers: &Issuers,
-) -> Result<Vec<v2::Record>, StoreError> {
-    let records = load_dir_with(records_dir, reader, issuers)?;
-    list_views(records_dir, reader)?;
-    Ok(records)
-}
-
 /// Lists the directory of the stored views through `reader`, for the state
-/// alone: see [`load_dir_to_record_with`].
+/// alone: see [`load_to_record_with`].
 fn list_views(records_dir: &Path, reader: &dyn ReadText) -> Result<(), StoreError> {
     // Not read: only what is there, and that it may not be.
     let views = records_dir.join(VIEWS_DIR);
@@ -905,7 +770,6 @@ fn list_views(records_dir: &Path, reader: &dyn ReadText) -> Result<(), StoreErro
 /// was read from.
 fn load_file(
     path: &Path,
-    format: Format,
     reader: &dyn ReadText,
     issuers: &Issuers,
 ) -> Result<Vec<(Recorded, Vec<u8>)>, StoreError> {
@@ -913,13 +777,12 @@ fn load_file(
         path: path.to_owned(),
         source,
     })?;
-    parse_file(path, format, &content, issuers)
+    parse_file(path, &content, issuers)
 }
 
 /// As [`load_file`], for the file at `path` holding `content`.
 fn parse_file(
     path: &Path,
-    format: Format,
     content: &[u8],
     issuers: &Issuers,
 ) -> Result<Vec<(Recorded, Vec<u8>)>, StoreError> {
@@ -950,11 +813,7 @@ fn parse_file(
                     "blank line; a records file is one record per line".to_owned(),
                 ));
             }
-            let record = match format {
-                Format::V2 => v2::Record::from_line(line).map(Recorded::Node),
-                Format::V3 => v3::Recorded::from_line(line),
-            }
-            .map_err(|error| malformed(error.to_string()))?;
+            let record = Recorded::from_line(line).map_err(|error| malformed(error.to_string()))?;
             // The file is the approver's whatever the case either is in.
             if !v2::same_name(record.reviewer(), &owner) {
                 return Err(StoreError::ApproverMismatch {
@@ -1030,15 +889,14 @@ pub struct WithCrlf {
     pub with_lf: Vec<u8>,
 }
 
-/// The files of the record store of the project at `project_dir`, of
-/// `format`, that have CRLF line endings, read through `reader`, in sorted
+/// The files of the record store of the project at `project_dir` that have
+/// CRLF line endings, read through `reader`, in sorted
 /// path order: the files the check against the history compares byte for
 /// byte ([`crate::history`]), each with the LF line endings `inka fmt` gives
 /// it back.
 ///
 /// Those are the `*.jsonl` files directly in `records/` and every file under
-/// `records/views/`, at any depth, and in a project of format 3 every file
-/// under `records/policies/` too: what the lines of `.gitattributes` a new
+/// `records/views/` and under `records/policies/`, at any depth: what the lines of `.gitattributes` a new
 /// project has keep git from converting.
 ///
 /// Only regular files are read, and none is written. Each file is given
@@ -1057,12 +915,8 @@ pub struct WithCrlf {
 /// Returns [`StoreError::Read`] when one of the directories or files is
 /// there and cannot be read, when what an entry of them is cannot be found
 /// out, and when the links of a path cannot be followed.
-pub fn with_crlf(
-    project_dir: &Path,
-    format: Format,
-    reader: &dyn ReadText,
-) -> Result<Vec<WithCrlf>, StoreError> {
-    let records_dir = store_dir(project_dir, format);
+pub fn with_crlf(project_dir: &Path, reader: &dyn ReadText) -> Result<Vec<WithCrlf>, StoreError> {
+    let records_dir = store_dir(project_dir);
     let mut files = files_with_extension(&records_dir, "jsonl", reader)?;
     let mut visited = HashSet::new();
     files_below(
@@ -1071,14 +925,12 @@ pub fn with_crlf(
         &mut visited,
         &mut files,
     )?;
-    if format == Format::V3 {
-        files_below(
-            &records_dir.join(POLICIES_DIR),
-            reader,
-            &mut visited,
-            &mut files,
-        )?;
-    }
+    files_below(
+        &records_dir.join(POLICIES_DIR),
+        reader,
+        &mut visited,
+        &mut files,
+    )?;
     files.sort();
     let committed = committed_with_crlf(project_dir, reader);
     let mut seen = HashSet::new();
@@ -1447,17 +1299,17 @@ fn parse_view(path: &Path, text: &str) -> Result<StoredView, StoreError> {
 }
 
 /// What `inka check` says about the record store of the project at
-/// `project_dir`, of `format`, without reading any record.
+/// `project_dir`, without reading any record.
 ///
 /// A stored view whose content does not hash to its name, or that is not a
-/// stored view at all, is an error naming the file; in a project of format
-/// 3, so is a stored version of the policy whose text does not hash to its
-/// name. For one that does with LF line endings, `HEAD` is read, to say
+/// stored view at all, is an error naming the file, and so is a stored view
+/// of the hash v2, which no record names any more; so is a stored version
+/// of the policy whose text does not hash to its name. For one that does with LF line endings, `HEAD` is read, to say
 /// whether `inka fmt` repairs it.
 #[must_use]
-pub fn check(project_dir: &Path, format: Format) -> Diagnostics {
+pub fn check(project_dir: &Path) -> Diagnostics {
     let mut diagnostics = Diagnostics::new();
-    let records_dir = store_dir(project_dir, format);
+    let records_dir = store_dir(project_dir);
     let views = match files_with_extension(&records_dir.join(VIEWS_DIR), "json", &DiskText) {
         Ok(views) => views,
         Err(error) => {
@@ -1474,12 +1326,8 @@ pub fn check(project_dir: &Path, format: Format) -> Diagnostics {
                 .push(Error::unanchored(format!("{}: {message}", path.display())));
         }
     }
-    if format == Format::V3 {
-        let versions = match files_with_extension(
-            &records_dir.join(POLICIES_DIR),
-            POLICY_EXTENSION,
-            &DiskText,
-        ) {
+    let versions =
+        match files_with_extension(&records_dir.join(POLICIES_DIR), POLICY_EXTENSION, &DiskText) {
             Ok(versions) => versions,
             Err(error) => {
                 diagnostics
@@ -1488,19 +1336,18 @@ pub fn check(project_dir: &Path, format: Format) -> Diagnostics {
                 return diagnostics;
             }
         };
-        // Read from the history when a version has CRLF, and once.
-        let committed = std::cell::OnceCell::new();
-        let committed_with_crlf = |path: &Path| {
-            committed
-                .get_or_init(|| committed_with_crlf(project_dir, &DiskText))
-                .contains(&DiskText.real_path(path).unwrap_or_else(|_| path.to_owned()))
-        };
-        for path in versions {
-            if let Err(message) = check_version(&path, &committed_with_crlf) {
-                diagnostics
-                    .errors
-                    .push(Error::unanchored(format!("{}: {message}", path.display())));
-            }
+    // Read from the history when a version has CRLF, and once.
+    let committed = std::cell::OnceCell::new();
+    let committed_with_crlf = |path: &Path| {
+        committed
+            .get_or_init(|| committed_with_crlf(project_dir, &DiskText))
+            .contains(&DiskText.real_path(path).unwrap_or_else(|_| path.to_owned()))
+    };
+    for path in versions {
+        if let Err(message) = check_version(&path, &committed_with_crlf) {
+            diagnostics
+                .errors
+                .push(Error::unanchored(format!("{}: {message}", path.display())));
         }
     }
     diagnostics
@@ -1701,7 +1548,7 @@ mod tests {
         put("approvals/dave.jsonl", "one\r\n");
 
         // Act
-        let found = with_crlf(Path::new("project"), Format::V2, &storage).expect("it reads");
+        let found = with_crlf(Path::new("project"), &storage).expect("it reads");
 
         // Assert: a carriage return that no line feed follows is kept.
         let found: Vec<(String, String)> = found
@@ -1724,10 +1571,10 @@ mod tests {
         );
     }
 
-    /// The paths [`with_crlf`] gives for the project in `storage`, of
-    /// `format`, each with the content it gives back.
-    fn given(storage: &InMemory, format: Format) -> Vec<(String, String)> {
-        with_crlf(Path::new("project"), format, storage)
+    /// The paths [`with_crlf`] gives for the project in `storage`, each with
+    /// the content it gives back.
+    fn given(storage: &InMemory) -> Vec<(String, String)> {
+        with_crlf(Path::new("project"), storage)
             .expect("it reads")
             .into_iter()
             .map(|file| {
@@ -1740,7 +1587,7 @@ mod tests {
     }
 
     #[test]
-    fn the_stored_versions_with_crlf_are_given_with_lf_in_a_project_of_format_3_alone() {
+    fn the_stored_versions_with_crlf_are_given_with_lf() {
         // Arrange: a record file and stored versions of the policy with
         // CRLF, and one version without.
         let storage = InMemory::new();
@@ -1754,10 +1601,9 @@ mod tests {
         put("records/policies/ef.inkapolicy", "current cdr\n");
 
         // Act
-        let of_format_3 = given(&storage, Format::V3);
-        let of_format_2 = given(&storage, Format::V2);
+        let found = given(&storage);
 
-        // Assert: format 2 has no stored versions, and looks at none.
+        // Assert
         let record_file = ("project/records/alice.jsonl", "one\n");
         let versions = [
             (
@@ -1770,11 +1616,7 @@ mod tests {
             ),
         ];
         let owned = |(path, content): (&str, &str)| (path.to_owned(), content.to_owned());
-        assert_eq!(
-            of_format_3,
-            [record_file, versions[0], versions[1]].map(owned)
-        );
-        assert_eq!(of_format_2, [record_file].map(owned));
+        assert_eq!(found, [record_file, versions[0], versions[1]].map(owned));
     }
 
     #[test]
@@ -1796,7 +1638,7 @@ mod tests {
         }));
 
         // Act
-        let found = given(&storage, Format::V3);
+        let found = given(&storage);
 
         // Assert
         assert_eq!(found, [(converted.to_owned(), "current cdr\n".to_owned())]);
@@ -1825,7 +1667,7 @@ mod tests {
         }));
 
         // Act
-        let found = with_crlf(Path::new("project"), Format::V2, &storage).expect("it reads");
+        let found = with_crlf(Path::new("project"), &storage).expect("it reads");
 
         // Assert
         let paths: Vec<String> = found

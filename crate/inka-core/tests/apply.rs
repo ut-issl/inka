@@ -68,14 +68,9 @@ fn apply(
 ) -> Result<Records, DecideError> {
     let argument =
         load_argument_with(Path::new(PROJECT), storage).expect("the project loads through it");
-    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
-    review::check_store(
-        &store,
-        argument.view.format,
-        storage,
-        inka_core::identity::Issuers::shipped(),
-    )
-    .expect("the store reads");
+    let store = records::store_dir(Path::new(PROJECT));
+    review::check_store(&store, storage, inka_core::identity::Issuers::shipped())
+        .expect("the store reads");
     let reviewer = Reviewer {
         storage,
         records_dir: &store,
@@ -440,14 +435,9 @@ fn a_record_that_lands_after_the_store_was_read_stops_the_operation() {
     let storage = project(ARGUMENT);
     let loaded =
         load_argument_with(Path::new(PROJECT), &storage).expect("the project loads through it");
-    let store = records::store_dir(Path::new(PROJECT), loaded.view.format);
-    review::check_store(
-        &store,
-        loaded.view.format,
-        &storage,
-        inka_core::identity::Issuers::shipped(),
-    )
-    .expect("the store reads");
+    let store = records::store_dir(Path::new(PROJECT));
+    review::check_store(&store, &storage, inka_core::identity::Issuers::shipped())
+        .expect("the store reads");
     let reviewer = Reviewer {
         storage: &storage,
         records_dir: &store,
@@ -772,7 +762,7 @@ fn a_reattachment_asked_for_by_a_page_names_the_destination_as_its_target() {
 fn page(storage: &InMemory, reviewer: &str) -> serde_json::Value {
     let reading = reading_of(storage);
     let argument = load_argument_with(Path::new(PROJECT), &reading).expect("the project loads");
-    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
+    let store = records::store_dir(Path::new(PROJECT));
     let page = review::page(
         &argument,
         &store,
@@ -1144,7 +1134,7 @@ fn a_hold_whose_stored_view_cannot_be_used_is_kept_on_the_page_with_no_text() {
     storage.put(&path, stored);
     let reading = reading_of(&storage);
     let argument = load_argument_with(Path::new(PROJECT), &reading).expect("the project loads");
-    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
+    let store = records::store_dir(Path::new(PROJECT));
     let unreadable = Unreadable {
         inner: &reading,
         path: path.clone(),
@@ -1453,7 +1443,7 @@ fn an_acceptance_is_not_recorded_on_a_node_that_changed_sides_under_the_hash_tha
     };
     let try_with = |storage: &InMemory, expected: Expected| {
         let argument = load_argument_with(Path::new(PROJECT), storage).expect("the project loads");
-        let store = records::store_dir(Path::new(PROJECT), argument.view.format);
+        let store = records::store_dir(Path::new(PROJECT));
         let reviewer = Reviewer {
             storage,
             records_dir: &store,
@@ -1549,9 +1539,9 @@ fn an_acceptance_is_not_recorded_on_a_node_that_changed_sides_under_the_hash_tha
     // that was shown — given whole on the command line — names neither.
     let reading = reading_of(&storage);
     let written = try_with(&reading, on(Some(Side::Con))).expect("the node is as shown");
-    assert!(matches!(written, Records::V3 { nodes, .. } if nodes[0].label() == Label::Resolved));
+    assert!(matches!(written, Records { nodes, .. } if nodes[0].label() == Label::Resolved));
     let written = try_with(&reading_of(&shown), Expected::default()).expect("nothing was shown");
-    assert!(matches!(written, Records::V3 { nodes, .. } if nodes[0].label() == Label::Accept));
+    assert!(matches!(written, Records { nodes, .. } if nodes[0].label() == Label::Accept));
 }
 
 #[test]

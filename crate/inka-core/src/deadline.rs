@@ -1,5 +1,5 @@
-//! `until:` phases checked against the project's declared order: `[phases]`
-//! of `inka.toml` in format 2, the `phases` of the policy in format 3.
+//! `until:` phases checked against the project's declared order: the
+//! `phases` of the policy.
 //!
 //! Evaluation compares a deadline's phase by its position in `phases.order`,
 //! so a phase the order does not list cannot be judged at all. That is a
@@ -10,19 +10,14 @@ use std::collections::HashSet;
 
 use crate::ast::Block;
 use crate::interpolate::RenderedDescription;
-use crate::manifest::{Format, PhasesSection};
+use crate::manifest::PhasesSection;
 use crate::source::Error;
 
 /// One error per `until:` whose phase the project does not declare,
-/// anchored at the phase name, in block order. A project of `format` 3 with
-/// no phases — no policy, or a policy without `phases` — rejects every
-/// `until:`.
+/// anchored at the phase name, in block order. A project with no phases —
+/// no policy, or a policy without `phases` — rejects every `until:`.
 #[must_use]
-pub fn check(
-    blocks: &[Block<RenderedDescription>],
-    phases: &PhasesSection,
-    format: Format,
-) -> Vec<Error> {
+pub fn check(blocks: &[Block<RenderedDescription>], phases: &PhasesSection) -> Vec<Error> {
     let declared: HashSet<&str> = phases.order.iter().map(String::as_str).collect();
     blocks
         .iter()
@@ -30,19 +25,16 @@ pub fn check(
         .filter(|deadline| !declared.contains(deadline.until.value.as_str()))
         .map(|deadline| {
             let until = &deadline.until.value;
-            let message = match format {
-                Format::V2 => format!(
-                    "unknown phase `{until}` in `until:`; phases.order lists {}",
-                    listing(&phases.order),
-                ),
-                Format::V3 if phases.is_empty() => format!(
+            let message = if phases.is_empty() {
+                format!(
                     "`until: {until}` names a phase, and the project has none: in format 3 the \
                      phases are declared by `phases` and `current` in the policy"
-                ),
-                Format::V3 => format!(
+                )
+            } else {
+                format!(
                     "unknown phase `{until}` in `until:`; the `phases` of the policy lists {}",
                     listing(&phases.order),
-                ),
+                )
             };
             Error::new(deadline.until.span, message)
         })
@@ -118,13 +110,13 @@ fiat typo {
         let blocks = blocks(source);
 
         // Act
-        let errors = check(&blocks, &phases(&["M0", "M1"]), Format::V2);
+        let errors = check(&blocks, &phases(&["M0", "M1"]));
 
         // Assert
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert_eq!(
             errors[0].message,
-            "unknown phase `M9` in `until:`; phases.order lists `M0`, `M1`"
+            "unknown phase `M9` in `until:`; the `phases` of the policy lists `M0`, `M1`"
         );
         let span = errors[0].span.expect("anchored");
         assert_eq!(&source[span.start..span.end], "M9");
@@ -159,7 +151,7 @@ bind b {
         let blocks = blocks(source);
 
         // Act
-        let errors = check(&blocks, &phases(&["M0"]), Format::V2);
+        let errors = check(&blocks, &phases(&["M0"]));
 
         // Assert
         let named: Vec<&str> = errors
@@ -179,9 +171,6 @@ bind b {
             blocks("fiat a {\n  ```\n  a\n  ```\n  until: M0\n}\nfiat b {\n  ```\n  b\n  ```\n}\n");
 
         // Act & Assert
-        assert_eq!(
-            check(&blocks, &phases(&["M0"]), Format::V2),
-            [] as [Error; 0]
-        );
+        assert_eq!(check(&blocks, &phases(&["M0"])), [] as [Error; 0]);
     }
 }

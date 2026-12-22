@@ -1,32 +1,39 @@
-//! The record v2: what a project of format 2 reads and writes.
+//! The record on a node: the type every part of inka reads the records on
+//! nodes through.
 //!
-//! The type of a record on a node, [`Record`], also holds the record v3 on a
-//! node, which says the same things in another layout ([`super::v3`]).
+//! The module is named after the record v2 of format 2, whose type this was.
+//! The record v2 is no longer read or written: a line of it is refused by
+//! its version, with how to move the project
+//! ([`crate::manifest::RECORD_V2_MOVED`]), and its golden vectors under
+//! `tests/golden/record/v2/` stay as they were frozen. What is here is the
+//! record v3 on a node, which says what a record v2 said in the layout
+//! [`super::v3`] describes, and what a record on a part of the policy
+//! shares with it.
 //!
-//! A v2 record states one of five things about a node as its local view was
+//! A record states one of six things about a node as its local view was
 //! when the record was written. Four are judgements: `accept` and `resolved`
 //! agree to the shape of the argument in the local view — `accept` on a node
 //! of the pro side, `resolved` on one of the con side — `hold` refuses
 //! that agreement on either side, and `abstain` states no judgement. The
-//! fifth, `release`, ends the hold its `re` names.
+//! fifth, `release`, ends the hold its `re` names, and the sixth, `dismiss`,
+//! sets aside a counterclaim whose evidence cannot be gathered.
 //!
-//! Beside what a v1 record carries, a v2 record says where the node stood —
-//! its `side`, the edges above it (`ancestors`) and its `tags` — which front
-//! end it was made in, and, when it is signed, by which key. Signing and
-//! verifying are not done here but in [`crate::identity`]: the three fields
-//! of a signature are read and written as they are, and a record this module
-//! builds from fields without a signature is unsigned. A signed record
-//! carries who signed it only once it has been verified
-//! ([`Record::verified`]), as every record loaded from a store has.
+//! A record says where the node stood — its `side`, the edges above it
+//! (`ancestors`) and its `tags` — which front end it was made in, and, when
+//! it is signed, by which key. Signing and verifying are not done here but
+//! in [`crate::identity`]: the three fields of a signature are read and
+//! written as they are, and a record this module builds from fields without
+//! a signature is unsigned. A signed record carries who signed it only once
+//! it has been verified ([`Record::verified`]), as every record loaded from
+//! a store has.
 //!
-//! An approver of a v2 record may be an email address: see [`approver_name`]
-//! for what a name may be, which is wider than what a v1 record takes.
+//! A reviewer may be named by an email address: see [`approver_name`] for
+//! what a name may be.
 //!
-//! As with v1, the struct's fields are private and every way in validates, so
-//! a [`Record`] in hand is a well-formed v2 record. What "well-formed" means
-//! is `spec.md` → *Records (v2)*, frozen by the golden vectors under
-//! `tests/golden/record/v2/`. There is no compatibility with v1: a v1 line is
-//! refused by its version, before any of its fields is read.
+//! The struct's fields are private and every way in validates, so a
+//! [`Record`] in hand is a well-formed record. What "well-formed" means is
+//! `spec.md` → *Records (v3)*, frozen by the golden vectors under
+//! `tests/golden/record/v3/`.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -44,9 +51,6 @@ use crate::graph::Side;
 use crate::hash::{InvalidDigest, ViewHash};
 use crate::identity::{self, Issuers, SignatureError, Signer};
 use crate::lexer::is_tag_name;
-
-/// The record layout version this module writes and reads.
-pub const RECORD_VERSION: u64 = 2;
 
 /// What a record states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -225,50 +229,15 @@ impl PartialEq for Verified {
 
 impl Eq for Verified {}
 
-/// Everything a record is built from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RecordFields {
-    /// Where the record is addressed.
-    pub target: Target,
-    pub view_hash: ViewHash,
-    /// The side of the target when the record is written.
-    pub side: Side,
-    pub label: Label,
-    pub comment: Option<String>,
-    /// The hold a release ends, or the hold an abstain declines to judge.
-    pub re: Option<RecordId>,
-    /// The edges above the target: `[lister, listed]` id pairs, from the
-    /// nodes that list the target up to the roots.
-    pub ancestors: Vec<[String; 2]>,
-    /// The tags the target carries, without their `#`.
-    pub tags: Vec<String>,
-    pub approver: String,
-    pub timestamp: Timestamp,
-    /// The current phase when the record is written.
-    pub phase: String,
-    /// An approver-side reservation: a phase this judgement is placed toward.
-    pub until: Option<String>,
-    /// A `sha256:<hex>` digest, validated as a spelling only.
-    pub policy_hash: Option<String>,
-    pub frontend: Frontend,
-    /// `None` for an unsigned record.
-    pub signature: Option<Signature>,
-}
-
 /// One record on a node. See the module docs for what the type guarantees.
 ///
-/// A record v2 or, in a project of format 3, a record v3 on a node
-/// ([`super::v3`]): the two say the same things of a node, and the one place
-/// they differ — the version, the name of the reviewer's key, a `phase` that
-/// may be `null` — is in how they are written down. Every part of inka that
-/// reads the records on nodes reads them through this one type, whichever
-/// layout they were written in. [`Record::version`] says which.
+/// A record v3 on a node ([`super::v3`]): every part of inka that reads the
+/// records on nodes reads them through this one type.
 ///
 /// Field order is the storage order, the one `spec.md` lists the fields in.
 /// The canonical bytes sort keys instead: see [`Record::canonical_bytes`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
-    v: u64,
     target: Target,
     view_hash: ViewHash,
     side: Side,
@@ -277,11 +246,10 @@ pub struct Record {
     re: Option<RecordId>,
     ancestors: Vec<[String; 2]>,
     tags: Vec<String>,
-    /// `approver` in a record v2, `reviewer` in a record v3.
+    /// Written as `reviewer`.
     approver: String,
     timestamp: Timestamp,
-    /// Always there in a record v2; `null` in a record v3 of a project
-    /// without phases.
+    /// `null` in a project without phases.
     phase: Option<String>,
     until: Option<String>,
     policy_hash: Option<String>,
@@ -290,20 +258,13 @@ pub struct Record {
     signer: Verified,
 }
 
-/// Writes the keys in the storage order, with the name of the reviewer's
-/// key the version gives it: `approver` in a record v2, `reviewer` in a
-/// record v3.
+/// Writes the keys of a record v3 in the storage order.
 impl Serialize for Record {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
         let signature = self.signature.0.as_ref();
-        let reviewer_key = if self.v == RECORD_VERSION {
-            "approver"
-        } else {
-            "reviewer"
-        };
         let mut map = serializer.serialize_map(Some(18))?;
-        map.serialize_entry("v", &self.v)?;
+        map.serialize_entry("v", &v3::RECORD_VERSION)?;
         map.serialize_entry("target", &self.target)?;
         map.serialize_entry("view_hash", &self.view_hash)?;
         map.serialize_entry("side", &self.side)?;
@@ -312,7 +273,7 @@ impl Serialize for Record {
         map.serialize_entry("re", &self.re)?;
         map.serialize_entry("ancestors", &self.ancestors)?;
         map.serialize_entry("tags", &self.tags)?;
-        map.serialize_entry(reviewer_key, &self.approver)?;
+        map.serialize_entry("reviewer", &self.approver)?;
         map.serialize_entry("timestamp", &self.timestamp)?;
         map.serialize_entry("phase", &self.phase)?;
         map.serialize_entry("until", &self.until)?;
@@ -326,44 +287,14 @@ impl Serialize for Record {
 }
 
 impl Record {
-    /// Builds a record from its fields.
+    /// Builds a record v3 on a node from its fields.
     ///
     /// # Errors
     ///
     /// Returns a [`RecordError`] when the fields break a record invariant;
     /// see [`RecordError`] for the list.
-    pub fn new(fields: RecordFields) -> Result<Self, RecordError> {
-        let record = Self {
-            v: RECORD_VERSION,
-            target: fields.target,
-            view_hash: fields.view_hash,
-            side: fields.side,
-            label: fields.label,
-            comment: fields.comment,
-            re: fields.re,
-            ancestors: fields.ancestors,
-            tags: fields.tags,
-            approver: fields.approver,
-            timestamp: fields.timestamp,
-            phase: Some(fields.phase),
-            until: fields.until,
-            policy_hash: fields.policy_hash,
-            frontend: fields.frontend,
-            signature: Signed(fields.signature),
-            signer: Verified::default(),
-        };
-        record.validate()?;
-        Ok(record)
-    }
-
-    /// Builds a record v3 on a node from its fields.
-    ///
-    /// # Errors
-    ///
-    /// As [`Record::new`].
     pub fn new_v3(fields: NodeFields) -> Result<Self, RecordError> {
         let record = Self {
-            v: v3::RECORD_VERSION,
             target: fields.target,
             view_hash: fields.view_hash,
             side: fields.side,
@@ -385,10 +316,12 @@ impl Record {
         Ok(record)
     }
 
-    /// The fields of a record v3 on a node, when the record is one.
+    /// The fields of the record: [`Record::new_v3`] of them gives the record
+    /// back. With the signature left out, they are what a key signs to make
+    /// the signed record of the same judgement.
     #[must_use]
-    pub fn v3_fields(&self) -> Option<NodeFields> {
-        (self.v == v3::RECORD_VERSION).then(|| NodeFields {
+    pub fn v3_fields(&self) -> NodeFields {
+        NodeFields {
             target: self.target.clone(),
             view_hash: self.view_hash,
             side: self.side,
@@ -404,42 +337,15 @@ impl Record {
             policy_hash: self.policy_hash.clone(),
             frontend: self.frontend,
             signature: self.signature.0.clone(),
-        })
+        }
     }
 
-    /// The fields of a record v2, when the record is one: [`Record::new`]
-    /// of them gives the record back. With the signature left out, they are
-    /// what a key signs to make the signed record of the same judgement.
-    /// A record v3 on a node gives its own through [`Record::v3_fields`].
-    #[must_use]
-    pub fn fields(&self) -> Option<RecordFields> {
-        (self.v == RECORD_VERSION).then(|| RecordFields {
-            target: self.target.clone(),
-            view_hash: self.view_hash,
-            side: self.side,
-            label: self.label,
-            comment: self.comment.clone(),
-            re: self.re,
-            ancestors: self.ancestors.clone(),
-            tags: self.tags.clone(),
-            approver: self.approver.clone(),
-            timestamp: self.timestamp.clone(),
-            // A record v2 always names its phase.
-            phase: self.phase.clone().unwrap_or_default(),
-            until: self.until.clone(),
-            policy_hash: self.policy_hash.clone(),
-            frontend: self.frontend,
-            signature: self.signature.0.clone(),
-        })
-    }
-
-    /// The record of the same fields, in the layout it is written in, with
-    /// `signature` in place of its own: what a key that signs the record
-    /// makes of it, whichever version it is.
+    /// The record of the same fields with `signature` in place of its own:
+    /// what a key that signs the record makes of it.
     ///
     /// # Errors
     ///
-    /// As [`Record::new`].
+    /// As [`Record::new_v3`].
     pub fn with_signature(&self, signature: Option<Signature>) -> Result<Self, RecordError> {
         let record = Self {
             signature: Signed(signature),
@@ -448,13 +354,6 @@ impl Record {
         };
         record.validate()?;
         Ok(record)
-    }
-
-    /// The version of the layout the record is written in: 2, or 3 for a
-    /// record v3 on a node.
-    #[must_use]
-    pub fn version(&self) -> u64 {
-        self.v
     }
 
     /// The record as it reads once the key `signer`'s certificate certifies
@@ -473,15 +372,7 @@ impl Record {
     /// The one place every record invariant is spelled: construction and
     /// deserialization both end here.
     fn validate(&self) -> Result<(), RecordError> {
-        if self.v != RECORD_VERSION && self.v != v3::RECORD_VERSION {
-            return Err(RecordError::UnsupportedVersion { found: self.v });
-        }
         self.validate_label()?;
-        // A record v2 always names a phase; a record v3 names none in a
-        // project without phases.
-        if self.v == RECORD_VERSION && self.phase.is_none() {
-            return Err(RecordError::Blank { field: "phase" });
-        }
         validate_common(&Common {
             approver: &self.approver,
             comment: self.comment.as_deref(),
@@ -600,8 +491,8 @@ impl Record {
         &self.tags
     }
 
-    /// Who made the record; also names the storage file. The `approver` of
-    /// a record v2 and the `reviewer` of a record v3.
+    /// Who made the record; also names the storage file: the `reviewer` of
+    /// the record.
     #[must_use]
     pub fn approver(&self) -> &str {
         &self.approver
@@ -612,9 +503,8 @@ impl Record {
         &self.timestamp
     }
 
-    /// The current phase when the record was written: always there on a
-    /// record v2, and `None` on a record v3 written in a project without
-    /// phases.
+    /// The current phase when the record was written: `None` in a project
+    /// without phases.
     #[must_use]
     pub fn phase(&self) -> Option<&str> {
         self.phase.as_deref()
@@ -678,7 +568,7 @@ impl Record {
     }
 }
 
-/// Why a name cannot be the approver of a v2 record.
+/// Why a name cannot be the reviewer of a record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ApproverNameError {
     #[error("it is empty")]
@@ -696,7 +586,7 @@ pub enum ApproverNameError {
     Device,
 }
 
-/// Checks that `name` can be the approver of a v2 record.
+/// Checks that `name` can be the reviewer of a record.
 ///
 /// An approver names the file its records are kept in,
 /// `records/<name>.jsonl`, so a name is held to an allow-list a file name
@@ -738,7 +628,7 @@ pub fn approver_name(name: &str) -> Result<(), ApproverNameError> {
     Ok(())
 }
 
-/// Whether two approver names of v2 records are the name of one approver:
+/// Whether two reviewer names of records are the name of one approver:
 /// they are equal, the case of ASCII letters apart. `Alice@Example.com` and
 /// `alice@example.com` are one approver, as they are one mailbox and, on a
 /// file system that does not tell case apart, one file.
@@ -749,39 +639,6 @@ pub fn approver_name(name: &str) -> Result<(), ApproverNameError> {
 #[must_use]
 pub fn same_name(one: &str, other: &str) -> bool {
     one.eq_ignore_ascii_case(other)
-}
-
-/// The raw shape a stored line deserializes to before validation. No key
-/// this layout does not know may be there. A key whose value may be `null`
-/// may also be left out, as in a v1 line: it reads as `null`, and the
-/// canonical bytes spell it so either way.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawRecord {
-    v: u64,
-    target: String,
-    view_hash: String,
-    side: Side,
-    label: Label,
-    comment: Option<String>,
-    re: Option<String>,
-    ancestors: Vec<[String; 2]>,
-    tags: Vec<String>,
-    approver: String,
-    timestamp: String,
-    phase: String,
-    until: Option<String>,
-    policy_hash: Option<String>,
-    frontend: Frontend,
-    key_id: Option<String>,
-    sig: Option<String>,
-    cert: Option<String>,
-}
-
-/// Only the version of a stored line, read before anything else.
-#[derive(Deserialize)]
-struct Versioned {
-    v: u64,
 }
 
 /// The keys of a record with their values, as a deserializer gives them: no
@@ -818,88 +675,18 @@ impl<'de> Deserialize<'de> for Keys {
     }
 }
 
-/// A record held as its keys, read in two steps: its version on its own,
-/// and its fields only when the version is this layout's, or the record v3
-/// on a node, which this type holds as well. A record of
-/// another version then says so, instead of failing on the first field this
-/// layout does not know. One without a version that can be read is left to
-/// the fields to refuse.
+/// A record on a node read from its keys: its version on its own, and its
+/// fields only when the version is 3. A record of another version then says
+/// so — a record v2 with how to move the project — instead of failing on
+/// the first field this layout does not know. One without a version that
+/// can be read is left to the fields to refuse.
 fn from_keys(Keys(keys): Keys) -> Result<Record, ReadError> {
-    let version = keys.get("v").and_then(serde_json::Value::as_u64);
-    if version == Some(v3::RECORD_VERSION) {
-        return match v3::Recorded::from_value(serde_json::Value::Object(keys))? {
-            v3::Recorded::Node(record) => Ok(record),
-            v3::Recorded::Part(record) => Err(RecordError::OnAPart {
-                target: record.target(),
-            }
-            .into()),
-        };
-    }
-    if let Some(found) = version
-        && found != RECORD_VERSION
-    {
-        return Err(RecordError::UnsupportedVersion { found }.into());
-    }
-    let raw: RawRecord =
-        serde_json::from_value(serde_json::Value::Object(keys)).map_err(ReadError::Json)?;
-    Ok(Record::try_from(raw)?)
-}
-
-impl Record {
-    /// Reads one stored line.
-    ///
-    /// The version is read first, on its own: a line of another version says
-    /// so instead of failing on the first field this layout does not know.
-    /// Deserializing a record does the same.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ReadError::Json`] when the line is not the JSON object of a
-    /// v2 record — a missing or unknown key included — and
-    /// [`ReadError::Record`] when it is one that breaks an invariant, a
-    /// version other than 2 among them.
-    pub fn from_line(line: &str) -> Result<Self, ReadError> {
-        // Twice from the text: the version, then the fields.
-        let Versioned { v } = serde_json::from_str(line).map_err(ReadError::Json)?;
-        if v != RECORD_VERSION {
-            return Err(RecordError::UnsupportedVersion { found: v }.into());
+    match v3::Recorded::from_value(serde_json::Value::Object(keys))? {
+        v3::Recorded::Node(record) => Ok(record),
+        v3::Recorded::Part(record) => Err(RecordError::OnAPart {
+            target: record.target(),
         }
-        let raw: RawRecord = serde_json::from_str(line).map_err(ReadError::Json)?;
-        Ok(Self::try_from(raw)?)
-    }
-}
-
-impl TryFrom<RawRecord> for Record {
-    type Error = RecordError;
-
-    fn try_from(raw: RawRecord) -> Result<Self, Self::Error> {
-        // Signed or not is one fact, said by three fields together.
-        let signature = match (raw.key_id, raw.sig, raw.cert) {
-            (Some(key_id), Some(sig), Some(cert)) => Some(Signature { key_id, sig, cert }),
-            (None, None, None) => None,
-            _ => return Err(RecordError::PartialSignature),
-        };
-        let record = Self {
-            v: raw.v,
-            target: raw.target.parse()?,
-            view_hash: raw.view_hash.parse()?,
-            side: raw.side,
-            label: raw.label,
-            comment: raw.comment,
-            re: raw.re.as_deref().map(str::parse).transpose()?,
-            ancestors: raw.ancestors,
-            tags: raw.tags,
-            approver: raw.approver,
-            timestamp: raw.timestamp.parse()?,
-            phase: Some(raw.phase),
-            until: raw.until,
-            policy_hash: raw.policy_hash,
-            frontend: raw.frontend,
-            signature: Signed(signature),
-            signer: Verified::default(),
-        };
-        record.validate()?;
-        Ok(record)
+        .into()),
     }
 }
 
@@ -913,7 +700,7 @@ impl<'de> Deserialize<'de> for Record {
     }
 }
 
-/// Why a stored line is not a v2 record.
+/// Why a stored line is not a record.
 #[derive(Debug, thiserror::Error)]
 pub enum ReadError {
     #[error(transparent)]
@@ -922,23 +709,22 @@ pub enum ReadError {
     Record(#[from] RecordError),
 }
 
+/// The version a record v2 names: what a line is recognised as one by, to be
+/// told how to move the project. Nothing else of the record v2 is read.
+const RECORD_V2: u64 = 2;
+
 /// What a record of the version `found`, which is not 3, is told.
 fn not_of_format_3(found: u64) -> String {
-    if found == RECORD_VERSION {
+    if found == RECORD_V2 {
         crate::manifest::RECORD_V2_MOVED.to_owned()
     } else {
         format!("record version {found} is not read: this inka reads the record v3")
     }
 }
 
-/// A record that breaks a v2 invariant.
+/// A record that breaks an invariant.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RecordError {
-    #[error(
-        "record version {found} is not supported: a project of format 2 reads v2 records, and \
-         there is no compatibility with v{found}"
-    )]
-    UnsupportedVersion { found: u64 },
     #[error(transparent)]
     Target(#[from] InvalidTarget),
     #[error(transparent)]
@@ -973,8 +759,7 @@ pub enum RecordError {
         "`key_id`, `sig` and `cert` are all present on a signed record and all `null` on an unsigned one"
     )]
     PartialSignature,
-    /// A record of another version than 3 read where a project reads its
-    /// records: a record v2 is told how to move
+    /// A record of another version than 3: a record v2 is told how to move
     /// ([`crate::manifest::RECORD_V2_MOVED`]).
     #[error("{}", not_of_format_3(*found))]
     NotOfFormat3 { found: u64 },
@@ -991,7 +776,7 @@ pub enum RecordError {
     /// A record on a part that says where a node stands.
     #[error("a record on a part of the policy has `{field}` empty")]
     NodeFieldOnAPart { field: &'static str },
-    /// A record v3 on a node without the side of the node.
+    /// A record on a node without the side of the node.
     #[error("a record on a node states its side")]
     NoSide,
     #[error(transparent)]

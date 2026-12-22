@@ -10,13 +10,13 @@ use std::fs;
 use std::path::PathBuf;
 
 mod common;
-use common::of_v3;
 
 use inka_core::argument::{Argument, load_argument};
 use inka_core::counting::{Current, Placement, climbed, place, same_approver};
 use inka_core::eval::{BlameReason, Evaluation, HoldStanding, evaluate};
 use inka_core::identity::test_issuer;
-use inka_core::record::v2::{Frontend, Label, Record, RecordFields};
+use inka_core::record::v2::{Frontend, Label, Record};
+use inka_core::record::v3::NodeFields;
 use inka_core::recording::{self, Expected, Operation};
 use inka_core::records::{self, RECORDS_DIR, Records};
 use inka_core::review::{
@@ -176,11 +176,11 @@ impl Project {
     }
 
     /// Appends a record built in the test.
-    fn append(&mut self, fields: RecordFields) -> Record {
-        let record = Record::new_v3(of_v3(RecordFields {
+    fn append(&mut self, fields: NodeFields) -> Record {
+        let record = Record::new_v3(NodeFields {
             timestamp: self.now(),
             ..fields
-        }))
+        })
         .expect("a valid record");
         self.write_record(&record);
         record
@@ -189,12 +189,12 @@ impl Project {
     /// Appends a record built in the test, signed with the device key
     /// `device` of the GitHub account `account` under a certificate of the
     /// test issuer for the reviewer the fields name.
-    fn append_signed(&mut self, fields: RecordFields, account: &str, device: u8) -> Record {
+    fn append_signed(&mut self, fields: NodeFields, account: &str, device: u8) -> Record {
         let record = test_issuer::signed(
-            of_v3(RecordFields {
+            NodeFields {
                 timestamp: self.now(),
                 ..fields
-            }),
+            },
             account,
             device,
         );
@@ -206,16 +206,16 @@ impl Project {
     /// is `display_name`.
     fn append_signed_as(
         &mut self,
-        fields: RecordFields,
+        fields: NodeFields,
         account: &str,
         device: u8,
         display_name: &str,
     ) -> Record {
         let record = test_issuer::signed_as(
-            of_v3(RecordFields {
+            NodeFields {
                 timestamp: self.now(),
                 ..fields
-            }),
+            },
             account,
             device,
             display_name,
@@ -226,34 +226,26 @@ impl Project {
 
     /// A release of `hold` by `approver`.
     fn release(&mut self, approver: &str, hold: &Record) -> Record {
-        self.append(RecordFields {
+        self.append(NodeFields {
             label: Label::Release,
             comment: Some("no longer an objection".to_owned()),
             re: Some(hold.id()),
-            approver: approver.to_owned(),
+            reviewer: approver.to_owned(),
             ..fields_of(hold)
         })
     }
 
     fn records(&self) -> Vec<Record> {
-        records::load(
-            &self.store(),
-            inka_core::manifest::Format::V3,
-            inka_core::identity::Issuers::shipped(),
-        )
-        .expect("the store loads")
-        .into_nodes()
+        records::load(&self.store(), inka_core::identity::Issuers::shipped())
+            .expect("the store loads")
+            .into_nodes()
     }
 
     /// The review queue of `reviewer`.
     fn queue(&self, reviewer: Option<&str>) -> ReviewQueue {
         let argument = self.argument();
-        let records = records::load(
-            &self.store(),
-            argument.view.format,
-            inka_core::identity::Issuers::shipped(),
-        )
-        .expect("the store loads");
+        let records = records::load(&self.store(), inka_core::identity::Issuers::shipped())
+            .expect("the store loads");
         derive_queue(
             &argument.view,
             &argument.manifest.phases,
@@ -319,13 +311,9 @@ impl Project {
 
     fn evaluate(&self) -> Evaluation {
         let argument = self.argument();
-        let records = records::load(
-            &self.store(),
-            argument.view.format,
-            inka_core::identity::Issuers::shipped(),
-        )
-        .expect("the store loads");
-        assert!(matches!(records, Records::V3 { .. }));
+        let records = records::load(&self.store(), inka_core::identity::Issuers::shipped())
+            .expect("the store loads");
+        assert!(matches!(records, Records { .. }));
         evaluate(
             &argument.view,
             &argument.manifest.phases,
@@ -339,25 +327,11 @@ impl Project {
 
 /// The fields `record` was built from, to build another record about the
 /// same node from.
-fn fields_of(record: &Record) -> RecordFields {
-    RecordFields {
-        target: record.target().clone(),
-        view_hash: record.view_hash(),
-        side: record.side(),
-        label: record.label(),
-        comment: record.comment().map(str::to_owned),
-        re: record.re(),
-        ancestors: record.ancestors().to_vec(),
-        tags: record.tags().to_vec(),
-        approver: record.approver().to_owned(),
-        timestamp: record.timestamp().clone(),
-        // Empty for a record that names no phase: see [`of_v3`].
-        phase: record.phase().unwrap_or_default().to_owned(),
-        until: record.until().map(str::to_owned),
-        policy_hash: record.policy_hash().map(str::to_owned),
-        frontend: record.frontend(),
+fn fields_of(record: &Record) -> NodeFields {
+    NodeFields {
         // Not carried over: a signature is over the fields it was made for.
         signature: None,
+        ..record.v3_fields()
     }
 }
 
@@ -464,7 +438,7 @@ fn an_abstain_written_after_an_accept_on_the_same_target_leaves_the_accept_uncou
     project.accept("bob", "root");
 
     // Act: alice abstains on what she accepted; bob's judgement is his own.
-    project.append(RecordFields {
+    project.append(NodeFields {
         label: Label::Abstain,
         ..fields_of(&accept)
     });
@@ -486,7 +460,7 @@ fn of_an_approvers_judgements_on_a_target_the_last_one_in_the_file_counts() {
     // Arrange & Act: abstain, then accept — the other way round.
     let mut project = Project::new(&twins());
     let accept = project.accept("alice", "leaf");
-    project.append(RecordFields {
+    project.append(NodeFields {
         label: Label::Abstain,
         ..fields_of(&accept)
     });
@@ -507,11 +481,11 @@ fn a_release_of_someone_elses_hold_does_not_displace_the_releasers_accept() {
 
     // Act: alice releases bob's hold, and abstains on judging it besides.
     project.release("alice", &hold);
-    project.append(RecordFields {
+    project.append(NodeFields {
         label: Label::Abstain,
         comment: None,
         re: Some(hold.id()),
-        approver: "alice".to_owned(),
+        reviewer: "alice".to_owned(),
         ..fields_of(&hold)
     });
 
@@ -608,8 +582,8 @@ fn an_unsigned_record_under_the_name_of_a_signed_approver_does_not_displace_the_
     let mut project = Project::new(&twins());
     let written = project.accept("bob", "leaf");
     let signed = project.append_signed(
-        RecordFields {
-            approver: "alice".to_owned(),
+        NodeFields {
+            reviewer: "alice".to_owned(),
             ..fields_of(&written)
         },
         "1001",
@@ -618,11 +592,11 @@ fn an_unsigned_record_under_the_name_of_a_signed_approver_does_not_displace_the_
 
     // Act: someone gives the name `alice` and abstains, unsigned; bob, whose
     // accept was unsigned, abstains too.
-    let unsigned = project.append(RecordFields {
+    let unsigned = project.append(NodeFields {
         label: Label::Abstain,
         ..fields_of(&signed)
     });
-    project.append(RecordFields {
+    project.append(NodeFields {
         label: Label::Abstain,
         ..fields_of(&written)
     });
@@ -639,14 +613,14 @@ fn two_signed_records_under_one_name_and_two_accounts_are_two_approvers() {
     let mut project = Project::new(&twins());
     let written = project.accept("bob", "leaf");
     let first = project.append_signed(
-        RecordFields {
-            approver: "alice".to_owned(),
+        NodeFields {
+            reviewer: "alice".to_owned(),
             ..fields_of(&written)
         },
         "1001",
         1,
     );
-    project.append(RecordFields {
+    project.append(NodeFields {
         label: Label::Abstain,
         ..fields_of(&written)
     });
@@ -654,7 +628,7 @@ fn two_signed_records_under_one_name_and_two_accounts_are_two_approvers() {
     // Act: an abstain under the same name from another account, as when a
     // freed login name is taken by someone else.
     let second = project.append_signed(
-        RecordFields {
+        NodeFields {
             label: Label::Abstain,
             ..fields_of(&first)
         },
@@ -669,7 +643,7 @@ fn two_signed_records_under_one_name_and_two_accounts_are_two_approvers() {
     // The same account is the same approver, from another device too, and
     // its abstain does displace.
     let third = project.append_signed(
-        RecordFields {
+        NodeFields {
             label: Label::Abstain,
             ..fields_of(&first)
         },
@@ -1092,8 +1066,8 @@ fn an_accept_a_resolved_an_abstain_and_a_new_hold_leave_a_hold_in_force() {
     // evaluation makes of them.
     for (acceptance, approvers) in [(&accept, ["bob", "dave"]), (&resolved, ["carol", "dave"])] {
         for approver in approvers {
-            project.append(RecordFields {
-                approver: approver.to_owned(),
+            project.append(NodeFields {
+                reviewer: approver.to_owned(),
                 comment: Some("all the same".to_owned()),
                 ..fields_of(acceptance)
             });
@@ -1115,16 +1089,16 @@ fn an_accept_a_resolved_an_abstain_and_a_new_hold_leave_a_hold_in_force() {
     assert_eq!(on_hold(&after_the_acceptances), ["doubt", "leaf"]);
 
     for hold in [&on_leaf, &on_doubt] {
-        project.append(RecordFields {
+        project.append(NodeFields {
             label: Label::Abstain,
             comment: None,
             ..fields_of(hold)
         });
-        project.append(RecordFields {
+        project.append(NodeFields {
             label: Label::Abstain,
             comment: None,
             re: Some(hold.id()),
-            approver: "erin".to_owned(),
+            reviewer: "erin".to_owned(),
             ..fields_of(hold)
         });
     }
@@ -1181,11 +1155,11 @@ fn reattaching_a_hold_that_fails_leaves_it_released_and_a_new_hold_in_force() {
     // and a release of the old one naming the new: a hold plus a release.
     let new = project.hold("carol", "S", "reattached from bob: the claim is too strong");
     assert_eq!(new.side(), old.side());
-    project.append(RecordFields {
+    project.append(NodeFields {
         label: Label::Release,
         comment: Some(format!("reattached as {}", new.id())),
         re: Some(old.id()),
-        approver: "carol".to_owned(),
+        reviewer: "carol".to_owned(),
         ..fields_of(&old)
     });
 
@@ -1241,13 +1215,13 @@ fn a_held_leaf() -> (Project, Record) {
 
 /// `hold` as it would have been written had `edges` been above its node.
 fn with_ancestors(hold: &Record, edges: &[(&str, &str)]) -> Record {
-    Record::new_v3(of_v3(RecordFields {
+    Record::new_v3(NodeFields {
         ancestors: edges
             .iter()
             .map(|(lister, listed)| [(*lister).to_owned(), (*listed).to_owned()])
             .collect(),
         ..fields_of(hold)
-    }))
+    })
     .expect("a valid record")
 }
 
@@ -1510,11 +1484,11 @@ fn the_last_judgement_is_the_last_in_the_file_whatever_the_timestamps_say() {
     let earlier: inka_core::record::Timestamp =
         "2025-12-07T08:00:00Z".parse().expect("a valid timestamp");
     assert!(earlier.to_string() < accept.timestamp().to_string());
-    let abstain = Record::new_v3(of_v3(RecordFields {
+    let abstain = Record::new_v3(NodeFields {
         label: Label::Abstain,
         timestamp: earlier,
         ..fields_of(&accept)
-    }))
+    })
     .expect("a valid record");
     project.write_record(&abstain);
 
@@ -1849,11 +1823,11 @@ fn a_signed_judgement_under_the_reviewers_name_is_not_the_reviewers_own() {
     ]);
     let hold = project.hold("bob", "leaf", "not given");
     // An abstain on the hold: "I do not judge whether it should be released".
-    let abstain = RecordFields {
+    let abstain = NodeFields {
         label: Label::Abstain,
         comment: None,
         re: Some(hold.id()),
-        approver: "alice".to_owned(),
+        reviewer: "alice".to_owned(),
         ..fields_of(&hold)
     };
     project.append_signed(abstain.clone(), "1001", 1);
@@ -1905,8 +1879,8 @@ fn a_signed_acceptance_under_the_reviewers_name_is_not_shown_as_the_sessions_own
             let accept = project.accept("zed", "leaf");
             fs::remove_file(project.store().join("zed.jsonl")).expect("the file is removed");
             project.append_signed(
-                RecordFields {
-                    approver: "alice".to_owned(),
+                NodeFields {
+                    reviewer: "alice".to_owned(),
                     ..fields_of(&accept)
                 },
                 "1001",
@@ -1985,8 +1959,8 @@ fn the_page_groups_the_holders_of_a_node_by_who_they_are_and_not_by_display_name
     fs::remove_file(project.store().join("zed.jsonl")).expect("the file is removed");
     for (hold, display_name) in [(&first, "Iwata Taro"), (&second, "Taro Iwata")] {
         project.append_signed_as(
-            RecordFields {
-                approver: "iwata".to_owned(),
+            NodeFields {
+                reviewer: "iwata".to_owned(),
                 ..fields_of(hold)
             },
             "1001",
@@ -2041,8 +2015,8 @@ fn a_signed_acceptance_under_the_reviewers_name_does_not_take_the_node_off_their
     let accept = project.accept("zed", "leaf");
     fs::remove_file(project.store().join("zed.jsonl")).expect("the file is removed");
     project.append_signed(
-        RecordFields {
-            approver: "alice".to_owned(),
+        NodeFields {
+            reviewer: "alice".to_owned(),
             ..fields_of(&accept)
         },
         "1001",
@@ -2122,9 +2096,9 @@ fn an_abstain_under_one_spelling_replaces_the_accept_under_the_other() {
     assert_eq!(established(&project.evaluate()), ["leaf", "twin"]);
 
     // Act: an abstain on the same target under the other.
-    let abstain = project.append(RecordFields {
+    let abstain = project.append(NodeFields {
         label: Label::Abstain,
-        approver: CAPITAL.to_owned(),
+        reviewer: CAPITAL.to_owned(),
         ..fields_of(&accept)
     });
 
@@ -2157,11 +2131,11 @@ fn a_judgement_written_to_a_store_with_two_files_for_one_approver_is_their_last(
     // before the first: capitals come before small letters. A file system
     // that does not tell case apart cannot hold it, and there is then
     // nothing to test.
-    let by_hand = Record::new_v3(of_v3(RecordFields {
-        approver: CAPITAL.to_owned(),
+    let by_hand = Record::new_v3(NodeFields {
+        reviewer: CAPITAL.to_owned(),
         comment: Some("as I said".to_owned()),
         ..fields_of(&accept)
-    }))
+    })
     .expect("a valid record");
     fs::write(
         project.store().join(format!("{CAPITAL}.jsonl")),
@@ -2182,10 +2156,10 @@ fn a_judgement_written_to_a_store_with_two_files_for_one_approver_is_their_last(
     assert_eq!(established(&project.evaluate()), ["leaf", "twin"]);
 
     // Act: the approver withdraws, through the store.
-    let abstain = project.append(RecordFields {
+    let abstain = project.append(NodeFields {
         label: Label::Abstain,
         comment: Some("I looked too quickly".to_owned()),
-        approver: "ALICE@example.com".to_owned(),
+        reviewer: "ALICE@example.com".to_owned(),
         ..fields_of(&accept)
     });
 
@@ -2201,13 +2175,13 @@ fn two_names_are_one_approver_only_when_case_is_all_that_differs_and_both_are_si
     let mut project = Project::new(&twins());
     let small = project.accept(SMALL, "leaf");
     let with = |approver: &str, account: Option<&str>| {
-        let fields = RecordFields {
-            approver: approver.to_owned(),
+        let fields = NodeFields {
+            reviewer: approver.to_owned(),
             ..fields_of(&small)
         };
         match account {
-            Some(account) => test_issuer::signed(of_v3(fields), account, 1),
-            None => Record::new_v3(of_v3(fields)).expect("a valid record"),
+            Some(account) => test_issuer::signed(fields, account, 1),
+            None => Record::new_v3(fields).expect("a valid record"),
         }
     };
 
@@ -2227,11 +2201,11 @@ fn two_names_are_one_approver_only_when_case_is_all_that_differs_and_both_are_si
     assert!(!same_approver(&small, &with(CAPITAL, Some("1001"))));
     // A signed record that has not been verified is of no approver another
     // record is of.
-    let unverified = Record::new_v3(of_v3(RecordFields {
-        approver: SMALL.to_owned(),
+    let unverified = Record::new_v3(NodeFields {
+        reviewer: SMALL.to_owned(),
         signature: signed.signature().cloned(),
         ..fields_of(&small)
-    }))
+    })
     .expect("a valid record");
     assert!(unverified.signer().is_none());
     assert!(!same_approver(&signed, &unverified));
@@ -2247,11 +2221,11 @@ fn a_session_under_one_spelling_sees_the_judgement_under_the_other_as_its_own() 
     ]);
     project.accept(SMALL, "leaf");
     let hold = project.hold("bob", "root", "too wide");
-    project.append(RecordFields {
+    project.append(NodeFields {
         label: Label::Abstain,
         comment: None,
         re: Some(hold.id()),
-        approver: SMALL.to_owned(),
+        reviewer: SMALL.to_owned(),
         ..fields_of(&hold)
     });
 
@@ -2393,7 +2367,7 @@ fn the_page_of_a_project_counts_the_records_its_reader_holds() {
         .concat(),
     );
     let argument = load_argument_with(project, &storage).expect("the project loads");
-    let store = records::store_dir(project, argument.view.format);
+    let store = records::store_dir(project);
     let record_as = |approver: &str, operation: Operation, second: u32| {
         let reviewer = Reviewer {
             storage: &storage,

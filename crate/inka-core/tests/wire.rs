@@ -192,10 +192,8 @@ fn statuses_agree_with_eval() {
         // Arrange
         let dir = fixture_dir(name);
         let argument = load_argument(&dir).expect("the fixture loads");
-        let format = argument.view.format;
         let records = records::load(
-            &records::store_dir(&dir, format),
-            format,
+            &records::store_dir(&dir),
             inka_core::identity::Issuers::shipped(),
         )
         .expect("the records load");
@@ -250,10 +248,8 @@ fn the_queue_agrees_with_review() {
         // Arrange
         let dir = fixture_dir(name);
         let argument = load_argument(&dir).expect("the fixture loads");
-        let format = argument.view.format;
         let records = records::load(
-            &records::store_dir(&dir, format),
-            format,
+            &records::store_dir(&dir),
             inka_core::identity::Issuers::shipped(),
         )
         .expect("the records load");
@@ -344,10 +340,8 @@ fn a_chosen_queue_is_the_one_the_command_line_lists_for_the_same_choice() {
             // Arrange: what `inka review` lists and walks for the choice.
             let dir = fixture_dir(name);
             let argument = load_argument(&dir).expect("the fixture loads");
-            let format = argument.view.format;
             let records = records::load(
-                &records::store_dir(&dir, format),
-                format,
+                &records::store_dir(&dir),
                 inka_core::identity::Issuers::shipped(),
             )
             .expect("the records load");

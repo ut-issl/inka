@@ -140,10 +140,9 @@ impl Reading {
         if argument.policy_canonical.is_none() {
             return Err(ReviewError::NoPolicy.to_string());
         }
-        let store = records::store_dir(project_dir, argument.view.format);
-        let records =
-            records::load_with(&store, argument.view.format, &storage, Issuers::shipped())
-                .map_err(|error| error.to_string())?;
+        let store = records::store_dir(project_dir);
+        let records = records::load_with(&store, &storage, Issuers::shipped())
+            .map_err(|error| error.to_string())?;
         Ok(Self {
             storage,
             store,
@@ -723,11 +722,10 @@ fn single(
     let reviewer = reading.reviewer(asked.request, Frontend::ReviewArgs);
     let record = apply_on_part(&reviewer, operation, replaced, (session.now)())
         .map_err(|error| error.to_string())?;
-    let format = reading.argument.view.format;
     let file = format!(
         "{}/{}.jsonl",
-        records::store_name(format),
-        records::file_stem(&reading.store, format, &asked.request.approver)
+        records::RECORDS_DIR,
+        records::file_stem(&reading.store, &asked.request.approver)
     );
     let line = recorded_line(&record, reading.version(), session.screen);
     let mut lines = vec![format!("{line} in {file}")];

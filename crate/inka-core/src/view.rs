@@ -24,10 +24,6 @@
 //! hashing reads, so what a reviewer sees is what their acceptance is bound to.
 //! Comments travel the same way: every comment attached to a block, a
 //! property, or a list entry is on the node, as the text hashing reads.
-//!
-//! The view also says which [`Format`] its project is of, so that a pass
-//! handed a view knows the layout of its hashes and records without reading
-//! the manifest.
 
 use std::collections::BTreeMap;
 
@@ -38,7 +34,6 @@ use crate::ast::{
 };
 use crate::graph::{EdgeKind, Graph, NodeId, Side};
 use crate::interpolate::RenderedDescription;
-use crate::manifest::Format;
 use crate::normalize;
 use crate::project::Project;
 use crate::source::SourceMap;
@@ -230,10 +225,6 @@ pub struct ArgumentView {
     /// An objective some other block names is not a root — it is a node inside
     /// a larger argument — so this is the set a reader starts from.
     pub roots: Vec<String>,
-    /// The format of the project the argument belongs to, which decides the
-    /// layout its view hashes are computed under.
-    #[serde(skip_serializing)]
-    pub format: Format,
     /// Where each block starts in its argument file, by id: the order the
     /// file declares its blocks in, which the review queue can be listed by
     /// (`queue::QueueOrder::ByFile`). No other output depends on it, and it
@@ -243,25 +234,18 @@ pub struct ArgumentView {
 }
 
 impl ArgumentView {
-    /// Projects the graph of a loaded project, in the project's format.
+    /// Projects the graph of a loaded project.
     #[must_use]
     pub fn of_project(project: &Project, graph: &Graph<'_>) -> Self {
-        Self::build_in(project.format(), graph, &project.source_map)
+        Self::build(graph, &project.source_map)
     }
 
-    /// Projects a built graph, as the argument of a project of the default
-    /// format.
+    /// Projects a built graph.
     ///
     /// `source_map` resolves each block's file, which is where a node's
-    /// namespace comes from until namespace resolution lands. A caller that
-    /// has the project uses [`ArgumentView::of_project`], which asks it for
-    /// its format.
+    /// namespace comes from until namespace resolution lands.
     #[must_use]
     pub fn build(graph: &Graph<'_>, source_map: &SourceMap) -> Self {
-        Self::build_in(Format::default(), graph, source_map)
-    }
-
-    fn build_in(format: Format, graph: &Graph<'_>, source_map: &SourceMap) -> Self {
         let nodes: Vec<ViewNode> = graph
             .nodes()
             .map(|node| project_node(graph, source_map, node))
@@ -297,7 +281,6 @@ impl ArgumentView {
             nodes,
             edges,
             roots,
-            format,
             declared_at,
         }
     }
