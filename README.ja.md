@@ -139,17 +139,25 @@ cytoscape JSON は `inka export` でのみ得られ，サーバは配信しま�
 
 ### 5. 自分のプロジェクトを始める
 
-`init` は新しいプロジェクトの雛形を作ります。`format = 2` と書いた `inka.toml`，空の `values.toml`，そして
+`init` は新しいプロジェクトの雛形を作ります。`inka.toml`，空の `values.toml`，そして
 `argument/objective.inka` の最初の論証(fiat を 1 つ supporter に持つ objective)で，そのままで `check` と
 `fmt --check` を通ります。
 
 ```console
-inka init my-argument --phases BBM,EM,FM
+inka init my-argument
 ```
 
-ディレクトリがなければ作成します。プロジェクト名は既定でディレクトリ名(`--name` で上書き)，
-`--phases` の先頭が現在のフェーズになります(既定は `M0` のみ)。`init` はファイルを追加するだけで，
-作成するファイルのどれかが既にあれば何も書かずに失敗します。
+ディレクトリがなければ作成します。プロジェクト名は既定でディレクトリ名です(`--name` で上書き)。
+`init` はファイルを追加するだけで，作成するファイルのどれかが既にあれば何も書かずに失敗します。
+
+こうして作ったプロジェクトには，フェーズもポリシーもありません。どの対象も，誰か 1 人の受け入れを必要とします。
+`--phases BBM,EM,FM` を付けると，`init` はポリシーのファイル `project.inkapolicy` も書きます。このファイルは
+フェーズを宣言し，先頭を現在のフェーズにします。`init` はこのファイルを `inka.toml` の `[policy]` に書きます。
+ポリシーは論証と同じようにレビューします。ポリシーが正式でないあいだ論証は成立しないので，
+`inka review --policy --as <reviewer>` でポリシーの部分を受け入れてください。ノードが誰の受け入れを必要とするかも，
+ポリシーに書きます。[ポリシー言語](docs/ja/design/policy-language.md)を参照してください。以前の inka で作った，
+`inka.toml` に `format = 2` と `[phases]` があるプロジェクトは，
+[形式 3 への移行](docs/ja/migrating-to-format-3.md)のとおりに移してください。
 
 `init` は `.gitattributes` も書きます。中身は `records/*.jsonl -text`，`records/views/** -text`，
 `records/policies/** -text` の 3 行です。レコードは git の履歴とバイト単位で比べるので，checkout のときに git が改行を変換しては
