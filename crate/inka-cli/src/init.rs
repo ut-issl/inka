@@ -138,7 +138,9 @@ fn scaffold(
             None
         }
         // There, of whatever kind: said, unless it is text that has the two
-        // lines already.
+        // lines already that the project made here, of format 2, needs. The
+        // line of the stored versions of the policy is not asked for: such a
+        // project stores none.
         _ => {
             let has_both = fs::read_to_string(&attributes).is_ok_and(|text| {
                 let has = |rule: &str| text.lines().any(|line| line.trim() == rule);
@@ -252,6 +254,9 @@ files = [{values}]
 const RECORDS_ATTRIBUTE: &str = "records/*.jsonl -text";
 /// The same for the stored views.
 const VIEWS_ATTRIBUTE: &str = "records/views/** -text";
+/// The same for the stored versions of the policy, which a project of
+/// format 3 keeps: the line is there before the project has any.
+const POLICIES_ATTRIBUTE: &str = "records/policies/** -text";
 
 /// The git attributes of a new project.
 fn attributes_text() -> String {
@@ -261,6 +266,7 @@ fn attributes_text() -> String {
 # for byte, so git must not convert their line endings.
 {RECORDS_ATTRIBUTE}
 {VIEWS_ATTRIBUTE}
+{POLICIES_ATTRIBUTE}
 "
     )
 }

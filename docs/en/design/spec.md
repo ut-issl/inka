@@ -1040,7 +1040,7 @@ record can be written.
   - The two builds are compared on each change: the native build writes what
     it computes from the fixtures, the Wasm build is handed the same files
     and requests and must answer the same bytes, and the golden vectors of
-    the hash and of the record replay under it.
+    the hash, of the record and of the policy replay under it.
 - The storage interface. The core reads and writes the project's files, and
   reads the git history, through a storage interface: a definition of those
   operations whose implementation can be replaced. There are two

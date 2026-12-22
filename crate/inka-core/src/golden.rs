@@ -7,8 +7,9 @@
 //! computes, and names the first value that differs.
 //!
 //! The vectors and their native replays (`tests/golden_v2.rs`,
-//! `tests/record_v2.rs`) are what freeze the layouts; these replays run the
-//! same checks wherever the core runs.
+//! `tests/record_v2.rs`, `tests/golden_v3.rs`, `tests/record_v3.rs`,
+//! `tests/golden_policy_v1.rs`) are what freeze the layouts; these replays
+//! run the same checks wherever the core runs.
 
 use std::collections::BTreeMap;
 
@@ -16,17 +17,23 @@ use serde::Deserialize;
 
 use crate::hash::{ChildContract, InterfaceHash, LocalView};
 use crate::normalize;
+use crate::policy::{self, canonical};
 use crate::record::v2::Record;
+use crate::record::v3::Recorded;
+use crate::source::SourceMap;
 use crate::view::{Deadline, EvidenceKind, Mode, NodeComments, Property};
 
-/// A vector of `tests/golden/hash/v2/`: the inputs of a local view, the
-/// normal form of its description, and its hash.
+/// A vector of `tests/golden/hash/v2/` or of `tests/golden/hash/v3/`: the
+/// inputs of a local view, the normal form of its description, and its hash.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HashVector {
     kind: Kind,
     description: String,
     normalized: String,
+    /// The tags of the node without `#`, in the order the block writes
+    /// them: every vector of v3 has the key, and no vector of v2 has it.
+    tags: Option<Vec<String>>,
     #[serde(default)]
     supporters: Vec<Entry>,
     #[serde(default)]
@@ -134,7 +141,8 @@ fn contracts(entries: &[Entry]) -> Vec<ChildContract<'_>> {
         .collect()
 }
 
-/// The local view a vector describes, in format 2.
+/// The local view a vector describes, in format 2: the tags of a vector of
+/// v3 are not part of it (see `replay_hash_v3`).
 fn local_view<'a>(
     vector: &'a HashVector,
     deadline: Option<&'a Deadline>,
@@ -190,9 +198,37 @@ fn local_view<'a>(
 /// Returns what does not hold, or why the text is not a vector.
 pub fn replay_hash_v2(text: &str) -> Result<(), String> {
     let vector: HashVector = toml::from_str(text).map_err(|error| error.to_string())?;
+    if vector.tags.is_some() {
+        return Err("a vector of the v2 layout records no `tags`".to_owned());
+    }
     let deadline = vector.annotations.deadline()?;
     let comments = vector.comments.node_comments();
     let local = local_view(&vector, deadline.as_ref(), &comments)?;
+    check_hash(&vector, &local)
+}
+
+/// Replays one vector of `tests/golden/hash/v3/`, given as its text: the
+/// description reduces to the recorded normal form, and the local view,
+/// with the recorded tags, hashes to the recorded hash under v3.
+///
+/// # Errors
+///
+/// Returns what does not hold, or why the text is not a vector.
+pub fn replay_hash_v3(text: &str) -> Result<(), String> {
+    let vector: HashVector = toml::from_str(text).map_err(|error| error.to_string())?;
+    let Some(tags) = &vector.tags else {
+        return Err("a vector of the v3 layout records its `tags`".to_owned());
+    };
+    let deadline = vector.annotations.deadline()?;
+    let comments = vector.comments.node_comments();
+    let local =
+        local_view(&vector, deadline.as_ref(), &comments)?.in_v3(tags.iter().map(String::as_str));
+    check_hash(&vector, &local)
+}
+
+/// That the description of `vector` reduces to the recorded normal form and
+/// that `local`, the local view it describes, hashes to the recorded hash.
+fn check_hash(vector: &HashVector, local: &LocalView<'_>) -> Result<(), String> {
     let normalized = normalize::description(&vector.description);
     if normalized != vector.normalized {
         return Err(format!(
@@ -210,8 +246,8 @@ pub fn replay_hash_v2(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A vector of `tests/golden/record/v2/`: a stored line, its canonical
-/// bytes and its identifier.
+/// A vector of `tests/golden/record/v2/` or of `tests/golden/record/v3/`: a
+/// stored line, its canonical bytes and its identifier.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RecordVector {
@@ -232,17 +268,113 @@ pub fn replay_record_v2(text: &str) -> Result<(), String> {
     let record = Record::from_line(&vector.line)
         .map_err(|error| format!("the line does not read: {error}"))?;
     let written = serde_json::to_string(&record).map_err(|error| error.to_string())?;
+    check_record(
+        &vector,
+        &written,
+        record.canonical_bytes(),
+        &record.id().to_string(),
+    )
+}
+
+/// Replays one vector of `tests/golden/record/v3/`, given as its text: the
+/// line, a record on a node or on a part of the policy, reads, is written
+/// back as it was stored, and reduces to the recorded canonical bytes and
+/// identifier.
+///
+/// # Errors
+///
+/// Returns what does not hold, or why the text is not a vector.
+pub fn replay_record_v3(text: &str) -> Result<(), String> {
+    let vector: RecordVector = toml::from_str(text).map_err(|error| error.to_string())?;
+    let record = Recorded::from_line(&vector.line)
+        .map_err(|error| format!("the line does not read: {error}"))?;
+    let written = serde_json::to_string(&record).map_err(|error| error.to_string())?;
+    let canonical = match &record {
+        Recorded::Node(record) => record.canonical_bytes(),
+        Recorded::Part(record) => record.canonical_bytes(),
+    };
+    check_record(&vector, &written, canonical, &record.id().to_string())
+}
+
+/// That a record read from the line of `vector` is written back as that
+/// line, and that its canonical bytes and its identifier are the recorded
+/// ones.
+fn check_record(
+    vector: &RecordVector,
+    written: &str,
+    canonical: Vec<u8>,
+    id: &str,
+) -> Result<(), String> {
     if written != vector.line {
         return Err(format!("the record is written back as `{written}`"));
     }
-    let canonical =
-        String::from_utf8(record.canonical_bytes()).map_err(|error| error.to_string())?;
+    let canonical = String::from_utf8(canonical).map_err(|error| error.to_string())?;
     if canonical != vector.canonical {
         return Err(format!("the canonical bytes are `{canonical}`"));
     }
-    let id = record.id().to_string();
     if id != vector.id {
         return Err(format!("the identifier is `{id}`"));
+    }
+    Ok(())
+}
+
+/// A vector of `tests/golden/policy/v1/`: the text of a policy, its
+/// canonical form, the hash of the version, and each part with its hash.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PolicyVector {
+    policy: String,
+    canonical: String,
+    version: String,
+    parts: Vec<PolicyPart>,
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PolicyPart {
+    name: String,
+    text: String,
+    hash: String,
+}
+
+/// Replays one vector of `tests/golden/policy/v1/`, given as its text: the
+/// policy parses without an error, and reduces to the recorded canonical
+/// form, the recorded hash of the version, and the recorded parts, in
+/// order, each with its name, its text and its hash.
+///
+/// # Errors
+///
+/// Returns what does not hold, or why the text is not a vector.
+pub fn replay_policy_v1(text: &str) -> Result<(), String> {
+    let vector: PolicyVector = toml::from_str(text).map_err(|error| error.to_string())?;
+    let mut map = SourceMap::new();
+    let file_id = map.add_file("policy.inkapolicy".into(), vector.policy.clone());
+    let parse = policy::parse(file_id, &vector.policy);
+    if !parse.errors.is_empty() {
+        return Err(format!("the policy does not parse: {:?}", parse.errors));
+    }
+    let actual = canonical::canonical(&parse.policy);
+    if actual.text != vector.canonical {
+        return Err(format!("the canonical form is `{}`", actual.text));
+    }
+    let version = actual.version.to_string();
+    if version != vector.version {
+        return Err(format!(
+            "the version hashes to `{version}`, not to the recorded `{}`",
+            vector.version
+        ));
+    }
+    let parts: Vec<PolicyPart> = actual
+        .parts
+        .iter()
+        .map(|part| PolicyPart {
+            name: part.name.clone(),
+            text: part.text.clone(),
+            hash: part.hash.to_string(),
+        })
+        .collect();
+    if parts != vector.parts {
+        return Err(format!("the parts are {parts:?}"));
     }
     Ok(())
 }
