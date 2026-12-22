@@ -235,9 +235,11 @@ fn prepare_rename(
     let Some(file) = located.project.source_map.file(located.file) else {
         return Ok(None);
     };
+    // The range is the last segment of the name as written, which is what a
+    // rename changes: of `power::bus` the editor offers `bus`.
     Ok(Some(PrepareRenameResponse::Range(position::range(
         file,
-        symbol.span(),
+        symbol.rename_span(),
     ))))
 }
 
@@ -328,7 +330,7 @@ fn rename_to(overlays: &Overlays, params: RenameParams) -> Result<Option<Workspa
     let old = symbol.name().to_owned();
     let new = params.new_name;
     navigate::validate_rename(&located.project, &old, &new)?;
-    if new == old {
+    if new == navigate::last_segment(&old) {
         return Ok(None);
     }
     navigate::definition(&located.project, &old)

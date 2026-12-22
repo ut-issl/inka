@@ -420,12 +420,13 @@ pub fn member(member: &Member) -> String {
     }
 }
 
-/// A pattern as written: `*` or the id.
+/// A pattern as written: `*`, the id, or the namespace with `::*`.
 #[must_use]
 pub fn pattern(pattern: &Pattern) -> String {
     match pattern {
         Pattern::All => "*".to_owned(),
         Pattern::Id(id) => id.clone(),
+        Pattern::Namespace(namespace) => format!("{namespace}::*"),
     }
 }
 
