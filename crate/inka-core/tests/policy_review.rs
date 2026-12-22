@@ -13,7 +13,7 @@ use inka_core::policy::formal::MissingPart;
 use inka_core::policy::review::{
     Choice, PartChange, PolicyReview, Proposal, ReviewError, proposal, review,
 };
-use inka_core::record::v2::Label;
+use inka_core::record::node::Label;
 use inka_core::recording::{PartOperation, Replaced};
 
 mod common;

@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use assert_cmd::Command;
 use inka_core::identity::test_issuer::{self, Grant};
 use inka_core::identity::{LOGGED_IN_EXTENSION, Provider};
-use inka_core::record::v2::Record;
+use inka_core::record::node::Record;
 use predicates::prelude::*;
 use serde_json::{Value, json};
 use ssh_key::encoding::base64::{Base64, Encoding};

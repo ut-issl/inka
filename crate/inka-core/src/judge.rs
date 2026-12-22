@@ -17,7 +17,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::counting::same_approver;
-use crate::record::v2::{Frontend, Record};
+use crate::record::node::{Frontend, Record};
 
 /// Who made a judgement, and the front end it was made in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,14 +131,13 @@ mod tests {
 
     use crate::graph::Side;
     use crate::record::Target;
-    use crate::record::v2::Label;
-    use crate::record::v3::NodeFields;
+    use crate::record::node::{Label, NodeFields};
     use crate::view::Mode;
 
     /// An unsigned hold of `fiat:leaf` by `approver`, made in `frontend`,
     /// saying `comment`.
     fn hold(approver: &str, frontend: Frontend, comment: &str) -> Record {
-        Record::new_v3(NodeFields {
+        Record::new(NodeFields {
             target: Target::new(Mode::Fiat, "leaf").expect("a valid target"),
             view_hash: format!("sha256:{}", "0".repeat(64))
                 .parse()

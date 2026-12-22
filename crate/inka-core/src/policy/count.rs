@@ -35,8 +35,8 @@ use crate::counting::same_approver;
 use crate::eval::{EvalError, PhaseOrder};
 use crate::graph::Side;
 use crate::hash::ViewHash;
-use crate::record::v2::{Frontend, Record, same_name};
-use crate::record::v3::PartRecord;
+use crate::record::node::{Frontend, Record, same_name};
+use crate::record::part::PartRecord;
 use crate::view::ViewNode;
 
 use super::ast::{

@@ -20,7 +20,7 @@
 //! a v2 line, which is told how to move the project, and so
 //! is a signed record whose signature does not verify under the issuer keys
 //! the caller trusts ([`Issuers`]): every signed record loaded is verified,
-//! and carries who signed it ([`v2::Record::signer`]). Two
+//! and carries who signed it ([`node::Record::signer`]). Two
 //! lines with the same identifier are one record, and are read as one. The
 //! one quiet case is a missing `records/` directory, which is how a project
 //! that has recorded nothing yet looks.
@@ -38,8 +38,9 @@ use std::sync::{Mutex, PoisonError};
 use crate::hash::{StoredView, ViewHash};
 use crate::identity::{Issuers, SignatureError};
 use crate::policy::canonical;
-use crate::record::v2::{self, RecordId};
-use crate::record::v3::{PartRecord, Recorded};
+use crate::record::Recorded;
+use crate::record::node::{self, RecordId};
+use crate::record::part::PartRecord;
 use crate::source::{Diagnostics, Error};
 use crate::storage::{DiskText, EntryKind, FileWrite, ReadText, Storage, WriteError};
 
@@ -67,7 +68,7 @@ pub fn store_dir(project_dir: &Path) -> PathBuf {
 /// those on parts of the policy, each in the order they were read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Records {
-    pub nodes: Vec<v2::Record>,
+    pub nodes: Vec<node::Record>,
     pub parts: Vec<PartRecord>,
     /// The versions of the policy stored beside the records, each with its
     /// canonical text, in the order of their file names: what is read to
@@ -86,7 +87,7 @@ impl Records {
     /// The records on nodes `written`, as they are handed back from a
     /// write: nothing on a part.
     #[must_use]
-    pub fn on_nodes_of(written: Vec<v2::Record>) -> Self {
+    pub fn on_nodes_of(written: Vec<node::Record>) -> Self {
         Self {
             nodes: written,
             parts: Vec::new(),
@@ -115,13 +116,13 @@ impl Records {
     /// The records on nodes: what an evaluation of the argument and a
     /// review read.
     #[must_use]
-    pub fn on_nodes(&self) -> &[v2::Record] {
+    pub fn on_nodes(&self) -> &[node::Record] {
         &self.nodes
     }
 
     /// As [`Records::on_nodes`], taken.
     #[must_use]
-    pub fn into_nodes(self) -> Vec<v2::Record> {
+    pub fn into_nodes(self) -> Vec<node::Record> {
         self.nodes
     }
 
@@ -253,7 +254,7 @@ pub fn load_to_record_with(
 pub fn append<S: Storage>(
     storage: &S,
     records_dir: &Path,
-    record: &v2::Record,
+    record: &node::Record,
 ) -> Result<(), StoreError> {
     self::record(storage, records_dir, &[], std::slice::from_ref(record))
 }
@@ -299,7 +300,7 @@ pub fn store_view<S: Storage>(
 /// # The approver's file
 ///
 /// An approver has one file, whatever the case their name is entered in
-/// (see [`v2::same_name`]): the records go to the file that already has
+/// (see [`node::same_name`]): the records go to the file that already has
 /// their name as its stem, the case of letters apart, and only when there is
 /// none is `<name as entered>.jsonl` created. A record keeps the name as
 /// entered. The file is chosen from the listing the write is conditional
@@ -366,7 +367,7 @@ pub fn record<S: Storage>(
     storage: &S,
     records_dir: &Path,
     views: &[(ViewHash, &StoredView)],
-    records: &[v2::Record],
+    records: &[node::Record],
 ) -> Result<(), StoreError> {
     record_beside(storage, records_dir, views, records, &[])
 }
@@ -414,7 +415,7 @@ pub fn record_beside<S: Storage>(
     storage: &S,
     records_dir: &Path,
     views: &[(ViewHash, &StoredView)],
-    records: &[v2::Record],
+    records: &[node::Record],
     beside: &[(PathBuf, Vec<u8>)],
 ) -> Result<(), StoreError> {
     let lines: Vec<Line<'_>> = records
@@ -548,7 +549,7 @@ fn write<S: Storage>(
     if let Some((first, rest)) = records.split_first() {
         assert!(
             rest.iter()
-                .all(|record| v2::same_name(record.reviewer, first.reviewer)),
+                .all(|record| node::same_name(record.reviewer, first.reviewer)),
             "the records of one operation are by one approver"
         );
         let owner = file_owner(records_dir, first.reviewer, storage)?;
@@ -636,7 +637,7 @@ fn file_owner(
     let existing = files_with_extension(records_dir, "jsonl", reader)?
         .into_iter()
         .filter_map(|file| Some(file.file_stem()?.to_str()?.to_owned()))
-        .rfind(|stem| v2::same_name(stem, approver));
+        .rfind(|stem| node::same_name(stem, approver));
     Ok(existing.unwrap_or_else(|| approver.to_owned()))
 }
 
@@ -665,7 +666,7 @@ pub struct PlacedLine {
 /// a file in the order they stand. An approver has one file, so their
 /// records are in the order they were written. Where two files have the same
 /// name but for the case of its letters, they are one approver's (see
-/// [`v2::same_name`]), and that is no error. inka itself never makes the
+/// [`node::same_name`]), and that is no error. inka itself never makes the
 /// second, and [`record`] writes to the one read last, so a record written
 /// through the store is the approver's last. Otherwise the order across two
 /// such files is the byte order of their names and nothing else: all the
@@ -815,7 +816,7 @@ fn parse_file(
             }
             let record = Recorded::from_line(line).map_err(|error| malformed(error.to_string()))?;
             // The file is the approver's whatever the case either is in.
-            if !v2::same_name(record.reviewer(), &owner) {
+            if !node::same_name(record.reviewer(), &owner) {
                 return Err(StoreError::ApproverMismatch {
                     path: path.to_owned(),
                     line: line_number,

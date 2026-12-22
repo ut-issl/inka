@@ -29,7 +29,7 @@ use super::ast::{DeclarationKind, Member, Policy};
 use super::count::Counted;
 use super::{parse, print};
 use crate::identity::Provider;
-use crate::record::v2::{approver_name, same_name};
+use crate::record::node::{approver_name, same_name};
 use crate::records::Records;
 use crate::source::{self, FileId};
 

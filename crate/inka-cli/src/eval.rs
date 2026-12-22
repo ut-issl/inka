@@ -767,11 +767,11 @@ mod tests {
     fn left_out() -> LeftOutRecord {
         LeftOutRecord {
             id: "sha256:11".to_owned(),
-            label: inka_core::record::v2::Label::Accept,
+            label: inka_core::record::node::Label::Accept,
             by: inka_core::judge::Judge {
                 reviewer: "bob".to_owned(),
                 display_name: None,
-                frontend: inka_core::record::v2::Frontend::Review,
+                frontend: inka_core::record::node::Frontend::Review,
             },
             target: "fiat:leaf".to_owned(),
             node: Some("leaf".to_owned()),

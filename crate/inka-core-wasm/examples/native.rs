@@ -298,8 +298,8 @@ fn refused_certificates(out: &Path) {
 /// the session that holds the certificate alone drafts it and as the
 /// session that holds the key signs it, and the draft of a record on a part.
 fn records_v3(out: &Path) {
-    use inka_core::record::v2::{Frontend, Label};
-    use inka_core::record::v3::{NodeFields, Part, PartFields};
+    use inka_core::record::node::{Frontend, Label, NodeFields};
+    use inka_core::record::part::{Part, PartFields};
 
     let view_hash = "sha256:46cfe84b61664b78e7a65838113d1969e348a105508d33931c5aacf59dcbff29"
         .parse()

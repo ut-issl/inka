@@ -18,9 +18,10 @@ use std::path::{Path, PathBuf};
 
 use inka_core::history::{RestsOn, What, check, check_since};
 use inka_core::identity::Issuers;
+use inka_core::record::Recorded;
 use inka_core::record::Timestamp;
-use inka_core::record::v2::{Frontend, Label};
-use inka_core::record::v3::{Part, PartFields, PartRecord, Recorded};
+use inka_core::record::node::{Frontend, Label};
+use inka_core::record::part::{Part, PartFields, PartRecord};
 use inka_core::recording::{PartOperation, Replaced};
 use inka_core::records;
 use inka_core::storage::{Committed, InMemory, Parent, Range, Step, WorkingTree};

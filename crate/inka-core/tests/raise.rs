@@ -15,7 +15,7 @@ use inka_core::graph::Side;
 use inka_core::identity::test_issuer::{self, Grant};
 use inka_core::identity::{Device, Issuers, Provider};
 use inka_core::record::Timestamp;
-use inka_core::record::v2::{Frontend, Label, Record};
+use inka_core::record::node::{Frontend, Label, Record};
 use inka_core::records;
 use inka_core::records::StoreError;
 use inka_core::review::{

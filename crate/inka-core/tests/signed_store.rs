@@ -13,8 +13,7 @@ use inka_core::graph::Side;
 use inka_core::hash::LocalView;
 use inka_core::identity::{Issuers, SignatureError, test_issuer};
 use inka_core::record::Timestamp;
-use inka_core::record::v2::{Frontend, Record};
-use inka_core::record::v3::NodeFields;
+use inka_core::record::node::{Frontend, NodeFields, Record};
 use inka_core::records::{self, Records, StoreError};
 use inka_core::review::{self, DecideError, Expected, Operation, Raise, Reviewer};
 use inka_core::storage::{EntryKind, InMemory, ReadText};
@@ -162,7 +161,7 @@ fn fields_of(record: &Record) -> NodeFields {
 
 /// `record` with a comment added after it was signed.
 fn tampered(record: &Record) -> Record {
-    Record::new_v3(NodeFields {
+    Record::new(NodeFields {
         comment: Some("added afterwards".to_owned()),
         signature: record.signature().cloned(),
         ..fields_of(record)

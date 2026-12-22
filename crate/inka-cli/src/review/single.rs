@@ -16,7 +16,7 @@ use std::path::Path;
 use inka_core::argument::{Argument, load_argument_with};
 use inka_core::graph::Side;
 use inka_core::judge::{self, Judge};
-use inka_core::record::v2::{Label, Record, RecordId};
+use inka_core::record::node::{Label, Record, RecordId};
 use inka_core::records;
 use inka_core::review::{self as core_review, Operation, Reviewer};
 use inka_core::storage::WorkingTree;
@@ -516,7 +516,7 @@ pub(super) fn line_v2(record: &Record, screen: Screen) -> String {
 mod tests {
     use super::*;
 
-    use inka_core::record::v2::Frontend;
+    use inka_core::record::node::Frontend;
 
     /// An unsigned hold's judge, made on the command line.
     fn by(reviewer: &str) -> Judge {

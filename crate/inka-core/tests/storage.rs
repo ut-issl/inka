@@ -14,7 +14,7 @@ use inka_core::argument::{Argument, load_argument_with};
 use inka_core::graph::Side;
 use inka_core::hash::ViewHash;
 use inka_core::local::LocalContent;
-use inka_core::record::v2::{self, Frontend};
+use inka_core::record::node::{self, Frontend};
 use inka_core::record::{Target, Timestamp};
 use inka_core::records::{self, RECORDS_DIR, StoreError};
 use inka_core::review::{self, DecideError, Expected, Operation, Reviewer};
@@ -88,11 +88,11 @@ fn leaf_hash(argument: &Argument) -> ViewHash {
 /// A line another approver's file would hold: here, an accept of the leaf,
 /// which stops no accept of iwata's by what it says.
 fn record_of(approver: &str, argument: &Argument) -> String {
-    let record = v2::Record::new_v3(inka_core::record::v3::NodeFields {
+    let record = node::Record::new(inka_core::record::node::NodeFields {
         target: Target::new(Mode::Fiat, "leaf").expect("a valid target"),
         view_hash: leaf_hash(argument),
         side: Side::Pro,
-        label: v2::Label::Accept,
+        label: node::Label::Accept,
         comment: None,
         re: None,
         ancestors: vec![["root".to_owned(), "leaf".to_owned()]],
@@ -116,7 +116,7 @@ fn accept_leaf_after<S: Storage>(
     storage: &S,
     dir: &Path,
     meanwhile: impl FnOnce(&Argument),
-) -> Result<v2::Record, DecideError> {
+) -> Result<node::Record, DecideError> {
     let argument = load_argument_with(dir, storage).expect("the project loads");
     let records_dir = dir.join(RECORDS_DIR);
     records::load_with(
@@ -156,7 +156,7 @@ fn accept_leaf_after<S: Storage>(
     })
 }
 
-fn assert_changed(result: &Result<v2::Record, DecideError>, expected: &Path) {
+fn assert_changed(result: &Result<node::Record, DecideError>, expected: &Path) {
     assert!(
         matches!(
             result,
@@ -177,7 +177,7 @@ fn the_core_loads_records_and_reads_back_a_project_held_in_memory() {
     let record = accept_leaf_after(&storage, project_dir(), |_| {}).expect("the record writes");
 
     // Assert: the record is in the reviewer's file, and reads back.
-    assert_eq!(record.label(), v2::Label::Accept);
+    assert_eq!(record.label(), node::Label::Accept);
     let line = serde_json::to_string(&record).expect("a record serializes");
     assert_eq!(
         storage.get(&records_dir.join("iwata.jsonl")),
@@ -536,12 +536,12 @@ impl Storage for Failing<'_> {
 
 /// An accept of the fiat `id` by `approver`, at `hash`, which need not be
 /// real.
-fn accept_by(approver: &str, id: &str, hash: &str) -> v2::Record {
-    v2::Record::new_v3(inka_core::record::v3::NodeFields {
+fn accept_by(approver: &str, id: &str, hash: &str) -> node::Record {
+    node::Record::new(inka_core::record::node::NodeFields {
         target: Target::new(Mode::Fiat, id).expect("a valid target"),
         view_hash: hash.parse().expect("a valid digest"),
         side: Side::Pro,
-        label: v2::Label::Accept,
+        label: node::Label::Accept,
         comment: None,
         re: None,
         ancestors: Vec::new(),
@@ -558,7 +558,7 @@ fn accept_by(approver: &str, id: &str, hash: &str) -> v2::Record {
 }
 
 /// An accept of the leaf by `approver`, at a hash that need not be real.
-fn record_by(approver: &str) -> v2::Record {
+fn record_by(approver: &str) -> node::Record {
     accept_by(
         approver,
         "leaf",
@@ -567,7 +567,7 @@ fn record_by(approver: &str) -> v2::Record {
 }
 
 /// A second record of `approver`'s, on another node than [`record_by`]'s.
-fn another_record_by(approver: &str) -> v2::Record {
+fn another_record_by(approver: &str) -> node::Record {
     accept_by(
         approver,
         "doubt",
@@ -617,7 +617,7 @@ fn a_pinned_storage_after_its_own_write_still_ignores_what_another_writer_wrote(
     );
 }
 
-fn line_of(record: &v2::Record) -> String {
+fn line_of(record: &node::Record) -> String {
     serde_json::to_string(record).expect("a record serializes") + "\n"
 }
 
@@ -697,7 +697,7 @@ fn a_record_that_meets_a_lock_another_writer_keeps_fails_as_locked_and_changes_n
 struct SecondAppendAfterRead {
     inner: Arc<InMemory>,
     records_dir: PathBuf,
-    second: v2::Record,
+    second: node::Record,
     /// The second append, once started.
     started: Mutex<Option<JoinHandle<Result<(), StoreError>>>>,
 }

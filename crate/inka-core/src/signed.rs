@@ -15,8 +15,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::identity::Issuers;
+use crate::record::Recorded;
 use crate::record::Timestamp;
-use crate::record::v3::Recorded;
 use crate::records::{RECORDS_DIR, StoreError, load_lines_with, placed_in, store_dir};
 use crate::storage::{AddedLine, ReadText, Unread};
 
@@ -252,8 +252,8 @@ mod tests {
     use super::*;
     use crate::graph::Side;
     use crate::identity::test_issuer;
-    use crate::record::v2::{Frontend, Label, Record};
-    use crate::record::v3::{NodeFields, Part, PartFields, PartRecord};
+    use crate::record::node::{Frontend, Label, NodeFields, Record};
+    use crate::record::part::{Part, PartFields, PartRecord};
     use crate::storage::{AddedLine, InMemory};
 
     const PROJECT: &str = "proj";
@@ -372,7 +372,7 @@ mod tests {
             "2026-12-07T08:30:00.5Z",
             1,
         );
-        let unsigned = Record::new_v3(fields(
+        let unsigned = Record::new(fields(
             "noda",
             "fiat:plain",
             Label::Accept,
@@ -665,7 +665,7 @@ mod tests {
             "2026-12-08T00:00:00Z",
             1,
         );
-        let unsigned = Record::new_v3(fields(
+        let unsigned = Record::new(fields(
             "iwata",
             "fiat:unsigned",
             Label::Accept,

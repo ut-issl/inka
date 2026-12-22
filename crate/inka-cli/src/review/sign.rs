@@ -17,7 +17,7 @@ use inka_core::counting::HoldRuling;
 use inka_core::hash::ViewHash;
 use inka_core::identity::{Issuers, Signer};
 use inka_core::judge::{self, Judge};
-use inka_core::record::v2::{Frontend, Record, RecordId};
+use inka_core::record::node::{Frontend, Record, RecordId};
 use inka_core::records;
 use inka_core::review::{self as core_review, DecideError, Operation, Reviewer};
 use inka_core::sign_again;
@@ -637,7 +637,7 @@ mod tests {
         let text = fs::read_to_string(dir.join(format!("records/{approver}.jsonl")))
             .expect("the records read");
         let line = text.lines().last().expect("a record");
-        inka_core::record::v3::Recorded::from_line(line)
+        inka_core::record::Recorded::from_line(line)
             .expect("a record")
             .id()
             .to_string()
@@ -933,7 +933,7 @@ mod tests {
 
     #[test]
     fn in_a_project_of_format_3_a_hold_is_signed_as_a_record_v3_and_not_offered_again() {
-        use inka_core::record::v2::Label;
+        use inka_core::record::node::Label;
 
         const WITH_PHASES: &str = "phases { pdr, cdr }\ncurrent pdr\n\naccept fiat * {\n    \
                                    require: any(1)\n}\n";

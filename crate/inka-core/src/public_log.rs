@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use ssh_key::Certificate;
 use ssh_key::encoding::base64::{Base64, Encoding};
 
-use crate::record::v2::{Record, Signature};
+use crate::record::node::{Record, Signature};
 
 /// The `previous_hash` of the first row: 32 zero bytes.
 pub const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -255,8 +255,7 @@ mod tests {
     use crate::graph::Side;
     use crate::identity::test_issuer::{self, Grant};
     use crate::identity::{Provider, sign};
-    use crate::record::v2::{Frontend, Label};
-    use crate::record::v3::NodeFields;
+    use crate::record::node::{Frontend, Label, NodeFields};
 
     const DAY: u64 = 86_400;
     const NOW: u64 = 1_797_120_000;
@@ -371,7 +370,7 @@ mod tests {
         let record = signed(1, NOW - DAY, NOW + DAY);
         let log = PublicLog::new(&[certificate_row(None, &record)]).expect("chained");
         assert_eq!(log.findings(&record, NOW), Vec::new());
-        let unsigned = Record::new_v3(fields()).expect("a record");
+        let unsigned = Record::new(fields()).expect("a record");
         assert_eq!(PublicLog::default().findings(&unsigned, NOW), Vec::new());
     }
 

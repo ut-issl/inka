@@ -1607,10 +1607,11 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let written = records(dir.path());
         assert_eq!(written.len(), 1);
-        let record = serde_json::from_str::<inka_core::record::v2::Record>(&written[0].to_string())
-            .expect("the line reads")
-            .verified(inka_core::identity::Issuers::shipped())
-            .expect("the line verifies");
+        let record =
+            serde_json::from_str::<inka_core::record::node::Record>(&written[0].to_string())
+                .expect("the line reads")
+                .verified(inka_core::identity::Issuers::shipped())
+                .expect("the line verifies");
         assert_eq!(
             record.signer().map(inka_core::identity::Signer::reviewer),
             Some("iwata")
@@ -1802,8 +1803,7 @@ mod tests {
     /// certificate of the test issuer, which the binary of the tests trusts.
     /// With `tampered`, a comment is added to it after it was signed.
     fn sign_as_carol(dir: &Path, tampered: bool) {
-        use inka_core::record::v2::Record;
-        use inka_core::record::v3::NodeFields;
+        use inka_core::record::node::{NodeFields, Record};
         let iwata = dir.join("records").join("iwata.jsonl");
         let written = serde_json::from_str::<Record>(
             std::fs::read_to_string(&iwata)
@@ -1816,11 +1816,11 @@ mod tests {
             reviewer: "carol".to_owned(),
             comment: None,
             signature: None,
-            ..written.v3_fields()
+            ..written.fields()
         };
         let signed = inka_core::identity::test_issuer::signed(fields.clone(), "1001", 1);
         let record = if tampered {
-            Record::new_v3(NodeFields {
+            Record::new(NodeFields {
                 comment: Some("added afterwards".to_owned()),
                 signature: signed.signature().cloned(),
                 ..fields
@@ -1957,7 +1957,7 @@ mod tests {
                 approver: "bob",
                 phase: &argument.manifest.phases.current,
                 policy_canonical: argument.policy_canonical.as_ref(),
-                frontend: inka_core::record::v2::Frontend::ReviewArgs,
+                frontend: inka_core::record::node::Frontend::ReviewArgs,
                 issuers: inka_core::identity::Issuers::shipped(),
                 device: None,
             },
@@ -1971,7 +1971,7 @@ mod tests {
             crate::review::now(),
         )
         .expect("a hold");
-        let hold = serde_json::from_str::<inka_core::record::v2::Record>(
+        let hold = serde_json::from_str::<inka_core::record::node::Record>(
             std::fs::read_to_string(dir.path().join("records/bob.jsonl"))
                 .expect("reads")
                 .trim_end(),
@@ -2056,7 +2056,7 @@ mod tests {
                 approver: "bob",
                 phase: &argument.manifest.phases.current,
                 policy_canonical: argument.policy_canonical.as_ref(),
-                frontend: inka_core::record::v2::Frontend::ReviewArgs,
+                frontend: inka_core::record::node::Frontend::ReviewArgs,
                 issuers: inka_core::identity::Issuers::shipped(),
                 device: None,
             },
@@ -2125,7 +2125,7 @@ mod tests {
             approver: "bob",
             phase: &argument.manifest.phases.current,
             policy_canonical: argument.policy_canonical.as_ref(),
-            frontend: inka_core::record::v2::Frontend::ReviewArgs,
+            frontend: inka_core::record::node::Frontend::ReviewArgs,
             issuers: inka_core::identity::Issuers::shipped(),
             device: None,
         };
@@ -2141,7 +2141,7 @@ mod tests {
             crate::review::now(),
         )
         .expect("a hold");
-        let hold = serde_json::from_str::<inka_core::record::v2::Record>(
+        let hold = serde_json::from_str::<inka_core::record::node::Record>(
             std::fs::read_to_string(dir.path().join("records/bob.jsonl"))
                 .expect("reads")
                 .trim_end(),
@@ -3643,13 +3643,13 @@ mod tests {
     /// The record of `line` said again with a comment: another record, one
     /// line, as a page sends it.
     fn said_again(line: &[u8]) -> String {
-        let record = serde_json::from_str::<inka_core::record::v2::Record>(
+        let record = serde_json::from_str::<inka_core::record::node::Record>(
             std::str::from_utf8(line).expect("UTF-8").trim_end(),
         )
         .expect("a record");
-        let mut fields = record.v3_fields();
+        let mut fields = record.fields();
         fields.comment = Some("said again".to_owned());
-        serde_json::to_string(&inka_core::record::v2::Record::new_v3(fields).expect("a record"))
+        serde_json::to_string(&inka_core::record::node::Record::new(fields).expect("a record"))
             .expect("a record serializes")
     }
 
@@ -4146,7 +4146,7 @@ mod tests {
 
         // Assert
         assert_eq!(response.status(), StatusCode::OK);
-        let record = serde_json::from_str::<inka_core::record::v2::Record>(
+        let record = serde_json::from_str::<inka_core::record::node::Record>(
             records(dir.path())[0].to_string().as_str(),
         )
         .expect("a record")
@@ -4291,7 +4291,7 @@ mod tests {
             crate::review::now(),
             inka_core::identity::Issuers::shipped(),
             device,
-            inka_core::record::v2::Frontend::Serve,
+            inka_core::record::node::Frontend::Serve,
         )
         .expect("inside")
     }
@@ -4354,7 +4354,7 @@ mod tests {
         assert_eq!(record.part().to_string(), "current");
         assert_eq!(
             record.frontend(),
-            inka_core::record::v2::Frontend::Serve,
+            inka_core::record::node::Frontend::Serve,
             "made in inka serve"
         );
         assert_eq!(stored.versions().len(), 1);

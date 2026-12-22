@@ -24,7 +24,7 @@ use crate::identity::{Device, Issuers};
 use crate::policy::review::Choice;
 use crate::queue::QueueChoice;
 use crate::record::Timestamp;
-use crate::record::v2::Frontend;
+use crate::record::node::Frontend;
 use crate::review::{self, StartStep};
 use crate::storage::{EntryKind, InMemory, ReadText};
 use crate::wire::{

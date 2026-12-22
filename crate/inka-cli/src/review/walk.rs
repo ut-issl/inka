@@ -27,7 +27,7 @@ use inka_core::graph::Side;
 use inka_core::hash::{StoredView, ViewHash};
 use inka_core::lines::{LineChange, LineDifference};
 use inka_core::queue::{QueueChoice, StateFilter};
-use inka_core::record::v2::{Frontend, Label, Record, RecordId};
+use inka_core::record::node::{Frontend, Label, Record, RecordId};
 use inka_core::recording::Refusal;
 use inka_core::records;
 use inka_core::review::{self as core_review, BlockedReason, DecideError, Expected, Operation};

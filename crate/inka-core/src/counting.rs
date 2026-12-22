@@ -47,7 +47,7 @@ use crate::policy::ast::Policy;
 pub use crate::policy::count::LeftOut;
 use crate::policy::count::{HoldRules, NodeRules, Roles};
 use crate::policy::formal::Formality;
-use crate::record::v2::{Label, Record, RecordId, same_name};
+use crate::record::node::{Label, Record, RecordId, same_name};
 use crate::records::Records;
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
 
@@ -620,7 +620,7 @@ impl<'a> Reviewing<'a> {
     /// Whether the record on a part of the policy `record` is the
     /// session's own, by the same rule as [`Reviewing::owns`].
     #[must_use]
-    pub fn owns_part(&self, record: &crate::record::v3::PartRecord) -> bool {
+    pub fn owns_part(&self, record: &crate::record::part::PartRecord) -> bool {
         self.is(
             record.reviewer(),
             record.signature().is_some(),
@@ -1146,15 +1146,14 @@ mod tests {
 
     use crate::graph::Side;
     use crate::record::Target;
-    use crate::record::v2::Frontend;
-    use crate::record::v3::NodeFields;
+    use crate::record::node::{Frontend, NodeFields};
 
     const HELD_HASH: &str =
         "sha256:59481b66866b8ca5f21be852caa2f692a757841d5f58221fa189b2e12a6b42a5";
 
     /// A hold on the fiat `n0` with `ancestors` recorded above it.
     fn hold(ancestors: Vec<[String; 2]>) -> Record {
-        Record::new_v3(NodeFields {
+        Record::new(NodeFields {
             target: Target::new(Mode::Fiat, "n0").expect("a valid target"),
             view_hash: HELD_HASH.parse().expect("a valid digest"),
             side: Side::Pro,

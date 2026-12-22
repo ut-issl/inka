@@ -53,7 +53,7 @@ use crate::judge::Judge;
 use crate::manifest::PhasesSection;
 use crate::policy::ast::Policy;
 use crate::policy::formal::{Formality, NotFormal, PartHold};
-use crate::record::v2::Label;
+use crate::record::node::Label;
 use crate::records::Records;
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
 
@@ -1059,14 +1059,13 @@ mod tests {
         crate::judge::Judge {
             reviewer: reviewer.to_owned(),
             display_name: None,
-            frontend: crate::record::v2::Frontend::Review,
+            frontend: crate::record::node::Frontend::Review,
         }
     }
 
     use crate::graph::EdgeKind;
     use crate::record::Target;
-    use crate::record::v2::{Frontend, Label, Record};
-    use crate::record::v3::NodeFields;
+    use crate::record::node::{Frontend, Label, NodeFields, Record};
     use crate::view::{Deadline, Evidence, EvidenceKind, NodeComments, ViewEdge};
 
     fn phases(current: &str) -> PhasesSection {
@@ -1145,7 +1144,7 @@ mod tests {
         label: Label,
         comment: Option<&str>,
     ) -> Record {
-        Record::new_v3(NodeFields {
+        Record::new(NodeFields {
             target: Target::new(kind, id).expect("a valid target"),
             view_hash: hash,
             side: Side::Pro,

@@ -141,8 +141,7 @@ mod tests {
 
     use inka_core::graph::Side;
     use inka_core::identity::test_issuer;
-    use inka_core::record::v2::{Frontend, Label, Record};
-    use inka_core::record::v3::NodeFields;
+    use inka_core::record::node::{Frontend, Label, NodeFields, Record};
     use inka_core::storage::{InMemory, Unread};
 
     use super::*;

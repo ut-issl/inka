@@ -8,7 +8,7 @@ use std::fs;
 
 use inka_core::counting::LeftOut;
 use inka_core::eval::{Evaluation, LeftOutRecord};
-use inka_core::record::v2::Label;
+use inka_core::record::node::Label;
 
 mod common;
 use common::format3::Project;

@@ -25,7 +25,7 @@ use super::{
     Issuers, LOGGED_IN_EXTENSION, NAMESPACE, SignError, SignatureError, UNSIGNED_SIG,
     certificate_of, certified_signer,
 };
-use crate::record::v2::{Record, Signature as RecordSignature};
+use crate::record::node::{Record, Signature as RecordSignature};
 
 /// The bytes of an ed25519 signature.
 pub const SIGNATURE_BYTES: usize = 64;
@@ -225,8 +225,7 @@ mod tests {
     use crate::identity::test_issuer::{self, Grant, device_key};
     use crate::identity::{Device, NAMESPACE, Provider, SignError, UNSIGNED_SIG, sign};
     use crate::record::Target;
-    use crate::record::v2::{Frontend, Label, Record};
-    use crate::record::v3::NodeFields;
+    use crate::record::node::{Frontend, Label, NodeFields, Record};
     use crate::view::Mode;
 
     /// 2026-12-07T08:30:00Z.
@@ -379,7 +378,7 @@ mod tests {
         }
         .issue(key.public_key(), &test_issuer::current());
         let v2 = fields();
-        let v3 = crate::record::v3::NodeFields {
+        let v3 = crate::record::node::NodeFields {
             target: v2.target,
             view_hash: v2.view_hash,
             side: v2.side,
@@ -412,7 +411,7 @@ mod tests {
         assert_eq!(line, serde_json::to_string(&native).unwrap());
         assert_eq!(signed.id(), drafted.id());
         assert_eq!(
-            crate::record::v3::node_from_line(&line).expect("a record"),
+            crate::record::node_from_line(&line).expect("a record"),
             Some(signed.clone())
         );
         signed
@@ -429,9 +428,9 @@ mod tests {
             Err(SignError::Signing(_))
         ));
         // Unsigned altogether.
-        let bare = Record::new_v3(NodeFields {
+        let bare = Record::new(NodeFields {
             signature: None,
-            ..drafted.v3_fields()
+            ..drafted.fields()
         })
         .expect("a record");
         assert!(matches!(
@@ -466,13 +465,13 @@ mod tests {
     /// `drafted` with the parts of its awaited signature `change` makes.
     fn drafted_with(
         drafted: &Record,
-        change: impl FnOnce(&mut crate::record::v2::Signature),
+        change: impl FnOnce(&mut crate::record::node::Signature),
     ) -> Record {
         let mut signature = drafted.signature().expect("a signature").clone();
         change(&mut signature);
-        Record::new_v3(NodeFields {
+        Record::new(NodeFields {
             signature: Some(signature),
-            ..drafted.v3_fields()
+            ..drafted.fields()
         })
         .expect("a record")
     }

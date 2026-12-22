@@ -769,7 +769,7 @@ fn decide(root: &Path, approver: &str, target: &str, decision: inka_core::wire::
 
 #[test]
 fn a_lens_follows_a_hold_from_its_record_to_its_release() {
-    use inka_core::record::v2::{Label, Record as RecordV2};
+    use inka_core::record::node::{Label, Record as RecordV2};
     use inka_core::records;
     use inka_core::wire::DecisionData;
 
@@ -829,14 +829,14 @@ fn a_lens_follows_a_hold_from_its_record_to_its_release() {
         .into_iter()
         .find(|record| record.label() == Label::Hold)
         .expect("the hold was written");
-    let release = RecordV2::new_v3(inka_core::record::v3::NodeFields {
+    let release = RecordV2::new(inka_core::record::node::NodeFields {
         label: Label::Release,
         comment: Some("the goal was narrowed in review".to_owned()),
         re: Some(hold.id()),
         reviewer: "carol".to_owned(),
         timestamp: "2026-11-05T00:00:00Z".parse().expect("valid timestamp"),
         signature: None,
-        ..hold.v3_fields()
+        ..hold.fields()
     })
     .expect("a valid release");
     records::append(&WorkingTree::new(temp.path()), &store, &release).expect("the release appends");
@@ -878,7 +878,7 @@ fn a_policy_that_is_not_formal_is_one_lens_above_the_verdicts() {
         approver: "founder",
         phase: "",
         policy_canonical: Some(policy),
-        frontend: inka_core::record::v2::Frontend::Review,
+        frontend: inka_core::record::node::Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,
     };
@@ -952,7 +952,7 @@ fn record_on_part(
         approver: reviewer,
         phase: "",
         policy_canonical: Some(policy),
-        frontend: inka_core::record::v2::Frontend::Review,
+        frontend: inka_core::record::node::Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,
     };
@@ -1070,7 +1070,7 @@ fn an_unreadable_records_file_is_one_loud_lens() {
 
 #[test]
 fn a_signed_record_that_does_not_verify_is_one_loud_lens_until_it_is_replaced() {
-    use inka_core::record::v2::Record as RecordV2;
+    use inka_core::record::node::Record as RecordV2;
 
     // Arrange: a project whose one record is the acceptance of
     // `answer` by carol, signed, with a comment added after it was signed.
@@ -1089,15 +1089,15 @@ fn a_signed_record_that_does_not_verify_is_one_loud_lens_until_it_is_replaced() 
     let unsigned = std::fs::read_to_string(&zed).expect("zed's file");
     std::fs::remove_file(&zed).expect("the file is removed");
     let written = serde_json::from_str::<RecordV2>(unsigned.trim_end()).expect("the record reads");
-    let fields = inka_core::record::v3::NodeFields {
+    let fields = inka_core::record::node::NodeFields {
         comment: None,
         re: None,
         reviewer: "carol".to_owned(),
         signature: None,
-        ..written.v3_fields()
+        ..written.fields()
     };
     let signed = inka_core::identity::test_issuer::signed(fields.clone(), "1001", 1);
-    let tampered = RecordV2::new_v3(inka_core::record::v3::NodeFields {
+    let tampered = RecordV2::new(inka_core::record::node::NodeFields {
         comment: Some("added afterwards".to_owned()),
         signature: signed.signature().cloned(),
         ..fields
@@ -1335,7 +1335,7 @@ fn found_policy(root: &Path, founder: &str) {
         approver: founder,
         phase: &argument.manifest.phases.current,
         policy_canonical: Some(policy),
-        frontend: inka_core::record::v2::Frontend::Review,
+        frontend: inka_core::record::node::Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,
     };

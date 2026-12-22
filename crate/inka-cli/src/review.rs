@@ -58,7 +58,7 @@ use inka_core::queue::QueueChoice;
 #[cfg(test)]
 use inka_core::queue::QueueOrder;
 use inka_core::record::Timestamp;
-use inka_core::record::v2::Frontend;
+use inka_core::record::node::Frontend;
 use inka_core::records::StoreError;
 
 use inka_core::records;
@@ -2937,7 +2937,7 @@ fiat leaf {
         let labels: Vec<_> = text
             .lines()
             .map(|line| {
-                let record = serde_json::from_str::<inka_core::record::v2::Record>(line)
+                let record = serde_json::from_str::<inka_core::record::node::Record>(line)
                     .expect("the line reads")
                     .verified(Issuers::shipped())
                     .expect("the line verifies");
@@ -2949,8 +2949,8 @@ fiat leaf {
         assert_eq!(
             labels,
             [
-                inka_core::record::v2::Label::Hold,
-                inka_core::record::v2::Label::Accept
+                inka_core::record::node::Label::Hold,
+                inka_core::record::node::Label::Accept
             ]
         );
 
@@ -6228,7 +6228,7 @@ fiat leaf {
             .unwrap_or_default()
             .lines()
             .map(|line| {
-                serde_json::from_str::<inka_core::record::v2::Record>(line)
+                serde_json::from_str::<inka_core::record::node::Record>(line)
                     .expect("a record")
                     .id()
                     .to_string()

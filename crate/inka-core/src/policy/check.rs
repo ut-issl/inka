@@ -20,7 +20,7 @@ use crate::deadline::listing;
 use crate::graph::Side;
 use crate::identity::Provider;
 use crate::manifest::PhasesSection;
-use crate::record::v2::{Frontend, approver_name, same_name};
+use crate::record::node::{Frontend, approver_name, same_name};
 use crate::source::{Diagnostics, Error, Span, Spanned, Warning};
 
 use super::ast::{

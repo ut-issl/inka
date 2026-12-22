@@ -18,7 +18,7 @@
 
 use crate::counting::{HoldRuling, Reviewing};
 use crate::identity::Signer;
-use crate::record::v2::{Label, Record};
+use crate::record::node::{Label, Record};
 
 /// Whether `release` is an effective release of `hold`: a signed release
 /// that refers to it. Whether the effective releases of a hold settle it,
@@ -135,8 +135,7 @@ mod tests {
     use crate::identity::test_issuer;
     use crate::manifest::PhasesSection;
     use crate::record::Target;
-    use crate::record::v2::Frontend;
-    use crate::record::v3::NodeFields;
+    use crate::record::node::{Frontend, NodeFields};
     use crate::view::{ArgumentView, Mode};
 
     /// An argument without nodes, under no policy: any one effective
@@ -199,7 +198,7 @@ mod tests {
     }
 
     fn unsigned_hold(approver: &str, second: u32) -> Record {
-        Record::new_v3(fields(approver, Label::Hold, Some("why"), second)).expect("a record")
+        Record::new(fields(approver, Label::Hold, Some("why"), second)).expect("a record")
     }
 
     /// A record of `fields`, signed by the reviewer they name with the
@@ -226,7 +225,7 @@ mod tests {
     #[test]
     fn an_unsigned_hold_with_no_release_or_an_unsigned_one_is_offered() {
         let hold = unsigned_hold("sato", 1);
-        let unsigned_release = Record::new_v3(release_of(&hold, "sato", 2)).expect("a record");
+        let unsigned_release = Record::new(release_of(&hold, "sato", 2)).expect("a record");
         let records = vec![hold.clone(), unsigned_release];
         assert_eq!(offered(&records, &iwata()), vec![&hold]);
     }
@@ -349,7 +348,7 @@ mod tests {
             },
         ]
         .into_iter()
-        .map(|fields| Record::new_v3(fields).expect("a record"))
+        .map(|fields| Record::new(fields).expect("a record"))
         .collect();
         for record in &records {
             assert_eq!(

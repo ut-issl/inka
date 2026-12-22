@@ -43,8 +43,8 @@ use serde::{Deserialize, Serialize};
 use crate::eval::PhaseOrder;
 use crate::hash::ViewHash;
 use crate::judge::Judge;
-use crate::record::v2::{Label, same_name};
-use crate::record::v3::PartRecord;
+use crate::record::node::{Label, same_name};
+use crate::record::part::PartRecord;
 use crate::records::Records;
 use crate::source::SourceMap;
 

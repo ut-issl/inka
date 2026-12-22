@@ -10,7 +10,7 @@ use inka_core::graph::Side;
 use inka_core::identity::test_issuer::{self, Grant};
 use inka_core::identity::{Device, Issuers, Provider, SignatureError};
 use inka_core::judge::Judge;
-use inka_core::record::v2::{Frontend, Label, Record};
+use inka_core::record::node::{Frontend, Label, Record};
 use inka_core::recording::{self, Expected, HoldInForce, Operation, Refusal};
 use inka_core::records::VIEWS_DIR;
 use inka_core::review::{DecideError, Reviewer};

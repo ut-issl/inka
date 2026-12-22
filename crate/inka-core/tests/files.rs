@@ -11,7 +11,7 @@ use inka_core::identity::test_issuer::{self, Grant};
 use inka_core::identity::{Device, Issuers, Provider};
 use inka_core::queue::QueueChoice;
 use inka_core::record::Timestamp;
-use inka_core::record::v2::{Frontend, Record};
+use inka_core::record::node::{Frontend, Record};
 use inka_core::review;
 use inka_core::storage::{InMemory, WorkingTree};
 use inka_core::wire::{self, DecisionRequest, DecisionResponse};
@@ -19,9 +19,9 @@ use serde_json::{Value, json};
 
 /// The record on a node that `line` is.
 fn node_record(line: &str) -> Record {
-    match inka_core::record::v3::Recorded::from_line(line).expect("a record") {
-        inka_core::record::v3::Recorded::Node(record) => record,
-        inka_core::record::v3::Recorded::Part(record) => {
+    match inka_core::record::Recorded::from_line(line).expect("a record") {
+        inka_core::record::Recorded::Node(record) => record,
+        inka_core::record::Recorded::Part(record) => {
             panic!("a record on a node, got {record:?}")
         }
     }
@@ -481,7 +481,7 @@ fn a_session_under_a_certificate_alone_decides_as_the_device_does_and_the_key_co
     let signature = record.signature().expect("addressed to the key");
     assert_eq!(signature.key_id, device.key_id());
     assert_eq!(signature.sig, inka_core::identity::UNSIGNED_SIG);
-    let signed = device.sign(record.v3_fields()).expect("the key signs");
+    let signed = device.sign(record.fields()).expect("the key signs");
     assert_eq!(signed.id(), record.id(), "signing keeps the identifier");
 
     let on_disk = fs::read_to_string(dir.path().join(path)).expect("the record file");
@@ -637,7 +637,7 @@ fn a_certificate_alone_registers_a_defeater_whose_hold_rule_keeps_signed_holds()
     let completed: Vec<String> = lines(&drafted)
         .iter()
         .map(|line| {
-            let draft = inka_core::record::v3::node_from_line(line)
+            let draft = inka_core::record::node_from_line(line)
                 .expect("a record")
                 .expect("on a node");
             assert_eq!(
@@ -761,7 +761,7 @@ fn the_unsigned_record_signed_with_the_key_is_the_record_the_key_writes() {
         .expect("a line");
     let record = node_record(unsigned_line);
     assert!(record.signature().is_none());
-    let mut fields = record.v3_fields();
+    let mut fields = record.fields();
     fields.signature = None;
     let signed = device.sign(fields).expect("the key signs");
 
@@ -776,7 +776,7 @@ fn the_unsigned_record_signed_with_the_key_is_the_record_the_key_writes() {
     // them, it is the same line.
     let read = node_record(signed_line);
     assert!(read.signature().is_some());
-    let again = Record::new_v3(read.v3_fields()).expect("the fields make a record");
+    let again = Record::new(read.fields()).expect("the fields make a record");
     assert_eq!(again.signature(), read.signature());
     assert_eq!(
         serde_json::to_string(&again).expect("a record serializes"),
@@ -938,7 +938,7 @@ fn a_start_under_a_certificate_alone_covers_on_the_start_made_again() {
                             signature.sig == inka_core::identity::UNSIGNED_SIG
                         }) {
                             serde_json::to_string(
-                                &device.sign(record.v3_fields()).expect("the key signs"),
+                                &device.sign(record.fields()).expect("the key signs"),
                             )
                             .expect("a record serializes")
                         } else {
@@ -1077,7 +1077,7 @@ fn a_start_under_a_certificate_alone_signed_by_the_key_is_what_the_device_writes
                     .signature()
                     .is_some_and(|signature| signature.sig == inka_core::identity::UNSIGNED_SIG)
                 {
-                    serde_json::to_string(&device.sign(record.v3_fields()).expect("the key signs"))
+                    serde_json::to_string(&device.sign(record.fields()).expect("the key signs"))
                         .expect("a record serializes")
                 } else {
                     line.to_owned()

@@ -206,7 +206,7 @@ fn hold_part(dir: &Path, reviewer: &str, part: &str, comment: &str) -> String {
         approver: reviewer,
         phase: &argument.manifest.phases.current,
         policy_canonical: argument.policy_canonical.as_ref(),
-        frontend: inka_core::record::v2::Frontend::Review,
+        frontend: inka_core::record::node::Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,
     };

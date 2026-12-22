@@ -37,8 +37,8 @@ use inka_core::policy::review::{
     self as core_policy, Answered, Choice, PartChange, PartReview, PolicyReview, Proposal,
     ReviewError,
 };
-use inka_core::record::v2::{Frontend, Label, RecordId};
-use inka_core::record::v3::PartRecord;
+use inka_core::record::node::{Frontend, Label, RecordId};
+use inka_core::record::part::PartRecord;
 use inka_core::recording::{PartOperation, Refusal, Replaced, apply_on_part};
 use inka_core::records::{self, Records};
 use inka_core::review::{DecideError, Reviewer};

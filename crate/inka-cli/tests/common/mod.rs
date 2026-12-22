@@ -199,7 +199,7 @@ pub fn accept_parts(
         approver: founder,
         phase: &argument.manifest.phases.current,
         policy_canonical: Some(policy),
-        frontend: inka_core::record::v2::Frontend::Review,
+        frontend: inka_core::record::node::Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,
     };

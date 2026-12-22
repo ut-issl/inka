@@ -48,8 +48,8 @@ use crate::identity::Unsigned;
 use crate::judge::Judge;
 use crate::manifest::PhasesSection;
 use crate::policy::formal::Formality;
-use crate::record::v2::{Label, Record, RecordId};
-use crate::record::v3::{NodeFields, Part, PartFields, PartRecord};
+use crate::record::node::{Label, NodeFields, Record, RecordId};
+use crate::record::part::{Part, PartFields, PartRecord};
 use crate::record::{Target, Timestamp};
 use crate::records::{self, Records};
 use crate::review::{DecideError, Reviewer, ancestors_of, current_local};
@@ -1939,7 +1939,9 @@ pub fn apply_on_part<S: Storage>(
             .unwrap_or(Refusal::CommentRequired { label })
             .into());
     }
-    let part: Part = part.parse().map_err(crate::record::v2::RecordError::from)?;
+    let part: Part = part
+        .parse()
+        .map_err(crate::record::node::RecordError::from)?;
     let record = built(
         reviewer,
         PartFields {

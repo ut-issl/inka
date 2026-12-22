@@ -15,8 +15,7 @@ use inka_core::argument::{Argument, load_argument};
 use inka_core::counting::{Current, Placement, climbed, place, same_approver};
 use inka_core::eval::{BlameReason, Evaluation, HoldStanding, evaluate};
 use inka_core::identity::test_issuer;
-use inka_core::record::v2::{Frontend, Label, Record};
-use inka_core::record::v3::NodeFields;
+use inka_core::record::node::{Frontend, Label, NodeFields, Record};
 use inka_core::recording::{self, Expected, Operation};
 use inka_core::records::{self, RECORDS_DIR, Records};
 use inka_core::review::{
@@ -177,7 +176,7 @@ impl Project {
 
     /// Appends a record built in the test.
     fn append(&mut self, fields: NodeFields) -> Record {
-        let record = Record::new_v3(NodeFields {
+        let record = Record::new(NodeFields {
             timestamp: self.now(),
             ..fields
         })
@@ -331,7 +330,7 @@ fn fields_of(record: &Record) -> NodeFields {
     NodeFields {
         // Not carried over: a signature is over the fields it was made for.
         signature: None,
-        ..record.v3_fields()
+        ..record.fields()
     }
 }
 
@@ -1215,7 +1214,7 @@ fn a_held_leaf() -> (Project, Record) {
 
 /// `hold` as it would have been written had `edges` been above its node.
 fn with_ancestors(hold: &Record, edges: &[(&str, &str)]) -> Record {
-    Record::new_v3(NodeFields {
+    Record::new(NodeFields {
         ancestors: edges
             .iter()
             .map(|(lister, listed)| [(*lister).to_owned(), (*listed).to_owned()])
@@ -1484,7 +1483,7 @@ fn the_last_judgement_is_the_last_in_the_file_whatever_the_timestamps_say() {
     let earlier: inka_core::record::Timestamp =
         "2025-12-07T08:00:00Z".parse().expect("a valid timestamp");
     assert!(earlier.to_string() < accept.timestamp().to_string());
-    let abstain = Record::new_v3(NodeFields {
+    let abstain = Record::new(NodeFields {
         label: Label::Abstain,
         timestamp: earlier,
         ..fields_of(&accept)
@@ -2131,7 +2130,7 @@ fn a_judgement_written_to_a_store_with_two_files_for_one_approver_is_their_last(
     // before the first: capitals come before small letters. A file system
     // that does not tell case apart cannot hold it, and there is then
     // nothing to test.
-    let by_hand = Record::new_v3(NodeFields {
+    let by_hand = Record::new(NodeFields {
         reviewer: CAPITAL.to_owned(),
         comment: Some("as I said".to_owned()),
         ..fields_of(&accept)
@@ -2181,7 +2180,7 @@ fn two_names_are_one_approver_only_when_case_is_all_that_differs_and_both_are_si
         };
         match account {
             Some(account) => test_issuer::signed(fields, account, 1),
-            None => Record::new_v3(fields).expect("a valid record"),
+            None => Record::new(fields).expect("a valid record"),
         }
     };
 
@@ -2201,7 +2200,7 @@ fn two_names_are_one_approver_only_when_case_is_all_that_differs_and_both_are_si
     assert!(!same_approver(&small, &with(CAPITAL, Some("1001"))));
     // A signed record that has not been verified is of no approver another
     // record is of.
-    let unverified = Record::new_v3(NodeFields {
+    let unverified = Record::new(NodeFields {
         reviewer: SMALL.to_owned(),
         signature: signed.signature().cloned(),
         ..fields_of(&small)

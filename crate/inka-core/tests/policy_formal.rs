@@ -15,8 +15,8 @@ use inka_core::policy::formal::{
     KeptOutThrough, MissingPart, NotFormal, PartHold, Replacing, not_formal_lines,
 };
 use inka_core::record::Timestamp;
-use inka_core::record::v2::{Frontend, Label, Record};
-use inka_core::record::v3::{NodeFields, Part, PartFields, PartRecord};
+use inka_core::record::node::{Frontend, Label, NodeFields, Record};
+use inka_core::record::part::{Part, PartFields, PartRecord};
 use inka_core::recording::{PartOperation, Replaced};
 use inka_core::records;
 use inka_core::review::{DecideError, Operation};
@@ -1742,10 +1742,10 @@ fn a_record_that_names_a_formal_version_in_uppercase_hex_keeps_its_role() {
     // written here as she made it, but for the spelling of the version.
     let project = founded(FIRST);
     let formal = version(&project);
-    let fields = project.fork().accept("alice", "cell").v3_fields();
+    let fields = project.fork().accept("alice", "cell").fields();
     assert_eq!(fields.policy_hash.as_deref(), Some(formal.as_str()));
     let spelled = in_uppercase(&formal);
-    let record = Record::new_v3(NodeFields {
+    let record = Record::new(NodeFields {
         policy_hash: Some(spelled.clone()),
         ..fields
     })
@@ -1860,8 +1860,8 @@ fn a_release_made_in_a_role_counts_though_a_later_one_was_made_after_leaving_it(
 
     // Act: a second release of his, which names the version he is no chief
     // in, written past the rules of recording: the hold is ended already.
-    let fields = release.v3_fields();
-    let later = Record::new_v3(NodeFields {
+    let fields = release.fields();
+    let later = Record::new(NodeFields {
         policy_hash: Some(left),
         comment: Some("once more".to_owned()),
         timestamp: "2027-01-01T00:00:00Z".parse().expect("a timestamp"),

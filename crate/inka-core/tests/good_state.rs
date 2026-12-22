@@ -588,7 +588,7 @@ fn adding_a_defeater_expires_that_nodes_own_acceptance_and_no_other_record() {
             by: vec![inka_core::judge::Judge {
                 reviewer: "alice".to_owned(),
                 display_name: None,
-                frontend: inka_core::record::v2::Frontend::Review,
+                frontend: inka_core::record::node::Frontend::Review,
             }]
         }]
     );

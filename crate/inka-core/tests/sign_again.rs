@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use inka_core::argument::load_argument_with;
 use inka_core::identity::{Device, Issuers, Provider, Signer, test_issuer};
 use inka_core::record::Timestamp;
-use inka_core::record::v2::{Frontend, Label, Record, RecordId};
+use inka_core::record::node::{Frontend, Label, Record, RecordId};
 use inka_core::recording::Refusal;
 use inka_core::records;
 use inka_core::review::{self, DecideError, Expected, Operation, Reviewer};

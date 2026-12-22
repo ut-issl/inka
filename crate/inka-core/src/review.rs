@@ -58,7 +58,7 @@ use crate::judge::{Judge, judges_of};
 use crate::manifest::PhasesSection;
 use crate::policy::ast::Policy;
 use crate::policy::canonical::Canonical;
-use crate::record::v2::{self, Frontend};
+use crate::record::node::{self, Frontend};
 use crate::record::{InvalidTarget, Timestamp};
 use crate::recording;
 use crate::records::{self, Records, StoreError};
@@ -881,7 +881,7 @@ fn reviewed(
     // Who holds each node, and who would were one of its holds released:
     // worked out here, by the rule a person is told apart by, so that no
     // front end groups the holders of a node itself.
-    let mut on: HashMap<&str, Vec<&v2::Record>> = HashMap::new();
+    let mut on: HashMap<&str, Vec<&node::Record>> = HashMap::new();
     for hold in &evaluation.holds {
         let Some(record) = held.get(&hold.id) else {
             continue;
@@ -957,10 +957,10 @@ fn reviewed(
 /// The hold records of `records` by their identifier, as a page spells it.
 /// The identifier of a record is a hash over the whole of it: it is worked
 /// out once for each hold here, and not again for every hold looked up.
-fn holds_by_id(records: &[v2::Record]) -> HashMap<String, &v2::Record> {
+fn holds_by_id(records: &[node::Record]) -> HashMap<String, &node::Record> {
     records
         .iter()
-        .filter(|record| record.label() == v2::Label::Hold)
+        .filter(|record| record.label() == node::Label::Hold)
         .map(|record| (record.id().to_string(), record))
         .collect()
 }
@@ -1079,7 +1079,7 @@ pub enum DecideError {
     #[error(transparent)]
     Target(#[from] InvalidTarget),
     #[error(transparent)]
-    RecordV2(#[from] v2::RecordError),
+    RecordV2(#[from] node::RecordError),
     /// A rule for what may be recorded refuses the operation.
     #[error(transparent)]
     Refused(#[from] Refusal),
@@ -1392,7 +1392,7 @@ pub struct StartRecord {
     /// defeater otherwise.
     pub covering: bool,
     /// The record.
-    pub record: v2::Record,
+    pub record: node::Record,
     /// The file it was appended to, relative to the project's directory and
     /// written with `/`.
     pub file: String,
@@ -1619,12 +1619,12 @@ mod tests {
         crate::judge::Judge {
             reviewer: reviewer.to_owned(),
             display_name: None,
-            frontend: crate::record::v2::Frontend::Review,
+            frontend: crate::record::node::Frontend::Review,
         }
     }
 
     use crate::record::Target;
-    use crate::record::v2::Record;
+    use crate::record::node::Record;
 
     use crate::graph::EdgeKind;
     use crate::view::{Deadline, Evidence, NodeComments, ViewEdge};
@@ -1700,10 +1700,10 @@ mod tests {
         id: &str,
         hash: ViewHash,
         approver: &str,
-        label: v2::Label,
+        label: node::Label,
         comment: Option<&str>,
     ) -> Record {
-        Record::new_v3(crate::record::v3::NodeFields {
+        Record::new(crate::record::node::NodeFields {
             target: Target::new(kind, id).expect("a valid target"),
             view_hash: hash,
             side: Side::Pro,
@@ -1724,11 +1724,11 @@ mod tests {
     }
 
     fn accept(kind: Mode, id: &str, hash: ViewHash, approver: &str) -> Record {
-        record(kind, id, hash, approver, v2::Label::Accept, None)
+        record(kind, id, hash, approver, node::Label::Accept, None)
     }
 
     fn hold(kind: Mode, id: &str, hash: ViewHash, approver: &str, comment: &str) -> Record {
-        record(kind, id, hash, approver, v2::Label::Hold, Some(comment))
+        record(kind, id, hash, approver, node::Label::Hold, Some(comment))
     }
 
     /// The queue of `view` against `records`.

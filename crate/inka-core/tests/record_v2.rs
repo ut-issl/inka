@@ -16,9 +16,11 @@ use inka_core::hash::{
     InterfaceHash, LocalView, StoredEntry, StoredEvidence, StoredView, StoredViewError, ViewHash,
 };
 use inka_core::identity::{self, Issuers, Provider, SignatureError, test_issuer};
+use inka_core::record::Recorded;
 use inka_core::record::Target;
-use inka_core::record::v2::{Frontend, Label, ReadError, Record, RecordError, RecordId, Signature};
-use inka_core::record::v3::{NodeFields, Recorded};
+use inka_core::record::node::{
+    Frontend, Label, NodeFields, ReadError, Record, RecordError, RecordId, Signature,
+};
 use inka_core::records::{self, RECORDS_DIR, StoreError, VIEWS_DIR};
 use inka_core::storage::{InMemory, LOCK_FILE, Pinned, WorkingTree};
 use inka_core::view::{Deadline, EvidenceKind, Mode};
@@ -188,11 +190,11 @@ const LABELS: [Label; 5] = [
 ];
 
 fn record(fields: NodeFields) -> Record {
-    Record::new_v3(fields).expect("a valid record")
+    Record::new(fields).expect("a valid record")
 }
 
 fn error(fields: NodeFields) -> RecordError {
-    Record::new_v3(fields).expect_err("the fields break an invariant")
+    Record::new(fields).expect_err("the fields break an invariant")
 }
 
 #[test]
@@ -1012,7 +1014,7 @@ fn an_email_address_is_an_approver_and_its_records_are_read_back_from_its_file()
 
 #[test]
 fn a_name_a_record_file_cannot_carry_is_refused_with_the_reason() {
-    use inka_core::record::v2::{ApproverNameError, approver_name};
+    use inka_core::record::node::{ApproverNameError, approver_name};
 
     let cases: [(&str, ApproverNameError, &str); 22] = [
         ("", ApproverNameError::Empty, "it is empty"),
@@ -1120,7 +1122,7 @@ fn a_name_a_record_file_cannot_carry_is_refused_with_the_reason() {
 
 #[test]
 fn every_name_the_rule_takes_is_a_name_and_case_is_kept_as_written() {
-    use inka_core::record::v2::{approver_name, same_name};
+    use inka_core::record::node::{approver_name, same_name};
 
     for name in [
         "iwata",
@@ -2054,7 +2056,7 @@ fn a_session_under_another_spelling_of_the_name_is_shown_its_own_judgements_as_i
 
 #[test]
 fn an_acceptance_made_on_the_other_side_is_not_shown_as_the_judgement_on_the_node() {
-    use inka_core::record::v2::Label;
+    use inka_core::record::node::Label;
     use inka_core::wire::{self, DecisionResponse};
 
     // Arrange: alice accepts `leaf` while the root lists it as a supporter.
@@ -2502,7 +2504,7 @@ fn project_in_memory() -> InMemory {
 fn accept_leaf_after(
     storage: &InMemory,
     meanwhile: impl FnOnce(),
-) -> Result<Vec<inka_core::record::v2::Record>, inka_core::review::DecideError> {
+) -> Result<Vec<inka_core::record::node::Record>, inka_core::review::DecideError> {
     use inka_core::argument::load_argument_with;
     use inka_core::recording::{Expected, Operation};
     use inka_core::review::{self, Reviewer};
@@ -2557,7 +2559,7 @@ fn a_decision_is_one_conditional_write_of_its_view_and_its_record() {
     // written, neither the record nor the view it would have named.
     let storage = project_in_memory();
     let theirs = line(
-        &Record::new_v3(inka_core::record::v3::NodeFields {
+        &Record::new(inka_core::record::node::NodeFields {
             target: Target::new(Mode::Fiat, "mass_margin").expect("a valid target"),
             view_hash: VIEW_HASH.parse().expect("a valid digest"),
             side: Side::Pro,

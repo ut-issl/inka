@@ -12,9 +12,9 @@ use inka_core::identity::test_issuer::{self, Grant};
 use inka_core::identity::{Device, Issuers, Provider};
 use inka_core::policy::review::Choice;
 use inka_core::queue::QueueChoice;
+use inka_core::record::Recorded;
 use inka_core::record::Timestamp;
-use inka_core::record::v2::{Frontend, Label};
-use inka_core::record::v3::Recorded;
+use inka_core::record::node::{Frontend, Label};
 use inka_core::recording::{PartOperation, Replaced};
 use inka_core::wire::{
     DecisionResponse, Page, PartDecisionData, PartDecisionRequest, PolicyData, PolicyPage,

@@ -22,8 +22,8 @@ use crate::argument::Argument;
 use crate::counting::Reviewing;
 use crate::hash::ViewHash;
 use crate::lines::{self, LineDifference};
-use crate::record::v2::Label;
-use crate::record::v3::PartRecord;
+use crate::record::node::Label;
+use crate::record::part::PartRecord;
 use crate::recording::Replaced;
 use crate::records::Records;
 

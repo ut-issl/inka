@@ -1,14 +1,9 @@
 //! The record on a node: the type every part of inka reads the records on
 //! nodes through.
 //!
-//! The module is named after the record v2 of format 2, whose type this was.
-//! The record v2 is no longer read or written: a line of it is refused by
-//! its version, with how to move the project
-//! ([`crate::manifest::RECORD_V2_MOVED`]), and its golden vectors under
-//! `tests/golden/record/v2/` stay as they were frozen. What is here is the
-//! record v3 on a node, which says what a record v2 said in the layout
-//! [`super::v3`] describes, and what a record on a part of the policy
-//! shares with it.
+//! What is here is the record on a node, and what a record on a part of the
+//! policy ([`super::part`]) shares with it: the labels, the front ends, the
+//! identifier, the signature and the errors.
 //!
 //! A record states one of six things about a node as its local view was
 //! when the record was written. Four are judgements: `accept` and `resolved`
@@ -42,11 +37,11 @@ use std::str::FromStr;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
-use super::v3::{self, NodeFields};
 use super::{
     InvalidTarget, InvalidTimestamp, Target, Timestamp, has_forbidden_control, is_reference,
     is_windows_reserved,
 };
+use super::{RECORD_VERSION, Recorded, part};
 use crate::graph::Side;
 use crate::hash::{InvalidDigest, ViewHash};
 use crate::identity::{self, Issuers, SignatureError, Signer};
@@ -229,10 +224,43 @@ impl PartialEq for Verified {
 
 impl Eq for Verified {}
 
+/// Everything a record on a node is built from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeFields {
+    /// Where the record is addressed.
+    pub target: Target,
+    /// The hash of the local view of the node.
+    pub view_hash: ViewHash,
+    /// The side of the target when the record is written.
+    pub side: Side,
+    pub label: Label,
+    pub comment: Option<String>,
+    /// The hold a release ends, or the hold an abstain declines to judge.
+    pub re: Option<RecordId>,
+    /// The edges above the target: `[lister, listed]` id pairs, from the
+    /// nodes that list the target up to the roots.
+    pub ancestors: Vec<[String; 2]>,
+    /// The tags the target carries, without their `#`.
+    pub tags: Vec<String>,
+    pub reviewer: String,
+    pub timestamp: Timestamp,
+    /// The `current` of the policy when the record is written; `None` in a
+    /// project without phases.
+    pub phase: Option<String>,
+    /// A reviewer-side reservation: a phase this judgement is placed toward.
+    pub until: Option<String>,
+    /// The hash of the version of the policy in the file when the record is
+    /// written; `None` in a project without a policy.
+    pub policy_hash: Option<String>,
+    pub frontend: Frontend,
+    /// `None` for an unsigned record.
+    pub signature: Option<Signature>,
+}
+
 /// One record on a node. See the module docs for what the type guarantees.
 ///
-/// A record v3 on a node ([`super::v3`]): every part of inka that reads the
-/// records on nodes reads them through this one type.
+/// Every part of inka that reads the records on nodes reads them through
+/// this one type.
 ///
 /// Field order is the storage order, the one `spec.md` lists the fields in.
 /// The canonical bytes sort keys instead: see [`Record::canonical_bytes`].
@@ -258,13 +286,13 @@ pub struct Record {
     signer: Verified,
 }
 
-/// Writes the keys of a record v3 in the storage order.
+/// Writes the keys of a record in the storage order.
 impl Serialize for Record {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
         let signature = self.signature.0.as_ref();
         let mut map = serializer.serialize_map(Some(18))?;
-        map.serialize_entry("v", &v3::RECORD_VERSION)?;
+        map.serialize_entry("v", &RECORD_VERSION)?;
         map.serialize_entry("target", &self.target)?;
         map.serialize_entry("view_hash", &self.view_hash)?;
         map.serialize_entry("side", &self.side)?;
@@ -287,13 +315,13 @@ impl Serialize for Record {
 }
 
 impl Record {
-    /// Builds a record v3 on a node from its fields.
+    /// Builds a record on a node from its fields.
     ///
     /// # Errors
     ///
     /// Returns a [`RecordError`] when the fields break a record invariant;
     /// see [`RecordError`] for the list.
-    pub fn new_v3(fields: NodeFields) -> Result<Self, RecordError> {
+    pub fn new(fields: NodeFields) -> Result<Self, RecordError> {
         let record = Self {
             target: fields.target,
             view_hash: fields.view_hash,
@@ -316,11 +344,11 @@ impl Record {
         Ok(record)
     }
 
-    /// The fields of the record: [`Record::new_v3`] of them gives the record
+    /// The fields of the record: [`Record::new`] of them gives the record
     /// back. With the signature left out, they are what a key signs to make
     /// the signed record of the same judgement.
     #[must_use]
-    pub fn v3_fields(&self) -> NodeFields {
+    pub fn fields(&self) -> NodeFields {
         NodeFields {
             target: self.target.clone(),
             view_hash: self.view_hash,
@@ -345,7 +373,7 @@ impl Record {
     ///
     /// # Errors
     ///
-    /// As [`Record::new_v3`].
+    /// As [`Record::new`].
     pub fn with_signature(&self, signature: Option<Signature>) -> Result<Self, RecordError> {
         let record = Self {
             signature: Signed(signature),
@@ -681,9 +709,9 @@ impl<'de> Deserialize<'de> for Keys {
 /// the first field this layout does not know. One without a version that
 /// can be read is left to the fields to refuse.
 fn from_keys(Keys(keys): Keys) -> Result<Record, ReadError> {
-    match v3::Recorded::from_value(serde_json::Value::Object(keys))? {
-        v3::Recorded::Node(record) => Ok(record),
-        v3::Recorded::Part(record) => Err(RecordError::OnAPart {
+    match Recorded::from_value(serde_json::Value::Object(keys))? {
+        Recorded::Node(record) => Ok(record),
+        Recorded::Part(record) => Err(RecordError::OnAPart {
             target: record.target(),
         }
         .into()),
@@ -714,7 +742,7 @@ pub enum ReadError {
 const RECORD_V2: u64 = 2;
 
 /// What a record of the version `found`, which is not 3, is told.
-fn not_of_format_3(found: u64) -> String {
+fn of_another_version(found: u64) -> String {
     if found == RECORD_V2 {
         crate::manifest::RECORD_V2_MOVED.to_owned()
     } else {
@@ -761,10 +789,9 @@ pub enum RecordError {
     PartialSignature,
     /// A record of another version than 3: a record v2 is told how to move
     /// ([`crate::manifest::RECORD_V2_MOVED`]).
-    #[error("{}", not_of_format_3(*found))]
-    NotOfFormat3 { found: u64 },
-    /// A record v3 on a part of the policy where a record on a node is
-    /// read.
+    #[error("{}", of_another_version(*found))]
+    AnotherVersion { found: u64 },
+    /// A record on a part of the policy where a record on a node is read.
     #[error("`{target}` is a part of the policy, not a node")]
     OnAPart { target: String },
     /// A record on a part with a label a part does not take.
@@ -780,7 +807,7 @@ pub enum RecordError {
     #[error("a record on a node states its side")]
     NoSide,
     #[error(transparent)]
-    Part(#[from] v3::InvalidPart),
+    Part(#[from] part::InvalidPart),
 }
 
 /// The fields every record holds to the same rules, on a node or on a part.

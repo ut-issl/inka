@@ -22,7 +22,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
-use inka_core::record::v2::same_name;
+use inka_core::record::node::same_name;
 
 use crate::check::Outcome;
 use crate::cli::{Cli, Command, PolicyCommand};

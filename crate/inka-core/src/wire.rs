@@ -36,7 +36,7 @@ use crate::policy::formal::{Formality, NotFormal};
 use crate::policy::review::{self as policy_review, Choice, PolicyReview, Proposal, ReviewError};
 use crate::queue::QueueChoice;
 use crate::record::Timestamp;
-use crate::record::v2::{Frontend, Label, RecordId};
+use crate::record::node::{Frontend, Label, RecordId};
 use crate::recording::{PartOperation, Refusal, Replaced};
 use crate::records;
 use crate::records::StoreError;
@@ -2094,7 +2094,7 @@ mod tests {
         crate::judge::Judge {
             reviewer: reviewer.to_owned(),
             display_name: None,
-            frontend: crate::record::v2::Frontend::Serve,
+            frontend: crate::record::node::Frontend::Serve,
         }
     }
 
@@ -2186,7 +2186,7 @@ mod tests {
             approver: "iwata",
             phase: "",
             policy_canonical: None,
-            frontend: crate::record::v2::Frontend::Serve,
+            frontend: crate::record::node::Frontend::Serve,
             issuers: crate::identity::Issuers::shipped(),
             device: None,
         };
@@ -2323,7 +2323,7 @@ mod tests {
                 approver: "iwata",
                 phase: "",
                 policy_canonical: None,
-                frontend: crate::record::v2::Frontend::Serve,
+                frontend: crate::record::node::Frontend::Serve,
                 issuers: crate::identity::Issuers::shipped(),
                 device: None,
             },
@@ -2458,7 +2458,7 @@ mod tests {
                 approver: "iwata",
                 phase: "",
                 policy_canonical: None,
-                frontend: crate::record::v2::Frontend::Serve,
+                frontend: crate::record::node::Frontend::Serve,
                 issuers: crate::identity::Issuers::shipped(),
                 device: None,
             },
@@ -2859,7 +2859,7 @@ mod tests {
         .into_nodes();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].approver(), "iwata");
-        assert_eq!(records[0].label(), crate::record::v2::Label::Accept);
+        assert_eq!(records[0].label(), crate::record::node::Label::Accept);
         assert_eq!(node(&snapshot_of(dir.path()), "lonely").review, None);
     }
 

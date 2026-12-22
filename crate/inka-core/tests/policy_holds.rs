@@ -9,7 +9,7 @@ use inka_core::counting::HoldRuling;
 use inka_core::eval::Evaluation;
 use inka_core::identity::{Device, Issuers, Provider, test_issuer};
 use inka_core::record::Timestamp;
-use inka_core::record::v2::{Frontend, Label, Record};
+use inka_core::record::node::{Frontend, Label, Record};
 use inka_core::records::{self, Records};
 use inka_core::review::{self, Operation, QueueState, Raise, Reviewer, derive_queue};
 use inka_core::sign_again;

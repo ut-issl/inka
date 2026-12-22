@@ -33,10 +33,10 @@ use ssh_key::encoding::{Decode, Decoder, Encode};
 use ssh_key::{Algorithm, Certificate, Fingerprint, HashAlg, PrivateKey, PublicKey, SshSig};
 
 use crate::record::Timestamp;
-use crate::record::v2::{
-    ApproverNameError, Record, RecordError, Signature, approver_name, same_name,
+use crate::record::node::{
+    ApproverNameError, NodeFields, Record, RecordError, Signature, approver_name, same_name,
 };
-use crate::record::v3::{NodeFields, PartFields, PartRecord};
+use crate::record::part::{PartFields, PartRecord};
 
 /// A record as a signature sees it: the bytes signed, who it names as its
 /// reviewer, the instant it states, and the three fields of its signature.
@@ -119,7 +119,7 @@ impl Unsigned for NodeFields {
         &self.reviewer
     }
     fn build(self, signature: Option<Signature>) -> Result<Record, RecordError> {
-        Record::new_v3(NodeFields { signature, ..self })
+        Record::new(NodeFields { signature, ..self })
     }
 }
 
@@ -933,7 +933,7 @@ impl Device {
     ///
     /// As [`sign`].
     pub fn sign_record(&self, record: &Record) -> Result<Record, SignError> {
-        self.sign(record.v3_fields())
+        self.sign(record.fields())
     }
 }
 
@@ -1131,8 +1131,7 @@ mod tests {
     };
     use crate::graph::Side;
     use crate::record::Target;
-    use crate::record::v2::{Frontend, Label, Record, Signature};
-    use crate::record::v3::NodeFields;
+    use crate::record::node::{Frontend, Label, NodeFields, Record, Signature};
     use crate::view::Mode;
 
     /// 2026-12-07T08:30:00Z, the timestamp of [`fields`].
@@ -1209,7 +1208,7 @@ mod tests {
     fn with_signature(record: &Record, change: impl FnOnce(&mut Signature)) -> Record {
         let mut signature = record.signature().cloned().expect("a signed record");
         change(&mut signature);
-        Record::new_v3(NodeFields {
+        Record::new(NodeFields {
             signature: Some(signature),
             ..fields()
         })
@@ -1277,7 +1276,7 @@ mod tests {
 
     #[test]
     fn an_unsigned_record_has_no_signer_and_nothing_to_verify() {
-        let record = Record::new_v3(fields()).expect("a valid record");
+        let record = Record::new(fields()).expect("a valid record");
 
         assert_eq!(verify(&record, &Issuers::none()), Ok(None));
         assert!(record.signer().is_none());
@@ -1349,7 +1348,7 @@ mod tests {
     fn a_changed_record_does_not_match_its_signature() {
         // Arrange: the same signature on a record with a comment added.
         let original = signed();
-        let changed = Record::new_v3(NodeFields {
+        let changed = Record::new(NodeFields {
             comment: Some("added afterwards".to_owned()),
             signature: original.signature().cloned(),
             ..fields()
@@ -2026,7 +2025,7 @@ mod tests {
             device_under(bad).map(|_| ()),
             Err(DeviceError::ReviewerName {
                 name: "bad/name".to_owned(),
-                reason: crate::record::v2::ApproverNameError::Character('/'),
+                reason: crate::record::node::ApproverNameError::Character('/'),
             })
         );
     }

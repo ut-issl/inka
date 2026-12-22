@@ -20,7 +20,7 @@ use serde::Deserialize;
 use crate::hash::{ChildContract, InterfaceHash, LocalView};
 use crate::normalize;
 use crate::policy::{self, canonical};
-use crate::record::v3::Recorded;
+use crate::record::Recorded;
 use crate::source::SourceMap;
 use crate::view::{Deadline, EvidenceKind, Mode, NodeComments, Property};
 

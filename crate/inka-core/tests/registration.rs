@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use inka_core::argument::load_argument_with;
 use inka_core::record::Timestamp;
-use inka_core::record::v2::{Frontend, Label, Record};
+use inka_core::record::node::{Frontend, Label, Record};
 use inka_core::records;
 use inka_core::review::{self, Operation, Reviewer};
 use inka_core::storage::{EntryKind, InMemory, ReadText};

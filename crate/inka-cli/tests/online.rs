@@ -18,8 +18,7 @@ use assert_cmd::Command;
 use inka_core::identity::test_issuer::{self, Grant};
 use inka_core::identity::{Provider, sign};
 use inka_core::public_log::{GENESIS, Kind, LogRow, certificate_hash};
-use inka_core::record::v2::Record;
-use inka_core::record::v3::NodeFields;
+use inka_core::record::node::{NodeFields, Record};
 use serde_json::json;
 use ssh_key::HashAlg;
 
@@ -358,7 +357,7 @@ impl Sandbox {
         let fields = NodeFields {
             timestamp: instant(at).parse().expect("a timestamp"),
             signature: None,
-            ..unsigned.v3_fields()
+            ..unsigned.fields()
         };
         let record = sign(fields, &key, &certificate).expect("the fields make a record");
         self.replace_last(approver, &record);
@@ -694,8 +693,8 @@ fn line_v3(
     on: &str,
     (key, certificate): &(ssh_key::PrivateKey, ssh_key::Certificate),
 ) -> String {
-    use inka_core::record::v2::{Frontend, Label};
-    use inka_core::record::v3::{NodeFields, Part, PartFields};
+    use inka_core::record::node::{Frontend, Label, NodeFields};
+    use inka_core::record::part::{Part, PartFields};
 
     let view_hash = "sha256:46cfe84b61664b78e7a65838113d1969e348a105508d33931c5aacf59dcbff29"
         .parse()

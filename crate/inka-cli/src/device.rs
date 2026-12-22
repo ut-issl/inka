@@ -16,7 +16,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use inka_core::identity::{Device, Issuers};
-use inka_core::record::v2::same_name;
+use inka_core::record::node::same_name;
 use ssh_key::{Certificate, PrivateKey};
 
 /// The variable that names inka's configuration directory instead of the

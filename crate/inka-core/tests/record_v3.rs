@@ -14,9 +14,10 @@ use std::path::PathBuf;
 use inka_core::argument::{Argument, load_argument};
 use inka_core::identity::{Device, Issuers, Provider, Signer, test_issuer};
 use inka_core::policy::canonical::version_hash;
+use inka_core::record::Recorded;
 use inka_core::record::Timestamp;
-use inka_core::record::v2::{Frontend, Label, Record, RecordError};
-use inka_core::record::v3::{Part, PartFields, PartRecord, Recorded};
+use inka_core::record::node::{Frontend, Label, Record, RecordError};
+use inka_core::record::part::{Part, PartFields, PartRecord};
 use inka_core::recording::{self, Operation, PartOperation, Refusal, Replaced};
 use inka_core::records::{self, POLICIES_DIR, RECORDS_DIR, Records, StoreError};
 use inka_core::review::{DecideError, Reviewer};
@@ -1231,7 +1232,7 @@ fn a_record_v3_on_a_node_without_its_side_is_refused() {
         assert!(
             matches!(
                 read,
-                Err(inka_core::record::v2::ReadError::Record(
+                Err(inka_core::record::node::ReadError::Record(
                     RecordError::NoSide
                 ))
             ),
