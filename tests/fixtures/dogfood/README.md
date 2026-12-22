@@ -14,7 +14,8 @@ Japanese version: [README_ja.md](README_ja.md)
 
 | File | Content |
 | --- | --- |
-| `inka.toml` | Project definition: phase order/current, values files |
+| `inka.toml` | Project definition: the policy file, values files |
+| `project.inkapolicy` | The policy: phase order/current; accepted by `shimomura` |
 | `values.toml` | Values referenced by `{$var}` in descriptions |
 | `argument/` | The argument itself; every `*.inka` under it is read by convention |
 | `argument/objective.inka` | Root: decomposition into four branches |

@@ -58,10 +58,9 @@ itself accepts any layout.
   argue against the block; see [Sides](#sides).
 - Annotations form a group anchored on `until:` — `promote:` may only appear
   together with `until:`. `until: <phase>` may appear on any block; `check`
-  rejects an `until:` phase that the project's phases do not list —
-  `[phases] order` in format 2, the `phases` of the policy in format 3,
-  where a project without a policy has no phases and `check` rejects every
-  `until:`. `promote:` names
+  rejects an `until:` phase that the project's phases do not list — the
+  `phases` of the policy, where a project without a policy has no phases
+  and `check` rejects every `until:`. `promote:` names
   the successor mode and is optional (an `until:` without `promote:` is plain
   expiry): on fiat the target is `structure` or `bind`; on the objective it is
   `structure` only. structure and bind take no `promote:` — announcing a mode
@@ -80,9 +79,9 @@ itself accepts any layout.
 - Property order is free; duplicate properties are an error.
 - Tags are free vocabulary; `check` says nothing about their names (typo
   detection belongs to policy selectors: a selector naming a tag no node
-  carries warns; see [Policy language](policy-language.md)). In format 3 a tag
+  carries warns; see [Policy language](policy-language.md)). A tag
   written twice on one block is an error, at the second occurrence (see
-  [Hashing (v3)](#hashing-v3)); format 2 accepts it.
+  [Hashing (v3)](#hashing-v3)).
 - Namespaces: `::` separator, assigned by directory under `argument/`
   (`argument/power/x.inka` → `power::<id>`, `argument/power/eps/y.inka` →
   `power::eps::<id>`); root-level files are unnamespaced; the name of a
@@ -277,29 +276,42 @@ bind actuator_authority_ok {
 
 ## Project layout
 
-- `inka.toml`: `[project] name`; `[phases] order` (total order) + `current`
-  (validated against order), in format 2; `[policy] file`, the policy of a
-  project of format 3 (see [Policy language](policy-language.md));
-  `[values] files`; and the version of inka the project uses (see
-  [Front ends](#front-ends)). Unknown keys are rejected.
-- `[project] format` names the layout of the project's hashes and records: 2,
-  the hash v2 and the record v2, or 3, the hash v3, the record v3 and the
-  policy. A project without the key is of format 2; `inka init` writes
-  `format = 2`. Format 3 is being built a piece at a time and is experimental
-  until it is complete: `check` says so for a project that names it. A project
-  that names format 1 does not load: the error says how to move it — write
-  `format = 2`, write `supporters:` where the argument says `children:`, and
-  make the records again under `records/` with `inka review`, which reads the
-  manifest and so comes last. Any other value is an error. Format 3 will in
-  turn replace format 2: it reads no record v2, so a project moved to it
-  reviews its whole argument again.
-- In format 3 the phases are declared in the policy (`phases` and `current`),
-  and `[phases]` is an error. Advancing the phase is an edit of the policy,
+- `inka.toml`: `[project] name`; `[policy] file`, the policy of the project
+  (see [Policy language](policy-language.md)); `[values] files`; and the
+  version of inka the project uses (see [Front ends](#front-ends)). Unknown
+  keys are rejected.
+- A project is of format 3, the only format: the hash v3, the record v3 and
+  the policy. `inka.toml` does not name it, and `inka init` writes no `format`
+  key. `[project] format` is an error whatever it names, in every command
+  that reads the manifest. `format = 3` says to remove the line, since format
+  3 is the only format. `format = 2` and `format = 1` say how to move the
+  project: remove the line, move `[phases]` to a policy file, remove the old
+  records under `records/`, and review the argument again with `inka review`,
+  which reads the manifest and the store and so comes last; a project of
+  format 1 first writes `supporters:` where the argument says `children:`.
+  Any other value is an error. Each of these errors ends with the page that
+  says how to move a project,
+  <https://www.space.t.u-tokyo.ac.jp/inka/migrating-to-format-3/>.
+- The phases are declared in the policy (`phases` and `current`), and a
+  project without `[policy]` has none. `[phases]` in `inka.toml` is an error
+  that says how to move: write `phases { ... }` and `current ...` in a policy
+  file, name the file under `[policy]`, remove `[phases]`, and accept the
+  parts of the policy with `inka review --policy` — a policy is not formal
+  until its parts are accepted, and the argument is not established while its
+  policy is not formal. Advancing the phase is an edit of the policy,
   accepted like any part of it.
+- `inka init` lays out a new project that `inka check` accepts as it stands:
+  `inka.toml`, a values file and a starter argument. Without `--phases` the
+  project has no policy and no phases, so every target needs one acceptance
+  from anyone. With `--phases a,b,c` it also writes a policy file,
+  `project.inkapolicy`, with `phases { a, b, c }` and `current a`, names it
+  under `[policy]`, and says that the policy is to be accepted with
+  `inka review --policy` before the argument can be established. `--phases`
+  has no default.
 - The argument is read by convention: every `*.inka` under `argument/`.
 - Records live under `records/`: one `<name>.jsonl` per reviewer, the
-  stored local views in `views/` (see [Records](#records-v2)), and, in format
-  3, the stored versions of the policy in `policies/` (see
+  stored local views in `views/` (see [Records](#records-v2)), and the
+  stored versions of the policy in `policies/` (see
   [Records v3](#records-v3)). The repository
   holds no table of keys: whose key a record was signed with is carried by the
   record itself (see [Identity](#identity)).
@@ -674,7 +686,13 @@ Format 3 uses the record v3. It is the record v2, with these differences.
   `records/policies/** -text` in `.gitattributes`. A version that HEAD itself
   holds with CRLF was committed so, and `inka fmt` leaves it as it is: the
   report says that, and does not name `inka fmt` as what repairs it.
-- A project of format 3 reads no record v2.
+- No record v2 is read. A store that holds one is refused when it is read,
+  with the file and the line: the error says that format 3 reads no record
+  v2, that the old records and stored views under `records/` are removed,
+  and that the argument is reviewed again with `inka review`. A stored view
+  without `tags` is one of the hash v2, which only a record v2 names:
+  `inka check` reports it, by its file, as one to remove with the old
+  records. Both end with the page that says how to move a project.
 - The vectors live in `tests/golden/record/v3/`.
 
 ## Recording
@@ -1382,18 +1400,31 @@ record can be written.
         taken for a manifest that is not there.
         A directory is one whatever the state holds below it, files,
         symbolic links or submodules.
-        Of a text this inka does not parse as a manifest, `project.format`
-        alone is looked at, as plain TOML. When the text is TOML and the
-        format is not 3 — it is not named, or it is 1, 2 or any other
-        value — the state names no policy, as one of format 2, and
-        nothing is reported: only format 3 has a policy, and a history of
-        format 2 holds manifests of format 1 and keys of another inka.
-        When the text is not TOML, or is TOML and names format 3, the
+        A commit may have been made before the project moved to format 3,
+        so its manifest is read as the inka of its time read it, and not
+        as the manifest of a working tree is. A state whose manifest names
+        format 2, or names no format and has `[phases]`, as every project
+        of format 2 had, is of format 2. A state whose manifest names
+        format 3, as a project wrote it while the key was read, or names
+        no format and has no `[phases]`, is of format 3.
+        Of a text that reads as a manifest of neither, `project.format`
+        and `[phases]` alone are looked at, as plain TOML. When the text
+        is TOML and names a format that is not 3 — 1, 2 or any other
+        value — or names no format and has `[phases]`, the state names no
+        policy, as one of format 2, and nothing is reported: only format 3
+        has a policy, and the history of a project that moved holds
+        manifests of format 1 and of format 2, and keys of another inka.
+        When the text is not TOML, or is TOML and is of format 3 — it
+        names format 3, or names no format and has no `[phases]` — the
         manifest is not read. The `inka-version` a manifest names is not
         held against the inka that runs: a commit is read by the inka that
         runs, whichever version wrote it.
-      - The format the manifest names. A state of format 2 names no
-        policy, and nothing more is read of it.
+      - The format of the state. A state of format 2 names no policy, and
+        nothing more is read of it. The commit that moves a project to
+        format 3 gets no rule of its own: it takes away the records v2
+        and their stored views, which the check of that step reports as
+        it reports any line or view that is removed, and a range is
+        checked from that commit on.
       - The policy file the manifest names. A manifest of format 3
         without `[policy]` names no policy; the stored versions and the
         records of the state are still read. The path is taken from the
@@ -1515,20 +1546,16 @@ record can be written.
     endings are all that is reported: that nothing is missing, that
     `inka fmt` of the project gives the files their LF line endings again,
     and the attribute lines that keep git from converting them again:
-    `records/*.jsonl -text` and `records/views/** -text`, and in format 3
-    `records/policies/** -text` as well. `inka fmt` gives a stored version
-    of the policy its LF line endings in a working tree of format 3 alone:
-    for one in a working tree that is not, held to a HEAD of format 3, the
-    help says that `inka fmt` leaves it, and what brings it back: the
-    manifest as HEAD has it and `inka fmt` then, or another means.
+    `records/*.jsonl -text`, `records/views/** -text` and
+    `records/policies/** -text`.
     When something else is missing too: that it is put back before anything
     is staged, and no command. No command that stages, commits or deletes is
     given. The `.gitattributes` of a new project keeps git from converting
     these files.
-  - Bringing LF back. `inka fmt` of a project of format 2 or 3 takes away
+  - Bringing LF back. `inka fmt` of a project takes away
     each carriage return that a line feed immediately follows in the record
-    files and the stored views, and in format 3 in the stored versions of the
-    policy under `records/policies/` too, and changes nothing else of them: the file has the
+    files, the stored views and the stored versions of the
+    policy under `records/policies/`, and changes nothing else of them: the file has the
     lines HEAD has again, and those added after them. It writes as every
     other write to the working tree does, under the lock and only if nothing
     it read has changed, and rewrites files git does not track or ignores

@@ -5,7 +5,7 @@ the argument as established, the people so named have agreed. The statement cann
 text cannot make it impossible to change. It replaces the built-in rule, under which every target needs one
 acceptance from anyone.
 
-The policy belongs to format 3 (see the [specification](spec.md), Project layout). Japanese version:
+A project names its policy in `inka.toml` (see the [specification](spec.md), Project layout). Japanese version:
 [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/design/policy-language/).
 
 ## Why a language
@@ -29,7 +29,7 @@ like the argument, so it reads like the argument: the same comments, identifiers
 - The lexical rules are those of the argument: `//` line comments, identifiers matching
   `[A-Za-z_][A-Za-z0-9_-]*`, `::` for namespaces, and tags written as in the argument. Indentation and line
   breaks carry no meaning.
-- A project of format 3 without a `[policy]` table has no policy: every target needs `any(1)`, anyone may
+- A project without a `[policy]` table has no policy: every target needs `any(1)`, anyone may
   release a hold, every hold counts, and the project has no phases, so `until:` cannot be used.
 - There is no notion of the author of a node. An argument is simply there, and the person who wrote a node
   reviews it and records a judgement like everyone else. A project that wants a second person asks for one with
@@ -134,7 +134,9 @@ charge of. A role is declared once.
 ### `phases` and `current`
 
 `phases { <phase>, ... }` declares the phases in their total order, and `current <phase>` the phase the project is
-in. Both appear at most once, and a policy that has one has the other. They replace `[phases]` of `inka.toml`.
+in. Both appear at most once, and a policy that has one has the other. A project declares its phases nowhere
+else: `[phases]` in `inka.toml`, where format 2 declared them, is an error that says how to move them here
+(`spec.md`, Project layout).
 
 - The `until:` of a block, the `when` of a rule and `fresh(p)` name phases of `phases`. A project without a policy
   has no phases, and `check` rejects an `until:` in its argument.

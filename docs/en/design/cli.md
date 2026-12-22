@@ -294,17 +294,13 @@ read the device's certificate, once fewer than 7 days of the certificate are lef
 `inka review --as <reviewer>` with no flag of a decision walks the review on a terminal. A record made in it
 has the `frontend` value `review`.
 
-- The walk takes a project of format 2 and one of format 3, with a policy or without. In format 3 its records are
-  records v3, written under the version of the policy in the file, and what counts is what the rules of the
-  policy say (`policy-language.md`): the walk shows what they add where it shows the thing they are about, as
-  said below and in [Records left out by the policy](#records-left-out-by-the-policy).
-- The records of one walk are of one format, the one the project had when the session started, before the holds
-  of the start were written. A project that reads as one of another format later in the session, also right
-  after those holds, ends it, and the command exits with 1:
-  `` error: the project was of format 2 when the session started and is of format 3 now: the session ends here;
-  start `inka review` again to review it as it is now ``. Nothing is recorded on the project of the other format:
-  the holds of the start are refused by the core too, when the project it loads for them is of another format
-  than the one the session read first.
+- The walk takes a project with a policy or without. Its records are records v3, written under the version of
+  the policy in the file when the project has one, and what counts is what the rules of the policy say
+  (`policy-language.md`): the walk shows what they add where it shows the thing they are about, as said below
+  and in [Records left out by the policy](#records-left-out-by-the-policy).
+- A project that no longer loads later in the session ends it, as a project that does not load keeps it from
+  starting: one whose `inka.toml` names a format or has `[phases]`, or whose store holds a record v2, is told
+  how to move (`spec.md`, Project layout), and nothing is recorded on it.
 
 ### When a session starts
 
@@ -877,7 +873,7 @@ for a session that signs.
   command line. Each is a usage error, which exits with 2.
 - `--as` is taken as in the review of the nodes. The list and the session read the reviewer's own judgements
   with it.
-- In a project of format 2, and in one of format 3 that names no policy, every form fails with 1:
+- In a project that names no policy, every form fails with 1:
   `error: the project has no policy: a part of the policy is recorded on in format 3 only`.
 - A hold on a part is named as a hold on a node is (Naming a hold): by its identifier, or by the first 8 or more
   of its digits among the holds recorded on parts.
@@ -1223,14 +1219,9 @@ commit of HEAD has under `records/` must still be in HEAD, and what HEAD has mus
   - When every error is one of line endings: that nothing is missing; to run `inka fmt <path>`, with the
     path `inka eval` was given (quoted when a shell would split it), which gives the record files LF line
     endings again in place; that no record is to be staged or committed before that and `records/` is not to
-    be deleted; and to add the two lines `records/*.jsonl -text` and `records/views/** -text` to
-    `.gitattributes` in the project directory, so that git does not convert the files again. In a project of
-    format 3, and whenever a stored version of the policy is among the files reported, the lines are three,
-    with `records/policies/** -text` for the stored versions of the policy. When one of the files is a
-    stored version of the policy and the working tree is not of format 3, as one that went back to format 2
-    from a HEAD of format 3, one more line says that `inka fmt` gives the stored versions LF line endings
-    only in a project of format 3 and leaves them as they are here, and what brings them back: the manifest
-    put back as HEAD has it and `inka fmt` run then, or another means. For
+    be deleted; and to add the three lines `records/*.jsonl -text`, `records/views/** -text` and
+    `records/policies/** -text` to `.gitattributes` in the project directory, so that git does not convert
+    the files again: the records, the stored views and the stored versions of the policy. For
     `inka eval my-argument` the command reads ``Run `inka fmt my-argument` to give the record files LF line
     endings again, in place.`` The path is quoted when the shell would change it — on Unix a backslash too
     — and follows `--` when it starts with `-`, so that it is not taken for an option. A path that is not

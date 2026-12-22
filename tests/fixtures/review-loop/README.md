@@ -1,4 +1,4 @@
-# review-loop: the review of format 2, run once
+# review-loop: the review, run once
 
 A small argument whose records were made by running the review loop on it with `inka`.
 The project was written and checked, then reviewed. It was held and released, argued against and answered,
