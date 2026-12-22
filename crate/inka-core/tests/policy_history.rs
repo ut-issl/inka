@@ -799,8 +799,8 @@ fn a_merge_with_an_old_commit_does_not_let_through_what_the_other_parent_fails()
 
 #[test]
 fn taking_the_policy_away_fails_the_step_that_does_it_and_no_step_after_it() {
-    // Arrange: a formal policy; a commit whose manifest names no policy,
-    // and one whose manifest is of format 2; and a commit after each.
+    // Arrange: a formal policy; a commit whose manifest names no policy;
+    // and a commit after it.
     let project = founded();
     let founded = commit(&project);
     let manifest = project.dir.path().join("inka.toml");
@@ -810,10 +810,6 @@ fn taking_the_policy_away_fails_the_step_that_does_it_and_no_step_after_it() {
         files
     };
     let unnamed = with("[project]\nname = \"t\"\n\n[values]\nfiles = []\n");
-    let format_2 = with(
-        "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\n\
-         current = \"M1\"\n\n[values]\nfiles = []\n",
-    );
 
     // Act
     let removed = |commit: &Files| {
@@ -823,13 +819,12 @@ fn taking_the_policy_away_fails_the_step_that_does_it_and_no_step_after_it() {
         )
     };
     let (of_unnamed, after_unnamed) = removed(&unnamed);
-    let (of_format_2, after_format_2) = removed(&format_2);
     let since = over(
         &project,
         &[
             ("aaaaaaa", &founded),
-            ("bbbbbbb", &format_2),
-            ("ccccccc", &format_2),
+            ("bbbbbbb", &unnamed),
+            ("ccccccc", &unnamed),
         ],
         &[("bbbbbbb", &["aaaaaaa"]), ("ccccccc", &["bbbbbbb"])],
     );
@@ -839,9 +834,7 @@ fn taking_the_policy_away_fails_the_step_that_does_it_and_no_step_after_it() {
                 parent commit of HEAD: the policy is removed, which fails the check of the step \
                 that does it";
     assert_eq!(of_unnamed, [said]);
-    assert_eq!(of_format_2, [said]);
     assert_eq!(after_unnamed, [] as [&str; 0]);
-    assert_eq!(after_format_2, [] as [&str; 0]);
     assert_eq!(
         since,
         [
@@ -1332,8 +1325,8 @@ fn expected(is: Is, of_a_parent: bool, by_eval: bool) -> Vec<String> {
             "records: the records of {parents} cannot be read, so the versions of the policy \
              of {commit} were {not_checked}"
         ),
-        // Of `HEAD` as of any other commit: the evaluation of a working
-        // tree of format 2 does not read the stored versions.
+        // Of `HEAD` as of any other commit: the evaluation that follows
+        // reads the working tree, and is not relied on to say it.
         (Is::VersionsNotRead, false) => format!(
             "records/policies: the stored versions of the policy of {commit} cannot be read, \
              so the versions of the policy were {not_checked}"
@@ -1447,85 +1440,19 @@ fn a_state_the_check_cannot_read_is_never_taken_for_one_without_a_policy() {
             Is::ManifestNotRead,
             with(&manifest, b"[project\n"),
         ),
-        // Nothing in it says it is of another format than 3, the format of
-        // a manifest that names none: it has a policy this inka cannot
-        // find.
+        // A text that does not read as a manifest: whether the commit has
+        // a policy is not known.
         (
             "a manifest that is TOML and has no `[project]`",
             Is::ManifestNotRead,
             with(&manifest, b"[later]\nkey = 1\n"),
         ),
         (
-            "a manifest of format 1",
-            Is::NoPolicy,
-            with(
-                &manifest,
-                b"[project]\nname = \"t\"\nformat = 1\n\n[phases]\norder = [\"M1\"]\n\
-                  current = \"M1\"\n",
-            ),
-        ),
-        (
-            "a manifest of format 2 with a key this inka does not know",
-            Is::NoPolicy,
-            with(
-                &manifest,
-                b"[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\n\
-                  current = \"M1\"\n\n[later]\nkey = 1\n",
-            ),
-        ),
-        (
-            "a manifest that names no format, with a key this inka does not know",
-            Is::ManifestNotRead,
-            with(&manifest, b"[project]\nname = \"t\"\n\n[later]\nkey = 1\n"),
-        ),
-        // `[phases]` says format 2 where no format is named: every project
-        // of format 2 had it.
-        (
-            "a manifest that names no format and has `[phases]`, with a key this inka does not \
-             know",
-            Is::NoPolicy,
-            with(
-                &manifest,
-                b"[project]\nname = \"t\"\n\n[phases]\norder = [\"M1\"]\n\
-                  current = \"M1\"\n\n[later]\nkey = 1\n",
-            ),
-        ),
-        (
-            "a manifest of format 3 with a key this inka does not know",
+            "a manifest with a table this inka does not know",
             Is::ManifestNotRead,
             with(
                 &manifest,
                 format!("{founded_manifest}\n[later]\nkey = 1\n").as_bytes(),
-            ),
-        ),
-        (
-            "a manifest that names format 3, with a key this inka does not know",
-            Is::ManifestNotRead,
-            with(
-                &manifest,
-                format!("{founded_manifest}\n[later]\nkey = 1\n")
-                    .replace("name = \"t\"\n", "name = \"t\"\nformat = 3\n")
-                    .as_bytes(),
-            ),
-        ),
-        (
-            "a manifest that names format 3 and has `[phases]`",
-            Is::ManifestNotRead,
-            with(
-                &manifest,
-                format!("{founded_manifest}\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n")
-                    .replace("name = \"t\"\n", "name = \"t\"\nformat = 3\n")
-                    .as_bytes(),
-            ),
-        ),
-        (
-            "a manifest of a format this inka does not know",
-            Is::NoPolicy,
-            with(
-                &manifest,
-                founded_manifest
-                    .replace("name = \"t\"\n", "name = \"t\"\nformat = 9\n")
-                    .as_bytes(),
             ),
         ),
         (
@@ -1538,43 +1465,13 @@ fn a_state_the_check_cannot_read_is_never_taken_for_one_without_a_policy() {
                     .as_bytes(),
             ),
         ),
-        // A commit made while a project of format 3 named its format.
-        (
-            "a manifest that names format 3",
-            Is::Read,
-            with(
-                &manifest,
-                founded_manifest
-                    .replace("name = \"t\"\n", "name = \"t\"\nformat = 3\n")
-                    .as_bytes(),
-            ),
-        ),
-        // The format it names, or has the `[phases]` of.
-        (
-            "a manifest of format 2",
-            Is::NoPolicy,
-            with(
-                &manifest,
-                b"[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\n\
-                  current = \"M1\"\n\n[values]\nfiles = []\n",
-            ),
-        ),
-        (
-            "a manifest of format 2 that does not name its format",
-            Is::NoPolicy,
-            with(
-                &manifest,
-                b"[project]\nname = \"t\"\n\n[phases]\norder = [\"M1\"]\n\
-                  current = \"M1\"\n\n[values]\nfiles = []\n",
-            ),
-        ),
         // The policy file it names.
         (
-            "a manifest of format 3 without `[policy]`",
+            "a manifest without `[policy]`",
             Is::NoPolicy,
             with(
                 &manifest,
-                b"[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n",
+                b"[project]\nname = \"t\"\n\n[values]\nfiles = []\n",
             ),
         ),
         (
@@ -1898,67 +1795,10 @@ fn a_restart_a_hold_keeps_from_being_formal_fails_the_step_that_releases_the_hol
     assert_eq!(after_it, [] as [&str; 0]);
 }
 
-/// A manifest of format 2.
-const FORMAT_2: &str = "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\n\
-                        current = \"M1\"\n\n[values]\nfiles = []\n";
-
 #[test]
-fn what_a_commit_of_format_2_has_under_the_directory_of_the_versions_is_not_held() {
-    // Arrange: a project of format 2 with a file and a link under
-    // `records/policies/`, which its store does not read; a commit that
-    // removes the file; and a working tree without it.
-    let project = founded();
-    let root = project.dir.path();
-    let notes = root.join("records/policies/notes.txt");
-    let with: Files = [
-        (root.join("inka.toml"), FORMAT_2.as_bytes().to_vec()),
-        (root.join("records/alice.jsonl"), b"one\n".to_vec()),
-        (notes.clone(), b"notes\n".to_vec()),
-    ]
-    .into();
-    let mut without = with.clone();
-    without.remove(&notes);
-    let links: BTreeSet<PathBuf> = [
-        root.join("records/policies"),
-        root.join("records/policies/linked.inkapolicy"),
-    ]
-    .into();
-
-    // Act
-    let since = over(
-        &project,
-        &[("aaaaaaa", &with), ("bbbbbbb", &without)],
-        &[("bbbbbbb", &["aaaaaaa"])],
-    );
-    let by_eval = one_step(&project, &without, &[("aaaaaaa", &with)]);
-    let storage = InMemory::new();
-    storage.put(root.join("records/alice.jsonl"), "one\n");
-    storage.set_history(Ok(Committed {
-        id: String::new(),
-        full_id: String::new(),
-        head: with.clone(),
-        links: links.clone(),
-        submodules: BTreeSet::new(),
-        parents: vec![Parent {
-            id: "aaaaaaa".to_owned(),
-            full_id: String::new(),
-            files: with.clone(),
-            links,
-            submodules: BTreeSet::new(),
-        }],
-    }));
-    let in_the_tree = check(root, &storage, Issuers::shipped()).expect("the history is read");
-
-    // Assert: nothing of it is a stored version of the policy.
-    assert_eq!(since, [] as [&str; 0]);
-    assert_eq!(by_eval, [] as [&str; 0]);
-    assert_eq!(in_the_tree, []);
-}
-
-#[test]
-fn a_stored_version_of_a_parent_of_format_3_is_held_in_a_commit_that_goes_back_to_format_2() {
-    // Arrange: a commit that goes back to format 2 and removes a stored
-    // version its parent, of format 3, holds.
+fn a_stored_version_of_a_parent_is_held_in_a_commit_that_takes_the_policy_away() {
+    // Arrange: a commit whose manifest names no policy, and that removes a
+    // stored version its parent holds.
     let project = founded();
     let founded = commit(&project);
     let stored = founded
@@ -1972,7 +1812,7 @@ fn a_stored_version_of_a_parent_of_format_3_is_held_in_a_commit_that_goes_back_t
     let mut back = founded.clone();
     back.insert(
         project.dir.path().join("inka.toml"),
-        FORMAT_2.as_bytes().to_vec(),
+        b"[project]\nname = \"t\"\n\n[values]\nfiles = []\n".to_vec(),
     );
     back.remove(&stored);
     let name = said(&project, &stored.display().to_string());
@@ -2571,41 +2411,41 @@ fn a_proposal_made_on_one_of_two_formal_versions_that_are_not_replaced_passes_on
 #[test]
 fn a_first_parent_without_a_policy_says_nothing_of_the_version_in_force() {
     // Arrange: two branches that each replaced the first version, and a
-    // merge with the policy of the other. Its first parent is a commit of
-    // format 2, or one whose manifest names no policy.
+    // merge with the policy of the other. Its first parent is a commit
+    // without a manifest, or one whose manifest names no policy.
     let (ours, theirs, with_erin, [_, one, other]) = two_branches();
     ours.merge(&theirs);
     let taking_theirs = with_policy(&ours, &commit(&ours), &with_erin);
     let root = ours.dir.path();
-    let of_format_2: Files = [(root.join("inka.toml"), FORMAT_2.as_bytes().to_vec())].into();
+    let no_project: Files = [(root.join("notes.txt"), b"notes\n".to_vec())].into();
     let mut naming_none = Files::new();
     naming_none.insert(
         root.join("inka.toml"),
-        b"[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n".to_vec(),
+        b"[project]\nname = \"t\"\n\n[values]\nfiles = []\n".to_vec(),
     );
 
     // Act
-    let after_format_2 = one_step(
+    let after_no_project = one_step(
         &ours,
         &taking_theirs,
-        &[("aaaaaaa", &of_format_2), ("ccccccc", &other)],
+        &[("aaaaaaa", &no_project), ("ccccccc", &other)],
     );
     let after_no_policy = one_step(
         &ours,
         &taking_theirs,
         &[("aaaaaaa", &naming_none), ("ccccccc", &other)],
     );
-    let of_format_2_itself = one_step(&ours, &of_format_2, &[("aaaaaaa", &of_format_2)]);
+    let of_no_project_itself = one_step(&ours, &no_project, &[("aaaaaaa", &no_project)]);
     let after_ours = one_step(
         &ours,
         &taking_theirs,
-        &[("bbbbbbb", &one), ("aaaaaaa", &of_format_2)],
+        &[("bbbbbbb", &one), ("aaaaaaa", &no_project)],
     );
 
     // Assert: no version is in force in a commit that has no policy.
-    assert_eq!(not_of_a_line(after_format_2), [] as [&str; 0]);
+    assert_eq!(not_of_a_line(after_no_project), [] as [&str; 0]);
     assert_eq!(not_of_a_line(after_no_policy), [] as [&str; 0]);
-    assert_eq!(of_format_2_itself, [] as [&str; 0]);
+    assert_eq!(of_no_project_itself, [] as [&str; 0]);
     assert_eq!(
         not_of_a_line(after_ours),
         [not_continued("HEAD", "the first parent commit of HEAD")]
@@ -2778,7 +2618,7 @@ fn a_finding_is_reported_only_when_every_parent_it_rests_on_was_read() {
     let mut without = with_a_policy.clone();
     without.insert(
         project.dir.path().join("inka.toml"),
-        b"[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n".to_vec(),
+        b"[project]\nname = \"t\"\n\n[values]\nfiles = []\n".to_vec(),
     );
     rows.push(Row {
         head: without,
@@ -2985,8 +2825,8 @@ fn what_a_commit_holds_where_the_stored_views_go_keeps_no_version_from_being_che
     let versions_as_a_submodule = step(&holding(&[], &["policies"]));
 
     // Assert: the versions are checked as in the commit without either,
-    // and the link is said by the comparison of the stored views as it is
-    // in every format. A submodule where the stored versions go is of the
+    // and the link is said by the comparison of the stored views. A
+    // submodule where the stored versions go is of the
     // store the versions are read from, and they are not checked.
     let of_the_plain = of_the_versions(plain);
     assert_eq!(of_the_plain.len(), 1, "{of_the_plain:?}");

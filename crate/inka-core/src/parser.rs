@@ -10,9 +10,6 @@
 //! the file. Fences are single tokens from the lexer, so a `}` inside a
 //! description can never be mistaken for the end of a block.
 //!
-//! `children:`, the earlier name of `supporters:`, is an error that names
-//! the property to write instead.
-//!
 //! Comments never cause an error. The parser reads the comment-free token
 //! stream, records which tokens each anchor of a block covers, and then hands
 //! every comment to [`crate::attach`] to find the element it belongs to.
@@ -408,15 +405,6 @@ impl<'a> Parser<'a> {
             "supporters" | "defeaters" => {
                 let list = ListName::of(&name).expect("the arm names the two lists");
                 self.parse_list(raw, name_span, list)
-            }
-            // The earlier name of `supporters:`, which is no longer read.
-            "children" => {
-                self.error(
-                    name_span,
-                    "`children:` is no longer read: write `supporters:`".to_owned(),
-                );
-                self.skip_to_entry_boundary();
-                None
             }
             "test" => self.parse_source(raw, name_span, SourceScheme::Test),
             "veriq" => self.parse_source(raw, name_span, SourceScheme::Veriq),
@@ -1771,30 +1759,6 @@ structure s { // (3) block
         assert!(parse.errors.is_empty(), "{:?}", messages(&parse));
         assert_eq!(warnings(&parse), [] as [&str; 0]);
         assert_eq!(ids(parse.blocks[0].supporters()), ["a", "power::b"]);
-    }
-
-    #[test]
-    fn children_is_an_error_at_the_keyword_naming_supporters() {
-        // Arrange: `children:`, the earlier name of `supporters:`.
-        let input = "structure s {\n```\nClaim\n```\nchildren: a, b\n}\n";
-
-        // Act
-        let parse = parse_str(input);
-
-        // Assert: an error on the keyword that names the property to write,
-        // and no warning.
-        let error = parse
-            .errors
-            .iter()
-            .find(|error| error.message.contains("children"))
-            .unwrap_or_else(|| panic!("an error on `children:`: {:?}", messages(&parse)));
-        assert_eq!(
-            error.message,
-            "`children:` is no longer read: write `supporters:`"
-        );
-        let span = error.span.expect("anchored on the keyword");
-        assert_eq!(&input[span.start..span.end], "children");
-        assert!(parse.warnings.is_empty(), "{:?}", parse.warnings);
     }
 
     #[test]

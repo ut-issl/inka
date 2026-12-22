@@ -346,7 +346,7 @@ fn a_single_decision_is_refused_while_the_store_does_not_read() {
     // Arrange: another approver's file holds a line that is no record.
     let dir = tempfile::tempdir().expect("a temp dir creates");
     scenario_project(dir.path());
-    fs::create_dir(dir.path().join("records")).expect("the approvals directory creates");
+    fs::create_dir(dir.path().join("records")).expect("the records directory creates");
     fs::write(dir.path().join("records/bob.jsonl"), "not a record\n")
         .expect("the malformed file writes");
 

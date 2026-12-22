@@ -1,4 +1,4 @@
-# A project of format 1 that imports no test evidence: it has no `[evidence]`
+# A project that imports no test evidence: it has no `[evidence]`
 # section, so nothing provides the test its bind names. It is told apart from
 # a project whose evidence lacks the test, as in `unestablished`.
 

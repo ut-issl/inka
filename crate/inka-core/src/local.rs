@@ -59,8 +59,7 @@ pub struct EvidenceContent {
     pub body: Option<String>,
 }
 
-/// A list property — `supporters:`, which the hash v1 calls `children:`, or
-/// `defeaters:` — as its comment, then each node it lists.
+/// A list property — `supporters:` or `defeaters:` — as its comment, then each node it lists.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ChildrenContent {

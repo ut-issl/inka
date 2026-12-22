@@ -125,7 +125,7 @@ fn a_block_body_offers_the_properties_its_mode_still_lacks() {
 }
 
 #[test]
-fn a_structure_is_offered_supporters_and_not_its_earlier_name() {
+fn a_structure_is_offered_its_properties() {
     // Arrange
     let (_temp, uri) = project();
     let client = Client::start();
@@ -134,7 +134,7 @@ fn a_structure_is_offered_supporters_and_not_its_earlier_name() {
     // Act
     let items = complete(&client, 2, &uri, Position::new(4, 4));
 
-    // Assert: no `children`.
+    // Assert
     assert_eq!(labels(&items), ["defeaters", "supporters", "until"]);
     client.shutdown();
 }

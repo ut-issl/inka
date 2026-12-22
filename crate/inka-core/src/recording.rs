@@ -1829,7 +1829,7 @@ pub enum PartOperation {
 }
 
 /// The version a record on a part of the policy replaces, which it names
-/// with its `policy_hash` (`spec.md` → Records (v3)), as whoever records
+/// with its `policy_hash` (`spec.md` → Records), as whoever records
 /// states it (`policy-language.md` → Reviewing the policy). The core finds
 /// none itself: it checks only that the version stated is formal.
 ///

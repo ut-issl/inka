@@ -862,8 +862,6 @@ mod tests {
             at_end(&format!("{HEAD}    supporters: le")),
             child("s", &[])
         );
-        // The earlier name of the list still takes ids.
-        assert_eq!(at_end(&format!("{HEAD}    supporters:")), child("s", &[]));
         assert_eq!(
             at_end(&format!(
                 "{HEAD}    supporters:\n        a,\n        b,\n        "
@@ -873,9 +871,9 @@ mod tests {
     }
 
     #[test]
-    fn children_is_no_list_and_does_not_stand_for_supporters() {
-        // No block ids after the earlier name, nor after an entry of it.
-        for after in ["children:", "children: a,"] {
+    fn a_property_inka_does_not_know_is_no_list_and_does_not_stand_for_supporters() {
+        // No block ids after the name, nor after an entry of it.
+        for after in ["members:", "members: a,"] {
             let found = at_end(&format!("{HEAD}    {after}"));
             assert!(
                 !matches!(found, Some(Context::Entry { .. })),
@@ -883,10 +881,10 @@ mod tests {
             );
         }
 
-        // On the next line, `supporters` is still offered: the earlier name
+        // On the next line, `supporters` is still offered: the unknown name
         // does not rule it out.
         let Some(Context::Property { mode, present }) =
-            at_end(&format!("{HEAD}    children: a\n    "))
+            at_end(&format!("{HEAD}    members: a\n    "))
         else {
             panic!("a property is expected on the next line");
         };

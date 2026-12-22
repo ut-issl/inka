@@ -2,8 +2,8 @@
 //!
 //! A record can target a *part* of the policy ([`Part`]) where a record on
 //! a node targets a node (`policy-language.md` → Reviewing the policy). It
-//! is laid out as the record on a node is — `spec.md` → *Records (v3)*,
-//! frozen by the golden vectors under `tests/golden/record/v3/` — with:
+//! is laid out as the record on a node is — `spec.md` → *Records*,
+//! frozen by the golden vectors under `tests/golden/record/` — with:
 //!
 //! - `"policy:<part>"` as its target, and the hash of the part as its view
 //!   hash;

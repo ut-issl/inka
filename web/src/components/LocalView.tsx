@@ -8,10 +8,10 @@
  * each with the comment on its entry — and the deadline, every property under
  * the comment attached to it.
  *
- * The defeaters are contract content like the children: in a project whose
- * view hash covers them, an acceptance binds to their descriptions and to the
- * comments on their entries, so they are on screen wherever they are there. A
- * node without any shows nothing for them.
+ * The defeaters are contract content like the children: the view hash covers
+ * them, and an acceptance binds to their descriptions and to the comments on
+ * their entries, so they are on screen wherever they are there. A node
+ * without any shows nothing for them.
  *
  * Nothing deeper is shown and nothing expands in place: a child appears as its
  * description only, and reading below it means opening that child's own local
@@ -180,7 +180,7 @@ function Listed({
   nodes,
   reference,
 }: {
-  name: 'children' | 'supporters' | 'defeaters'
+  name: 'supporters' | 'defeaters'
   list: ChildrenContent
   nodes?: ReadonlyMap<string, NodeData> | undefined
   reference: (id: string) => ReactNode

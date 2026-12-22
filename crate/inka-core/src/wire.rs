@@ -1824,8 +1824,7 @@ fn situation_of(node: &crate::view::ViewNode, without_evidence: bool) -> Option<
 
 /// The status of a node on `side` that is or is not in a good state, with
 /// the causes of its own. A node of the con side is resolved or standing;
-/// every other node, and every node of a project of format 1, which has no
-/// sides, is established or not.
+/// every other node is established or not.
 fn status_of(side: Option<Side>, good: bool, reasons: &[BlameReason]) -> Status {
     match (side == Some(Side::Con), good) {
         (true, true) => Status::DefeaterResolved,

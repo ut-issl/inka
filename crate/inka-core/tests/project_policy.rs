@@ -1,8 +1,7 @@
-//! What a project is read as. Format 3 is the only format: a project names
-//! no format, reads the policy that `[policy]` names, and takes its phases
-//! from the policy (`docs/en/design/policy-language.md`). What format 2 had
-//! — the key `format`, `[phases]` in the manifest, the record v2, the
-//! stored view of the hash v2 — is an error that says how to move.
+//! What a project takes from its policy: it reads the policy that
+//! `[policy]` names, and takes its phases from it
+//! (`docs/en/design/policy-language.md`). A project without a policy has no
+//! phases.
 
 use std::fs;
 
@@ -132,95 +131,65 @@ fn rejected_with(project: &Project) -> Vec<String> {
 }
 
 #[test]
-fn phases_in_the_manifest_are_an_error_that_says_how_to_move() {
-    // Arrange
-    let project = project_with(&[root_with("leaf"), fiat("leaf", "the leaf")], None);
-    let path = project.dir.path().join("inka.toml");
-    let text = fs::read_to_string(&path).expect("the manifest reads");
-    fs::write(
-        &path,
-        format!("{text}\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n"),
-    )
-    .expect("the manifest writes");
-
-    // Act
-    let messages = rejected_with(&project);
-
-    // Assert
-    assert_eq!(messages.len(), 1, "{messages:?}");
-    assert!(
-        messages[0].ends_with(inka_core::manifest::PHASES_MOVED),
-        "{messages:?}"
-    );
-}
-
-#[test]
-fn a_named_format_is_an_error_whichever_it_is() {
-    for (format, said) in [
-        (1, inka_core::manifest::FORMAT_1_MOVED),
-        (2, inka_core::manifest::FORMAT_2_MOVED),
-        (3, inka_core::manifest::FORMAT_3_NAMED),
+fn a_manifest_with_a_table_or_a_key_it_does_not_have_is_refused() {
+    for (find, put, named) in [
+        (
+            "[values]",
+            "[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]",
+            "unknown field `phases`",
+        ),
+        (
+            "name = \"t\"\n",
+            "name = \"t\"\nformat = 2\n",
+            "unknown field `format`",
+        ),
     ] {
         // Arrange
         let project = project_with(&[root_with("leaf"), fiat("leaf", "the leaf")], None);
         let path = project.dir.path().join("inka.toml");
         let text = fs::read_to_string(&path).expect("the manifest reads");
-        fs::write(
-            &path,
-            text.replace(
-                "name = \"t\"\n",
-                &format!("name = \"t\"\nformat = {format}\n"),
-            ),
-        )
-        .expect("the manifest writes");
+        fs::write(&path, text.replace(find, put)).expect("the manifest writes");
 
         // Act
         let messages = rejected_with(&project);
 
-        // Assert: the project does not load, and the one error says what
-        // to do.
+        // Assert: the project does not load, and the one error names what
+        // the manifest does not have.
         assert_eq!(messages.len(), 1, "{messages:?}");
-        assert!(messages[0].contains(said), "{messages:?}");
+        assert!(messages[0].contains(named), "{messages:?}");
     }
 }
 
 #[test]
-fn check_says_that_a_stored_view_of_format_2_is_to_be_removed() {
-    // Arrange: a stored view of the hash v3, and the same view as format 2
-    // stored it, without `tags`, under the name of a hash: the hash v2 of
-    // its content is no longer computed.
+fn check_says_that_a_stored_view_without_tags_is_not_a_stored_view() {
+    // Arrange: a stored view, and the same view without `tags`, under the
+    // name of a hash.
     let mut project = project_with(&[root_with("leaf"), fiat("leaf", "the leaf")], None);
     let written = project.accept("alice", "leaf");
     let views = project.store().join(inka_core::records::VIEWS_DIR);
-    let of_v3 = inka_core::records::load_view(&project.store(), written.view_hash())
+    let stored = inka_core::records::load_view(&project.store(), written.view_hash())
         .expect("the view reads")
         .expect("the view is stored");
-    let of_v2 = inka_core::hash::StoredView {
-        tags: None,
-        ..of_v3
-    };
-    assert_eq!(
-        of_v2.view_hash(),
-        Err(inka_core::hash::StoredViewError::HashV2)
-    );
+    let mut without = serde_json::to_value(&stored).expect("the view serializes");
+    without
+        .as_object_mut()
+        .expect("an object")
+        .remove("tags")
+        .expect("a stored view has `tags`");
     let name = format!("{}.json", "5".repeat(64));
-    fs::write(
-        views.join(&name),
-        serde_json::to_string(&of_v2).expect("the view serializes"),
-    )
-    .expect("the view writes");
+    fs::write(views.join(&name), without.to_string()).expect("the view writes");
 
     // Act
     let found = inka_core::records::check(project.dir.path());
 
-    // Assert: the view of format 2 alone, by its file.
+    // Assert: that file alone.
     let messages: Vec<&str> = (found.errors.iter())
         .map(|error| error.message.as_str())
         .collect();
     assert_eq!(messages.len(), 1, "{messages:?}");
     assert!(messages[0].contains(&name), "{messages:?}");
     assert!(
-        messages[0].ends_with(inka_core::manifest::VIEW_V2_MOVED),
+        messages[0].contains("is not a stored local view: missing field `tags`"),
         "{messages:?}"
     );
 }
@@ -318,7 +287,7 @@ fn a_record_in_a_project_without_phases_names_no_phase() {
 }
 
 #[test]
-fn check_does_not_say_that_format_3_is_experimental() {
+fn check_warns_of_nothing_in_a_project_without_a_policy() {
     // Arrange
     let project = project_with(&[root_with("leaf"), fiat("leaf", "the leaf")], None);
 
@@ -328,7 +297,7 @@ fn check_does_not_say_that_format_3_is_experimental() {
         .expect("the project loads");
     let warnings = graph::check(&loaded).warnings;
 
-    // Assert: nothing is said of the format, the only one there is.
+    // Assert
     assert_eq!(warnings, []);
 }
 

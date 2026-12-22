@@ -120,8 +120,6 @@ fn the_name_defaults_to_the_directory_and_phases_are_declared_in_a_policy_to_be_
         manifest.contains("\n[policy]\n") && manifest.contains("\nfile = \"project.inkapolicy\"\n"),
         "{manifest}"
     );
-    assert!(!manifest.contains("[phases]"), "{manifest}");
-    assert!(!manifest.contains("format"), "{manifest}");
     assert_eq!(
         fs::read_to_string(project.join("project.inkapolicy")).expect("read the policy"),
         "// The phases of the project, in their order, and the phase it is in now.\n\

@@ -27,8 +27,8 @@
 //!
 //! The struct's fields are private and every way in validates, so a
 //! [`Record`] in hand is a well-formed record. What "well-formed" means is
-//! `spec.md` → *Records (v3)*, frozen by the golden vectors under
-//! `tests/golden/record/v3/`.
+//! `spec.md` → *Records*, frozen by the golden vectors under
+//! `tests/golden/record/`.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -703,10 +703,10 @@ impl<'de> Deserialize<'de> for Keys {
 }
 
 /// A record on a node read from its keys: its version on its own, and its
-/// fields only when the version is 3. A record of another version then says
-/// so — a record v2 with how to move the project — instead of failing on
-/// the first field this layout does not know. One without a version that
-/// can be read is left to the fields to refuse.
+/// fields only when the version is the one this inka reads. A line of
+/// another record version then says so, instead of failing on the first
+/// field this version does not have. One without a version that can be read
+/// is left to the fields to refuse.
 fn from_keys(Keys(keys): Keys) -> Result<Record, ReadError> {
     match Recorded::from_value(serde_json::Value::Object(keys))? {
         Recorded::Node(record) => Ok(record),
@@ -734,19 +734,6 @@ pub enum ReadError {
     Json(serde_json::Error),
     #[error(transparent)]
     Record(#[from] RecordError),
-}
-
-/// The version a record v2 names: what a line is recognised as one by, to be
-/// told how to move the project. Nothing else of the record v2 is read.
-const RECORD_V2: u64 = 2;
-
-/// What a record of the version `found`, which is not 3, is told.
-fn of_another_version(found: u64) -> String {
-    if found == RECORD_V2 {
-        crate::manifest::RECORD_V2_MOVED.to_owned()
-    } else {
-        format!("record version {found} is not read: this inka reads the record v3")
-    }
 }
 
 /// A record that breaks an invariant.
@@ -786,9 +773,9 @@ pub enum RecordError {
         "`key_id`, `sig` and `cert` are all present on a signed record and all `null` on an unsigned one"
     )]
     PartialSignature,
-    /// A record of another version than 3: a record v2 is told how to move
-    /// ([`crate::manifest::RECORD_V2_MOVED`]).
-    #[error("{}", of_another_version(*found))]
+    /// A line of another record version than the one this inka reads
+    /// ([`RECORD_VERSION`]).
+    #[error("record version {found} is not read: this inka reads record version {RECORD_VERSION}")]
     AnotherVersion { found: u64 },
     /// A record on a part of the policy where a record on a node is read.
     #[error("`{target}` is a part of the policy, not a node")]

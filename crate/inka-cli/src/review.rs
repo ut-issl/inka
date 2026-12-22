@@ -31,7 +31,7 @@
 //! uncoloured rendering loses nothing. Styling wraps text that has already
 //! been through [`sanitize`]; it is never read from a source file or a
 //! record. Descriptions are wrapped to the terminal by `textwrap`, and the
-//! guides that hang the children under `children:` are drawn by `termtree`.
+//! guides that hang the entries under their list are drawn by `termtree`.
 //!
 //! A target is the local view its acceptance binds to, and one thing more: the
 //! frame of each direct child says where that child stands — its status, and
@@ -1183,7 +1183,7 @@ fn write_shown(
 /// The narrowest a description is wrapped to, however small the terminal.
 const MIN_TEXT_WIDTH: usize = 20;
 
-/// The guides that hang each child under `children:`, the way a file
+/// The guides that hang each entry under its list, the way a file
 /// explorer draws a directory's entries.
 const GUIDES: GlyphPalette = GlyphPalette {
     middle_item: "├",
@@ -1524,8 +1524,7 @@ fn status_footer(node: &NodeData, width: usize) -> Vec<String> {
 ///
 /// A hold says what ends it wherever it is shown, also where the target is
 /// offered for a decision: neither an acceptance nor an edit ends a hold, and
-/// a reviewer about to record one should know. A decline of format 1 says
-/// so only in the row of a target the walk will not prompt on, as before.
+/// a reviewer about to record one should know.
 fn state_detail(state: &QueueState) -> Option<String> {
     match state {
         QueueState::NotAccepted => None,
@@ -2261,7 +2260,6 @@ fiat leaf {
         assert!(listed.contains("// raised at the review"), "{text}");
         assert!(listed.contains("doubt"), "{text}");
         assert!(listed.contains("the eclipse is too long"), "{text}");
-        assert!(!text.contains("children:"), "{text}");
     }
 
     #[test]

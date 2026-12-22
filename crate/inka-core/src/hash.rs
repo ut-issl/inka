@@ -104,16 +104,13 @@
 //! followed by the positions in it that its description refers to. Items are
 //! not read yet, so both are empty and the slot is the two counts `0`. It is
 //! framed now so that a node that refers to no item keeps its hash when items
-//! are read, and the v3 vectors stay valid.
+//! are read, and the golden vectors stay valid.
 //!
-//! The layout is named v3 in its domain tags, and is frozen by the golden
-//! vectors under `tests/golden/hash/v3/`. The v1 layout of format 1, which
-//! read no defeaters, and the v2 layout of format 2, which is v3 with domain
-//! tags of its own and without the tags and the items, are no longer
-//! computed, and their golden vectors under `tests/golden/hash/v1/` and
-//! `tests/golden/hash/v2/` stay as they were frozen. An incompatible change
-//! ships as a parallel layout with its own domain tags, so recorded
-//! acceptances never silently change meaning.
+//! The layout is frozen by the golden vectors under
+//! `tests/golden/hash/view/`: the domain tags are fixed strings of the
+//! preimage, and no byte of it changes, so recorded acceptances never
+//! silently change meaning. A change of the layout would be a major version
+//! of inka.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -528,12 +525,10 @@ impl<'a> LocalView<'a> {
             ),
             Discharge::Assertion => (Vec::new(), None, None),
         };
-        let tags = Some(
-            sorted_tags(&self.tags)
-                .into_iter()
-                .map(|tag| (*tag).to_owned())
-                .collect(),
-        );
+        let tags = sorted_tags(&self.tags)
+            .into_iter()
+            .map(|tag| (*tag).to_owned())
+            .collect();
         StoredView {
             kind: self.mode,
             description: normalize::description(self.description),
@@ -627,13 +622,8 @@ pub struct StoredView {
     #[cfg_attr(test, ts(optional))]
     pub evidence: Option<StoredEvidence>,
     /// The tags of the node without `#`, sorted bytewise: present even when
-    /// the node has no tags, since it is what says the view is not of the
-    /// hash v2. Absent on a view of the hash v2, which format 2 stored: such a
-    /// view is still read as what it is, to be reported
-    /// ([`crate::records::check`]), and its hash is no longer computed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
-    pub tags: Option<Vec<String>>,
+    /// the node has no tags.
+    pub tags: Vec<String>,
 }
 
 /// The reference of a bind whose evidence is not imported, as a
@@ -673,9 +663,6 @@ pub enum StoredViewError {
     InterfaceHash,
     #[error(transparent)]
     Digest(#[from] InvalidDigest),
-    /// A view without `tags`: one of the hash v2.
-    #[error("it has no `tags`: it is a view of the hash v2, which is no longer computed")]
-    HashV2,
 }
 
 impl StoredView {
@@ -686,10 +673,8 @@ impl StoredView {
     ///
     /// Returns a [`StoredViewError`] when the components are not those of a
     /// local view: an anchor no comment attaches to, supporters on a bind or
-    /// a fiat, an interface hash anywhere but on a bind, and no `tags`,
-    /// which is a view of the hash v2.
+    /// a fiat, and an interface hash anywhere but on a bind.
     pub fn view_hash(&self) -> Result<ViewHash, StoredViewError> {
-        let tags = self.tags.as_ref().ok_or(StoredViewError::HashV2)?;
         let mut comments = NodeComments::default();
         for (anchor, text) in &self.comments {
             if anchor == "block" {
@@ -739,7 +724,7 @@ impl StoredView {
         Ok(local
             .with_comments(&comments)
             .with_defeaters(stored_contracts(&self.defeaters))
-            .with_tags(tags.iter().map(String::as_str))
+            .with_tags(self.tags.iter().map(String::as_str))
             .view_hash())
     }
 }
@@ -764,8 +749,8 @@ pub enum LocalViewError {
     UndefinedChild { parent: String, child: String },
 }
 
-/// The domain tag separating the four kinds of hash, and this layout from
-/// those before it.
+/// The domain tag separating the four kinds of hash: a fixed string of the
+/// preimage, hashed byte for byte.
 fn domain_tag(mode: Mode) -> &'static str {
     match mode {
         Mode::Objective => "inka:objective:v3",
@@ -1020,7 +1005,7 @@ mod tests {
         let declared = LocalView::structure("parent", None, vec!["alpha", "beta"]).view_hash();
         let reordered = LocalView::structure("parent", None, vec!["beta", "alpha"]).view_hash();
 
-        // Assert: a `children:` list is filing, not contract content.
+        // Assert: a `supporters:` list is filing, not contract content.
         assert_eq!(declared, reordered);
     }
 
@@ -1418,7 +1403,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_view_holds_its_tags_sorted_and_one_without_the_key_is_of_the_hash_v2() {
+    fn a_stored_view_holds_its_tags_sorted_and_one_without_the_key_does_not_read() {
         // Arrange
         let tagged = LocalView::fiat("claim", None).with_tags(["zeta", "alpha"]);
         let untagged = LocalView::fiat("claim", None).with_tags([]);
@@ -1430,18 +1415,21 @@ mod tests {
             .map(|view| serde_json::to_value(view).expect("serializes"))
             .collect();
 
-        // Assert: the key is there, even empty. A view without it is one
-        // of v2, whose hash is no longer computed.
+        // Assert: the key is there, even empty, and a view without it is
+        // no stored view.
         assert_eq!(json[0]["tags"], serde_json::json!(["alpha", "zeta"]));
         assert_eq!(json[1]["tags"], serde_json::json!([]));
         for (view, local) in stored.iter().zip([&tagged, &untagged]) {
             assert_eq!(view.view_hash(), Ok(local.view_hash()));
         }
-        let of_v2 = StoredView {
-            tags: None,
-            ..untagged.stored()
-        };
-        assert_eq!(of_v2.view_hash(), Err(StoredViewError::HashV2));
+        let mut without = json[1].clone();
+        without.as_object_mut().expect("an object").remove("tags");
+        let error = serde_json::from_value::<StoredView>(without)
+            .expect_err("a view without `tags` should not read");
+        assert!(
+            error.to_string().contains("missing field `tags`"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -1470,16 +1458,16 @@ mod tests {
     fn the_layout_tells_a_supporter_from_a_defeater_and_every_kind_apart() {
         // Arrange: the same text everywhere, in each place the layout has for
         // it.
-        let v2 = |local: LocalView<'_>| local.view_hash();
+        let hash_of = |local: LocalView<'_>| local.view_hash();
         let hashes = [
-            v2(LocalView::objective("claim", None, ["entry"])),
-            v2(LocalView::objective("claim", None, [] as [&str; 0]).with_defeaters(["entry"])),
-            v2(LocalView::structure("claim", None, ["entry"])),
-            v2(LocalView::structure("claim", None, [] as [&str; 0]).with_defeaters(["entry"])),
-            v2(LocalView::fiat("claim", None)),
-            v2(LocalView::fiat("claim", None).with_defeaters(["entry"])),
-            v2(LocalView::bind("claim", None, INTERFACE)),
-            v2(LocalView::bind("claim", None, INTERFACE).with_defeaters(["entry"])),
+            hash_of(LocalView::objective("claim", None, ["entry"])),
+            hash_of(LocalView::objective("claim", None, [] as [&str; 0]).with_defeaters(["entry"])),
+            hash_of(LocalView::structure("claim", None, ["entry"])),
+            hash_of(LocalView::structure("claim", None, [] as [&str; 0]).with_defeaters(["entry"])),
+            hash_of(LocalView::fiat("claim", None)),
+            hash_of(LocalView::fiat("claim", None).with_defeaters(["entry"])),
+            hash_of(LocalView::bind("claim", None, INTERFACE)),
+            hash_of(LocalView::bind("claim", None, INTERFACE).with_defeaters(["entry"])),
         ];
 
         // Act

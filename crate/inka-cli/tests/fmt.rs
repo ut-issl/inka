@@ -117,29 +117,8 @@ fn the_fixtures_with_defeaters_are_formatted() {
 }
 
 #[test]
-fn fmt_refuses_children_naming_supporters_and_writes_nothing() {
-    // Arrange: a file that writes the list under its earlier name.
-    let source = "objective root {\n    ```\n    the root claim\n    ```\n    children: a\n}\n\n\
-                  fiat a {\n    ```\n    a\n    ```\n}\n";
-    let dir = project(&[("main.inka", source)]);
-
-    // Act & Assert: the file does not parse, which is said; nothing is
-    // rewritten.
-    inka()
-        .arg("fmt")
-        .arg(dir.path())
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains(
-            "`children:` is no longer read: write `supporters:`",
-        ));
-    assert_eq!(read(&dir, "main.inka"), source);
-}
-
-#[test]
-fn fmt_lays_defeaters_out_whatever_the_format_of_the_project() {
-    // Arrange: how the file is laid out does not depend on the format the
-    // project names.
+fn fmt_lays_defeaters_out() {
+    // Arrange
     let source = "fiat a {\ndefeaters: b, // why b\n c\nuntil: P1\n```\na\n```\n}\n";
     let dir = project(&[("main.inka", source)]);
 
@@ -303,7 +282,7 @@ fn fmt_gives_the_record_files_lf_line_endings_and_changes_nothing_else() {
         ("records/bob.jsonl", b"one\ntwo\n"),
         ("records/views/ab.json", b"{\r\n  \"a\": 1\r\n}\r\n"),
         ("records/notes.txt", b"notes\r\n"),
-        ("approvals/carol.jsonl", b"one\r\n"),
+        ("elsewhere/carol.jsonl", b"one\r\n"),
     ]);
     let read_back = |path: &str| fs::read(dir.path().join(path)).expect("read back");
 
@@ -333,7 +312,7 @@ fn fmt_gives_the_record_files_lf_line_endings_and_changes_nothing_else() {
     assert_eq!(read_back("records/views/ab.json"), b"{\n  \"a\": 1\n}\n");
     assert_eq!(read_back("records/bob.jsonl"), b"one\ntwo\n");
     assert_eq!(read_back("records/notes.txt"), b"notes\r\n");
-    assert_eq!(read_back("approvals/carol.jsonl"), b"one\r\n");
+    assert_eq!(read_back("elsewhere/carol.jsonl"), b"one\r\n");
     assert_eq!(read(&dir, "leaf.inka"), FORMATTED);
     inka()
         .current_dir(dir.path())

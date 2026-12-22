@@ -1,6 +1,6 @@
 //! Counting by the rules of a policy (`docs/en/design/policy-language.md` →
-//! Rules, Requirements, Filters, How rules combine): in a project of format
-//! 3 with a policy, the acceptances that count for a node must meet every
+//! Rules, Requirements, Filters, How rules combine): in a project
+//! with a policy, the acceptances that count for a node must meet every
 //! `accept` or `resolved` rule that applies to it, and blame names each rule
 //! that is not met.
 

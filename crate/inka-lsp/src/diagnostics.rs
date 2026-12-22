@@ -453,29 +453,25 @@ mod tests {
     }
 
     #[test]
-    fn children_is_an_error_on_the_keyword_naming_supporters() {
-        // Arrange: the earlier name of `supporters:`, which is no longer read.
-        let text = "objective root {\n  ```\n  ok\n  ```\n  children: leaf\n}\n\nfiat leaf {\n  ```\n  ok\n  ```\n}\n";
+    fn an_unknown_property_is_an_error_on_its_name() {
+        // Arrange
+        let text = "objective root {\n  ```\n  ok\n  ```\n  members: leaf\n}\n\nfiat leaf {\n  ```\n  ok\n  ```\n}\n";
         let temp = project_with(&[("argument/a.inka", text)]);
 
         // Act
         let found = analyze(temp.path(), &DiskText);
 
-        // Assert: an error over `children` on line 4, naming the property
-        // to write.
+        // Assert: an error over `members` on line 4.
         let path = temp.path().join("argument/a.inka");
         let diagnostics = found.get(&path).expect("findings on a.inka");
         let error = diagnostics
             .iter()
-            .find(|diagnostic| diagnostic.message.contains("children"))
-            .unwrap_or_else(|| panic!("an error on `children`: {diagnostics:?}"));
+            .find(|diagnostic| diagnostic.message.contains("members"))
+            .unwrap_or_else(|| panic!("an error on `members`: {diagnostics:?}"));
         assert_eq!(error.severity, Some(DiagnosticSeverity::ERROR));
-        assert_eq!(
-            error.message,
-            "`children:` is no longer read: write `supporters:`"
-        );
+        assert_eq!(error.message, "unknown property `members`");
         assert_eq!(error.range.start.line, 4);
         assert_eq!(error.range.start.character, 2);
-        assert_eq!(error.range.end.character, 10);
+        assert_eq!(error.range.end.character, 9);
     }
 }

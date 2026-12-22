@@ -2657,8 +2657,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temporary directory");
         fs::create_dir(dir.path().join("argument")).expect("the directory is created");
         fs::write(dir.path().join("argument/a.inka"), "a").expect("the file is written");
-        fs::create_dir(dir.path().join("approvals")).expect("the directory is created");
-        fs::write(dir.path().join("approvals/iwata.jsonl"), "{}\n").expect("the file is written");
+        fs::create_dir(dir.path().join("records")).expect("the directory is created");
+        fs::write(dir.path().join("records/iwata.jsonl"), "{}\n").expect("the file is written");
         dir
     }
 
@@ -2667,9 +2667,9 @@ mod tests {
         // Arrange: one reading of the record file and of its directory.
         let dir = tree();
         let tree = WorkingTree::new(dir.path());
-        let file = dir.path().join("approvals/iwata.jsonl");
+        let file = dir.path().join("records/iwata.jsonl");
         tree.read(&file).expect("the file reads");
-        tree.list(&dir.path().join("approvals"))
+        tree.list(&dir.path().join("records"))
             .expect("the directory lists");
         assert_eq!(tree.state().changed(), None);
 
@@ -2682,15 +2682,15 @@ mod tests {
         assert_eq!(tree.state().changed(), Some(file.as_path()));
         let other = WorkingTree::new(dir.path());
         other
-            .list(&dir.path().join("approvals"))
+            .list(&dir.path().join("records"))
             .expect("the directory lists");
-        fs::write(dir.path().join("approvals/aoki.jsonl"), "{}\n").expect("the file is written");
+        fs::write(dir.path().join("records/aoki.jsonl"), "{}\n").expect("the file is written");
         other
-            .list(&dir.path().join("approvals"))
+            .list(&dir.path().join("records"))
             .expect("the directory lists");
         assert_eq!(
             other.state().changed(),
-            Some(dir.path().join("approvals").as_path())
+            Some(dir.path().join("records").as_path())
         );
     }
 
@@ -2733,7 +2733,7 @@ mod tests {
         // Arrange
         let dir = tree();
         let values = dir.path().join("argument/a.inka");
-        let record = dir.path().join("approvals/iwata.jsonl");
+        let record = dir.path().join("records/iwata.jsonl");
         let storage = WorkingTree::new(dir.path());
 
         // Act: the file reads otherwise after the pin, and is put back
@@ -2810,7 +2810,7 @@ mod tests {
         // Arrange
         let storage = InMemory::new();
         let values = Path::new("project/argument/a.inka");
-        let record = Path::new("project/approvals/iwata.jsonl");
+        let record = Path::new("project/records/iwata.jsonl");
         storage.put(values, "a");
         storage.put(record, "{}\n");
 
@@ -2852,7 +2852,7 @@ mod tests {
         let dir = tree();
         let argument = dir.path().join("argument");
         let added = argument.join("b.inka");
-        let record = dir.path().join("approvals/iwata.jsonl");
+        let record = dir.path().join("records/iwata.jsonl");
         let storage = WorkingTree::new(dir.path());
 
         // Act: the directory lists otherwise after the pin, and is put back
@@ -2879,7 +2879,7 @@ mod tests {
         let storage = InMemory::new();
         let argument = Path::new("project/argument");
         let added = argument.join("b.inka");
-        let record = Path::new("project/approvals/iwata.jsonl");
+        let record = Path::new("project/records/iwata.jsonl");
         storage.put(argument.join("a.inka"), "a");
         storage.put(record, "{}\n");
 
@@ -2906,8 +2906,8 @@ mod tests {
         // operation writes through the same storage after the pin is not
         // taken into the pinned state.
         let memory = InMemory::new();
-        let record = Path::new("project/approvals/iwata.jsonl");
-        let other = Path::new("project/approvals/sato.jsonl");
+        let record = Path::new("project/records/iwata.jsonl");
+        let other = Path::new("project/records/sato.jsonl");
         memory.put(record, "{}\n");
         memory.put(other, "{}\n");
         memory.read(record).expect("the file reads");
@@ -2976,11 +2976,11 @@ mod tests {
             entries,
             [
                 Entry {
-                    path: dir.path().join("approvals"),
+                    path: dir.path().join("argument"),
                     kind: EntryKind::Directory,
                 },
                 Entry {
-                    path: dir.path().join("argument"),
+                    path: dir.path().join("records"),
                     kind: EntryKind::Directory,
                 },
             ]
@@ -2996,10 +2996,10 @@ mod tests {
         // Arrange
         let dir = tree();
         let storage = WorkingTree::new(dir.path());
-        let record = dir.path().join("approvals/iwata.jsonl");
+        let record = dir.path().join("records/iwata.jsonl");
         storage.read(&record).expect("the file reads");
         storage
-            .list(&dir.path().join("approvals"))
+            .list(&dir.path().join("records"))
             .expect("the directory lists");
 
         // Act
@@ -3010,7 +3010,7 @@ mod tests {
         assert_eq!(fs::read(&record).expect("the file reads"), b"{}\n{}\n");
         assert_eq!(
             DiskText
-                .list(&dir.path().join("approvals"))
+                .list(&dir.path().join("records"))
                 .expect("the directory lists")
                 .len(),
             1,
@@ -3038,7 +3038,7 @@ mod tests {
         // Arrange: the directory is listed, then a write adds a file to it.
         let dir = tree();
         let storage = WorkingTree::new(dir.path());
-        let acceptances = dir.path().join("approvals");
+        let acceptances = dir.path().join("records");
         storage.list(&acceptances).expect("the directory lists");
         let first = acceptances.join("suzuki.jsonl");
         storage
@@ -3059,7 +3059,7 @@ mod tests {
         let dir = tree();
         let storage = WorkingTree::new(dir.path());
         let argument = dir.path().join("argument/a.inka");
-        let record = dir.path().join("approvals/iwata.jsonl");
+        let record = dir.path().join("records/iwata.jsonl");
         storage.read(&argument).expect("the file reads");
         storage.read(&record).expect("the file reads");
         let state = storage.state();
@@ -3082,7 +3082,7 @@ mod tests {
         // Arrange
         let dir = tree();
         let storage = WorkingTree::new(dir.path());
-        let acceptances = dir.path().join("approvals");
+        let acceptances = dir.path().join("records");
         let record = acceptances.join("iwata.jsonl");
         storage.list(&acceptances).expect("the directory lists");
         storage.read(&record).expect("the file reads");
@@ -3113,10 +3113,7 @@ mod tests {
         let before = contents(dir.path());
 
         // Act
-        let result = storage.write(
-            &state,
-            &write(&dir.path().join("approvals/iwata.jsonl"), ""),
-        );
+        let result = storage.write(&state, &write(&dir.path().join("records/iwata.jsonl"), ""));
 
         // Assert
         assert!(
@@ -3130,7 +3127,7 @@ mod tests {
     fn a_file_or_directory_that_appears_where_none_was_found_stops_the_write() {
         // Arrange: neither the file nor the directory existed when read.
         let dir = tree();
-        let record = dir.path().join("approvals/suzuki.jsonl");
+        let record = dir.path().join("records/suzuki.jsonl");
         let views = dir.path().join("views");
         let file_storage = WorkingTree::new(dir.path());
         file_storage.read(&record).expect_err("no such file");
@@ -3142,7 +3139,7 @@ mod tests {
         let directory_state = directory_storage.state();
         fs::write(&record, "{}\n").expect("the file appears");
         fs::create_dir(&views).expect("the directory appears");
-        let target = dir.path().join("approvals/iwata.jsonl");
+        let target = dir.path().join("records/iwata.jsonl");
 
         // Act
         let file_result = file_storage.write(&file_state, &write(&target, ""));
@@ -3166,7 +3163,7 @@ mod tests {
         let dir = tree();
         let storage = WorkingTree::new(dir.path());
         let argument = dir.path().join("argument/a.inka");
-        let record = dir.path().join("approvals/iwata.jsonl");
+        let record = dir.path().join("records/iwata.jsonl");
         storage.read(&argument).expect("the file reads");
         fs::write(&argument, "b").expect("the file is edited");
         storage.read(&argument).expect("the file reads");
@@ -3189,7 +3186,7 @@ mod tests {
         // Arrange
         let dir = tree();
         let storage = WorkingTree::new(dir.path());
-        let acceptances = dir.path().join("approvals");
+        let acceptances = dir.path().join("records");
         let record = acceptances.join("iwata.jsonl");
         let theirs = acceptances.join("suzuki.jsonl");
         storage.list(&acceptances).expect("the directory lists");
@@ -3214,7 +3211,7 @@ mod tests {
         // Arrange
         let dir = tree();
         let storage = WorkingTree::new(dir.path());
-        let acceptances = dir.path().join("approvals");
+        let acceptances = dir.path().join("records");
         let record = acceptances.join("iwata.jsonl");
         for _ in 0..2 {
             storage.read(&record).expect("the file reads");
@@ -3237,18 +3234,18 @@ mod tests {
         // Arrange: the directory is listed; this storage then adds one file
         // to it, and another writer adds a second before the write is over.
         let storage = InMemory::new();
-        let acceptances = Path::new("p/approvals");
-        storage.put("p/approvals/iwata.jsonl", "{}\n");
+        let acceptances = Path::new("p/records");
+        storage.put("p/records/iwata.jsonl", "{}\n");
         storage.list(acceptances).expect("the directory lists");
         let mut state = storage.state();
         let files = Files(BTreeMap::from([
-            (PathBuf::from("p/approvals/iwata.jsonl"), b"{}\n".to_vec()),
-            (PathBuf::from("p/approvals/sato.jsonl"), b"{}\n".to_vec()),
-            (PathBuf::from("p/approvals/suzuki.jsonl"), b"{}\n".to_vec()),
+            (PathBuf::from("p/records/iwata.jsonl"), b"{}\n".to_vec()),
+            (PathBuf::from("p/records/sato.jsonl"), b"{}\n".to_vec()),
+            (PathBuf::from("p/records/suzuki.jsonl"), b"{}\n".to_vec()),
         ]));
 
         // Act
-        state.wrote(&write(Path::new("p/approvals/sato.jsonl"), "{}\n"), &files);
+        state.wrote(&write(Path::new("p/records/sato.jsonl"), "{}\n"), &files);
 
         // Assert: the state is of no further use.
         assert_eq!(state.first_change(&files), Some(acceptances.to_owned()));
@@ -3280,8 +3277,8 @@ mod tests {
         // Arrange
         let dir = tree();
         let storage = WorkingTree::new(dir.path());
-        let record = dir.path().join("approvals/iwata.jsonl");
-        let sibling = dir.path().join("approvals/.iwata.jsonl.inka-tmp");
+        let record = dir.path().join("records/iwata.jsonl");
+        let sibling = dir.path().join("records/.iwata.jsonl.inka-tmp");
         fs::write(&sibling, "someone else's").expect("the sibling is written");
 
         // Act
@@ -3294,7 +3291,7 @@ mod tests {
             fs::read(&sibling).expect("the file reads"),
             b"someone else's"
         );
-        let left: Vec<_> = fs::read_dir(dir.path().join("approvals"))
+        let left: Vec<_> = fs::read_dir(dir.path().join("records"))
             .expect("the directory lists")
             .collect();
         assert_eq!(left.len(), 2, "{left:?}");
@@ -3304,8 +3301,8 @@ mod tests {
     fn a_staging_name_that_is_taken_is_passed_over_for_the_next() {
         // Arrange: the first candidate exists, the second does not.
         let dir = tree();
-        let taken = dir.path().join("approvals/.iwata.jsonl.1-0.inka-tmp");
-        let free = dir.path().join("approvals/.iwata.jsonl.1-1.inka-tmp");
+        let taken = dir.path().join("records/.iwata.jsonl.1-0.inka-tmp");
+        let free = dir.path().join("records/.iwata.jsonl.1-1.inka-tmp");
         fs::write(&taken, "kept").expect("the file is written");
 
         // Act
@@ -3326,8 +3323,8 @@ mod tests {
     #[test]
     fn the_staging_names_of_one_file_are_all_different_and_beside_it() {
         // Arrange: an ordinary name, and one as long as a name may be.
-        let record = Path::new("p/approvals/iwata.jsonl");
-        let longest = Path::new("p/approvals").join("a".repeat(249) + ".jsonl");
+        let record = Path::new("p/records/iwata.jsonl");
+        let longest = Path::new("p/records").join("a".repeat(249) + ".jsonl");
 
         // Act
         let names: Vec<PathBuf> = staging_candidates(record).take(3).collect();
@@ -3353,10 +3350,7 @@ mod tests {
         // tests run on. Unix only: on Windows the whole path has a limit
         // that a temporary directory and such a name exceed together.
         let dir = tree();
-        let record = dir
-            .path()
-            .join("approvals")
-            .join("a".repeat(249) + ".jsonl");
+        let record = dir.path().join("records").join("a".repeat(249) + ".jsonl");
         let storage = WorkingTree::new(dir.path());
 
         // Act
@@ -3409,7 +3403,7 @@ mod tests {
         // listing and gone, renamed into place, for the second.
         let dir = tree();
         let storage = WorkingTree::new(dir.path());
-        let acceptances = dir.path().join("approvals");
+        let acceptances = dir.path().join("records");
         let record = acceptances.join("iwata.jsonl");
         let (staged, _) = stage(&record).expect("a staging file creates");
         let first = storage.list(&acceptances).expect("the directory lists");
@@ -3432,7 +3426,7 @@ mod tests {
 
         // Arrange: a record only its owner may read.
         let dir = tree();
-        let record = dir.path().join("approvals/iwata.jsonl");
+        let record = dir.path().join("records/iwata.jsonl");
         fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).expect("the mode sets");
         let mode = |path: &Path| {
             let metadata = fs::metadata(path).expect("the file is there");
@@ -3492,7 +3486,7 @@ mod tests {
         // Arrange: a record in a group of the user's other than the one a
         // new file of the user's gets.
         let dir = tree();
-        let record = dir.path().join("approvals/iwata.jsonl");
+        let record = dir.path().join("records/iwata.jsonl");
         let Some(group) = another_group_of_mine(&record) else {
             // A user in one group alone cannot put a file in another.
             return without_a_second_group();
@@ -3520,7 +3514,7 @@ mod tests {
         // Arrange: a record in another group, which the staging file is
         // refused.
         let dir = tree();
-        let record = dir.path().join("approvals/iwata.jsonl");
+        let record = dir.path().join("records/iwata.jsonl");
         let before = fs::read(&record).expect("the file reads");
         let Some(group) = another_group_of_mine(&record) else {
             return without_a_second_group();
@@ -3556,7 +3550,7 @@ mod tests {
 
         // Arrange
         let dir = tree();
-        let record = dir.path().join("approvals/iwata.jsonl");
+        let record = dir.path().join("records/iwata.jsonl");
         fs::set_permissions(&record, fs::Permissions::from_mode(0o664)).expect("the mode sets");
 
         // Act
@@ -3572,8 +3566,8 @@ mod tests {
     fn a_record_that_is_a_link_to_a_file_not_there_yet_is_created_through_the_link() {
         // Arrange
         let dir = tree();
-        let link = dir.path().join("approvals/suzuki.jsonl");
-        let target = dir.path().join("approvals/suzuki.records");
+        let link = dir.path().join("records/suzuki.jsonl");
+        let target = dir.path().join("records/suzuki.records");
         std::os::unix::fs::symlink("suzuki.records", &link).expect("the link is made");
         let storage = WorkingTree::new(dir.path());
         storage.read(&link).expect_err("the link leads nowhere yet");
@@ -3597,7 +3591,7 @@ mod tests {
     fn a_record_that_is_a_link_to_an_existing_file_is_written_through_the_link() {
         // Arrange
         let dir = tree();
-        let link = dir.path().join("approvals/suzuki.jsonl");
+        let link = dir.path().join("records/suzuki.jsonl");
         std::os::unix::fs::symlink("iwata.jsonl", &link).expect("the link is made");
         let storage = WorkingTree::new(dir.path());
 
@@ -3607,7 +3601,7 @@ mod tests {
         // Assert
         result.expect("nothing changed");
         assert_eq!(
-            fs::read(dir.path().join("approvals/iwata.jsonl")).expect("the file reads"),
+            fs::read(dir.path().join("records/iwata.jsonl")).expect("the file reads"),
             b"{}\n{}\n"
         );
         assert!(
@@ -3624,7 +3618,7 @@ mod tests {
 
         // Arrange: a read-only record in a directory that can be written.
         let dir = tree();
-        let record = dir.path().join("approvals/iwata.jsonl");
+        let record = dir.path().join("records/iwata.jsonl");
         fs::set_permissions(&record, fs::Permissions::from_mode(0o444)).expect("the mode sets");
         if fs::OpenOptions::new().append(true).open(&record).is_ok() {
             // Whoever runs this may write anything, as root may: there is
@@ -3632,7 +3626,7 @@ mod tests {
             return;
         }
         let storage = WorkingTree::new(dir.path());
-        let fresh = dir.path().join("approvals/suzuki.jsonl");
+        let fresh = dir.path().join("records/suzuki.jsonl");
 
         // Act
         let refused = storage.write(&storage.state(), &write(&record, "{}\n{}\n"));
@@ -3648,7 +3642,7 @@ mod tests {
             "{refused:?}"
         );
         assert_eq!(fs::read(&record).expect("the file reads"), b"{}\n");
-        let left: Vec<_> = fs::read_dir(dir.path().join("approvals"))
+        let left: Vec<_> = fs::read_dir(dir.path().join("records"))
             .expect("the directory lists")
             .collect();
         created.expect("a file that is not there yet is created");
@@ -3663,7 +3657,7 @@ mod tests {
         storage.patience = Duration::from_millis(50);
         let lock = dir.path().join(LOCK_FILE);
         let held = Lock::acquire(lock.clone(), Duration::ZERO).expect("the lock is free");
-        let record = dir.path().join("approvals/iwata.jsonl");
+        let record = dir.path().join("records/iwata.jsonl");
 
         // Act
         let refused = storage.write(&storage.state(), &write(&record, ""));
@@ -3689,7 +3683,7 @@ mod tests {
         let storage = WorkingTree::new(dir.path());
         let lock = dir.path().join(LOCK_FILE);
         fs::write(&lock, "").expect("the lock file is left");
-        let record = dir.path().join("approvals/iwata.jsonl");
+        let record = dir.path().join("records/iwata.jsonl");
 
         // Act
         let result = storage.write(&storage.state(), &write(&record, ""));
@@ -3706,7 +3700,7 @@ mod tests {
         let dir = tree();
         let storage = WorkingTree::new(dir.path());
         storage.list(dir.path()).expect("the directory lists");
-        let record = dir.path().join("approvals/iwata.jsonl");
+        let record = dir.path().join("records/iwata.jsonl");
         storage
             .write(&storage.state(), &write(&record, ""))
             .expect("nothing changed");
@@ -3723,7 +3717,7 @@ mod tests {
     fn concurrent_writers_that_read_the_same_state_do_not_both_write() {
         // Arrange: every writer reads the record file before any writes.
         let dir = tree();
-        let record = dir.path().join("approvals/iwata.jsonl");
+        let record = dir.path().join("records/iwata.jsonl");
         let writers: Vec<WorkingTree> = (0..8)
             .map(|_| {
                 let storage = WorkingTree::new(dir.path());
@@ -3785,7 +3779,7 @@ mod tests {
 
         // Act
         let entries = storage.list(Path::new("p/argument"));
-        let missing = storage.list(Path::new("p/approvals"));
+        let missing = storage.list(Path::new("p/records"));
 
         // Assert
         assert_eq!(
@@ -3811,23 +3805,23 @@ mod tests {
     fn the_in_memory_storage_refuses_a_write_after_a_change_and_writes_nothing() {
         // Arrange
         let storage = InMemory::new();
-        storage.put("p/approvals/iwata.jsonl", "{}\n");
+        storage.put("p/records/iwata.jsonl", "{}\n");
         storage
-            .list(Path::new("p/approvals"))
+            .list(Path::new("p/records"))
             .expect("the directory lists");
         let state = storage.state();
-        storage.put("p/approvals/suzuki.jsonl", "{}\n");
+        storage.put("p/records/suzuki.jsonl", "{}\n");
 
         // Act
-        let result = storage.write(&state, &write(Path::new("p/approvals/iwata.jsonl"), ""));
+        let result = storage.write(&state, &write(Path::new("p/records/iwata.jsonl"), ""));
 
         // Assert
         assert!(
-            matches!(&result, Err(WriteError::Changed { path }) if path == Path::new("p/approvals")),
+            matches!(&result, Err(WriteError::Changed { path }) if path == Path::new("p/records")),
             "{result:?}"
         );
         assert_eq!(
-            storage.get(Path::new("p/approvals/iwata.jsonl")),
+            storage.get(Path::new("p/records/iwata.jsonl")),
             Some(b"{}\n".to_vec())
         );
     }

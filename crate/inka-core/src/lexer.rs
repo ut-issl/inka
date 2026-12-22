@@ -449,7 +449,7 @@ mod tests {
     }
     #[test]
     fn lexes_block_header_and_punctuation() {
-        let tokens = lex("objective root #critical { children: child-a, child-b }")
+        let tokens = lex("objective root #critical { supporters: child-a, child-b }")
             .expect("input should lex successfully");
 
         assert_eq!(
@@ -459,7 +459,7 @@ mod tests {
                 &TokenKind::Ident("root".to_owned()),
                 &TokenKind::Tag("critical".to_owned()),
                 &TokenKind::LeftBrace,
-                &TokenKind::Ident("children".to_owned()),
+                &TokenKind::Ident("supporters".to_owned()),
                 &TokenKind::Colon,
                 &TokenKind::Ident("child-a".to_owned()),
                 &TokenKind::Comma,
@@ -497,7 +497,7 @@ mod tests {
         let tokens = lex(r"
 // leading comment
 objective root { // opening comment
-    children: child //   indented  text
+    supporters: child //   indented  text
 }
 ")
         .expect("input should lex successfully");
@@ -510,7 +510,7 @@ objective root { // opening comment
                 &TokenKind::Ident("root".to_owned()),
                 &TokenKind::LeftBrace,
                 &comment("opening comment", true, false),
-                &TokenKind::Ident("children".to_owned()),
+                &TokenKind::Ident("supporters".to_owned()),
                 &TokenKind::Colon,
                 &TokenKind::Ident("child".to_owned()),
                 &comment("  indented  text", true, false),
