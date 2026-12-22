@@ -8,7 +8,8 @@ mod support;
 use inka_core::graph::Side;
 use inka_core::identity::{self, Device, Issuers, Provider, SignatureError};
 use inka_core::record::Target;
-use inka_core::record::v2::{Frontend, Label, RecordFields, approver_name};
+use inka_core::record::v2::{Frontend, Label, approver_name};
+use inka_core::record::v3::NodeFields;
 use inka_core::view::Mode;
 use inka_issuer::provider::Account;
 use inka_issuer::service::handle;
@@ -136,8 +137,8 @@ fn issuers() -> Issuers {
     Issuers::parse(&file).expect("the issuer key line parses as inka-core reads it")
 }
 
-fn fields(approver: &str, timestamp: &str) -> RecordFields {
-    RecordFields {
+fn fields(reviewer: &str, timestamp: &str) -> NodeFields {
+    NodeFields {
         target: Target::new(Mode::Fiat, "mass_margin").expect("a valid target"),
         view_hash: "sha256:46cfe84b61664b78e7a65838113d1969e348a105508d33931c5aacf59dcbff29"
             .parse()
@@ -148,9 +149,9 @@ fn fields(approver: &str, timestamp: &str) -> RecordFields {
         re: None,
         ancestors: vec![["root".to_owned(), "mass_margin".to_owned()]],
         tags: Vec::new(),
-        approver: approver.to_owned(),
+        reviewer: reviewer.to_owned(),
         timestamp: timestamp.parse().expect("a valid timestamp"),
-        phase: "M3".to_owned(),
+        phase: Some("M3".to_owned()),
         until: None,
         policy_hash: None,
         frontend: Frontend::Review,
