@@ -363,10 +363,11 @@ jobs:
       # only ever grows. A change of a layout is a major version of inka, and
       # never an edit of a recorded vector.
       #
-      # The vectors are every file of the directories below but their
-      # README.md, which describes them. A rename is compared as a deletion
-      # and an addition, so that a vector moved or renamed fails as one that
-      # is deleted does.
+      # The vectors are every file under tests/golden but the README.md
+      # files, which describe them, and each is in one of the directories
+      # below: a file anywhere else fails the check. A rename is compared as a
+      # deletion and an addition, so that a vector moved or renamed fails as
+      # one that is deleted does.
       - name: Verify no recorded vector was changed
         env:
           BASE_SHA: >-
@@ -398,8 +399,11 @@ jobs:
             echo 'No base commit to compare against; nothing to verify.'
             exit 0
           fi
+          # All of tests/golden is compared, and not the directories of the
+          # list alone: a directory taken out of the list in the change that
+          # renames or removes it is compared all the same.
           touched=$(git diff --no-renames --name-status --diff-filter=MDT \
-            "${BASE_SHA}" HEAD -- "${vectors[@]}" \
+            "${BASE_SHA}" HEAD -- tests/golden \
             ':(exclude,glob)tests/golden/**/README.md')
           if [ -n "${touched}" ]; then
             echo "::error title=Golden vectors::The golden vectors are\
