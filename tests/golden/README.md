@@ -22,7 +22,7 @@ edited, renamed, or removed.
 ```text
 hash/view/              // view hashes (`spec.md` → Hashing)
 hash/test-evidence-v1/  // interface hashes of test evidence v1 (`test-evidence.md`)
-record/version-3/              // records of record version 3 (`spec.md` → Records)
+record/version-3/       // records of record version 3 (`spec.md` → Records)
 policy/canonical/       // the canonical form and the hashes of a policy (`policy-language.md`)
 ```
 
@@ -32,8 +32,10 @@ escape rather than as a literal, so a well-meaning formatter cannot quietly
 change what is being frozen.
 
 A directory of vectors that is added is added to the list of the check in
-CI, which fails while a file under `tests/golden` is in no directory it
-protects.
+CI, which fails while a file under `tests/golden` is in no directory of the
+list. The list says where a vector may be; it does not say what is compared:
+the check compares everything under `tests/golden`, so a directory taken out
+of the list is still held to what it was.
 
 ## When a vector fails
 
