@@ -32,10 +32,11 @@ escape rather than as a literal, so a well-meaning formatter cannot quietly
 change what is being frozen.
 
 A directory of vectors that is added is added to the list of the check in
-CI, which fails while a file under `tests/golden` is in no directory of the
-list. The list says where a vector may be; it does not say what is compared:
-the check compares everything under `tests/golden`, so a directory taken out
-of the list is still held to what it was.
+CI, which fails while a file under `tests/golden` other than a `README.md` is
+in no directory of the list. The list says where a vector may be; it does not
+say what is compared: the check compares everything under `tests/golden` but
+the `README.md` files, so a directory taken out of the list is still held to
+what it was.
 
 ## When a vector fails
 
