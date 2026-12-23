@@ -52,6 +52,7 @@ function stored(description: string): StoredView {
     supporters: [],
     defeaters: [],
     interface_hash: null,
+    tags: [],
   }
 }
 

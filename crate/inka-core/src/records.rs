@@ -16,8 +16,7 @@
 //! fails with the file and the line,
 //! never a skip, since a silently dropped
 //! record would change what the argument appears to have agreed without
-//! anyone noticing. A v1 line is such a line, refused by its version, as is
-//! a v2 line, which is told how to move the project, and so
+//! anyone noticing. A line of another record version is such a line, and so
 //! is a signed record whose signature does not verify under the issuer keys
 //! the caller trusts ([`Issuers`]): every signed record loaded is verified,
 //! and carries who signed it ([`node::Record::signer`]). Two
@@ -682,8 +681,8 @@ pub struct PlacedLine {
 /// Returns [`StoreError::Read`] when the directory or a file in it cannot be
 /// read, [`StoreError::MalformedLine`] when a line is not a well-formed
 /// record — a blank line, an unknown or missing field, a release without
-/// `re`, a record of another version, which the error names, a record v2
-/// among them — [`StoreError::ReviewerMismatch`] when a record names an
+/// `re`, a record of another record version, which the error names —
+/// [`StoreError::ReviewerMismatch`] when a record names an
 /// approver other than the one whose file it sits in, and
 /// [`StoreError::Unverified`] when a signed record does not verify under
 /// `issuers`.
@@ -1303,8 +1302,7 @@ fn parse_view(path: &Path, text: &str) -> Result<StoredView, StoreError> {
 /// `project_dir`, without reading any record.
 ///
 /// A stored view whose content does not hash to its name, or that is not a
-/// stored view at all, is an error naming the file, and so is a stored view
-/// of the hash v2, which no record names any more; so is a stored version
+/// stored view at all, is an error naming the file; so is a stored version
 /// of the policy whose text does not hash to its name. For one that does with LF line endings, `HEAD` is read, to say
 /// whether `inka fmt` repairs it.
 #[must_use]
@@ -1406,10 +1404,6 @@ fn check_view(path: &Path) -> Result<(), String> {
         .map_err(|error| format!("cannot be read: {error}"))?;
     let view: StoredView = serde_json::from_str(&text)
         .map_err(|error| format!("is not a stored local view: {error}"))?;
-    if view.tags.is_none() {
-        // A view of the hash v2: no record names it.
-        return Err(crate::manifest::VIEW_V2_MOVED.to_owned());
-    }
     let hash = view
         .view_hash()
         .map_err(|error| format!("is not a stored local view: {error}"))?;
@@ -1546,7 +1540,7 @@ mod tests {
         put("records/views/old/cd.json", "{\r\n}\r\n");
         put("records/notes.txt", "notes\r\n");
         put("records/drafts/carol.jsonl", "one\r\n");
-        put("approvals/dave.jsonl", "one\r\n");
+        put("elsewhere/dave.jsonl", "one\r\n");
 
         // Act
         let found = with_crlf(Path::new("project"), &storage).expect("it reads");

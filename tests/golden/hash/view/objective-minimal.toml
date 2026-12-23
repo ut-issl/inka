@@ -1,4 +1,4 @@
-# The smallest objective: one supporter, no tags. Under v3 the list of tags
+# The smallest objective: one supporter, no tags. The list of tags
 # is framed even though it is empty, and so are the item table and the
 # positions after it, which a node that refers to no item has empty; so is
 # the list of defeater entries.

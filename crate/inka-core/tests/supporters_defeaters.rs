@@ -1,16 +1,15 @@
 //! `supporters:` and `defeaters:` end to end, from a project directory.
 //!
 //! The unit tests beside the parser, the formatter and the graph fix each
-//! piece. These fix what a project sees: `children:` is an error that names
-//! `supporters:`, `defeaters:` is read on every mode, and the edges of both
-//! lists reach the view.
+//! piece. These fix what a project sees: `defeaters:` is read on every
+//! mode, and the edges of both lists reach the view.
 
 use std::fs;
 use std::path::Path;
 
 use inka_core::argument::{RejectionCause, load_argument};
 use inka_core::graph::{self, EdgeKind, Graph, Side};
-use inka_core::project::{LoadError, Project, load_project};
+use inka_core::project::{Project, load_project};
 
 /// A project whose argument is `argument`, with the phases `M1`, `M2` in
 /// its policy.
@@ -75,32 +74,6 @@ fiat thermal {
     ```
 }
 ";
-
-#[test]
-fn children_is_an_error_naming_supporters() {
-    // Arrange: the argument with `children:`, the earlier name of the list.
-    let with_children = WITH_SUPPORTERS.replace("supporters:", "children:");
-    assert_ne!(with_children, WITH_SUPPORTERS);
-    let dir = project(&with_children);
-
-    // Act
-    let outcome = load_project(dir.path());
-
-    // Assert: the project does not load; each list is an error that names
-    // the property to write, at the keyword.
-    let Err(LoadError::Invalid { errors, .. }) = outcome.result else {
-        panic!("the project does not load");
-    };
-    let named: Vec<&str> = errors
-        .iter()
-        .map(|error| error.message.as_str())
-        .filter(|message| message.contains("children"))
-        .collect();
-    assert_eq!(
-        named, ["`children:` is no longer read: write `supporters:`"; 2],
-        "{errors:?}"
-    );
-}
 
 #[test]
 fn supporters_checks_clean() {

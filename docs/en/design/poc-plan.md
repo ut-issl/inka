@@ -8,9 +8,8 @@ The smallest implementation with which one person can experience the inka
 system end to end.
 Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/design/poc-plan/).
 
-**Delivered.** The PoC was built under format 1, which format 2 replaced (#406, made the only format by #432).
-This page describes the PoC in the terms of format 2 and says where format 1 differed, as history. The current
-design is in the [specification](spec.md) and the [command line](cli.md).
+**Delivered.** This page describes the PoC in the terms of the current design, which is in the
+[specification](spec.md) and the [command line](cli.md).
 
 ## Goal
 
@@ -45,22 +44,19 @@ Step 5 is the proof of concept for bind (machine truth / human validity).
 - **Hashing**: normalization + the four view-hash kinds (objective / structure /
   bind / fiat). The bind hash uses
   the evidence interface hash with an empty assumption slot. A minimal
-  golden-vector set freezes the layout before real records are written. Format 2
-  replaced this hash with the hash v2, whose local view holds the direct
-  defeaters (#411).
+  golden-vector set freezes the layout before real records are written. The
+  local view holds the direct defeaters (#411).
 - **Records**: a schema with `sig` left empty; jsonl read/write; the
-  canonical-signing-bytes function (no signing yet). In format 1 these were
-  the v1 records under `approvals/`; format 2 writes record v2 under
-  `records/` (#412).
+  canonical-signing-bytes function (no signing yet). The records are
+  written under `records/` (#412).
 - **`inka review` (CLI, no TUI)**: queue of targets in five groups: not
   accepted, changed since accepted, accepted by others, on hold, and blocked;
   a per-target decision under `--as <reviewer>`,
   interactively or by a flag on a single target; append-only record writing.
-  The queue and eval share one validity function. Format 1 had two labels,
-  approve and decline (comment required); format 2 has `accept`, `resolved`,
-  `hold`, `abstain`, `release` and `dismiss` (#424).
+  The queue and eval share one validity function. The labels are `accept`,
+  `resolved`, `hold`, `abstain`, `release` and `dismiss` (#424).
 - **Policy**: built-in default only — every target needs `any(1)`. No policy
-  language. An objection blocks: in format 1 a decline vetoed; in format 2 a
+  language. An objection blocks: a
   hold stays in force until a release ends it (#416).
 - **`inka eval`**: established fixpoint (each objective requires its own
   acceptance); detection of acceptances changed since accepted; the block of
@@ -68,8 +64,8 @@ Step 5 is the proof of concept for bind (machine truth / human validity).
   order (acceptances given after the deadline do not count either); blame
   output with per-cause reasons; non-zero exit when not clean.
 - **Test evidence provider**: `test: "<test-id>"`; receive evidence JSON produced by source
-  repositories and delivered through capsula, and evaluate imported evidence offline. Migrate and
-  retire `ci:`. The [test evidence contracts](test-evidence.md) define the responsibility boundary.
+  repositories and delivered through capsula, and evaluate imported evidence offline. The
+  [test evidence contracts](test-evidence.md) define the responsibility boundary.
 
 ## Explicitly out of scope
 
@@ -90,7 +86,7 @@ Delivered since: the LSP (#37); visualization (#340); diff display when deciding
   invariance for structure).
 - Scenario tests: accept → edit → changed since accepted; value change → only
   referencing contracts changed; test-file change → bind invalidated; an
-  objection → not established (a decline in format 1, a hold in format 2).
+  objection → not established (a hold).
 
 ## Module layout (single crate)
 

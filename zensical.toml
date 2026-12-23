@@ -15,8 +15,6 @@ Copyright &copy; 2026 Shunsuke Shimomura
 
 nav = [
   { "Home" = "index.md" },
-  { "Moving to Format 3" = "migrating-to-format-3.md" },
-  { "Moving to Format 2" = "migrating-to-format-2.md" },
   { "Design" = [
     { "Concept" = "design/concept.md" },
     { "Specification" = "design/spec.md" },

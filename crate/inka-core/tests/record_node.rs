@@ -1,10 +1,9 @@
 //! The record on a node, its store under `records/`, and the local views
 //! stored beside the records.
 //!
-//! The frozen vectors of the record under `tests/golden/record/v3/` are
-//! replayed in `record_v3.rs`, with the tests of the records on parts of the
-//! policy. Those of the record v2 under `tests/golden/record/v2/` are no
-//! longer replayed: the record v2 is not read.
+//! The frozen vectors of the record under `tests/golden/record/version-3/` are
+//! replayed in `records.rs`, with the tests of the records on parts of the
+//! policy.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -602,28 +601,24 @@ fn a_blank_phase_a_control_character_and_a_path_in_an_ancestor_are_refused_when_
 
 #[test]
 fn a_record_of_another_version_says_so_however_it_is_read() {
-    // Arrange: a v1 record, which has none of the keys added since.
-    let v1 = format!(
-        "{{\"v\":1,\"target\":\"fiat:mass_margin\",\"view_hash\":\"{VIEW_HASH}\",\
-         \"label\":\"approve\",\"comment\":null,\"reviewer\":\"iwata\",\"key_id\":\"iwata\",\
-         \"timestamp\":\"2026-09-10T08:30:00Z\",\"phase\":\"M3\",\"until\":null,\
-         \"policy_hash\":null,\"sig\":\"\"}}"
-    );
+    // Arrange: a record of another record version, with a key this
+    // version does not have.
+    let other = another_version();
 
     // Act: as a stored line, as text, and as a value.
-    let from_line = read_line(&v1).expect_err("v1 is not this layout");
-    let from_text = serde_json::from_str::<Record>(&v1).expect_err("v1 is not this layout");
-    let value: serde_json::Value = serde_json::from_str(&v1).expect("it is JSON");
-    let from_value = serde_json::from_value::<Record>(value).expect_err("v1 is not this layout");
+    let from_line = read_line(&other).expect_err("another record version");
+    let from_text = serde_json::from_str::<Record>(&other).expect_err("another record version");
+    let value: serde_json::Value = serde_json::from_str(&other).expect("it is JSON");
+    let from_value = serde_json::from_value::<Record>(value).expect_err("another record version");
 
-    // Assert: the version each time, not the first key the layouts disagree on.
+    // Assert: the version each time, not the key this version does not have.
     for message in [
         from_line.to_string(),
         from_text.to_string(),
         from_value.to_string(),
     ] {
         assert!(
-            message.contains("record version 1 is not read"),
+            message.contains("record version 4 is not read"),
             "{message}"
         );
     }
@@ -694,6 +689,17 @@ fn malformed(text: &str) -> (PathBuf, usize, String, tempfile::TempDir) {
 
 fn line_of(fields: NodeFields) -> String {
     serde_json::to_string(&record(fields)).expect("serializes")
+}
+
+/// The line of a record of another record version than the one inka reads,
+/// with a key this version does not have.
+fn another_version() -> String {
+    let mut value: serde_json::Value =
+        serde_json::from_str(&line_of(fields("iwata"))).expect("it is JSON");
+    let keys = value.as_object_mut().expect("a record is an object");
+    keys.insert("v".to_owned(), 4.into());
+    keys.insert("witness".to_owned(), "sato".into());
+    value.to_string()
 }
 
 /// The signature error of the one line of `iwata.jsonl` that does not
@@ -792,21 +798,17 @@ fn a_release_without_re_is_a_loud_read_error_with_the_file_and_the_line() {
 }
 
 #[test]
-fn a_v1_record_is_rejected_with_an_error_that_names_the_version() {
-    // Arrange: a line of the record v1, which format 1 had.
-    let v1 = format!(
-        "{{\"v\":1,\"target\":\"fiat:mass_margin\",\"view_hash\":\"{VIEW_HASH}\",\
-         \"label\":\"approve\",\"comment\":null,\"reviewer\":\"iwata\",\"key_id\":\"iwata\",\
-         \"timestamp\":\"2026-09-10T08:30:00Z\",\"phase\":\"M3\",\"until\":null,\
-         \"policy_hash\":null,\"sig\":\"\"}}\n"
-    );
-    // Act
-    let (_, line, message, _dir) = malformed(&v1);
+fn a_record_of_another_record_version_is_rejected_with_an_error_that_names_both_versions() {
+    // Arrange
+    let other = format!("{}\n", another_version());
 
-    // Assert: the version, not the first field the layouts disagree on.
+    // Act
+    let (_, line, message, _dir) = malformed(&other);
+
+    // Assert: the version, not the key this version does not have.
     assert_eq!(line, 1);
     assert!(
-        message.contains("record version 1 is not read: this inka reads the record v3"),
+        message.contains("record version 4 is not read: this inka reads record version 3"),
         "{message}"
     );
 }

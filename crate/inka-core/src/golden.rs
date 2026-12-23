@@ -6,12 +6,9 @@
 //! answers what the vector's recorded values are against what the core
 //! computes, and names the first value that differs.
 //!
-//! The vectors and their native replays (`tests/golden_v3.rs`,
-//! `tests/record_v3.rs`, `tests/golden_policy_v1.rs`) are what freeze the
-//! layouts; these replays run the same checks wherever the core runs. The
-//! vectors of the hash v1 and v2 and of the record v1 and v2 are not
-//! replayed: those layouts are no longer computed, and their vectors stay
-//! as they were frozen.
+//! The vectors and their native replays (`tests/golden_view_hash.rs`,
+//! `tests/records.rs`, `tests/golden_policy.rs`) are what freeze the
+//! layouts; these replays run the same checks wherever the core runs.
 
 use std::collections::BTreeMap;
 
@@ -24,7 +21,7 @@ use crate::record::Recorded;
 use crate::source::SourceMap;
 use crate::view::{Deadline, EvidenceKind, Mode, NodeComments, Property};
 
-/// A vector of `tests/golden/hash/v3/`: the
+/// A vector of `tests/golden/hash/view/`: the
 /// inputs of a local view, the normal form of its description, and its hash.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,7 +31,7 @@ struct HashVector {
     normalized: String,
     /// The tags of the node without `#`, in the order the block writes
     /// them: every vector has the key.
-    tags: Option<Vec<String>>,
+    tags: Vec<String>,
     #[serde(default)]
     supporters: Vec<Entry>,
     #[serde(default)]
@@ -142,8 +139,8 @@ fn contracts(entries: &[Entry]) -> Vec<ChildContract<'_>> {
         .collect()
 }
 
-/// The local view a vector describes, in format 2: the tags of a vector of
-/// v3 are not part of it (see `replay_hash_v3`).
+/// The local view a vector describes, without its tags, which
+/// `replay_view_hash` gives it.
 fn local_view<'a>(
     vector: &'a HashVector,
     deadline: Option<&'a Deadline>,
@@ -190,22 +187,19 @@ fn local_view<'a>(
         .with_defeaters(contracts(&vector.defeaters)))
 }
 
-/// Replays one vector of `tests/golden/hash/v3/`, given as its text: the
+/// Replays one vector of `tests/golden/hash/view/`, given as its text: the
 /// description reduces to the recorded normal form, and the local view,
-/// with the recorded tags, hashes to the recorded hash under v3.
+/// with the recorded tags, hashes to the recorded hash.
 ///
 /// # Errors
 ///
 /// Returns what does not hold, or why the text is not a vector.
-pub fn replay_hash_v3(text: &str) -> Result<(), String> {
+pub fn replay_view_hash(text: &str) -> Result<(), String> {
     let vector: HashVector = toml::from_str(text).map_err(|error| error.to_string())?;
-    let Some(tags) = &vector.tags else {
-        return Err("a vector of the v3 layout records its `tags`".to_owned());
-    };
     let deadline = vector.annotations.deadline()?;
     let comments = vector.comments.node_comments();
     let local = local_view(&vector, deadline.as_ref(), &comments)?
-        .with_tags(tags.iter().map(String::as_str));
+        .with_tags(vector.tags.iter().map(String::as_str));
     check_hash(&vector, &local)
 }
 
@@ -229,7 +223,7 @@ fn check_hash(vector: &HashVector, local: &LocalView<'_>) -> Result<(), String> 
     Ok(())
 }
 
-/// A vector of `tests/golden/record/v3/`: a
+/// A vector of `tests/golden/record/version-3/`: a
 /// stored line, its canonical bytes and its identifier.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -239,7 +233,7 @@ struct RecordVector {
     id: String,
 }
 
-/// Replays one vector of `tests/golden/record/v3/`, given as its text: the
+/// Replays one vector of `tests/golden/record/version-3/`, given as its text: the
 /// line, a record on a node or on a part of the policy, reads, is written
 /// back as it was stored, and reduces to the recorded canonical bytes and
 /// identifier.
@@ -247,7 +241,7 @@ struct RecordVector {
 /// # Errors
 ///
 /// Returns what does not hold, or why the text is not a vector.
-pub fn replay_record_v3(text: &str) -> Result<(), String> {
+pub fn replay_record(text: &str) -> Result<(), String> {
     let vector: RecordVector = toml::from_str(text).map_err(|error| error.to_string())?;
     let record = Recorded::from_line(&vector.line)
         .map_err(|error| format!("the line does not read: {error}"))?;
@@ -281,7 +275,7 @@ fn check_record(
     Ok(())
 }
 
-/// A vector of `tests/golden/policy/v1/`: the text of a policy, its
+/// A vector of `tests/golden/policy/canonical/`: the text of a policy, its
 /// canonical form, the hash of the version, and each part with its hash.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -300,7 +294,7 @@ struct PolicyPart {
     hash: String,
 }
 
-/// Replays one vector of `tests/golden/policy/v1/`, given as its text: the
+/// Replays one vector of `tests/golden/policy/canonical/`, given as its text: the
 /// policy parses without an error, and reduces to the recorded canonical
 /// form, the recorded hash of the version, and the recorded parts, in
 /// order, each with its name, its text and its hash.
@@ -308,7 +302,7 @@ struct PolicyPart {
 /// # Errors
 ///
 /// Returns what does not hold, or why the text is not a vector.
-pub fn replay_policy_v1(text: &str) -> Result<(), String> {
+pub fn replay_policy(text: &str) -> Result<(), String> {
     let vector: PolicyVector = toml::from_str(text).map_err(|error| error.to_string())?;
     let mut map = SourceMap::new();
     let file_id = map.add_file("policy.inkapolicy".into(), vector.policy.clone());

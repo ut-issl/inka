@@ -4210,14 +4210,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_record_of_another_version_than_the_format_holds_is_not_written() {
-        // Arrange: a page of a project, and a record v2 of the session's
-        // reviewer, as format 2 wrote one in `inka serve`, made now.
+    async fn a_record_of_another_record_version_is_not_written() {
+        // Arrange: a page of a project, and a record of the session's
+        // reviewer with another record version, made now.
         let dir = project_with_a_policy();
         let app = || recording(dir.path());
         let snapshot = snapshot_of(app()).await;
-        let v2 = serde_json::json!({
-            "v": 2,
+        let other = serde_json::json!({
+            "v": 4,
             "target": "fiat:doubt",
             "view_hash": "sha256:46cfe84b61664b78e7a65838113d1969e348a105508d33931c5aacf59dcbff29",
             "side": "con",
@@ -4226,7 +4226,7 @@ mod tests {
             "re": null,
             "ancestors": [],
             "tags": [],
-            "approver": "iwata",
+            "reviewer": "iwata",
             "timestamp": crate::review::now(),
             "phase": "pdr",
             "until": null,
@@ -4239,7 +4239,7 @@ mod tests {
         let mut writes = Files::new();
         writes.insert(
             "records/iwata.jsonl".to_owned(),
-            format!("{v2}\n").into_bytes(),
+            format!("{other}\n").into_bytes(),
         );
 
         // Act
@@ -4252,11 +4252,11 @@ mod tests {
         )
         .await;
 
-        // Assert: refused, with how to move, and nothing written.
+        // Assert: refused, naming both versions, and nothing written.
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let said = body_of(response).await;
         assert!(
-            said.contains(inka_core::manifest::RECORD_V2_MOVED),
+            said.contains("record version 4 is not read: this inka reads record version 3"),
             "{said}"
         );
         assert!(!dir.path().join("records/iwata.jsonl").exists());

@@ -13,8 +13,10 @@ This document describes how to cut an inka release ([日本語](RELEASING.ja.md)
 - Versions follow [Semantic Versioning](https://semver.org) as plain `MAJOR.MINOR.PATCH`, without pre-release or build
   suffixes. While the major version is `0`, a release that breaks compatibility bumps the minor version, and any other
   release bumps the patch version.
-- The format versions (the `.inka` language, test evidence v1, and the view hash v2) are versioned on their own and
-  change only when the format does; a release that changes one says so in its notes.
+- Compatibility is managed by the major version of inka: a change after which an existing project, its records or
+  its hashes no longer read is a release that breaks compatibility. The record carries a version of its own in `v`,
+  incremented whenever the record is changed, and test evidence has a schema version of its own (v1); a release that
+  changes either says so in its notes.
 - CI (`Check package versions agree` in `repository-check.yaml`) fails whenever a manifest or a lockfile disagrees with
   the workspace version.
 

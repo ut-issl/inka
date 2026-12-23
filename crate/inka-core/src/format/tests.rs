@@ -805,8 +805,8 @@ mod defeater {
     }
 
     /// An argument that exercises every anchor, in a layout that is not the
-    /// canonical one: lists that start on the line of their name, a list
-    /// under its earlier name, the full deadline group, a block that closes
+    /// canonical one: lists that start on the line of their name,
+    /// the full deadline group, a block that closes
     /// on the line the next one opens on.
     const ARGUMENT: &str = "\
 objective root #mission {

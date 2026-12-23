@@ -1,6 +1,6 @@
 //! Replays the frozen policy vectors.
 //!
-//! The vectors under `tests/golden/policy/v1/` freeze the canonical form of a
+//! The vectors under `tests/golden/policy/canonical/` freeze the canonical form of a
 //! policy and the hashes of its parts and versions. The directory is
 //! append-only like the rest of `tests/golden`, and a failure here is never
 //! fixed by updating a file: see `golden.rs`.
@@ -37,7 +37,7 @@ struct Part {
 }
 
 fn vectors() -> Vec<PathBuf> {
-    let dir = golden_dir().join("policy/v1");
+    let dir = golden_dir().join("policy/canonical");
     let mut paths: Vec<PathBuf> = fs::read_dir(&dir)
         .expect("the policy golden directory should exist")
         .map(|entry| {

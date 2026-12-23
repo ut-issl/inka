@@ -949,7 +949,7 @@ fn missing(evidence: &EvidenceSet, target: &str) -> BlameReason {
 /// holds in force on it, a deadline that has passed, then the evidence. A
 /// bind on veriq evidence too: it takes records, so past its deadline a
 /// dismissal of it no longer counts, and the deadline is said before the
-/// evidence, as the queue says it. Format 1 does not say it.
+/// evidence, as the queue says it.
 fn without_evidence(
     view: &ArgumentView,
     node: &ViewNode,

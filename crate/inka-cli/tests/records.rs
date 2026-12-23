@@ -110,8 +110,7 @@ fn an_acceptance_is_written_to_records_as_an_accept_or_a_resolved_by_the_side() 
         .success()
         .stdout("recorded resolved of fiat:doubt in records/alice.jsonl\n");
 
-    // Assert: records, unsigned, under `records/` and nowhere else.
-    assert!(!dir.path().join("approvals").exists());
+    // Assert: records, unsigned, under `records/`.
     let records = lines(dir.path(), "alice");
     assert_eq!(records.len(), 2);
     let leaf = &records[0];
@@ -571,105 +570,45 @@ fn check_reports_an_edited_stored_view_naming_the_file_and_eval_does_not_read_it
 }
 
 #[test]
-fn a_directory_of_format_1_records_is_not_read_and_not_mentioned() {
-    // Arrange: the records a project of format 1 would have kept, which
-    // inka does not look at.
-    let dir = project();
-    fs::create_dir(dir.path().join("approvals")).expect("the directory creates");
-    fs::write(
-        dir.path().join("approvals/alice.jsonl"),
-        "{\"v\":1,\"target\":\"fiat:leaf\",\"view_hash\":\"sha256:59481b66866b8ca5f21be852caa2f692a757841d5f58221fa189b2e12a6b42a5\",\"label\":\"approve\",\"comment\":null,\"approver\":\"alice\",\"key_id\":\"alice\",\"timestamp\":\"2026-09-10T08:30:00Z\",\"phase\":\"M0\",\"until\":null,\"policy_hash\":null,\"sig\":\"\"}\n",
-    )
-    .expect("the record writes");
+fn a_record_of_another_record_version_is_refused_naming_both_versions() {
+    for version in [1, 2, 4] {
+        // Arrange: an accept as `inka review` writes it, and the same
+        // judgement by bob with another record version, in his file.
+        let dir = project();
+        accept(dir.path(), "alice", "leaf").success();
+        let mut other = lines(dir.path(), "alice")[0].clone();
+        let keys = other.as_object_mut().expect("a record is an object");
+        keys.insert("v".to_owned(), version.into());
+        keys.insert("reviewer".to_owned(), "bob".into());
+        fs::write(dir.path().join("records/bob.jsonl"), format!("{other}\n"))
+            .expect("the record writes");
 
-    // Act & Assert: nothing is said of it, and nothing in it counts.
-    inka()
-        .arg("check")
-        .arg(dir.path())
-        .assert()
-        .stderr(predicate::str::contains("approvals").not());
-    inka()
-        .arg("eval")
-        .arg(dir.path())
-        .assert()
-        .failure()
-        .code(1)
-        .stdout(predicate::str::starts_with("established 0/5"))
-        .stderr(predicate::str::contains("approvals").not());
-}
-
-#[test]
-fn a_record_v2_under_records_is_refused_and_told_how_to_move() {
-    // Arrange: an accept as `inka review` writes it, and the same judgement
-    // by bob as format 2 wrote it, in his file.
-    let dir = project();
-    accept(dir.path(), "alice", "leaf").success();
-    let mut of_v2 = lines(dir.path(), "alice")[0].clone();
-    let keys = of_v2.as_object_mut().expect("a record is an object");
-    keys.insert("v".to_owned(), 2.into());
-    keys.remove("reviewer");
-    keys.insert("approver".to_owned(), "bob".into());
-    keys.insert("phase".to_owned(), "M0".into());
-    keys.insert("policy_hash".to_owned(), serde_json::Value::Null);
-    fs::write(dir.path().join("records/bob.jsonl"), format!("{of_v2}\n"))
-        .expect("the record writes");
-
-    // Act & Assert: every command that reads the store names the line and
-    // says how to move, and nothing more is recorded into it.
-    let refused = || {
-        predicate::str::contains("bob.jsonl:1:").and(predicate::str::contains(
-            inka_core::manifest::RECORD_V2_MOVED,
-        ))
-    };
-    inka()
-        .arg("eval")
-        .arg(dir.path())
-        .assert()
-        .failure()
-        .code(1)
-        .stdout("")
-        .stderr(refused());
-    review(dir.path(), "carol")
-        .arg("--list")
-        .assert()
-        .failure()
-        .stderr(refused());
-    accept(dir.path(), "carol", "twin")
-        .failure()
-        .stderr(refused());
-    assert!(!dir.path().join("records/carol.jsonl").exists());
-}
-
-#[test]
-fn a_v1_record_under_records_is_rejected_naming_the_version() {
-    // Arrange: the same line, moved to where the records are kept.
-    let dir = project();
-    fs::create_dir(dir.path().join("records")).expect("the directory creates");
-    fs::write(
-        dir.path().join("records/alice.jsonl"),
-        "{\"v\":1,\"target\":\"fiat:leaf\",\"view_hash\":\"sha256:59481b66866b8ca5f21be852caa2f692a757841d5f58221fa189b2e12a6b42a5\",\"label\":\"approve\",\"comment\":null,\"approver\":\"alice\",\"key_id\":\"alice\",\"timestamp\":\"2026-09-10T08:30:00Z\",\"phase\":\"M0\",\"until\":null,\"policy_hash\":null,\"sig\":\"\"}\n",
-    )
-    .expect("the record writes");
-
-    // Act & Assert: loud, with the file and the line; nothing is evaluated
-    // and nothing more is recorded into a store that does not read.
-    let rejected = || {
-        predicate::str::contains("alice.jsonl:1:").and(predicate::str::contains(
-            "record version 1 is not read: this inka reads the record v3",
-        ))
-    };
-    inka()
-        .arg("eval")
-        .arg(dir.path())
-        .assert()
-        .failure()
-        .code(1)
-        .stdout("")
-        .stderr(rejected());
-    accept(dir.path(), "bob", "leaf")
-        .failure()
-        .stderr(rejected());
-    assert!(!dir.path().join("records/bob.jsonl").exists());
+        // Act & Assert: loud, with the file and the line, from every
+        // command that reads the store; nothing is evaluated and nothing
+        // more is recorded into a store that does not read.
+        let refused = || {
+            predicate::str::contains("bob.jsonl:1:").and(predicate::str::contains(format!(
+                "record version {version} is not read: this inka reads record version 3"
+            )))
+        };
+        inka()
+            .arg("eval")
+            .arg(dir.path())
+            .assert()
+            .failure()
+            .code(1)
+            .stdout("")
+            .stderr(refused());
+        review(dir.path(), "carol")
+            .arg("--list")
+            .assert()
+            .failure()
+            .stderr(refused());
+        accept(dir.path(), "carol", "twin")
+            .failure()
+            .stderr(refused());
+        assert!(!dir.path().join("records/carol.jsonl").exists());
+    }
 }
 
 #[test]

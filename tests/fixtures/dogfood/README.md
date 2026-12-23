@@ -49,15 +49,15 @@ This README does not restate the design. See [docs/en/design/](../../docs/en/des
 
 ## Test evidence
 
-`evidence/test-evidence.json` is real adapter output: the hash v1
-golden-vector replay test,
+`evidence/test-evidence.json` is real adapter output: the golden-vector
+replay test of the view hash,
 `inka-core::golden::every_recorded_vector_still_hashes_to_its_recorded_value`,
-run through `capsula run` (#75). That test went with format 1 (#432), and the
-file is kept as it was recorded, so the bind still rests on it.
+run through `capsula run` (#75). The file is kept as it was recorded, at the
+revision its provenance names, so the bind still rests on it.
 
-The same replay of the v3 vectors is
-`inka-core::golden_v3::every_recorded_vector_still_hashes_to_its_recorded_value`,
-and it is the one test the filter below selects now. To make evidence of it
+The replay is now
+`inka-core::golden_view_hash::every_recorded_vector_still_hashes_to_its_recorded_value`,
+and it is the one test the filter below selects. To make evidence of it
 from the repository root (build the adapter once with
 `cargo build -p inka-evidence-rust`):
 

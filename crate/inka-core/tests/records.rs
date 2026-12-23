@@ -1,8 +1,8 @@
 //! The records of a project, on nodes and on parts of the policy, written
 //! and read back, the versions of the policy stored
-//! beside them, and the frozen v3 record vectors.
+//! beside them, and the frozen record vectors.
 //!
-//! The golden half replays `tests/golden/record/v3/`: each vector freezes
+//! The golden half replays `tests/golden/record/version-3/`: each vector freezes
 //! one stored line, the canonical bytes it reduces to and its identifier,
 //! all three computed from the text of the specification by a program other
 //! than inka. The directory is append-only, guarded in CI, and a failure is
@@ -534,31 +534,28 @@ fn a_stored_version_that_is_not_text_stops_the_load_and_the_error_names_the_file
 }
 
 #[test]
-fn a_record_v2_in_the_store_is_an_error_that_says_how_to_move() {
-    // Arrange: a well-formed record v2 in the store of a project.
+fn a_record_of_another_record_version_keeps_the_store_from_loading_and_recording() {
+    // Arrange: a record of another record version in the store of a
+    // project.
     let project = project_with(Some(POLICY));
-    let record = r#"{"v":2,"target":"fiat:leaf","view_hash":"sha256:3533bbaed5495ec44f18b38f5feac91e6705f359bab42d0fd5b585f5f015523e","side":"pro","label":"accept","comment":null,"re":null,"ancestors":[],"tags":[],"approver":"sato","timestamp":"2026-12-11T10:00:01Z","phase":"pdr","until":null,"policy_hash":null,"frontend":"review","key_id":null,"sig":null,"cert":null}"#;
+    let record = r#"{"v":4,"target":"fiat:leaf","view_hash":"sha256:3533bbaed5495ec44f18b38f5feac91e6705f359bab42d0fd5b585f5f015523e","side":"pro","label":"accept","comment":null,"re":null,"ancestors":[],"tags":[],"reviewer":"sato","timestamp":"2026-12-11T10:00:01Z","phase":"pdr","until":null,"policy_hash":null,"frontend":"review","key_id":null,"sig":null,"cert":null}"#;
     let store = project.store();
     fs::create_dir_all(&store).expect("the store");
     fs::write(store.join("sato.jsonl"), format!("{record}\n")).expect("the line writes");
 
     // Act
-    let error = records::load(&store, Issuers::shipped()).expect_err("format 3 reads no record v2");
+    let error =
+        records::load(&store, Issuers::shipped()).expect_err("another record version is not read");
 
     // Assert
     let StoreError::MalformedLine { line, message, .. } = &error else {
         panic!("a malformed line: {error}");
     };
     assert_eq!(*line, 1);
-    assert_eq!(message, inka_core::manifest::RECORD_V2_MOVED);
-    for words in [
-        "format 3 reads no record v2",
-        "remove the old records",
-        "review the argument again with `inka review`",
-        "https://www.space.t.u-tokyo.ac.jp/inka/migrating-to-format-3/",
-    ] {
-        assert!(message.contains(words), "{message}");
-    }
+    assert_eq!(
+        message,
+        "record version 4 is not read: this inka reads record version 3"
+    );
     assert!(error.to_string().contains("sato.jsonl"), "{error}");
     // Recording refuses too: the store does not load.
     let refused = on_node(
@@ -1253,7 +1250,7 @@ struct Vector {
 }
 
 fn vectors() -> Vec<(PathBuf, Vector)> {
-    let dir = golden_dir().join("record/v3");
+    let dir = golden_dir().join("record/version-3");
     let mut files: Vec<PathBuf> = fs::read_dir(&dir)
         .unwrap_or_else(|error| panic!("{} should be readable: {error}", dir.display()))
         .map(|entry| entry.expect("a directory entry should be readable").path())
@@ -1283,7 +1280,7 @@ fn every_recorded_vector_still_reads_writes_and_reduces_to_its_recorded_values()
     let vectors = vectors();
     assert!(
         !vectors.is_empty(),
-        "the v3 layout should be frozen by vectors"
+        "the record should be frozen by vectors"
     );
 
     for (path, vector) in &vectors {

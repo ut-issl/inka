@@ -1626,40 +1626,39 @@ fn the_check_of_one_step_is_of_the_records_alone_and_says_nothing_of_the_version
         files.insert("inka.toml".to_owned(), manifest.as_bytes().to_vec());
         files
     };
-    let of_format_3 = read_as(OF_FORMAT_3);
-    let of_format_2 = read_as(OF_FORMAT_2);
+    let with_a_policy = read_as(WITH_A_POLICY);
+    let without_a_policy = read_as(WITHOUT_A_POLICY);
     let parents = [("1a2b3c4".to_owned(), parent)];
 
     // Act
-    let in_format_3 =
-        files::history_check(&of_format_3, &tip, &parents).expect("paths inside the project");
-    let in_format_2 =
-        files::history_check(&of_format_2, &tip, &parents).expect("paths inside the project");
+    let with_one =
+        files::history_check(&with_a_policy, &tip, &parents).expect("paths inside the project");
+    let without_one =
+        files::history_check(&without_a_policy, &tip, &parents).expect("paths inside the project");
 
     // Assert: the record lines are compared in both, and that is all that
     // is returned: what a page lists as missing records holds no line
     // about the versions of the policy, which this check does not make.
     assert_eq!(
-        in_format_2,
+        without_one,
         [
             "records/alice.jsonl: line 1 of parent commit 1a2b3c4 is missing from HEAD and from \
              the working tree"
         ]
     );
-    assert_eq!(in_format_3, in_format_2);
+    assert_eq!(with_one, without_one);
 }
 
-/// A manifest of format 3 that names a policy file, and one of format 2.
-const OF_FORMAT_3: &str = "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n\
-                           [policy]\nfile = \"project.inkapolicy\"\n";
-const OF_FORMAT_2: &str = "[project]\nname = \"t\"\n\n[phases]\norder = [\"M1\"]\n\
-                           current = \"M1\"\n\n[values]\nfiles = []\n";
+/// A manifest that names a policy file, and one that names none.
+const WITH_A_POLICY: &str = "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n\
+                             [policy]\nfile = \"project.inkapolicy\"\n";
+const WITHOUT_A_POLICY: &str = "[project]\nname = \"t\"\n\n[values]\nfiles = []\n";
 
 #[test]
 fn the_check_of_one_step_does_not_take_a_link_at_the_stored_versions_for_one_of_the_records() {
     // Arrange: a branch whose commits hold a symbolic link at
     // `records/policies`, and every record line. A page hands over no
-    // manifest of a commit, so which of them is of format 3 is not known
+    // manifest of a commit, so which of them has a policy is not known
     // here.
     let held = files::Committed {
         files: Files::from([("records/alice.jsonl".to_owned(), b"{\"a\":1}\n".to_vec())]),
@@ -1677,18 +1676,20 @@ fn the_check_of_one_step_does_not_take_a_link_at_the_stored_versions_for_one_of_
     let parents = [("1a2b3c4".to_owned(), held.clone())];
 
     // Act
-    let in_format_2 = files::history_check(&read_as(OF_FORMAT_2), &held, &parents)
+    let without_one = files::history_check(&read_as(WITHOUT_A_POLICY), &held, &parents)
         .expect("paths inside the project");
-    let in_format_3 = files::history_check(&read_as(OF_FORMAT_3), &held, &parents)
+    let with_one = files::history_check(&read_as(WITH_A_POLICY), &held, &parents)
         .expect("paths inside the project");
-    let with_a_view = files::history_check(&read_as(OF_FORMAT_2), &with_a_linked_view, &parents)
-        .expect("paths inside the project");
+    let with_a_view =
+        files::history_check(&read_as(WITHOUT_A_POLICY), &with_a_linked_view, &parents)
+            .expect("paths inside the project");
 
     // Assert: the directory of the stored versions is no part of the
-    // records, in a project of either format, and the check holds. A link
+    // records, in a project with a policy or without one, and the check
+    // holds. A link
     // at a directory of the records is still named.
-    assert_eq!(in_format_2, [] as [&str; 0]);
-    assert_eq!(in_format_3, [] as [&str; 0]);
+    assert_eq!(without_one, [] as [&str; 0]);
+    assert_eq!(with_one, [] as [&str; 0]);
     assert_eq!(
         with_a_view,
         [

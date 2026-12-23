@@ -1,6 +1,4 @@
-# A fiat with its description and one tag. The text is that of the v2
-# vector of the same name, whose hash this is not: the domain tag is v3,
-# and the tag is in the hash.
+# A fiat with its description and one tag. The tag is in the hash.
 kind = "fiat"
 description = "the mass properties match the flight model"
 normalized = "the mass properties match the flight model"

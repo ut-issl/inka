@@ -99,7 +99,7 @@ interface_hash = SHA-256(preimage)
 Required case IDs are sorted bytewise: reordering `executions` is not an
 edit. Outcomes do not enter the hash.
 
-The bind view hash has the v2 layout of the [specification](spec.md): the
+The bind view hash has the layout of the [specification](spec.md): the
 proposition description, annotations and comments, the raw interface digest,
 the currently empty assumption list, and the defeater entries. Run IDs,
 outcomes and environment metadata do not enter the contract a reviewer accepts.
@@ -134,7 +134,7 @@ The rules of the specification for policy, holds and expiry apply unchanged.
 | The project names no evidence file | No evidence configured; not established |
 | Conflicting/duplicate records for one execution | Malformed input; abort evaluation |
 
-A bind without its evidence is one of two things, and the two are told apart, in both formats. Evidence that lacks
+A bind without its evidence is one of two things, and the two are told apart. Evidence that lacks
 the test is usually a wrong or renamed test-id: ``no imported test evidence provides `<test-id>` ``, the cause
 `missing_evidence`. A project whose `[evidence]` section names no file, or that has none, has not set evidence up:
 ``the project imports no test evidence: nothing provides `<test-id>` ``, the cause `no_evidence_configured`. Every

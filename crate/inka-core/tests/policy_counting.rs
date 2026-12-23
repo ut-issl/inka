@@ -1,6 +1,6 @@
 //! Counting by the rules of a policy (`docs/en/design/policy-language.md` →
-//! Rules, Requirements, Filters, How rules combine): in a project of format
-//! 3 with a policy, the acceptances that count for a node must meet every
+//! Rules, Requirements, Filters, How rules combine): in a project
+//! with a policy, the acceptances that count for a node must meet every
 //! `accept` or `resolved` rule that applies to it, and blame names each rule
 //! that is not met.
 
@@ -671,7 +671,7 @@ fn an_id_after_except_is_outside_the_rule() {
     assert_eq!(unmet(&evaluation, "bus"), ["accept * #power except cell"]);
 }
 
-/// A project of format 3 whose nodes are in namespaces: `root` and `power`
+/// A project whose nodes are in namespaces: `root` and `power`
 /// at the root, `power::bus` and `power::panel` under `power`,
 /// `power::heritage::cell` and `power::heritage::old::tab` nested under it,
 /// and `powerful::motor` under a namespace whose name starts as `power`

@@ -2,8 +2,7 @@
 import type { ChildContent } from "./ChildContent";
 
 /**
- * A list property — `supporters:`, which the hash v1 calls `children:`, or
- * `defeaters:` — as its comment, then each node it lists.
+ * A list property — `supporters:` or `defeaters:` — as its comment, then each node it lists.
  */
 export type ChildrenContent = { comment: string | null,
 /**

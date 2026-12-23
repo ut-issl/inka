@@ -1288,21 +1288,21 @@ mod tests {
     }
 
     #[test]
-    fn a_record_v2_is_not_written_to_the_store() {
-        // Arrange: the judgement as format 2 wrote it.
+    fn a_record_of_another_record_version_is_not_written_to_the_store() {
+        // Arrange: a judgement with another record version.
         let dir = project_without_a_policy();
-        let line = r#"{"v":2,"target":"fiat:leaf","view_hash":"sha256:3533bbaed5495ec44f18b38f5feac91e6705f359bab42d0fd5b585f5f015523e","side":"pro","label":"accept","comment":null,"re":null,"ancestors":[],"tags":[],"approver":"iwata","timestamp":"2026-12-11T10:00:00Z","phase":"M1","until":null,"policy_hash":null,"frontend":"serve","key_id":null,"sig":null,"cert":null}"#;
+        let line = r#"{"v":4,"target":"fiat:leaf","view_hash":"sha256:3533bbaed5495ec44f18b38f5feac91e6705f359bab42d0fd5b585f5f015523e","side":"pro","label":"accept","comment":null,"re":null,"ancestors":[],"tags":[],"reviewer":"iwata","timestamp":"2026-12-11T10:00:00Z","phase":"M1","until":null,"policy_hash":null,"frontend":"serve","key_id":null,"sig":null,"cert":null}"#;
         let request = appending(line);
 
         // Act
         let outcome = written(&iwata(), dir.path(), &request);
 
-        // Assert: refused with how to move, and nothing is written.
+        // Assert: refused naming both versions, and nothing is written.
         let Err(message) = &outcome else {
             panic!("a refusal: {outcome:?}");
         };
         assert!(
-            message.contains(inka_core::manifest::RECORD_V2_MOVED),
+            message.contains("record version 4 is not read: this inka reads record version 3"),
             "{message}"
         );
         assert!(!dir.path().join("records").exists());

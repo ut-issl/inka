@@ -1,14 +1,12 @@
-//! Replays the frozen v3 hash vectors.
+//! Replays the frozen view-hash vectors.
 //!
-//! The vectors under `tests/golden/hash/v3/` freeze the layout a project
-//! hashes under, as those under `tests/golden/hash/v2/` froze the layout of
-//! format 2, which is no longer computed: every acceptance names a hash, so
-//! a failure here is never fixed by updating a file. Either the change that
-//! caused it is wrong, or the layout moves on as a parallel layout with its
-//! own domain tags and its own vector directory.
+//! The vectors under `tests/golden/hash/view/` freeze the layout a project
+//! hashes under: every acceptance names a hash, so a failure here is never
+//! fixed by updating a file. The change that caused it is wrong: the layout
+//! does not change within a major version of inka.
 //!
 //! The recorded hashes were not produced by the code under test. They were
-//! computed from the text of the specification ("Hashing (v3)") by a separate
+//! computed from the text of the specification ("Hashing") by a separate
 //! program, so this test also holds the implementation to that text.
 
 use std::collections::BTreeMap;
@@ -70,7 +68,7 @@ struct Entry {
 }
 
 /// The merged comment text on the node and on each of its properties, keyed
-/// by the anchor names the v2 layout hashes.
+/// by the anchor names the layout hashes.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Comments {
@@ -140,7 +138,7 @@ impl Annotations {
 
 /// Every `*.toml` under the vector directory, in sorted path order.
 fn vector_files() -> Vec<PathBuf> {
-    let dir = golden_dir().join("hash/v3");
+    let dir = golden_dir().join("hash/view");
     let mut files: Vec<PathBuf> = fs::read_dir(&dir)
         .unwrap_or_else(|error| panic!("{} should be readable: {error}", dir.display()))
         .map(|entry| entry.expect("a directory entry should be readable").path())
@@ -170,7 +168,7 @@ fn contracts(entries: &[Entry]) -> Vec<ChildContract<'_>> {
         .collect()
 }
 
-/// Rebuilds the local view a vector describes, in format 3.
+/// Rebuilds the local view a vector describes.
 fn local_view<'a>(
     vector: &'a Vector,
     deadline: Option<&'a Deadline>,
@@ -223,10 +221,7 @@ fn local_view<'a>(
 #[test]
 fn every_recorded_vector_still_hashes_to_its_recorded_value() {
     let files = vector_files();
-    assert!(
-        !files.is_empty(),
-        "the v3 layout should be frozen by vectors"
-    );
+    assert!(!files.is_empty(), "the layout should be frozen by vectors");
 
     for path in &files {
         // Arrange
@@ -247,7 +242,7 @@ fn every_recorded_vector_still_hashes_to_its_recorded_value() {
         assert_eq!(
             local.view_hash().to_string(),
             vector.view_hash,
-            "{name}: the v3 layout is frozen — a parallel version is how it changes"
+            "{name}: the layout is frozen, and a vector is never updated"
         );
     }
 }
@@ -271,7 +266,7 @@ fn the_stored_view_of_every_vector_hashes_to_its_recorded_value() {
         assert_eq!(
             stored.view_hash().map(|hash| hash.to_string()),
             Ok(vector.view_hash.clone()),
-            "{name}: a stored view of format 3 is hashed under v3"
+            "{name}: a stored view hashes to the hash of its local view"
         );
     }
 }

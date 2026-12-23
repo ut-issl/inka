@@ -605,37 +605,37 @@ pub fn certificate_summary(certificate: &str) -> Result<String, JsValue> {
     serde_json::to_string(&summary).map_err(|failure| error(&failure.to_string()))
 }
 
-/// Replays one vector of `tests/golden/hash/v3/`, given as its text.
+/// Replays one vector of `tests/golden/hash/view/`, given as its text.
 ///
 /// # Errors
 ///
 /// Throws an `Error` naming what does not hold.
 #[cfg(feature = "golden")]
-#[wasm_bindgen(js_name = replayHashV3)]
-pub fn replay_hash_v3(text: &str) -> Result<(), JsValue> {
-    inka_core::golden::replay_hash_v3(text).map_err(|failure| error(&failure))
+#[wasm_bindgen(js_name = replayViewHash)]
+pub fn replay_view_hash(text: &str) -> Result<(), JsValue> {
+    inka_core::golden::replay_view_hash(text).map_err(|failure| error(&failure))
 }
 
-/// Replays one vector of `tests/golden/record/v3/`, given as its text.
+/// Replays one vector of `tests/golden/record/version-3/`, given as its text.
 ///
 /// # Errors
 ///
 /// Throws an `Error` naming what does not hold.
 #[cfg(feature = "golden")]
-#[wasm_bindgen(js_name = replayRecordV3)]
-pub fn replay_record_v3(text: &str) -> Result<(), JsValue> {
-    inka_core::golden::replay_record_v3(text).map_err(|failure| error(&failure))
+#[wasm_bindgen(js_name = replayRecord)]
+pub fn replay_record(text: &str) -> Result<(), JsValue> {
+    inka_core::golden::replay_record(text).map_err(|failure| error(&failure))
 }
 
-/// Replays one vector of `tests/golden/policy/v1/`, given as its text.
+/// Replays one vector of `tests/golden/policy/canonical/`, given as its text.
 ///
 /// # Errors
 ///
 /// Throws an `Error` naming what does not hold.
 #[cfg(feature = "golden")]
-#[wasm_bindgen(js_name = replayPolicyV1)]
-pub fn replay_policy_v1(text: &str) -> Result<(), JsValue> {
-    inka_core::golden::replay_policy_v1(text).map_err(|failure| error(&failure))
+#[wasm_bindgen(js_name = replayPolicy)]
+pub fn replay_policy(text: &str) -> Result<(), JsValue> {
+    inka_core::golden::replay_policy(text).map_err(|failure| error(&failure))
 }
 
 /// Of the files at `paths` — every file of a project as a listing names

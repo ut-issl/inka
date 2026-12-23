@@ -2549,18 +2549,18 @@ fn refused_listing(sandbox: &Sandbox, diagnostic: &str) {
 
 #[test]
 fn signed_by_lists_nothing_for_a_project_that_is_refused() {
-    // Arrange: a manifest that names format 1.
+    // Arrange: a manifest with a key it does not have.
     let (sandbox, _, _) = signed_records();
     let manifest = sandbox.project().join("inka.toml");
     let text = fs::read_to_string(&manifest).expect("the manifest reads");
     fs::write(
         &manifest,
-        text.replace("name = \"argued\"\n", "name = \"argued\"\nformat = 1\n"),
+        text.replace("name = \"argued\"\n", "name = \"argued\"\nowner = \"x\"\n"),
     )
     .expect("the manifest writes");
 
     // Act / Assert
-    refused_listing(&sandbox, "format 1 is no longer read");
+    refused_listing(&sandbox, "unknown field `owner`");
 }
 
 #[test]
@@ -3045,150 +3045,6 @@ fn a_policy_path_that_steps_back_over_a_committed_link_is_said_not_to_be_checked
         )
     );
     assert_eq!((since.stdout.as_str(), since.code), ("", Some(1)));
-}
-
-#[test]
-fn the_commit_that_moves_a_project_to_format_3_fails_the_check_once_and_no_step_after_it() {
-    // Arrange: a commit of format 2 with a record v2 and its stored view,
-    // as format 2 wrote them; the commit that moves the project, which
-    // takes both away and has the manifest of today; and a commit that
-    // records under format 3.
-    let sandbox = Sandbox::new();
-    let project = sandbox.project();
-    write_project(&project);
-    let of_today = fs::read_to_string(project.join("inka.toml")).expect("the manifest reads");
-    sandbox.accept(&project, "scratch", "leaf");
-    let written = lines_of(&sandbox.records("scratch"))
-        .pop()
-        .expect("the accept is written");
-    let fields = serde_json::from_str::<Record>(&written)
-        .expect("the accept reads")
-        .fields();
-    fs::remove_dir_all(project.join("records")).expect("the store is removed");
-    let of_v2 = Record::new(inka_core::record::node::NodeFields {
-        target: fields.target,
-        // Any hash: the view it names is the one stored beside it.
-        view_hash: fields.view_hash,
-        side: fields.side,
-        label: fields.label,
-        comment: fields.comment,
-        re: fields.re,
-        ancestors: fields.ancestors,
-        tags: fields.tags,
-        reviewer: "alice".to_owned(),
-        timestamp: fields.timestamp,
-        phase: Some("M0".to_owned()),
-        until: fields.until,
-        policy_hash: None,
-        frontend: fields.frontend,
-        signature: None,
-    })
-    .expect("a record v2");
-    fs::create_dir_all(project.join("records/views")).expect("the store creates");
-    write_lines(
-        &sandbox.records("alice"),
-        &[serde_json::to_string(&of_v2).expect("JSON")],
-    );
-    fs::write(
-        project.join("records/views/old.json"),
-        "{\"kind\":\"fiat\"}\n",
-    )
-    .expect("the view writes");
-    fs::write(
-        project.join("inka.toml"),
-        "[project]\nname = \"argued\"\nformat = 2\n\n[phases]\norder = [\"M0\", \"M1\"]\n\
-         current = \"M0\"\n\n[values]\nfiles = []\n",
-    )
-    .expect("the manifest writes");
-    let before = sandbox.commit("format 2, with a record v2");
-
-    // The move: the manifest of today, and the old records removed.
-    fs::write(project.join("inka.toml"), &of_today).expect("the manifest writes");
-    fs::remove_dir_all(project.join("records")).expect("the old records are removed");
-    let moved = sandbox.commit("the project moves to format 3");
-    let at_the_move = sandbox.evaluated();
-    sandbox.accept(&project, "alice", "leaf");
-    sandbox.commit("a record v3");
-
-    // Act
-    let after_the_move = sandbox.evaluated();
-    let from_before = sandbox.evaluated_with(&project, &["--since", &before]);
-    let from_the_move = sandbox.evaluated_with(&project, &["--since", &moved]);
-
-    // Assert: the commit of the move takes a record and a stored view of
-    // its parent away, which the check of that step says, and no other
-    // step does; so a range checked from the move passes, and one that
-    // starts before it fails on the move alone.
-    at_the_move.stopped_on(&[
-        format!(
-            "./records/alice.jsonl: line 1 of parent commit {before} is missing from HEAD and \
-             from the working tree"
-        ),
-        format!(
-            "./records/views/old.json: the stored view of parent commit {before} is removed or \
-             changed in HEAD and in the working tree"
-        ),
-    ]);
-    assert_eq!(after_the_move.stderr, "");
-    assert!(after_the_move.completed(), "{after_the_move:?}");
-    assert_eq!(from_the_move.stderr, "");
-    assert!(from_the_move.completed(), "{from_the_move:?}");
-    assert_eq!(from_before.code, Some(1), "{from_before:?}");
-    assert_eq!(from_before.stdout, "");
-    assert!(
-        from_before
-            .stderr
-            .contains(&with_native_separators(&format!(
-                "./records/alice.jsonl: line 1 of parent commit {before} is missing from commit \
-             {moved}"
-            ))),
-        "{from_before:?}"
-    );
-    assert!(!from_before.stderr.contains("policy"), "{from_before:?}");
-}
-
-#[test]
-fn a_range_that_starts_at_manifests_of_format_1_and_format_2_says_nothing_of_versions() {
-    // Arrange: the history of a project that moved: its first commit has a
-    // manifest of format 1, and its second names format 2 with a key of
-    // another inka, neither of which this inka reads, before the manifest
-    // of today.
-    let sandbox = Sandbox::new();
-    let project = sandbox.project();
-    write_project(&project);
-    let manifest = fs::read_to_string(project.join("inka.toml")).expect("the manifest reads");
-    let of_format = |format: u8, more: &str| {
-        format!(
-            "[project]\nname = \"argued\"\nformat = {format}\n\n[phases]\norder = [\"M0\", \
-             \"M1\"]\ncurrent = \"M0\"\n\n[values]\nfiles = []\n{more}"
-        )
-    };
-    fs::write(project.join("inka.toml"), of_format(1, "")).expect("the manifest writes");
-    let base = sandbox.commit("the project, in format 1");
-    fs::write(
-        project.join("inka.toml"),
-        of_format(2, "\n[later]\nkey = 1\n"),
-    )
-    .expect("the manifest writes");
-    sandbox.commit("format 2, with a key of another inka");
-    fs::write(project.join("inka.toml"), &manifest).expect("the manifest writes");
-    let moved = sandbox.commit("the manifest of today");
-    let after_the_move = sandbox.evaluated();
-    sandbox.accept(&project, "alice", "leaf");
-    sandbox.commit("a record");
-
-    // Act
-    let since = sandbox.evaluated_with(&project, &["--since", &base]);
-    let from_the_move = sandbox.evaluated_with(&project, &["--since", &moved]);
-
-    // Assert: nothing is said of the versions of the policy, of a step
-    // from a manifest this inka does not parse or of any other, by `eval`
-    // or over the range.
-    assert_eq!(after_the_move.stderr, "");
-    assert!(after_the_move.completed(), "{after_the_move:?}");
-    assert_eq!(since.stderr, "");
-    assert!(since.completed(), "{since:?}");
-    assert_eq!(from_the_move.stderr, "");
 }
 
 /// The error for the commit `commit` whose policy does not continue from

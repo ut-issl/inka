@@ -22,6 +22,7 @@ describe('StoredText', () => {
           supporters: [{ description: 'a ground', comment: 'why this one' }],
           defeaters: [{ description: 'a doubt', comment: null }],
           interface_hash: 'sha256:abc',
+          tags: [],
         }}
       />,
     )

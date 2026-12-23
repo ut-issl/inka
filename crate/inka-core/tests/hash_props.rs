@@ -1,4 +1,4 @@
-//! Property tests for the v1 view hash.
+//! Property tests for the view hash.
 //!
 //! The golden vectors freeze *one* answer per input; these state the rules the
 //! answers obey for every input. Two of them are the whole reason hashing is
@@ -106,7 +106,7 @@ proptest! {
         prop_assert_ne!(hash(&broken), hash(&joined));
     }
 
-    /// Reordering a `children:` list is filing, not content.
+    /// Reordering a `supporters:` list is filing, not content.
     #[test]
     fn child_order_does_not_reach_the_hash(
         description in contract(),

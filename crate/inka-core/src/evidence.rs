@@ -16,7 +16,7 @@
 //! The evidence JSON carries no declared digest. The interface hash is
 //! computed here, over the test-id, the CRLF→LF-normalized contract body and
 //! the bytewise-sorted required case IDs, framed with the same
-//! `field`/`list` rules as the frozen v1 view hash under its own domain tag.
+//! `field`/`list` rules as the view hash under its own domain tag.
 //! The layout is frozen by the vectors under
 //! `tests/golden/hash/test-evidence-v1/`.
 
@@ -103,7 +103,7 @@ impl EvidenceSet {
     }
 }
 
-/// Computes the frozen v1 test-evidence interface hash.
+/// Computes the frozen test-evidence interface hash.
 ///
 /// ```text
 /// preimage = field("inka:test-evidence:v1") ‖ field(test-id)

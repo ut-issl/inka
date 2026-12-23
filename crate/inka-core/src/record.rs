@@ -1,11 +1,11 @@
 //! The records: what a reviewer states about a node, or about a part of the
 //! policy, each one line of a store.
 //!
-//! A record is laid out as `spec.md` → *Records (v3)* says, frozen by the
-//! golden vectors under `tests/golden/record/v3/`:
+//! A record is laid out as `spec.md` → *Records* says, frozen by the
+//! golden vectors under `tests/golden/record/`:
 //!
-//! - `v` is 3 ([`RECORD_VERSION`]), and a record on a node refers to the
-//!   hash of the local view of the node;
+//! - `v` is the version of the record, 3 ([`RECORD_VERSION`]), and a record
+//!   on a node refers to the hash of the local view of the node;
 //! - the reviewer is named by the field `reviewer`;
 //! - `phase` is `null` in a project without phases;
 //! - `policy_hash` names a version of the policy: on a node, the version in
@@ -17,12 +17,8 @@
 //! [`Recorded`] reads one. What every record names is here too: the target
 //! it judges ([`Target`]) and the instant it was written ([`Timestamp`]).
 //!
-//! A line of another version is refused by its version, before any of its
-//! fields is read, and a record v2 is told how to move the project
-//! ([`crate::manifest::RECORD_V2_MOVED`]). The v1 records of format 1 and
-//! the v2 records of format 2 are no longer read; their golden vectors under
-//! `tests/golden/record/v1/` and `tests/golden/record/v2/` stay as they were
-//! frozen.
+//! A line of another record version is refused by its version, before any
+//! of its fields is read.
 
 use std::fmt;
 use std::str::FromStr;
@@ -41,7 +37,8 @@ use node::{
 };
 use part::{POLICY_KIND, PartFields, PartRecord};
 
-/// The version of the record layout: what a record names as its `v`.
+/// The version of the record, which a record line carries as its `v`: 3
+/// today. Whenever the record is changed, this version is incremented.
 pub const RECORD_VERSION: u64 = 3;
 
 /// The node a record judges, spelled `<kind>:<id>`.
@@ -292,16 +289,16 @@ pub fn node_from_line(line: &str) -> Result<Option<Record>, ReadError> {
 impl Recorded {
     /// Reads one stored line.
     ///
-    /// The version is read first, on its own: a line of another version —
-    /// a record v2 among them — says so, instead of failing on the first
-    /// field this layout does not know.
+    /// The version is read first, on its own: a line of another record
+    /// version says so, instead of failing on the first field this version
+    /// does not have.
     ///
     /// # Errors
     ///
     /// Returns [`ReadError::Json`] when the line is not the JSON object of a
     /// record — a missing or unknown key included — and
     /// [`ReadError::Record`] when it is one that breaks an invariant, a
-    /// version other than 3 among them.
+    /// record version other than [`RECORD_VERSION`] among them.
     pub fn from_line(line: &str) -> Result<Self, ReadError> {
         let Keys(keys) = serde_json::from_str(line).map_err(ReadError::Json)?;
         Self::from_value(serde_json::Value::Object(keys))
