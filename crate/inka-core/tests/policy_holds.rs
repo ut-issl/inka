@@ -1027,6 +1027,27 @@ fn under_a_rule_that_allows_only_the_holder_a_reattachment_by_another_is_refused
 }
 
 #[test]
+fn under_a_release_rule_without_a_requirement_no_one_reattaches() {
+    // Arrange: a rule that `inka check` reports and the records are still
+    // held to: it lets no one release.
+    let (mut project, old) = with_a_failing_hold("release * {\n}\n");
+
+    // Act: sato, who placed the hold, reattaches it.
+    let refusal = refused_reattachment(&mut project, "sato", &old);
+
+    // Assert: nothing is written, and the refusal says what the rule lacks.
+    assert_eq!(
+        refusal,
+        format!(
+            "the hold {} is not reattached by `sato`: reattaching releases it, and the rule \
+             `release *` (it has no `require:`) of the policy would never count that release, \
+             whoever else releases the hold",
+            old.id()
+        )
+    );
+}
+
+#[test]
 fn a_reattachment_is_refused_exactly_when_no_predicate_of_a_release_rule_counts_its_reviewer() {
     // sato placed the hold on `cell #power`; alice leads `#power`, frank
     // `#thermal`, and carol is the chief. The hold is in force on no node.

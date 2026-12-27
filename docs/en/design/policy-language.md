@@ -256,7 +256,8 @@ ever reduces what counts, so the full list is an option.
   recorded with.
 - **Who may reattach.** Reattaching a hold writes a new hold and a release of the old one (`spec.md`, Recording).
   It is refused, and nothing is written, when a `release` rule on the old hold would never count that release:
-  the filters of the rule leave it out, or no predicate of its requirement counts its reviewer. A predicate
+  the filters of the rule leave it out, no predicate of its requirement counts its reviewer, or the rule has no
+  `require:` and so lets no one release. A predicate
   counts a reviewer when they are one of those it asks for, whatever its number: `any(n)` counts everyone,
   `role(r, n)` whoever holds `r`, `including(a)` the member `a`, `owner(node)` and `owner(hold)` whoever holds a
   role in charge of such a tag, `holder` the reviewer who placed the hold, and `forbidden` no one.
