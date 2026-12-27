@@ -401,7 +401,9 @@ result. Each is shown with who placed it, its comment and the text as it was, an
   quotes the old one, and a release of the old one that names the new (`spec.md`, Recording). For a hold with a
   lost branch, the node it is still in force on is among the choices; choosing it keeps the hold where it is
   and records its place afresh. The choice is of the node as it read then: once it reads otherwise, is on the
-  other side or is no longer among the choices, the page says so and asks for a choice again.
+  other side or is no longer among the choices, the page says so and asks for a choice again. A reattachment
+  whose release a `release` rule on the hold would never count is refused by the core, with the rule and why
+  (`policy-language.md`, Holds, Who may reattach): the page shows the refusal, and nothing is recorded.
 - Abstain leaves it in force. The session goes on to the queue, since the evaluation still runs, and the
   reviewer is not asked about that hold again; it stays in the list.
 - A hold asked about here is not asked about again on the node it is still in force on.

@@ -2,6 +2,16 @@
 
 export type Surface = 'review' | 'graph'
 
+/**
+ * The route the address names now, as the router reads it from the hash.
+ * What is on screen may still be of the route before it: the router shows
+ * a new one as a transition.
+ */
+export function routeNow(): string {
+  const route = window.location.hash.slice(1)
+  return route.startsWith('/') ? route : `/${route}`
+}
+
 /** The page the parts of the policy are reviewed on. */
 export const POLICY_PATH = '/policy'
 
