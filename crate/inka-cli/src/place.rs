@@ -1,9 +1,13 @@
 //! Where a write may land: inside the project, through no link.
 //!
-//! The storage writes through a symbolic link (`inka_core::storage`). What
+//! The storage writes through a symbolic link (`inka_core::storage`) unless
+//! a write says the directory it stays under (`FileWrite::within`). What
 //! writes a file whose path comes from the project itself — a page of
 //! `inka serve`, and the conversion of names to accounts, which writes the
-//! policy file the manifest names — holds the path to the project first.
+//! policy file the manifest names — says so, and the storage holds the file
+//! to the project when it replaces it. The path is looked at here first, so
+//! that a file that is no place for a write is refused before anything
+//! else is done, in the words of who writes.
 
 use std::io;
 use std::path::{Component, Path};

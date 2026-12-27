@@ -573,28 +573,42 @@ fn write<S: Storage>(
     }
     let writes: Vec<FileWrite<'_>> = files
         .iter()
-        .map(|(path, content)| FileWrite { path, content })
+        .map(|(path, content)| FileWrite {
+            path,
+            content,
+            within: None,
+        })
         .collect();
     storage
         .write(&storage.state(), &writes)
-        .map_err(|error| match error {
-            WriteError::Changed { path } => StoreError::Changed { path },
-            WriteError::Locked { path } => StoreError::Locked { path },
-            WriteError::Io { path, source } => StoreError::Write { path, source },
-            WriteError::Left {
-                path,
-                source,
-                left,
-                changed,
-                unread,
-            } => StoreError::WriteLeft {
-                path,
-                source,
-                left,
-                changed,
-                unread,
-            },
-        })
+        .map_err(not_written)
+}
+
+/// What a write of the store that the storage did not make fails with.
+fn not_written(error: WriteError) -> StoreError {
+    match error {
+        WriteError::Changed { path } => StoreError::Changed { path },
+        WriteError::Locked { path } => StoreError::Locked { path },
+        WriteError::Io { path, source } => StoreError::Write { path, source },
+        // No record is written under a directory it must stay under.
+        WriteError::Refused { path, reason } => StoreError::Write {
+            path,
+            source: io::Error::other(reason),
+        },
+        WriteError::Left {
+            path,
+            source,
+            left,
+            changed,
+            unread,
+        } => StoreError::WriteLeft {
+            path,
+            source,
+            left,
+            changed,
+            unread,
+        },
+    }
 }
 
 /// The stem of the file under `store`, the record directory of a project,

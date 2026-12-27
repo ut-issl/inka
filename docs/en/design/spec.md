@@ -366,6 +366,16 @@ Guarantees:
   file that is a link in the working tree alone is read, written and compared
   with the history through the link; one that is committed as a link is not
   accepted (see [Evaluation semantics](#evaluation-semantics)).
+- A write can name the directory a file must stay under, through no link.
+  `inka serve` names the project's directory for every file a page has it
+  write, and so does the conversion of the names in a policy to accounts for
+  the policy file; the other writes name none. Under the lock, when such a file
+  is about to be replaced, its path is held to that: it is the directory
+  followed by names alone, none of them `.git`, and none of them — the file's
+  own included — is a symbolic link. No link is resolved for it. This is looked
+  at before the content of the file is compared and again as the last thing
+  before the rename, and in the same way before the file is put back. A file
+  that is not so is not written, and the write fails with nothing written.
 - The directories a write created are removed when it is put back, while they
   are empty.
 - A write that has answered that it succeeded is durable: the content of each
@@ -399,7 +409,11 @@ Limits:
 - A file that is put back is a new file with the old content and mode, and on
   Unix the old group. Its owner, extended attributes and times are not restored.
 - A directory on the way to a file that is replaced by a link while a write
-  runs leads the write elsewhere.
+  runs leads the write elsewhere. For a file that must stay under a directory,
+  that is left only between the last look at its path and the rename that
+  follows it at once: the file is renamed by its path, not into a directory
+  that is held open. A link put in the place of the file itself in that time
+  is replaced by the file, and not followed.
 - A link through a path that does not exist and has `..` in it may not be
   recognised as the same destination as another spelling of it.
 - A file read under one path and written under another is not held to what was
