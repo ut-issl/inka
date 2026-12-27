@@ -1088,12 +1088,13 @@ pub struct PolicyData {
     /// not a formal version of the store, in the words of `inka review
     /// --policy`. `null` otherwise.
     pub refused: Option<String>,
-    /// Why this session records nothing on a part of the policy, when it
-    /// does not: it signs under a certificate alone, and a record on a part
-    /// is not signed where its key is kept
-    /// ([`DecideError::PartUnderCertificateAlone`]). The page says so and
-    /// offers no operation. `null` for a session that records on parts, and
-    /// for no session.
+    /// Why the page this is handed to records nothing on a part of the
+    /// policy, when it does not; the page then says so and offers no
+    /// operation. The core says none, and this is `null` as it computes it:
+    /// under every session it records on a part, or drafts the record for
+    /// the key to sign ([`crate::recording::apply_on_part`]). A page that
+    /// holds its work in the browser until it is sent keeps no record on a
+    /// part, and says so here (`web-ui.md`, The policy page).
     pub records_nothing: Option<String>,
     /// The roles of the policy in the file that name a member by name, in
     /// the order of the file: those the conversion of names to accounts has
@@ -1149,9 +1150,7 @@ pub enum PartDecisionData {
 /// The review of the parts of the policy of the project rooted at
 /// `project_dir`, read through `reader`, for `reviewer` when one is given:
 /// against the version `replaced` states, or the one the store puts forward
-/// when it states none. `certificate_alone` says that the session signs
-/// under a certificate whose key is kept outside the core, as a page's
-/// does: it records nothing on a part, and the page says so.
+/// when it states none.
 ///
 /// Never fails: a project that does not check, has no policy, or whose
 /// records do not read is a [`PolicyPage::Unavailable`] that says so.
@@ -1162,7 +1161,6 @@ pub fn policy_page_with(
     reviewer: Option<Reviewing<'_>>,
     issuers: &Issuers,
     replaced: Option<&Choice>,
-    certificate_alone: bool,
 ) -> PolicyPage {
     let unavailable = |message: String| PolicyPage::Unavailable { message };
     let Ok(argument) = load_argument_with(project_dir, reader) else {
@@ -1203,8 +1201,7 @@ pub fn policy_page_with(
         proposal,
         review,
         refused,
-        records_nothing: (reviewer.is_some() && certificate_alone)
-            .then(|| DecideError::PartUnderCertificateAlone.to_string()),
+        records_nothing: None,
         named_roles: argument
             .policy
             .as_ref()
@@ -1230,7 +1227,10 @@ fn not_a_version(choice: &Choice) -> String {
 /// if the policy in the file is still the version the request names — the
 /// one the page showed — and the write only if everything read for it still
 /// holds, as [`decide_with`] has it for a node. `approver`, `timestamp` and
-/// `frontend` are the caller's: a request cannot name them.
+/// `frontend` are the caller's: a request cannot name them. The record is
+/// signed with `device` when one is given, drafted for its key when the
+/// device holds its certificate alone, and unsigned otherwise, as
+/// [`decide`] has it for a node.
 #[must_use]
 #[expect(
     clippy::too_many_arguments,

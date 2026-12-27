@@ -17,8 +17,9 @@
 //!   to its form, not decided on: a record of the session's reviewer, made
 //!   in `inka serve`, at an instant within [`TIMESTAMP_WINDOW`] of this
 //!   server's clock, unsigned or addressed to this key. A record on a part
-//!   of the policy is not signed here: the core writes none under a
-//!   certificate alone.
+//!   of the policy is signed as a record on a node is, and only as the
+//!   draft addressed to this key: the server holds neither to the argument
+//!   or the policy, which the core in the page did.
 //! - `POST /api/write`: on a recording server, what a decision wrote,
 //!   written in one step if the files the page computed from are as it read
 //!   them, and nothing otherwise. Only what a decision writes is written:
@@ -26,9 +27,10 @@
 //!   and not as the file; stored views; an argument file with one
 //!   defeater written into it, held to that by the two texts
 //!   (`inka_core::format::adds_one_defeater`); and, with a record on a part
-//!   of the policy, which a session that records unsigned writes in a
-//!   project, the version of the policy stored under
-//!   `records/policies/`, held to the hash its name is. Every file is
+//!   of the policy, the version of the policy stored under
+//!   `records/policies/`, held to the hash its name is. On a server that
+//!   signs, every record appended, on a node or on a part, verifies under
+//!   the certificate of the device: a draft is not written. Every file is
 //!   written where its path leads inside the project, through no link.
 //!
 //! - `POST /api/accounts`: on a recording server, the names in the roles of
@@ -52,7 +54,7 @@ use axum::Json;
 use axum::extract::{Path as RoutePath, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use inka_core::identity::{Issuers, UNSIGNED_SIG};
+use inka_core::identity::{Device, Issuers, Signable, UNSIGNED_SIG};
 use inka_core::policy::accounts::ConversionReport;
 use inka_core::policy::canonical::version_hash;
 use inka_core::record::Recorded;
@@ -319,6 +321,15 @@ pub(super) async fn sign(State(app): State<App>, Json(request): Json<SignRequest
 }
 
 /// Each of `lines`, signed by the session's device, or why one is not.
+///
+/// A line is held to its form ([`held_line`]) and to this key: a record on
+/// a node is unsigned or the draft addressed to this key, and a record on a
+/// part of the policy is that draft and nothing else. What the record says
+/// — its target, the hash it names, the version of the policy — is not
+/// looked at: the core in the page decided it, and the server decides
+/// nothing again. What is signed verifies before it is answered: under the
+/// certificate of the device, for the reviewer the certificate names, at an
+/// instant the certificate is valid at.
 fn signed(recording: &Recording, lines: &[String]) -> Result<Vec<String>, String> {
     let Some(device) = recording.device.as_ref().filter(|device| device.signs()) else {
         return Err("this server does not sign".to_owned());
@@ -326,38 +337,66 @@ fn signed(recording: &Recording, lines: &[String]) -> Result<Vec<String>, String
     let now = now_seconds();
     lines
         .iter()
-        .map(|line| {
-            let record = held(recording, line, now)?;
-            if let Some(signature) = record.signature() {
-                let certificate = device
-                    .certificate_line()
-                    .map_err(|failure| failure.to_string())?;
-                if signature.key_id != device.key_id()
-                    || signature.cert != certificate
-                    || signature.sig != UNSIGNED_SIG
+        .map(|line| match held_line(recording, line, now)? {
+            Recorded::Node(record) => {
+                if let Some(signature) = record.signature()
+                    && !drafted_for(device, signature)?
                 {
-                    return Err(
-                        "a record that is signed already, or addressed to another key, is not \
-                         signed again"
-                            .to_owned(),
-                    );
+                    return Err(SIGNED_ALREADY.to_owned());
                 }
+                signed_by(device, record.fields())
             }
-            let signed = device
-                .sign_record(&record)
-                .map_err(|failure| failure.to_string())?
-                .verified(Issuers::shipped())
-                .map_err(|failure| format!("the signed record does not verify: {failure}"))?;
-            serde_json::to_string(&signed).map_err(|failure| failure.to_string())
+            Recorded::Part(record) => {
+                // Only the draft: an unsigned record on a part has another
+                // identifier than the signed one, which a release names.
+                match record.signature() {
+                    Some(signature) if drafted_for(device, signature)? => {}
+                    Some(_) => return Err(SIGNED_ALREADY.to_owned()),
+                    None => return Err(PART_NOT_DRAFTED.to_owned()),
+                }
+                signed_by(device, record.fields())
+            }
         })
         .collect()
 }
 
-/// What is said of a record on a part of the policy where one is not
-/// signed: on `POST /api/sign`, and in a write of a session that signs.
-const PART_NOT_SIGNED: &str = "a record on a part of the policy is not signed here: a page writes \
-                               one only for a session that records unsigned, and `inka review \
-                               --policy` writes one signed with the key on this device";
+/// What is said of a record that carries a signature and is not the draft
+/// this device signs.
+const SIGNED_ALREADY: &str =
+    "a record that is signed already, or addressed to another key, is not signed again";
+
+/// What is said of a record on a part of the policy sent to be signed
+/// without the `key_id` and the `cert` of the device.
+const PART_NOT_DRAFTED: &str = "a record on a part of the policy is signed as the core of the \
+                                page drafts it for this session: with the `key_id` and the \
+                                `cert` of this device, and `-` for `sig`";
+
+/// Whether `signature` is that of a draft for `device`: its `key_id` and
+/// its `cert`, and the placeholder in place of the signature.
+fn drafted_for(
+    device: &Device,
+    signature: &inka_core::record::node::Signature,
+) -> Result<bool, String> {
+    let certificate = device
+        .certificate_line()
+        .map_err(|failure| failure.to_string())?;
+    Ok(signature.key_id == device.key_id()
+        && signature.cert == certificate
+        && signature.sig == UNSIGNED_SIG)
+}
+
+/// The record `fields` make, signed by `device` and verified as the store
+/// will read it, as one line.
+fn signed_by<F>(device: &Device, fields: F) -> Result<String, String>
+where
+    F: inka_core::identity::Unsigned,
+    F::Record: serde::Serialize,
+{
+    let signed = device.sign(fields).map_err(|failure| failure.to_string())?;
+    let signed = Signable::verified(signed, Issuers::shipped())
+        .map_err(|failure| format!("the signed record does not verify: {failure}"))?;
+    serde_json::to_string(&signed).map_err(|failure| failure.to_string())
+}
 
 /// The record `line` holds: the record a project keeps, on a node or on
 /// a part of the policy.
@@ -370,15 +409,6 @@ fn on_a_node(line: &str) -> Option<Record> {
     match read_line(line) {
         Ok(Recorded::Node(record)) => Some(record),
         _ => None,
-    }
-}
-
-/// The record on a node `line` holds, when it is one this session may sign:
-/// held as [`held_line`] holds it, and not on a part of the policy.
-fn held(recording: &Recording, line: &str, now: i64) -> Result<Record, String> {
-    match held_line(recording, line, now)? {
-        Recorded::Node(record) => Ok(record),
-        Recorded::Part(_) => Err(PART_NOT_SIGNED.to_owned()),
     }
 }
 
@@ -807,35 +837,29 @@ fn appended(
         if line.contains('\n') || line.contains('\r') {
             return Err(format!("a record appended to `{name}` is one line").into());
         }
-        let record = match held_line(recording, line, now)? {
-            Recorded::Node(record) => record,
-            // A record on a part is written as the core built it by a
-            // session that records unsigned. One that signs
-            // has its records signed where the key is kept, and no record
-            // on a part is signed there.
-            Recorded::Part(record) => {
-                if recording.device.is_some() {
-                    return Err(PART_NOT_SIGNED.to_owned().into());
-                }
-                if record.signature().is_some() {
-                    return Err("this session records unsigned".to_owned().into());
-                }
-                continue;
-            }
+        // A record on a part is held as one on a node is: unsigned for a
+        // session that records unsigned, and for one that signs, signed
+        // with the key on this device, which the draft the core of the
+        // page wrote is not until `POST /api/sign` has signed it.
+        let (signature, verified) = match held_line(recording, line, now)? {
+            Recorded::Node(record) => (
+                record.signature().cloned(),
+                record.verified(Issuers::shipped()).map(|_| ()),
+            ),
+            Recorded::Part(record) => (
+                record.signature().cloned(),
+                record.verified(Issuers::shipped()).map(|_| ()),
+            ),
         };
-        match (&recording.device, record.signature()) {
+        match (&recording.device, signature) {
             (None, None) => {}
             (None, Some(_)) => {
                 return Err("this session records unsigned".to_owned().into());
             }
-            (Some(device), _) => {
-                let verified = record
-                    .clone()
-                    .verified(Issuers::shipped())
-                    .map_err(|failure| format!("a record does not verify: {failure}"))?;
-                let by_this_key = verified
-                    .signature()
-                    .is_some_and(|signature| signature.key_id == device.key_id());
+            (Some(device), signature) => {
+                verified.map_err(|failure| format!("a record does not verify: {failure}"))?;
+                let by_this_key =
+                    signature.is_some_and(|signature| signature.key_id == device.key_id());
                 if !by_this_key {
                     return Err(
                         "this session writes records signed with the key on this device"
@@ -1521,7 +1545,6 @@ mod tests {
             Some(inka_core::counting::Reviewing::unsigned("iwata")),
             Issuers::shipped(),
             None,
-            false,
         )
         .expect("inside");
         let page = serde_json::to_value(page).expect("JSON");

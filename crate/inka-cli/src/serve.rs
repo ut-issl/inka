@@ -4393,7 +4393,6 @@ mod tests {
             Some(inka_core::counting::Reviewing::unsigned(approver)),
             inka_core::identity::Issuers::shipped(),
             None,
-            false,
         )
         .expect("inside");
         let page = serde_json::to_value(page).expect("JSON");
@@ -4774,75 +4773,404 @@ mod tests {
         assert!(!dir.path().join("records/iwata.jsonl").exists());
     }
 
+    /// The device `device` as the core of a page holds it: its certificate
+    /// alone, held valid now.
+    fn alone(device: &Device) -> Device {
+        let issuers = inka_core::identity::Issuers::shipped();
+        let line = device.certificate_line().expect("the certificate line");
+        Device::certified(
+            inka_core::identity::certificate_of(&line, issuers).expect("the certificate holds"),
+            issuers,
+            u64::try_from(jiff::Timestamp::now().as_second()).expect("after 1970"),
+        )
+        .expect("the certificate is valid now")
+    }
+
+    /// The one line `writes` appends to the records of iwata.
+    fn line_of(writes: &Files) -> String {
+        String::from_utf8(writes["records/iwata.jsonl"].clone())
+            .expect("UTF-8")
+            .trim_end()
+            .to_owned()
+    }
+
+    /// Has the server sign `lines`, as a page of its own asks.
+    async fn sign(app: Router, lines: &[&str]) -> axum::response::Response {
+        send(
+            app,
+            Method::POST,
+            SIGN_PATH,
+            &OWN_PAGE,
+            Some(&serde_json::json!({ "records": lines }).to_string()),
+        )
+        .await
+    }
+
     #[tokio::test]
-    async fn a_server_that_signs_neither_signs_nor_writes_a_record_on_a_part() {
-        // Arrange: a server with a device. The core of its page, which
-        // holds the certificate alone, drafts no record on a part; the
-        // lines here are what a page would have to make up.
+    async fn a_server_that_signs_signs_the_draft_on_a_part_and_writes_it_with_its_version() {
+        // Arrange: a server with a device. The core of its page holds the
+        // certificate alone and drafts the record on a part for the key.
         let dir = project_with_a_policy();
         let app = || recording_signed("iwata", Some(iwata_s_device()), dir.path());
         let snapshot = snapshot_of(app()).await;
         let files = files_of_snapshot(&snapshot);
         let accept = serde_json::json!({"label": "accept", "part": "current", "comment": null});
-        let certificate = iwata_s_device()
-            .certificate_line()
-            .expect("the certificate line");
-        let alone = Device::certified(
-            inka_core::identity::certificate_of(
-                &certificate,
-                inka_core::identity::Issuers::shipped(),
-            )
-            .expect("the certificate holds"),
-            inka_core::identity::Issuers::shipped(),
-            u64::try_from(jiff::Timestamp::now().as_second()).expect("after 1970"),
-        )
-        .expect("the certificate is valid now");
-        let refused = decided_on_part(&files, "iwata", &accept, Some(&alone));
-        let unsigned = decided_on_part(&files, "iwata", &accept, None);
-        let line = String::from_utf8(unsigned.writes["records/iwata.jsonl"].clone())
-            .expect("UTF-8")
-            .trim_end()
-            .to_owned();
+        let drafted = decided_on_part(&files, "iwata", &accept, Some(&alone(&iwata_s_device())));
+        assert!(
+            matches!(drafted.response, DecisionResponse::Recorded { .. }),
+            "{:?}",
+            drafted.response
+        );
+        let version = stored_version_of(&drafted.writes);
+        let draft = line_of(&drafted.writes);
 
-        // Act
-        let signing = send(
+        // Act: the draft is not written as it is; signed, it is written
+        // with the version of the policy, in one write.
+        let as_drafted = send(
             app(),
             Method::POST,
-            SIGN_PATH,
+            WRITE_PATH,
             &OWN_PAGE,
-            Some(&serde_json::json!({"records": [line]}).to_string()),
+            Some(&write_body(&snapshot, &drafted.writes)),
         )
         .await;
+        let nothing_yet = !dir.path().join("records").exists();
+        let signing = sign(app(), &[&draft]).await;
+        assert_eq!(signing.status(), StatusCode::OK);
+        let answer: serde_json::Value =
+            serde_json::from_str(&body_of(signing).await).expect("JSON");
+        let signed = answer["records"][0].as_str().expect("a line").to_owned();
+        let mut writes = drafted.writes.clone();
+        writes.insert(
+            "records/iwata.jsonl".to_owned(),
+            format!("{signed}\n").into_bytes(),
+        );
+        let written = send(
+            app(),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot, &writes)),
+        )
+        .await;
+
+        // Assert: the draft was refused with nothing written.
+        assert_eq!(as_drafted.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let said = body_of(as_drafted).await;
+        assert!(said.contains("a record does not verify"), "{said}");
+        assert!(nothing_yet, "a draft is not written");
+        // The signed record is the draft with its signature, under the
+        // identifier the draft had, and the store reads it back verified.
+        assert_eq!(written.status(), StatusCode::OK);
+        let part = |line: &str| match inka_core::record::Recorded::from_line(line) {
+            Ok(inka_core::record::Recorded::Part(record)) => record,
+            other => panic!("a record on a part: {other:?}"),
+        };
+        assert_eq!(part(&signed).id(), part(&draft).id());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("records/iwata.jsonl")).expect("the file"),
+            format!("{signed}\n")
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join(&version)).expect("the version is stored"),
+            drafted.writes[&version]
+        );
+        let loaded = inka_core::records::load(
+            &dir.path().join("records"),
+            inka_core::identity::Issuers::shipped(),
+        )
+        .expect("the store loads, every line verified");
+        let [record] = loaded.on_parts() else {
+            panic!("one record on a part: {:?}", loaded.on_parts());
+        };
+        assert_eq!(
+            record.signer().map(inka_core::identity::Signer::reviewer),
+            Some("iwata")
+        );
+    }
+
+    /// A device that holds, alone, a certificate of the test issuer for
+    /// `reviewer` and the device key `key`, valid up to `valid_before`.
+    fn certificate_alone_of(reviewer: &'static str, key: u8, valid_before: u64) -> Device {
+        let key = inka_core::identity::test_issuer::device_key(key);
+        let certificate = inka_core::identity::test_issuer::Grant {
+            reviewer,
+            provider: inka_core::identity::Provider::GitHub,
+            account: "1001",
+            display_name: "Iwata Satoru",
+            valid_after: 0,
+            valid_before,
+        }
+        .issue(
+            key.public_key(),
+            &inka_core::identity::test_issuer::current(),
+        );
+        Device::certified(certificate, inka_core::identity::Issuers::shipped(), 0)
+            .expect("the certificate holds")
+    }
+
+    /// An accept of the part `current`, as a page asks for it.
+    fn accept_of_current() -> serde_json::Value {
+        serde_json::json!({"label": "accept", "part": "current", "comment": null})
+    }
+
+    /// Holds a server signing as iwata over `dir` to refusing each line of
+    /// `cases`, alone and beside `draft`, which it would sign: with status
+    /// 422, in words that hold `says`, and with nothing signed or written.
+    async fn refuses_to_sign(dir: &Path, draft: &str, cases: &[(&str, &str, &str)]) {
+        let app = || recording_signed("iwata", Some(iwata_s_device()), dir);
+        for (what, line, says) in cases {
+            for lines in [vec![*line], vec![draft, *line]] {
+                let response = sign(app(), &lines).await;
+                assert_eq!(
+                    response.status(),
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "{what}"
+                );
+                let said = body_of(response).await;
+                assert!(said.contains(says), "{what}: {said}");
+                assert!(!said.contains("\"records\""), "{what}: {said}");
+            }
+        }
+        assert!(!dir.join("records").exists());
+    }
+
+    #[tokio::test]
+    async fn a_server_signs_no_record_on_a_part_that_is_not_the_draft_of_its_session() {
+        // Arrange: a server signing as iwata with one device, and records
+        // on a part that are not the draft its page's core writes for it.
+        let dir = project_with_a_policy();
+        let app = || recording_signed("iwata", Some(iwata_s_device()), dir.path());
+        let files = files_of_snapshot(&snapshot_of(app()).await);
+        let accept = accept_of_current();
+        let drafted_under = |approver: &str, device: Option<&Device>| {
+            let decided = decided_on_part(&files, approver, &accept, device);
+            String::from_utf8(decided.writes[&format!("records/{approver}.jsonl")].clone())
+                .expect("UTF-8")
+                .trim_end()
+                .to_owned()
+        };
+        let draft = drafted_under("iwata", Some(&alone(&iwata_s_device())));
+        // Unsigned: not the draft.
+        let unsigned = drafted_under("iwata", None);
+        // Drafted under the certificate of another reviewer, and the draft
+        // of the session with its reviewer rewritten.
+        let of_sato = drafted_under("sato", Some(&certificate_alone_of("sato", 4, u64::MAX)));
+        let mut renamed: serde_json::Value = serde_json::from_str(&draft).expect("JSON");
+        renamed["reviewer"] = "sato".into();
+        let renamed = renamed.to_string();
+        // Drafted for iwata under a certificate of another key, and under
+        // another certificate of the same key.
+        let another_key = drafted_under("iwata", Some(&certificate_alone_of("iwata", 5, u64::MAX)));
+        let another_certificate = drafted_under(
+            "iwata",
+            Some(&certificate_alone_of("iwata", 4, u64::MAX - 1)),
+        );
+        // Signed already: what the server answered for the draft.
+        let signing = sign(app(), &[&draft]).await;
+        assert_eq!(signing.status(), StatusCode::OK);
+        let answer: serde_json::Value =
+            serde_json::from_str(&body_of(signing).await).expect("JSON");
+        let signed = answer["records"][0].as_str().expect("a line").to_owned();
+
+        // Act and assert
+        let another = "addressed to another key";
+        refuses_to_sign(
+            dir.path(),
+            &draft,
+            &[
+                (
+                    "unsigned",
+                    &unsigned,
+                    "is signed as the core of the page drafts it",
+                ),
+                (
+                    "another reviewer",
+                    &of_sato,
+                    "a record of `sato` is not this session's",
+                ),
+                (
+                    "renamed",
+                    &renamed,
+                    "a record of `sato` is not this session's",
+                ),
+                ("another key", &another_key, another),
+                ("another certificate", &another_certificate, another),
+                ("signed already", &signed, "a record that is signed already"),
+            ],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_server_signs_no_record_on_a_part_that_is_not_a_record_a_page_writes_now() {
+        // Arrange: the draft of the session, and lines made from it that
+        // are no record of this inka, or not one a page of `inka serve`
+        // writes at this instant.
+        let dir = project_with_a_policy();
+        let app = || recording_signed("iwata", Some(iwata_s_device()), dir.path());
+        let files = files_of_snapshot(&snapshot_of(app()).await);
+        let decided = decided_on_part(
+            &files,
+            "iwata",
+            &accept_of_current(),
+            Some(&alone(&iwata_s_device())),
+        );
+        let draft = line_of(&decided.writes);
+        let edited = |edit: &dyn Fn(&mut serde_json::Value)| {
+            let mut value: serde_json::Value = serde_json::from_str(&draft).expect("JSON");
+            edit(&mut value);
+            value.to_string()
+        };
+        let in_the_browser = edited(&|value| value["frontend"] = "browser".into());
+        let hour_ago = (jiff::Timestamp::now() - jiff::Span::new().hours(1))
+            .strftime("%Y-%m-%dT%H:%M:%SZ")
+            .to_string();
+        let stale = edited(&|value| value["timestamp"] = hour_ago.clone().into());
+        let another_version = edited(&|value| value["v"] = 4.into());
+        let no_part = edited(&|value| value["target"] = "policy:nothing".into());
+        let unknown_field = edited(&|value| value["extra"] = true.into());
+        let no_label = edited(&|value| {
+            value.as_object_mut().expect("an object").remove("label");
+        });
+
+        // Act and assert
+        refuses_to_sign(
+            dir.path(),
+            &draft,
+            &[
+                (
+                    "another front end",
+                    &in_the_browser,
+                    "is made in inka serve",
+                ),
+                ("stale", &stale, "minutes from this server's clock"),
+                ("not JSON", "{", "not a record"),
+                ("another record version", &another_version, "not a record"),
+                ("no such part", &no_part, "not a record"),
+                ("an unknown field", &unknown_field, "not a record"),
+                ("no label", &no_label, "not a record"),
+            ],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_certificate_that_expired_signs_no_record_on_a_part() {
+        // Arrange: a server whose certificate was valid when it started and
+        // is not at the instant of the draft.
+        let dir = project_with_a_policy();
+        let issuers = inka_core::identity::Issuers::shipped();
+        let key = inka_core::identity::test_issuer::device_key(4);
+        let certificate = inka_core::identity::test_issuer::Grant {
+            reviewer: "iwata",
+            provider: inka_core::identity::Provider::GitHub,
+            account: "1001",
+            display_name: "Iwata Satoru",
+            valid_after: 0,
+            valid_before: 1_000,
+        }
+        .issue(
+            key.public_key(),
+            &inka_core::identity::test_issuer::current(),
+        );
+        let expired =
+            || Device::new(key.clone(), certificate.clone(), issuers, 500).expect("valid in 1970");
+        let app = || recording_signed("iwata", Some(expired()), dir.path());
+        let snapshot = snapshot_of(app()).await;
+        let accept = serde_json::json!({"label": "accept", "part": "current", "comment": null});
+        // A draft stamped now, as a page that did not look at the validity
+        // would make it.
+        let held_in_1970 =
+            Device::certified(certificate.clone(), issuers, 500).expect("valid in 1970");
+        let drafted = decided_on_part(
+            &files_of_snapshot(&snapshot),
+            "iwata",
+            &accept,
+            Some(&held_in_1970),
+        );
+        let draft = line_of(&drafted.writes);
+
+        // Act
+        let signing = sign(app(), &[&draft]).await;
         let writing = send(
             app(),
             Method::POST,
             WRITE_PATH,
             &OWN_PAGE,
-            Some(&write_body(&snapshot, &unsigned.writes)),
+            Some(&write_body(&snapshot, &drafted.writes)),
         )
         .await;
 
-        // Assert: the core refuses in its words and writes nothing, and the
-        // server signs and writes no such record either.
-        let DecisionResponse::Refused { message, .. } = &refused.response else {
-            panic!("refused: {:?}", refused.response);
-        };
+        // Assert: nothing is signed, and the draft is not written.
+        assert_eq!(signing.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let said = body_of(signing).await;
         assert!(
-            message.contains("this device holds a certificate alone"),
-            "{message}"
+            said.contains("the signed record does not verify")
+                && said.contains("lies outside the certificate's validity"),
+            "{said}"
         );
-        assert!(refused.writes.is_empty());
-        for (what, response) in [("signing", signing), ("writing", writing)] {
+        assert_eq!(writing.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(!dir.path().join("records").exists());
+    }
+
+    #[tokio::test]
+    async fn a_signing_server_writes_no_record_on_a_part_that_its_key_did_not_sign() {
+        // Arrange: a record on a part written unsigned, and one signed by
+        // the key of another device of the same reviewer.
+        let dir = project_with_a_policy();
+        let app = || recording_signed("iwata", Some(iwata_s_device()), dir.path());
+        let snapshot = snapshot_of(app()).await;
+        let files = files_of_snapshot(&snapshot);
+        let accept = serde_json::json!({"label": "accept", "part": "current", "comment": null});
+        let unsigned = decided_on_part(&files, "iwata", &accept, None);
+        let other = {
+            let key = inka_core::identity::test_issuer::device_key(5);
+            let certificate = inka_core::identity::test_issuer::Grant {
+                reviewer: "iwata",
+                provider: inka_core::identity::Provider::GitHub,
+                account: "1001",
+                display_name: "Iwata Satoru",
+                valid_after: 0,
+                valid_before: u64::MAX,
+            }
+            .issue(
+                key.public_key(),
+                &inka_core::identity::test_issuer::current(),
+            );
+            Device::new(key, certificate, inka_core::identity::Issuers::shipped(), 0)
+                .expect("the device signs")
+        };
+        let by_another_key = decided_on_part(&files, "iwata", &accept, Some(&other));
+
+        // Act and assert
+        for (what, decided, says) in [
+            (
+                "unsigned",
+                &unsigned,
+                "this session writes records signed with the key on this device",
+            ),
+            (
+                "another key",
+                &by_another_key,
+                "this session writes records signed with the key on this device",
+            ),
+        ] {
+            let response = send(
+                app(),
+                Method::POST,
+                WRITE_PATH,
+                &OWN_PAGE,
+                Some(&write_body(&snapshot, &decided.writes)),
+            )
+            .await;
             assert_eq!(
                 response.status(),
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "{what}"
             );
             let said = body_of(response).await;
-            assert!(
-                said.contains("a record on a part of the policy is not signed here"),
-                "{what}: {said}"
-            );
+            assert!(said.contains(says), "{what}: {said}");
         }
         assert!(!dir.path().join("records").exists());
     }

@@ -279,9 +279,6 @@ pub fn decide(
 /// `{"kind": "version", "version": "sha256:…"}` —; without it the review is
 /// against the version the store puts forward, when it puts one forward.
 ///
-/// A session under a certificate holds it alone, the key being kept outside
-/// the page: it records nothing on a part, and the answer says so.
-///
 /// # Errors
 ///
 /// Throws a `TypeError` when `files` is not a `Map` of paths to
@@ -313,14 +310,8 @@ pub fn policy_page(
         (None, Some(reviewer)) => Some(Reviewing::unsigned(reviewer)),
         (None, None) => None,
     };
-    let page = files::policy_page(
-        &files,
-        reviewing,
-        Issuers::shipped(),
-        replaced.as_ref(),
-        signer.is_some(),
-    )
-    .map_err(|outside| error(&outside.to_string()))?;
+    let page = files::policy_page(&files, reviewing, Issuers::shipped(), replaced.as_ref())
+        .map_err(|outside| error(&outside.to_string()))?;
     serde_json::to_string(&page).map_err(|failure| error(&failure.to_string()))
 }
 
@@ -329,9 +320,10 @@ pub fn policy_page(
 /// the judgement — of `approver` on the project made of `files`, recorded
 /// at `timestamp`: the record `inka review --policy` writes, and the version
 /// of the policy stored beside the records, handed back as the files
-/// written. `certificate` and `frontend` are as for [`decide`]; under a
-/// certificate nothing is written, and the response refuses in the words of
-/// the core.
+/// written. `certificate` and `frontend` are as for [`decide`]: under a
+/// certificate the record handed back is the draft, its `sig` `-`, which
+/// the key of the certificate signs where it is kept before the record and
+/// the version are written to the project.
 ///
 /// # Errors
 ///

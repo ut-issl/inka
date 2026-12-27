@@ -1448,44 +1448,42 @@ fn iwata_s_certificate_alone() -> Device {
 }
 
 #[test]
-fn a_part_is_not_recorded_on_under_a_certificate_alone_and_the_store_still_loads() {
-    // Arrange: a device with the certificate and without its key. What it
-    // builds is a draft, which nothing signs for a record on a part.
+fn a_certificate_alone_drafts_a_record_on_a_part_for_its_key_to_sign() {
+    // Arrange: a device with the certificate and without its key, and a
+    // storage that is not the project: the files in memory a page hands
+    // the core.
     let project = project_with(Some(POLICY));
     let certified = iwata_s_certificate_alone();
+    let device = iwata();
+    let storage = inka_core::storage::InMemory::new();
 
     // Act
-    let refused = on_part(&project, "iwata", Some(&certified), accept_part("list"), 1);
+    let draft = on_part_through(
+        &project,
+        &storage,
+        "iwata",
+        Some(&certified),
+        accept_part("list"),
+        1,
+    )
+    .expect("a certificate alone drafts the record");
 
-    // Assert: refused in words that say who writes such a record, with
-    // neither the record nor the version written, and the store loads.
-    let refused = refused.expect_err("a certificate alone signs no record on a part");
-    assert!(
-        matches!(refused, DecideError::PartUnderCertificateAlone),
-        "{refused:?}"
-    );
-    assert_eq!(
-        refused.to_string(),
-        "a record on a part of the policy is written signed with the key on this device, or \
-         unsigned: this device holds a certificate alone, and a record on a part is not signed \
-         where its key is kept; nothing was written"
-    );
+    // Assert: the draft carries what its signature will, and the
+    // placeholder in its place; it does not verify until the key signs it,
+    // and the signed record has the identifier of the draft.
+    let signature = draft.signature().expect("addressed to the key");
+    assert_eq!(signature.key_id, device.key_id());
+    assert_eq!(signature.sig, inka_core::identity::UNSIGNED_SIG);
+    assert!(draft.clone().verified(Issuers::shipped()).is_err());
+    let signed = device
+        .sign(draft.fields())
+        .expect("the key signs")
+        .verified(Issuers::shipped())
+        .expect("the signed record verifies");
+    assert_eq!(signed.id(), draft.id());
+    // Nothing was written to the project.
     assert!(!project.store().join("iwata.jsonl").exists());
     assert!(!project.store().join(POLICIES_DIR).exists());
-    assert!(
-        records::load(&project.store(), Issuers::shipped()).is_ok(),
-        "the store loads"
-    );
-
-    // And a device that signs, and a reviewer without one, still record.
-    let device = iwata();
-    let signed = on_part(&project, "iwata", Some(&device), accept_part("list"), 2)
-        .expect("a device with its key records");
-    let unsigned =
-        on_part(&project, "sato", None, accept_part("list"), 3).expect("unsigned records");
-    assert!(signed.signature().is_some());
-    assert!(unsigned.signature().is_none());
-    assert_eq!(load(&project).on_parts(), [signed, unsigned]);
 }
 
 /// [`POLICY`] with a second rule under the heading of its last: both load,

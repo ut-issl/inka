@@ -24,12 +24,13 @@ review: PolicyReview | null,
  */
 refused: string | null,
 /**
- * Why this session records nothing on a part of the policy, when it
- * does not: it signs under a certificate alone, and a record on a part
- * is not signed where its key is kept
- * ([`DecideError::PartUnderCertificateAlone`]). The page says so and
- * offers no operation. `null` for a session that records on parts, and
- * for no session.
+ * Why the page this is handed to records nothing on a part of the
+ * policy, when it does not; the page then says so and offers no
+ * operation. The core says none, and this is `null` as it computes it:
+ * under every session it records on a part, or drafts the record for
+ * the key to sign ([`crate::recording::apply_on_part`]). A page that
+ * holds its work in the browser until it is sent keeps no record on a
+ * part, and says so here (`web-ui.md`, The policy page).
  */
 records_nothing: string | null,
 /**

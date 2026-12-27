@@ -72,9 +72,28 @@ type Reviewer = { approver: string; display_name: string | null; token: string; 
 
 const STATE = { files: { 'inka.toml': null }, directories: {} }
 
-/** A server holding `files`, recording as `reviewer`, answering a write with `writeStatus`. */
-function server(files: Map<string, Uint8Array>, reviewer: Reviewer | null, writeStatus = 200) {
-  const fetcher = vi.fn((url: string, _init?: RequestInit) => {
+/** The signature the stand-in of the server fills in: it holds no key, and signs nothing for real. */
+const SIGNED = 'U0lHTkVE'
+
+/**
+ * A server holding `files`, recording as `reviewer`, answering a write with
+ * `writeStatus`, or with `write` when given, and a signing with `sign`: by
+ * default each record back with {@link SIGNED} for its `sig`.
+ */
+function server(
+  files: Map<string, Uint8Array>,
+  reviewer: Reviewer | null,
+  writeStatus = 200,
+  sign?: () => Promise<Response>,
+  write?: () => Promise<Response>,
+) {
+  const fetcher = vi.fn((url: string, init?: RequestInit) => {
+    if (url.endsWith('/api/sign')) {
+      if (sign !== undefined) return sign()
+      const { records } = JSON.parse(init?.body as string) as { records: string[] }
+      const signed = records.map((line) => JSON.stringify({ ...(JSON.parse(line) as object), sig: SIGNED }))
+      return Promise.resolve(Response.json({ records: signed }))
+    }
     if (url.endsWith('/api/session')) {
       return Promise.resolve(Response.json({ reviewer, inka_version: wasm.coreVersion() }))
     }
@@ -84,6 +103,7 @@ function server(files: Map<string, Uint8Array>, reviewer: Reviewer | null, write
       return Promise.resolve(Response.json({ project: 'the-project', files: encoded, state: STATE }))
     }
     if (url.endsWith('/api/write')) {
+      if (write !== undefined) return write()
       return Promise.resolve(
         writeStatus === 200
           ? Response.json({ outcome: 'written' })
@@ -400,26 +420,236 @@ describe('a decision on a part', () => {
 
     expect(response).toEqual({ outcome: 'changed' })
   })
+})
 
-  test('is refused in the core’s words for a session that signs, which is told so on its page', async () => {
-    // Arrange: the server signs, so the page's core holds the certificate alone.
-    const fetcher = server(project(), signing)
+describe('a decision on a part in a session that signs', () => {
+  /** `files` with what a write of `erin`, unsigned, wrote into them: a hold on `list`; with the hold's identifier. */
+  function withAHold(files: Map<string, Uint8Array>): string {
+    const version = (JSON.parse(wasm.policyPage(files, 'erin')) as PolicyData).proposal.version
+    const decided = wasm.decideOnPart(
+      files,
+      'erin',
+      JSON.stringify({
+        version,
+        replaced: { kind: 'no_version' },
+        decision: { label: 'hold', part: 'list', comment: 'is this every rule?' },
+      }),
+      '2026-12-15T09:00:00Z',
+    )
+    const response = JSON.parse(decided.response) as { outcome: string; records: string[] }
+    if (response.outcome !== 'recorded') throw new Error(`the hold is placed: ${decided.response}`)
+    for (const [path, content] of decided.writes) files.set(path, new Uint8Array(content))
+    return response.records[0] ?? ''
+  }
+
+  /** The headers of the requests made to `path`. */
+  function headersOf(fetcher: ReturnType<typeof server>, path: string): Array<Record<string, string>> {
+    return fetcher.mock.calls
+      .filter(([url]) => url.endsWith(path))
+      .map(([, init]) => init?.headers as Record<string, string>)
+  }
+
+  test('says of no session that it records nothing on a part', async () => {
+    server(project(), signing)
     const shown = await computePage(undefined)
-    const sentence =
-      'a record on a part of the policy is written signed with the key on this device, or unsigned: this device holds a certificate alone, and a record on a part is not signed where its key is kept; nothing was written'
+
+    const data = reviewed(await policyPage(shown, null))
+
+    expect(data.review?.parts).toHaveLength(3)
+    expect(data.records_nothing).toBeNull()
+  })
+
+  test.each([
+    ['accept', { label: 'accept', part: 'list', comment: null }, 'policy:list', false],
+    ['hold', { label: 'hold', part: 'role:lead', comment: 'who is alice?' }, 'policy:role:lead', false],
+    ['abstain', { label: 'abstain', part: 'list', hold: null, comment: null }, 'policy:list', false],
+    ['abstain', { label: 'abstain', part: null, hold: '', comment: null }, 'policy:list', true],
+    ['release', { label: 'release', hold: '', comment: 'it is every rule' }, 'policy:list', true],
+  ] as const)(
+    'has the %s the core drafted signed by the server, and writes it with the version of the policy: %j',
+    async (label, decision, target, aboutTheHold) => {
+      // Arrange: a project no one recorded on, or one with a hold on a part, which stored the version.
+      const files = project()
+      const hold = aboutTheHold ? withAHold(files) : null
+      const fetcher = server(files, signing)
+      const shown = await computePage(undefined)
+      const data = reviewed(await policyPage(shown, null))
+      const request = {
+        version: data.proposal.version,
+        replaced: { kind: 'no_version' },
+        decision: hold === null ? decision : { ...decision, hold },
+      } as PartDecisionRequest
+
+      // Act
+      const response = await decideOnPart(signing, request, shown)
+
+      // Assert: one signing, of the draft the core wrote under the certificate.
+      expect(response.outcome).toBe('recorded')
+      const signings = requests(fetcher, '/api/sign')
+      expect(signings).toHaveLength(1)
+      const [drafted] = signings[0]?.records as string[]
+      expect(signings[0]?.records).toHaveLength(1)
+      const draft = JSON.parse(drafted ?? '') as Record<string, unknown>
+      expect(draft).toMatchObject({
+        v: 3,
+        target,
+        label,
+        reviewer: 'iwata',
+        frontend: 'serve',
+        policy_hash: null,
+        cert: certificate,
+        sig: '-',
+      })
+      expect(typeof draft.key_id).toBe('string')
+      expect(draft.re ?? null).toBe(hold)
+      // Then one write, on the state of the snapshot: the signed record as the line appended.
+      const writes = requests(fetcher, '/api/write')
+      expect(writes).toHaveLength(1)
+      expect(writes[0]?.state).toEqual(STATE)
+      expect((writes[0]?.append as string[]).map((line) => JSON.parse(line) as unknown)).toEqual([
+        { ...draft, sig: SIGNED },
+      ])
+      // The answer names the record by the identifier the draft already had.
+      expect(response).toMatchObject({ outcome: 'recorded', records: [expect.stringMatching(/^sha256:/)] })
+      // The version of the policy goes whole in the same write, where it is not stored yet.
+      const name = `records/policies/${data.proposal.version.replace('sha256:', '')}.inkapolicy`
+      const stored = writes[0]?.files as Record<string, string>
+      if (aboutTheHold) {
+        expect(stored).toEqual({})
+        expect(files.has(name)).toBe(true)
+      } else {
+        expect(Object.keys(stored)).toEqual([name])
+        expect(Buffer.from(stored[name] ?? '', 'base64').toString('utf8')).toContain('accept fiat * {')
+      }
+      // The signing came before the write, and both state the session and the core of the page.
+      const posts = fetcher.mock.calls.map(([url]) => url).filter((url) => /\/api\/(sign|write)$/.test(url))
+      expect(posts.map((url) => url.replace(/^.*\/api\//, ''))).toEqual(['sign', 'write'])
+      for (const headers of [...headersOf(fetcher, '/api/sign'), ...headersOf(fetcher, '/api/write')]) {
+        expect(headers).toMatchObject({ 'X-Inka-Session': 'the-token', 'X-Inka-Core': wasm.coreVersion() })
+      }
+    },
+  )
+
+  test('writes nothing when the server refuses to sign, and says the reason of the server', async () => {
+    // Arrange: the certificate of the device expired since the server started.
+    const why =
+      "the signed record does not verify: the record's timestamp 2026-12-27T09:00:00Z lies outside the certificate's validity, 1970-01-01T00:00:00Z to 2026-12-26T00:00:00Z"
+    const fetcher = server(project(), signing, 200, () =>
+      Promise.resolve(Response.json({ message: why }, { status: 422 })),
+    )
+    const shown = await computePage(undefined)
+    const data = reviewed(await policyPage(shown, null))
 
     // Act
-    const data = reviewed(await policyPage(shown, null))
     const response = await decideOnPart(signing, acceptOf(data, 'list'), shown)
 
-    // Assert: the parts are shown, nothing is signed, nothing is written.
-    expect(data.review?.parts).toHaveLength(3)
-    expect(data.records_nothing).toBe(sentence)
-    expect(response).toEqual({ outcome: 'refused', message: sentence })
-    expect(requests(fetcher, '/api/sign')).toEqual([])
+    // Assert
+    expect(response).toEqual({ outcome: 'failed', message: why })
+    expect(requests(fetcher, '/api/sign')).toHaveLength(1)
     expect(requests(fetcher, '/api/write')).toEqual([])
   })
 
+  test('writes nothing when the session of the server has ended', async () => {
+    // Arrange: a server started again answers a token of the run before with 403, in text;
+    // one that is gone answers nothing.
+    const refusing = server(project(), signing, 200, () =>
+      Promise.resolve(
+        new Response('this request does not come from a page this server served for this run', { status: 403 }),
+      ),
+    )
+    const shown = await computePage(undefined)
+    const data = reviewed(await policyPage(shown, null))
+
+    // Act
+    const refused = await decideOnPart(signing, acceptOf(data, 'list'), shown)
+    const gone = server(project(), signing, 200, () => Promise.reject(new TypeError('Failed to fetch')))
+    const unreached = await decideOnPart(signing, acceptOf(data, 'list'), shown)
+
+    // Assert
+    expect(refused).toEqual({ outcome: 'failed', message: 'the server answered 403 to the signing' })
+    expect(unreached).toEqual({ outcome: 'failed', message: 'could not reach the server: Failed to fetch' })
+    expect(requests(refusing, '/api/write')).toEqual([])
+    expect(requests(gone, '/api/write')).toEqual([])
+  })
+
+  test('writes no draft when the server answers the signing with fewer records than it was sent', async () => {
+    const fetcher = server(project(), signing, 200, () => Promise.resolve(Response.json({ records: [] })))
+    const shown = await computePage(undefined)
+    const data = reviewed(await policyPage(shown, null))
+
+    const response = await decideOnPart(signing, acceptOf(data, 'list'), shown)
+
+    expect(response).toEqual({ outcome: 'failed', message: 'the server answered 200 to the signing' })
+    expect(requests(fetcher, '/api/write')).toEqual([])
+  })
+
+  test('is a change when the write of the signed record meets a project that changed', async () => {
+    // Arrange: the server signs, and answers the write with 409.
+    const fetcher = server(project(), signing, 409)
+    const shown = await computePage(undefined)
+    const data = reviewed(await policyPage(shown, null))
+
+    // Act
+    const response = await decideOnPart(signing, acceptOf(data, 'list'), shown)
+
+    // Assert: the record was signed and is not written; the page reads the project again.
+    expect(response).toEqual({ outcome: 'changed' })
+    expect(requests(fetcher, '/api/sign')).toHaveLength(1)
+    expect(requests(fetcher, '/api/write')).toHaveLength(1)
+  })
+
+  test.each([
+    ['the fetch rejects after the request was made', () => Promise.reject(new TypeError('Failed to fetch')), 'no answer came from the server: Failed to fetch'],
+    ['the answer is a 200 whose body does not read', () => Promise.resolve(new Response('<html>', { status: 200 })), 'the server did not answer that it wrote'],
+    ['the answer is a 200 that does not say it wrote', () => Promise.resolve(Response.json({})), 'the server did not answer that it wrote'],
+  ] as const)(
+    'does not say that nothing was recorded when the write got no answer that says what became of it: %s',
+    async (_, answer, why) => {
+      // Arrange: the server signs; the signed record and the version may be written, and the page cannot tell.
+      const fetcher = server(project(), signing, 200, undefined, answer)
+      const shown = await computePage(undefined)
+      const data = reviewed(await policyPage(shown, null))
+
+      // Act
+      const response = await decideOnPart(signing, acceptOf(data, 'list'), shown)
+
+      // Assert: a failure with the note that the record may be there; one signing, one write, no second try.
+      expect(response).toEqual({
+        outcome: 'failed',
+        message: why,
+        note: 'It is not known whether the record was written. Read the project again, and look at what it holds, before deciding again.',
+      })
+      expect(requests(fetcher, '/api/sign')).toHaveLength(1)
+      expect(requests(fetcher, '/api/write')).toHaveLength(1)
+    },
+  )
+
+  test('says the same of an unsigned record on a part whose write got no answer', async () => {
+    server(project(), unsigned, 200, undefined, () => Promise.reject(new TypeError('Failed to fetch')))
+    const shown = await computePage(undefined)
+    const data = reviewed(await policyPage(shown, null))
+
+    const response = await decideOnPart(unsigned, acceptOf(data, 'list'), shown)
+
+    expect(response).toMatchObject({ outcome: 'failed', message: 'no answer came from the server: Failed to fetch' })
+    expect(response.outcome === 'failed' ? response.note : undefined).toMatch(/^It is not known whether the record was written\./)
+  })
+
+  test('has nothing signed for a decision the core refuses', async () => {
+    const fetcher = server(project(), signing)
+    const shown = await computePage(undefined)
+    const data = reviewed(await policyPage(shown, null))
+
+    const response = await decideOnPart(
+      signing,
+      { ...acceptOf(data, 'list'), decision: { label: 'accept', part: 'role:nobody', comment: null } },
+      shown,
+    )
+
+    expect(response).toEqual({ outcome: 'refused', message: 'the policy has no part `role:nobody`' })
+    expect(requests(fetcher, '/api/sign')).toEqual([])
+    expect(requests(fetcher, '/api/write')).toEqual([])
+  })
 })
 
 // The last of the file: once a source is read from, the page is no longer

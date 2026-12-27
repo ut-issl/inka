@@ -45,7 +45,16 @@
 //! [`certificate`] by the session that holds the certificate alone;
 //! `signed`, the same record signed by the session that holds the key; and
 //! `part-draft`, a record on a part of the policy with the `sig` of a draft,
-//! which is signed nowhere outside the core.
+//! which no key a browser holds signs: the key on the device of `inka
+//! serve` does.
+//!
+//! `<out>/files/part/` holds a decision on a part of the policy of
+//! [`WITH_A_POLICY`], whose path is in `fixture`: `request.json`; under
+//! `drafted/`, `response.json` and `writes/<path>` as the session that
+//! holds [`certificate`] alone gives them — the draft of the record, its
+//! `sig` `-`, and the version of the policy it stores — and under `keyed/`
+//! the same as the session that holds the key gives them, the record
+//! signed.
 //!
 //! Besides the fixtures of the repository, [`NEW_DEFEATER`] is written
 //! under `<out>/files/` and computed as the others: `holds` with a
@@ -73,6 +82,9 @@ const FIXTURES: [&str; 5] = [
     "web/e2e/fixtures/holds",
     "web/e2e/fixtures/hostile",
 ];
+
+/// A project with a policy, for the decision on a part.
+const WITH_A_POLICY: &str = "web/e2e/fixtures/policy";
 
 /// The fixture made here: `holds` with a defeater no record registers,
 /// written under `<out>/files/` by this name.
@@ -344,6 +356,43 @@ fn signed_records(out: &Path) {
     write(&dir.join("part-draft"), line(&part_draft).as_bytes());
 }
 
+/// Writes `<out>/files/part/`: an accept of the part `list` of the policy
+/// of [`WITH_A_POLICY`], as the session that holds the certificate alone
+/// drafts it and as the session that holds the key signs it.
+fn part_decision(out: &Path) {
+    let dir = out.join("files").join("part");
+    let files = files_of(&repository().join(WITH_A_POLICY));
+    write(&dir.join("fixture"), WITH_A_POLICY.as_bytes());
+    write(&dir.join("certificate"), certificate().as_bytes());
+    let page = files::policy_page(&files, None, Issuers::shipped(), None)
+        .expect("paths inside the project");
+    let page = serde_json::to_value(&page).expect("a page serializes");
+    let request = json!({
+        "version": page["proposal"]["version"],
+        "replaced": {"kind": "no_version"},
+        "decision": {"label": "accept", "part": "list", "comment": null},
+    })
+    .to_string();
+    write(&dir.join("request.json"), request.as_bytes());
+    for (case, device) in [("drafted", certified()), ("keyed", keyed())] {
+        let decided = files::decide_on_part_in(
+            &files,
+            SIGNER,
+            serde_json::from_str(&request).expect("a request"),
+            TIMESTAMP.parse().expect("a timestamp"),
+            Issuers::shipped(),
+            Some(&device),
+            inka_core::record::node::Frontend::Serve,
+        )
+        .expect("paths inside the project");
+        let response = serde_json::to_string(&decided.response).expect("a response serializes");
+        write(&dir.join(case).join("response.json"), response.as_bytes());
+        for (path, content) in &decided.writes {
+            write(&dir.join(case).join("writes").join(path), content);
+        }
+    }
+}
+
 /// A record as the one JSON line the store holds.
 fn line(record: &impl serde::Serialize) -> String {
     serde_json::to_string(record).expect("a record serializes")
@@ -354,6 +403,7 @@ fn main() {
     let made = new_defeater(&out);
     refused_certificates(&out);
     signed_records(&out);
+    part_decision(&out);
     let fixtures = FIXTURES
         .iter()
         .map(|fixture| (*fixture).to_owned())

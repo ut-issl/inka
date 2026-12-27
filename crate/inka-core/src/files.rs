@@ -166,9 +166,7 @@ pub fn decide_in(
 /// The review of the parts of the policy of the project made of `files`,
 /// for `reviewer` when one is given, against the version `replaced` states
 /// or the one the store puts forward: what [`wire::policy_page_with`] gives
-/// for the same files on the disk. `certificate_alone` is set for a session
-/// that signs under a certificate whose key is not in the core, as every
-/// session of a page that signs is: it records nothing on a part.
+/// for the same files on the disk.
 ///
 /// # Errors
 ///
@@ -179,7 +177,6 @@ pub fn policy_page(
     reviewer: Option<Reviewing<'_>>,
     issuers: &Issuers,
     replaced: Option<&Choice>,
-    certificate_alone: bool,
 ) -> Result<PolicyPage, OutsidePath> {
     let storage = storage(files)?;
     Ok(wire::policy_page_with(
@@ -188,7 +185,6 @@ pub fn policy_page(
         reviewer,
         issuers,
         replaced,
-        certificate_alone,
     ))
 }
 
@@ -199,9 +195,13 @@ pub fn policy_page(
 /// stored under `records/policies/` — with the files it wrote handed back
 /// instead.
 ///
-/// With a `device` that holds its certificate alone nothing is written: a
-/// record on a part is not signed where its key is kept, and the answer
-/// refuses in those words.
+/// With `device`, the record is that of a session that signs, as
+/// [`decide`] writes one on a node: a device that holds its certificate
+/// alone hands back the draft, with the `key_id` and the `cert` its
+/// signature will carry and `-` in place of the signature, beside the
+/// version. The caller has the key sign the draft where it is kept, and
+/// writes the signed record and the version to the project in one write; the
+/// draft itself is written nowhere.
 ///
 /// A decision that is not recorded hands back no file. That includes the
 /// one repair the core makes on the disk: a record on a part that a failed

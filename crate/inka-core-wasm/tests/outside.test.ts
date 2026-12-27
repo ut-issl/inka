@@ -4,12 +4,12 @@
 // the core holds makes, byte for byte.
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, test } from "vitest";
 
-import { core, filesOf } from "./core.js";
+import { core, filesOf, repository } from "./core.js";
 
 const native = fileURLToPath(new URL("./native", import.meta.url));
 const text = (path: string) => readFileSync(path, "utf8");
@@ -90,7 +90,47 @@ describe("a record", () => {
     expect(drafts(completed)).toEqual([]);
   });
 
-  test("on a part of the policy is signed by neither export", async () => {
+  test("on a part of the policy is drafted for the key of the certificate as the native build drafts it", () => {
+    // Arrange: an accept of a part, by the session that holds the certificate alone.
+    const part = join(native, "files", "part");
+    const files = filesOf(resolve(repository, text(join(part, "fixture"))));
+    const certificate = text(join(part, "certificate"));
+    const request = text(join(part, "request.json"));
+
+    // Act
+    const answer = core.decideOnPart(files, "iwata", request, "2026-12-15T09:00:00Z", certificate);
+    const page = JSON.parse(core.policyPage(files, undefined, certificate));
+
+    // Assert: the response and the files written are the native ones, byte for byte.
+    expect(answer.response).toBe(text(join(part, "drafted", "response.json")));
+    expect(JSON.parse(answer.response)).toMatchObject({ outcome: "recorded" });
+    const written = filesOf(join(part, "drafted", "writes"));
+    expect([...answer.writes.keys()].sort()).toEqual([...written.keys()].sort());
+    for (const [path, content] of written) {
+      expect(Buffer.from(answer.writes.get(path)!).equals(Buffer.from(content)), path).toBe(true);
+    }
+    // The record is the draft, addressed to the key of the certificate, beside the version it stores.
+    const paths = [...answer.writes.keys()].sort();
+    expect(paths).toHaveLength(2);
+    expect(paths[0]).toBe("records/iwata.jsonl");
+    expect(paths[1]).toMatch(/^records\/policies\/[0-9a-f]{64}\.inkapolicy$/);
+    const line = Buffer.from(answer.writes.get("records/iwata.jsonl")!).toString("utf8").trimEnd();
+    const draft = JSON.parse(line);
+    expect(draft).toMatchObject({ v: 3, target: "policy:list", label: "accept", reviewer: "iwata", sig: "-" });
+    expect(draft.cert).toBe(certificate);
+    // It is the record the session that holds the key writes, but for the signature the key fills in.
+    const keyedWrites = filesOf(join(part, "keyed", "writes"));
+    expect([...keyedWrites.keys()].sort()).toEqual(paths);
+    const keyed = JSON.parse(Buffer.from(keyedWrites.get("records/iwata.jsonl")!).toString("utf8"));
+    expect(keyed.sig).not.toBe("-");
+    expect({ ...keyed, sig: "-" }).toEqual(draft);
+    expect(Buffer.from(keyedWrites.get(paths[1]!)!).equals(Buffer.from(answer.writes.get(paths[1]!)!))).toBe(true);
+    expect(text(join(part, "keyed", "response.json"))).toBe(answer.response);
+    // The page of such a session is told of nothing it cannot record.
+    expect(page.records_nothing).toBeNull();
+  });
+
+  test("on a part of the policy is signed by neither export, which a key held in a browser signs through", async () => {
     const { sign } = await keyOf(3);
     const draft = record("part-draft");
     expect(JSON.parse(draft)).toMatchObject({ v: 3, target: "policy:list", sig: "-" });

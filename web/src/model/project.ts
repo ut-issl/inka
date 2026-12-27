@@ -18,8 +18,10 @@
  *
  * The review of the parts of the policy is computed from the same snapshot
  * ({@link policyPage}), and a record on a part is written with the version
- * of the policy it stores, in one write, for a session that records unsigned
- * ({@link decideOnPart}).
+ * of the policy it stores, in one write ({@link decideOnPart}): unsigned for
+ * a session that records unsigned, and for one that signs, drafted by the
+ * core under the certificate and signed by the server first, as a record on
+ * a node is.
  *
  * One thing the server computes itself: the names in the roles of the policy
  * converted to accounts (`POST /api/accounts`, {@link convertAccounts}). It
@@ -520,8 +522,9 @@ export async function policyPage(shown: object, replaced: Choice | null): Promis
     )
     const page = JSON.parse(text) as PolicyPage
     // A source that keeps what is decided itself holds judgements on nodes
-    // until they are sent, and no record on a part: said, where the core
-    // has not said already that the session records none.
+    // until they are sent, and no record on a part: said, where a core from
+    // before a session that signs recorded on a part has not said already
+    // that the session records none.
     if (page.kind === 'policy' && reviewer !== null && page.records_nothing === null && source?.record !== undefined) {
       page.records_nothing = HELD_ON_NODES_ONLY
     }
@@ -540,9 +543,11 @@ const HELD_ON_NODES_ONLY =
  * snapshot the page `shown` was computed from, and has what it wrote — the
  * record appended to the reviewer's file, and the version of the policy
  * stored beside the records — written on that snapshot's state, in one
- * write. Never throws, as {@link decide}. A session that signs is refused by
- * the core, in its words: a record on a part is not signed where the key of
- * such a session is kept.
+ * write. For a session that signs, the core drafts the record under the
+ * certificate, the server signs the draft with the key on the device
+ * (`POST /api/sign`), and the signed record goes in that one write with the
+ * version: a draft is never written, and a signing the server refuses
+ * writes nothing. Never throws, as {@link decide}.
  */
 export async function decideOnPart(
   reviewer: ReviewerSession,
@@ -569,10 +574,15 @@ export async function decideOnPart(
   }
   const response = JSON.parse(decided.response) as DecisionResponse
   if (response.outcome !== 'recorded' || decided.writes.size === 0) return response
-  // No record on a part is signed through the server: the core drafts none
-  // for a session that signs, and one that came all the same is not sent.
-  if (reviewer.certificate !== null) return failed('a record on a part of the policy is not signed by the server')
-  const written = await write(reviewer, read, decided.writes)
+  let writes = decided.writes
+  if (reviewer.certificate !== null) {
+    // The draft is signed where the key is kept; the version of the policy
+    // is no record, and goes as the core wrote it.
+    const signed = await signRecords(reviewer, read, writes)
+    if (!(signed instanceof Map)) return signed
+    writes = signed
+  }
+  const written = await write(reviewer, read, writes)
   return written ?? response
 }
 
@@ -717,7 +727,9 @@ async function signRecords(
 
 /**
  * Writes `writes` on the state of `read`; `null` when every file was
- * written, and the outcome that says otherwise when not. The records a
+ * written, and the outcome that says otherwise when not: a failure with a
+ * `note` when the write may be in the project, in part as the server says,
+ * or whole when no answer that says what became of it was read. The records a
  * decision appended to the reviewer's file are sent as the lines appended,
  * not as the file, so that a write stays small however long the file grows;
  * every other file is sent whole.
@@ -753,9 +765,16 @@ async function write(
       body: JSON.stringify({ state: read.state, files, append }),
     })
   } catch (error) {
-    return failed(`could not reach the server: ${message(error)}`)
+    // The request may have reached the server and its answer been lost: it
+    // is not known that nothing was written.
+    return unanswered(`no answer came from the server: ${message(error)}`)
   }
-  if (response.ok) return null
+  if (response.ok) {
+    // Written, when the server says so: an answer that does not read, or
+    // says something else, does not say what became of the write.
+    const said = (await response.json().catch(() => null)) as { outcome?: unknown } | null
+    return said?.outcome === 'written' ? null : unanswered('the server did not answer that it wrote')
+  }
   if (response.status === 409) return { outcome: 'changed' }
   const answer = (await response.json().catch(() => ({}))) as { message?: string; partial?: boolean }
   const refusal = refusedForCore(answer)
@@ -770,6 +789,21 @@ async function write(
         note: 'Part of the write may be in the project. Read it again, and look at what it holds, before deciding anything more.',
       }
     : failed(why)
+}
+
+/**
+ * What a write whose request went out and whose answer does not say what
+ * became of it comes to: a failure that is not said to have written
+ * nothing, as one the server marks `partial` is not. The write is
+ * conditional on the snapshot, so the same decision taken again on that
+ * snapshot appends nothing twice.
+ */
+function unanswered(why: string): DecisionResponse {
+  return {
+    outcome: 'failed',
+    message: why,
+    note: 'It is not known whether the record was written. Read the project again, and look at what it holds, before deciding again.',
+  }
 }
 
 /**
