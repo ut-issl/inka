@@ -1521,6 +1521,19 @@ mod tests {
         raw(app, method, path, headers, body).await
     }
 
+    /// What the guard answers the attempt named `what`, of the tests that
+    /// try requests one header away from a valid one: a request under a
+    /// foreign name is not addressed here, and any other is not from a page
+    /// of this server. Neither is the refusal of a core of another version,
+    /// which such a test must not pass on.
+    fn guard_refusal(what: &str) -> &'static str {
+        if what == "a foreign name pointed at loopback" {
+            "this request is not addressed to this server"
+        } else {
+            "this request does not come from a page this server served for this run"
+        }
+    }
+
     /// The headers a decision from one of this server's own pages carries.
     const OWN_PAGE: [(&str, &str); 4] = [
         ("host", HOST),
@@ -2611,11 +2624,19 @@ mod tests {
         let attempts: [(&str, Vec<(&str, &str)>); 5] = [
             (
                 "no token",
-                vec![("host", HOST), ("origin", "http://127.0.0.1:8080")],
+                vec![
+                    ("host", HOST),
+                    ("origin", "http://127.0.0.1:8080"),
+                    (CORE_HEADER, inka_core::version()),
+                ],
             ),
             (
                 "a wrong token",
-                vec![("host", HOST), (TOKEN_HEADER, "the-session-tokeX")],
+                vec![
+                    ("host", HOST),
+                    (TOKEN_HEADER, "the-session-tokeX"),
+                    (CORE_HEADER, inka_core::version()),
+                ],
             ),
             (
                 "another site's page",
@@ -2657,8 +2678,10 @@ mod tests {
             )
             .await;
 
-            // Assert
+            // Assert: refused for where it comes from, not for its core,
+            // which is the server's.
             assert_eq!(response.status(), StatusCode::FORBIDDEN, "{what}");
+            assert_eq!(body_of(response).await, guard_refusal(what), "{what}");
         }
         assert_eq!(records(dir.path()), Vec::<serde_json::Value>::new());
     }
@@ -3231,7 +3254,11 @@ mod tests {
         let attempts: [(&str, Vec<(&str, &str)>); 3] = [
             (
                 "no token",
-                vec![("host", HOST), ("origin", "http://127.0.0.1:8080")],
+                vec![
+                    ("host", HOST),
+                    ("origin", "http://127.0.0.1:8080"),
+                    (CORE_HEADER, inka_core::version()),
+                ],
             ),
             (
                 "another site's page",
@@ -3264,8 +3291,10 @@ mod tests {
             )
             .await;
 
-            // Assert
+            // Assert: refused for where it comes from, not for its core,
+            // which is the server's.
             assert_eq!(response.status(), StatusCode::FORBIDDEN, "{what}");
+            assert_eq!(body_of(response).await, guard_refusal(what), "{what}");
         }
         assert_eq!(source_of(dir.path()), before);
         assert!(!dir.path().join("records").exists());
@@ -5255,11 +5284,20 @@ mod tests {
             recording(dir.path()),
             Method::POST,
             WRITE_PATH,
-            &[("host", HOST), ("origin", "http://evil.example")],
+            &[
+                ("host", HOST),
+                ("origin", "http://evil.example"),
+                (TOKEN_HEADER, TOKEN),
+                (CORE_HEADER, inka_core::version()),
+            ],
             Some(r#"{"state":{"files":{},"directories":{}},"files":{}}"#),
         )
         .await;
         assert_eq!(foreign.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            body_of(foreign).await,
+            "this request does not come from a page this server served for this run"
+        );
         // A snapshot is read only under the server's own name.
         let rebound = send(
             recording(dir.path()),
@@ -5373,11 +5411,19 @@ mod tests {
         let attempts: [(&str, Vec<(&str, &str)>); 5] = [
             (
                 "no token",
-                vec![("host", HOST), ("origin", "http://127.0.0.1:8080")],
+                vec![
+                    ("host", HOST),
+                    ("origin", "http://127.0.0.1:8080"),
+                    (CORE_HEADER, inka_core::version()),
+                ],
             ),
             (
                 "a wrong token",
-                vec![("host", HOST), (TOKEN_HEADER, "the-session-tokeX")],
+                vec![
+                    ("host", HOST),
+                    (TOKEN_HEADER, "the-session-tokeX"),
+                    (CORE_HEADER, inka_core::version()),
+                ],
             ),
             (
                 "another site's page",
@@ -5419,8 +5465,10 @@ mod tests {
             )
             .await;
 
-            // Assert
+            // Assert: refused for where it comes from, not for its core,
+            // which is the server's.
             assert_eq!(response.status(), StatusCode::FORBIDDEN, "{what}");
+            assert_eq!(body_of(response).await, guard_refusal(what), "{what}");
         }
         // And the same request from the server's own page gets past the
         // guard: it is answered by the route.

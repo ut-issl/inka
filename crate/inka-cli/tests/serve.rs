@@ -1154,6 +1154,18 @@ fn a_page_whose_core_is_of_another_version_appends_no_record() {
         // Assert: refused, and the project is byte for byte what it was.
         assert_eq!(written, 403, "{core:?}");
         assert_eq!(everything_in(dir.path()), before, "{core:?}");
+        // Refused for the core: the token is the session's own, and the
+        // answer is not the one a request from elsewhere gets.
+        let (code, answer) = server.send_from_core(
+            "POST",
+            "/api/write",
+            Some(&page.token),
+            core,
+            Some(r#"{"state":{"files":{},"directories":{}}}"#),
+        );
+        let refusal: Value = serde_json::from_str(&answer).expect("the refusal is JSON");
+        assert_eq!(code, 403, "{core:?}");
+        assert_eq!(refusal["refused"], "core_version", "{core:?}");
     }
 
     // The refusal says both versions and what to do, as data and as a

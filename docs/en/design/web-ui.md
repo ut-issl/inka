@@ -550,10 +550,12 @@ the same code. Only the `frontend` field tells them apart, and it is there to do
   starts no session, offers no decision, and says above the surfaces
   `` Nothing is recorded from this page: this page computes with the core of inka 0.0.12, and the server is
   inka 0.0.13: a recording server writes only what a page computing with the core of its own version decided.
-  Load the page again from the server, or record with inka 0.0.12. `` The server's refusal enforces this, not
-  the page's comparison. A write the server refuses for the core all the same is shown with the server's
-  sentence where a decision that failed is shown; the page then sends no further request that writes or
-  signs, and does not read the project again to try once more.
+  Load the page again from the server, or record with inka 0.0.12. `` A core that could not be loaded has no
+  version to compare: the page then records nothing for the moment and claims no difference, and it compares
+  again with each page read, without asking the server a second time, until the core loads. The server's
+  refusal enforces this, not the page's comparison. A write the server refuses for the core all the same is
+  shown with the server's sentence where a decision that failed is shown; the page then sends no further
+  request that writes or signs, and does not read the project again to try once more.
 - **The hash on screen.** A decision names the view hash of the local view that was displayed. It is recorded
   only if that is still the target's current hash; otherwise nothing is written and the page shows the current
   content. An edit made while the page is open can never be accepted unseen. The check and the write are one

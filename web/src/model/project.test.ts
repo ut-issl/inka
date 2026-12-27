@@ -15,6 +15,7 @@ import { dirname, join, relative, sep } from 'node:path'
 import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
 
 import * as wasm from '../../../crate/inka-core-wasm/pkg-test/inka_core_wasm.js'
+import * as coreModule from './core'
 import { provideCore } from './core'
 import {
   choiceOf,
@@ -24,6 +25,7 @@ import {
   preview,
   recordsNothing,
   sessionOf,
+  sessionUndecided,
   startSession,
 } from './project'
 
@@ -51,6 +53,7 @@ beforeAll(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
   forgetProject()
 })
 
@@ -348,6 +351,10 @@ describe('a page whose core is not of the version of the server that records', (
         'server writes only what a page computing with the core of its own version decided. Load the page again ' +
         `from the server, or record with inka ${wasm.coreVersion()}`,
     )
+    // Decided, and kept: the versions differ however often it is asked.
+    expect(sessionUndecided()).toBe(false)
+    await expect(sessionOf()).resolves.toEqual({ reviewer: null })
+    expect(fetcher.mock.calls.filter(([url]) => url.endsWith('/api/session'))).toHaveLength(1)
     expect(page).toEqual(readOnly)
     expect(posts(fetcher)).toEqual([])
   })
@@ -360,6 +367,7 @@ describe('a page whose core is not of the version of the server that records', (
 
     expect(who).toEqual({ reviewer: null })
     expect(recordsNothing()).toMatch(/^the server does not say which version of inka it is, and this page computes/)
+    expect(sessionUndecided()).toBe(false)
     expect(posts(fetcher)).toEqual([])
   })
 
@@ -372,6 +380,37 @@ describe('a page whose core is not of the version of the server that records', (
     expect(who).toEqual({ reviewer: unsigned, inka_version: wasm.coreVersion() })
     expect(recordsNothing()).toBeNull()
     expect(writesOf(fetcher)).toHaveLength(1)
+  })
+
+  test('whose core did not load is not taken for one that records nothing: asked again, it records', async () => {
+    // Arrange: the core fails to load when the session first asks for its
+    // version, as a fetch of the module that failed for once, and loads
+    // after that.
+    const fetcher = server(withNewDefeater(), unsigned)
+    const loading = vi.spyOn(coreModule, 'core').mockRejectedValueOnce(new Error('the module could not be fetched'))
+
+    // Act: the session, a page read, and the session again.
+    const first = await sessionOf()
+    const undecided = sessionUndecided()
+    const reason = recordsNothing()
+    const sent = posts(fetcher).length
+    await computePage(undefined)
+    const again = await sessionOf()
+
+    // Assert: nobody records while the version is not known, and no
+    // difference of versions is claimed; then the reviewer of the server is
+    // there, the session started, and the server was asked who records once.
+    expect(loading).toHaveBeenCalled()
+    expect(first).toEqual({ reviewer: null })
+    expect(undecided).toBe(true)
+    expect(reason).toBeNull()
+    expect(sent).toBe(0)
+    expect(again).toEqual({ reviewer: unsigned, inka_version: wasm.coreVersion() })
+    expect(sessionUndecided()).toBe(false)
+    expect(recordsNothing()).toBeNull()
+    expect(writesOf(fetcher)).toHaveLength(1)
+    expect(JSON.parse(writesOf(fetcher)[0]?.append[0] ?? '')).toMatchObject({ target: 'fiat:worry', label: 'hold' })
+    expect(fetcher.mock.calls.filter(([url]) => url.endsWith('/api/session'))).toHaveLength(1)
   })
 
   test('says nothing on a server that does not record, whatever inka it is', async () => {

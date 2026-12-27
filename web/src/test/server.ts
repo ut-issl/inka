@@ -196,6 +196,11 @@ export function recordsNothing(): string | null {
   return null
 }
 
+/** The stand-in's core is always there: its session is decided at once. */
+export function sessionUndecided(): boolean {
+  return false
+}
+
 /** The stand-in's sessions always start. */
 export function startFailure(): string | null {
   return null
