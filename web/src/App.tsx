@@ -16,7 +16,7 @@
  */
 
 import { useEffect, useState } from 'react'
-import { HashRouter, Navigate, NavLink, Route, Routes } from 'react-router'
+import { HashRouter, NavLink, Route, Routes } from 'react-router'
 
 import { PAGE_URL, SESSION_URL } from './config'
 import type { Finding } from './generated/Finding'
@@ -26,6 +26,7 @@ import { GraphSurface } from './graph/GraphSurface'
 import { pageUrl } from './model/queueChoice'
 import { pruneDrafts } from './model/remembered'
 import { QueueChoiceContext, useChoiceState } from './hooks/useQueueChoice'
+import { Redirect } from './hooks/useRedirect'
 import { useSessionState } from './hooks/useSession'
 import { usePage } from './hooks/useView'
 import { leftOutCount, notFormalLines, person, policyNotFormal } from './model/wording'
@@ -128,7 +129,7 @@ export function App() {
               path={POLICY_PATH}
               element={<PolicySurface snapshot={state.snapshot} reviewer={reviewer} onReload={reload} />}
             />
-            <Route path="*" element={<Navigate to="/review" replace />} />
+            <Route path="*" element={<Redirect to="/review" />} />
           </Routes>
         </div>
       </HashRouter>
