@@ -115,6 +115,9 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
   lost a path of its climb, also while it is still in force on another node. A hold that does not fail the
   overall result is released instead, and the refusal says so. A destination on the other side than the hold
   was placed on is refused.
+- Under a policy, a reattachment whose release a `release` rule on the hold would never count is refused, with
+  the rule and why, and nothing is written: neither the new hold nor the release (`policy-language.md`, Holds,
+  Who may reattach). The command fails; a session says so, goes on to the queue, and fails when it ends.
 
 ### Signing
 
