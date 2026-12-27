@@ -251,8 +251,10 @@ pub enum What {
     NotClean {
         /// The number of the line.
         line: usize,
-        /// What the evaluation says first: how many nodes are established,
-        /// or why it could not run.
+        /// What the evaluation says, in a few words: how many nodes are
+        /// established, with the holds that fail the overall result and
+        /// that the version is not formal when either is so, or why it
+        /// could not run.
         summary: String,
     },
     /// The same line, where what the evaluation reads of the commit beyond
@@ -1793,7 +1795,8 @@ const ARGUMENT_DIR: &str = "argument";
 /// `eval-clean`, while the commit does not pass the evaluation under that
 /// version ([`What::NotClean`]), or cannot be evaluated
 /// ([`What::CleanNotChecked`]). The commit is one that reads
-/// ([`Held::Read`]).
+/// ([`Held::Read`]). An acceptance is added when no parent holds the
+/// record, in whichever file and on whichever line ([`parts_held`]).
 ///
 /// The evaluation trusts such an acceptance as it is recorded, so the
 /// step that adds one is where it is verified: one written by hand, or by
@@ -1835,20 +1838,34 @@ fn clean_held(
                 continue;
             }
             if let Some(named) = record.policy_version() {
-                added_on_current.push((path.clone(), index + 1, named));
+                added_on_current.push((path.clone(), index + 1, named, record.id()));
             }
         }
+    }
+    // The line is added; the acceptance is, when no parent has the record.
+    // A record may be written again, on a line of its own, and the store
+    // keeps it once: it was checked in the step that added it, and is
+    // trusted as every record of an earlier commit is.
+    if !added_on_current.is_empty() {
+        let in_a_parent = parts_held(&records_dir, parents);
+        added_on_current.retain(|(_, _, _, id)| !in_a_parent.contains(id));
     }
     if added_on_current.is_empty() {
         return Vec::new();
     }
     // The versions are those the commit stores, as its standing was read
-    // from them.
+    // from them, and the one in its policy file, whether it stores a copy
+    // of that one or not. A version that is neither counts toward nothing
+    // in the commit, and holds the acceptance to nothing.
     let Ok(store) = read_store(project_dir, head, issuers) else {
         return Vec::new();
     };
+    let file = file_of(project_dir, head);
     let asked: Vec<_> = (added_on_current.into_iter())
-        .filter_map(|(path, line, named)| Some((path, line, crate::clean::asking(&store, named)?)))
+        .filter_map(|(path, line, named, _)| {
+            let asking = crate::clean::asking(&store, file.as_ref(), named).ok()??;
+            Some((path, line, asking))
+        })
         .collect();
     if asked.is_empty() {
         return Vec::new();
@@ -1856,8 +1873,7 @@ fn clean_held(
     match evaluated_of(project_dir, head, issuers, tree) {
         Ok((argument, records)) => (asked.into_iter())
             .filter_map(|(path, line, asking)| {
-                let not_clean = asking.passes(&argument, &records).err()?;
-                let summary = not_clean.summary().to_owned();
+                let summary = asking.passes(&argument, &records).err()?.summary;
                 Some((path, What::NotClean { line, summary }))
             })
             .collect(),
@@ -1868,6 +1884,20 @@ fn clean_held(
             })
             .collect(),
     }
+}
+
+/// The policy in the file of the commit `head`, in its canonical form;
+/// `None` when its manifest names none, or the file does not read as a
+/// policy.
+fn file_of(project_dir: &Path, head: State) -> Option<canonical::Canonical> {
+    let Ok(Named::Inside { file, .. }) = policy_named(project_dir, head) else {
+        return None;
+    };
+    let path = project_dir.join(file);
+    let text = std::str::from_utf8(head.files.get(&path)?).ok()?;
+    let mut map = crate::source::SourceMap::new();
+    let parse = crate::policy::parse(map.add_file(path, text.to_owned()), text);
+    (parse.errors.is_empty()).then(|| canonical::canonical(&parse.policy))
 }
 
 /// What an evaluation reads of the commit `head`, in the project at
@@ -1891,10 +1921,11 @@ fn evaluated_of(
     issuers: &Issuers,
     tree: &ReadTree<'_>,
 ) -> Result<(Argument, Records), String> {
-    let manifest = (head.files.get(&project_dir.join(MANIFEST)))
+    let manifest_text = (head.files.get(&project_dir.join(MANIFEST)))
         .and_then(|manifest| std::str::from_utf8(manifest).ok())
-        .and_then(|manifest| parse_manifest(manifest).ok())
         .ok_or_else(|| "its manifest cannot be read".to_owned())?;
+    let manifest =
+        parse_manifest(manifest_text).map_err(|_| "its manifest cannot be read".to_owned())?;
     let named = (manifest.values.files.iter())
         .chain(manifest.evidence.iter().flat_map(|section| &section.files));
     let mut paths = vec![PathBuf::from(ARGUMENT_DIR)];
@@ -1940,6 +1971,13 @@ fn evaluated_of(
     for (path, content) in head.files.iter().chain(&read.files) {
         reader.put(plain(path), content.clone());
     }
+    // The commit is evaluated by the inka that runs, whichever version its
+    // manifest names, as every other part of this check reads a commit:
+    // the manifest is given to the loader without that key.
+    reader.put(
+        plain(&project_dir.join(MANIFEST)),
+        without_the_version(manifest_text),
+    );
     let project_dir = &plain(project_dir);
     let argument = load_argument_with(project_dir, &reader).map_err(|rejected| {
         format!(
@@ -1951,6 +1989,24 @@ fn evaluated_of(
     let records = records::load_with(&project_dir.join(RECORDS_DIR), &reader, issuers)
         .map_err(|error| format!("its records do not load: {error}"))?;
     Ok((argument, records))
+}
+
+/// The manifest `text` without the version of inka it names
+/// (`[project] inka-version`), and nothing else of it changed in meaning: a
+/// commit is read by the inka that runs, and the loader of a project holds
+/// a manifest to the version it names. A text that is not a TOML table is
+/// returned as it is, and does not load.
+fn without_the_version(text: &str) -> String {
+    let Ok(mut manifest) = text.parse::<toml::Table>() else {
+        return text.to_owned();
+    };
+    let pinned = (manifest.get_mut("project"))
+        .and_then(toml::Value::as_table_mut)
+        .and_then(|project| project.remove("inka-version"));
+    match pinned {
+        Some(_) => manifest.to_string(),
+        None => text.to_owned(),
+    }
 }
 
 /// What of `broken` is reported: everything a step breaks of the rules of

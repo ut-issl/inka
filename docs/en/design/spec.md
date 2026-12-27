@@ -830,7 +830,11 @@ UI alike.
   under that version: the argument as it stands, read through the storage
   the record is written through, with the records of the store, evaluated
   with that version — its rules, its `current` phase, the roles the records
-  give — in the place of the policy in the file. The evaluation passes when
+  give — in the place of the policy in the file. The text of that version
+  is the policy in the file when the accept names that one, whether or not
+  its copy is stored, so that a record left without its stored version
+  ([Records](#records)) does not let an accept past the evaluation; any
+  other version named is formal, and so stored. The evaluation passes when
   every node is in a good state, no hold fails the overall result, and that
   version is formal. Otherwise the accept is refused and nothing is
   written: the refusal names the version, says that its rule asks for a
@@ -1397,10 +1401,18 @@ record can be written.
       version once the commit makes it formal; the recording evaluated
       without them. An acceptance that names no version, a version the
       commit does not store or that does not read as a policy, or a version
-      whose rules do not ask `eval-clean` is not evaluated, and neither is
-      one a parent has already. A failure is reported with the count of the
-      nodes that are established, or with the reason the evaluation could
-      not run.
+      whose rules do not ask `eval-clean` is not evaluated. The version in
+      the policy file of the commit is read from that file, whether the
+      commit stores a copy of it or not. Neither is an acceptance a parent
+      has already, by the identity of the record: written again on a line
+      of its own it is the same record, and a record an earlier commit
+      added is trusted as every earlier commit is, since the step that
+      added it is where it was checked. The commit is evaluated by the inka
+      that runs: the `inka-version` its manifest names is not held against
+      it, here as in the rest of the check. A failure is reported with the
+      count of the nodes that are established, with how many holds fail the
+      overall result and that the version is not formal when either is so,
+      or with the reason the evaluation could not run.
     - A merge. A line a merge adds fails when the version it names has been
       replaced in the merge and in any one parent, or, on a part, in any one
       parent. The first parent alone says which version is in force: the
@@ -1507,7 +1519,7 @@ record can be written.
         a symbolic link or a submodule where one of them goes; or when what
         the commit holds does not load as a project — an evidence file the
         commit does not hold, an argument that does not parse or does not
-        form a graph, an `inka-version` other than the one that runs. The
+        form a graph. The
         acceptance is then reported as not checked, with its line and the
         reason, and nothing else of the step depends on it.
 

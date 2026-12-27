@@ -1309,8 +1309,12 @@ commit of HEAD has under `records/` must still be in HEAD, and what HEAD has mus
     policy under a version whose rule asks for a clean evaluation (`eval-clean`), and the argument of HEAD does
     not pass the evaluation under that version (established 0/3): such an acceptance is recorded only while
     the evaluation passes``. Under `--since` the commit is named by its id: `line 1, which commit 3c4d5e6 adds`,
-    `the argument of commit 3c4d5e6`. What is in brackets is the first line `inka eval` would print for that
-    commit under that version, or the reason the evaluation could not run.
+    `the argument of commit 3c4d5e6`. What is in brackets is the count `inka eval` would print for that
+    commit under that version, followed, when either is so, by how many holds fail the overall result
+    (`established 2/2; 1 hold fails the overall result`) and by `that version is not formal`; or the reason
+    the evaluation could not run.
+  - An acceptance a parent of HEAD holds already, written again on a line of its own, is not evaluated
+    again. The commit is evaluated by the inka that runs, whichever `inka-version` its manifest names.
   - It fails the step that adds it and no step after it. Once the acceptance is in a parent of HEAD, the
     evaluation counts it as it is recorded.
   - When the commit cannot be evaluated, the acceptance is not held to it, and one line says so with the

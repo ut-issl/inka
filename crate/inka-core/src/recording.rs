@@ -2050,7 +2050,8 @@ const CURRENT: &str = "current";
 /// stands, must pass the evaluation with that version in the place of the
 /// policy in the file, `records` being those of the store. A version
 /// whose rules do not ask it, and no version, hold the acceptance to
-/// nothing.
+/// nothing. The version is read from the policy in the file when it is
+/// that one, and from the store otherwise ([`crate::clean::asking`]).
 ///
 /// The project is the one `reviewer.records_dir` is the store of. It is
 /// read through the storage the record is written through, so that the
@@ -2061,7 +2062,17 @@ fn clean_under<S: Storage>(
     records: &Records,
     named: Option<ViewHash>,
 ) -> Result<(), DecideError> {
-    let Some(asking) = named.and_then(|named| crate::clean::asking(records, named)) else {
+    let Some(named) = named else {
+        return Ok(());
+    };
+    // The version in the file is read from the file: the store may lack
+    // its copy, which this write puts back. Any other version named is
+    // formal, so it is stored and reads; were it not, what it asks would
+    // not be known, and the record is refused as one that names a version
+    // that is not formal.
+    let asking = crate::clean::asking(records, reviewer.policy_canonical, named)
+        .map_err(|_| DecideError::ReplacedVersionNotFormal { version: named })?;
+    let Some(asking) = asking else {
         return Ok(());
     };
     let version = asking.version;

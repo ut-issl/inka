@@ -1299,7 +1299,11 @@ decision to record one, such as `--policy <part> --accept` or `--policy <part> -
     not pass the evaluation under that version (established 0/3): such an acceptance is recorded only while
     the evaluation passes``。`--since` では、コミットを ID で示す。`line 1, which commit 3c4d5e6 adds` と
     `the argument of commit 3c4d5e6` である。括弧の中は、そのコミットをそのバージョンのもとで評価したときに
-    `inka eval` が最初に出力する行か、評価できなかった理由である。
+    `inka eval` が出力する数である。全体の結果を不合格にしている hold があればその数が続き
+    (`established 2/2; 1 hold fails the overall result`)、バージョンが正式でなければ
+    `that version is not formal` が続く。評価できなかったときは、その理由である。
+  - HEAD の親がすでに持っている受け入れを別の行にもう一度書いたものは、評価し直さない。コミットは、その
+    マニフェストがどの `inka-version` を挙げていても、実行中の inka が評価する。
   - それを追加した段で失敗し、その後の段では失敗しない。その受け入れが HEAD の親に入ったあとは、評価は
     それを記録されたものとして数える。
   - コミットを評価できないときは、その受け入れをこれに照らして検査しない。そのことを、理由とともに 1 行で

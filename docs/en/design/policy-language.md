@@ -237,7 +237,9 @@ and means: the evaluation passed when the acceptance of the new `current` was re
 - **At recording.** An acceptance of `current` that names a version whose rule on `current` asks `eval-clean`
   is recorded only while the evaluation passes: the argument as it stands in the working tree, with the
   records of the store. Otherwise nothing is written, and the refusal says that the rule asks for a clean
-  evaluation and what is not established, in the lines of `inka eval`. Every such acceptance is held to it,
+  evaluation and what is not established, in the lines of `inka eval`. The version named is read from the
+  policy in the file when it is that one, as on a part of a version that is formal already, whether or not
+  the store holds its copy. Every such acceptance is held to it,
   whoever gives it and whatever else the requirement asks: under `eval-clean or role(chief)` the acceptance of
   the chief is refused too while the evaluation fails. A hold, an abstain, a release, and an acceptance of
   another part are not held to it.
@@ -486,6 +488,10 @@ acceptance of the whole file would invite accepting without reading.
     holds that line and whatever else it adds: the records written since count, and those that name the
     proposed version hold its roles once the commit makes it formal. Which commit adds the line is read from
     the history as it is: after a squash or a rebase it is the new commit, evaluated with what that one holds.
+    An acceptance a parent holds already, written again on a line of its own, is not evaluated again: a record
+    an earlier commit added is trusted as every earlier commit is, since the step that added it is where it
+    was checked. The commit is evaluated by the inka that runs, whichever `inka-version` its manifest names,
+    as every part of this check reads a commit.
     The argument, the values and the evidence are read from a commit for such a step only. Where they cannot
     be read, the step is reported as not checked, as a step whose records cannot be read is: a file that is
     not in the repository, a symbolic link or a submodule where one of them goes, a values or evidence file

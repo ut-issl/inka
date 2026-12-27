@@ -455,6 +455,227 @@ fn a_rule_that_asks_eval_clean_selects_the_part_current_and_changes_no_requireme
     );
 }
 
+#[test]
+fn the_version_in_the_file_is_read_from_the_file_when_the_store_lacks_its_copy() {
+    // Arrange: the first version, which asks `eval-clean`, is formal, and
+    // its stored copy is gone, as a write that failed leaves a record on a
+    // part without its version. No node is accepted.
+    let mut project = founded();
+    let first = project.policy_version();
+    let copies = files_under(&project.store().join("policies"));
+    let [copy] = copies.keys().collect::<Vec<_>>()[..] else {
+        panic!("one stored version: {:?}", copies.keys());
+    };
+    fs::remove_file(copy).expect("the copy is removed");
+    let before = files_under(&project.store());
+
+    // Act: an acceptance of `current` on the formal version, which names
+    // that version itself, while the evaluation fails and once it passes.
+    let refused = project.apply_on_part("carol", accept("current"), Replaced::None);
+    let after_the_refusal = files_under(&project.store());
+    project.accept("alice", "cell");
+    project.accept("alice", "root");
+    let recorded = project.apply_on_part("carol", accept("current"), Replaced::None);
+
+    // Assert: held to the evaluation all the same, with nothing written;
+    // then recorded, and the copy is put back by the same write.
+    assert!(
+        matches!(
+            &refused,
+            Err(DecideError::Refused(Refusal::EvalNotClean { version, .. })) if *version == first
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(after_the_refusal, before, "a refusal writes nothing");
+    let recorded = recorded.expect("the evaluation passes");
+    assert_eq!(recorded.policy_version(), Some(first));
+    assert!(copy.is_file(), "the copy is restored");
+}
+
+#[test]
+fn eval_clean_is_found_under_or_and_in_a_nested_expression() {
+    for requirement in [
+        "any(1) or eval-clean",
+        "role(chief) and (any(2) or eval-clean)",
+    ] {
+        // Arrange: no node is accepted, and the phase is advanced.
+        let policy = FIRST.replace("eval-clean and role(chief)", requirement);
+        let mut project = founded_with(&policy);
+        let first = project.policy_version();
+        write(&project, &advanced(&policy));
+        let before = files_under(&project.store());
+
+        // Act
+        let refused = project.apply_on_part("carol", accept("current"), Replaced::Version(first));
+        let after_the_refusal = files_under(&project.store());
+        project.accept("alice", "cell");
+        project.accept("alice", "root");
+        let recorded = project.apply_on_part("carol", accept("current"), Replaced::Version(first));
+
+        // Assert
+        assert!(
+            matches!(
+                refused,
+                Err(DecideError::Refused(Refusal::EvalNotClean { .. }))
+            ),
+            "{requirement}: {refused:?}"
+        );
+        assert_eq!(after_the_refusal, before, "{requirement}");
+        assert!(recorded.is_ok(), "{requirement}: {recorded:?}");
+        assert_eq!(project.evaluate().policy_not_formal, None, "{requirement}");
+    }
+}
+
+/// `ARGUMENT`, and beside it `side`, which rests on `spare`.
+fn with_a_side() -> String {
+    format!(
+        "{ARGUMENT}\nobjective side {{\n    ```\n    another claim\n    ```\n    supporters: spare\n}}\n\n\
+         fiat spare {{\n    ```\n    a spare\n    ```\n}}\n"
+    )
+}
+
+/// A project whose every node is established under the first version,
+/// with a hold of `erin` that fails the overall result: it was placed on
+/// `spare`, and `spare` is gone with the node that listed it.
+fn with_a_hold_that_fails() -> Project {
+    let mut project = founded();
+    project.write(&[with_a_side()]);
+    project.hold("erin", "spare", "not this one");
+    project.write(&[ARGUMENT.to_owned()]);
+    project.accept("alice", "cell");
+    project.accept("alice", "root");
+    project
+}
+
+/// The second version of the tests of `until:`: it declares the phase
+/// `cdr`, which the first does not, and advances to `pdr`.
+fn with_cdr() -> String {
+    advanced(FIRST).replace("{ draft, pdr }", "{ draft, pdr, cdr }")
+}
+
+/// `ARGUMENT` with `cell` provisional until `cdr`.
+fn until_cdr() -> String {
+    ARGUMENT.replace(
+        "    the cell\n    ```\n",
+        "    the cell\n    ```\n    until: cdr\n",
+    )
+}
+
+#[test]
+fn a_hold_that_fails_the_overall_result_refuses_the_acceptance_though_every_node_is_established() {
+    // Arrange
+    let mut project = with_a_hold_that_fails();
+    let first = project.policy_version();
+    write(&project, &advanced(FIRST));
+    let before = files_under(&project.store());
+
+    // Act
+    let refused = project
+        .apply_on_part("carol", accept("current"), Replaced::Version(first))
+        .expect_err("a hold fails the overall result");
+
+    // Assert: the count is whole, and the hold is what is said.
+    let said = refused.to_string();
+    assert!(
+        said.contains(
+            "does not pass: established 2/2; holds that fail the overall result: sha256:"
+        ) && said.ends_with(
+            " on fiat:spare: what listed its node is gone, and the climb from it is lost at side"
+        ),
+        "{said}"
+    );
+    assert_eq!(files_under(&project.store()), before);
+}
+
+#[test]
+fn an_evaluation_that_cannot_run_under_the_version_replaced_refuses_the_acceptance() {
+    // Arrange: the nodes are accepted. The proposed version declares
+    // `cdr`, and `cell` is then made provisional until `cdr`, a phase the
+    // version replaced does not declare.
+    let mut project = founded();
+    let first = project.policy_version();
+    project.accept("alice", "cell");
+    project.accept("alice", "root");
+    write(&project, &with_cdr());
+    project.write(&[until_cdr()]);
+    let before = files_under(&project.store());
+
+    // Act
+    let refused = project
+        .apply_on_part("carol", accept("current"), Replaced::Version(first))
+        .expect_err("the evaluation cannot run");
+
+    // Assert: the reason the evaluation gives, in one line.
+    assert!(
+        refused.to_string().ends_with(
+            "does not pass: `cell` names until:cdr, which the `phases` of the policy does not \
+             list"
+        ),
+        "{refused}"
+    );
+    assert_eq!(files_under(&project.store()), before);
+}
+
+#[test]
+fn an_argument_that_does_not_load_refuses_the_acceptance_until_it_is_put_right() {
+    // Arrange: the evaluation would pass. The reviewer is built on the
+    // project as it loads, and the argument is broken before the decision
+    // is applied.
+    let mut project = founded();
+    let first = project.policy_version();
+    project.accept("alice", "cell");
+    project.accept("alice", "root");
+    write(&project, &advanced(FIRST));
+    let argument = project.argument();
+    let store = project.store();
+    let before = files_under(&store);
+    // Each attempt reads through a storage of its own, as a front end
+    // that is asked again reads the project again.
+    let decide = |storage: &WorkingTree, at: &str| {
+        let reviewer = inka_core::review::Reviewer {
+            storage,
+            records_dir: &store,
+            approver: "carol",
+            phase: &argument.manifest.phases.current,
+            policy_canonical: argument.policy_canonical.as_ref(),
+            frontend: Frontend::Review,
+            issuers: Issuers::shipped(),
+            device: None,
+        };
+        inka_core::recording::apply_on_part(
+            &reviewer,
+            accept("current"),
+            Replaced::Version(first),
+            at.parse().expect("a timestamp"),
+        )
+    };
+
+    // Act
+    let (one, other) = (
+        WorkingTree::new(project.dir.path()),
+        WorkingTree::new(project.dir.path()),
+    );
+    project.write(&["objective root {\n".to_owned()]);
+    let refused = decide(&one, "2026-12-08T10:00:00Z").expect_err("the argument does not load");
+    let after_the_refusal = files_under(&store);
+    project.write(&[ARGUMENT.to_owned()]);
+    let recorded = decide(&other, "2026-12-08T10:01:00Z");
+
+    // Assert: refused as an evaluation that does not pass, with what the
+    // loader says, and nothing written; recorded once the argument reads.
+    let DecideError::Refused(Refusal::EvalNotClean { version, lines }) = &refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(*version, first);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("the argument does not load: "),
+        "{lines:?}"
+    );
+    assert_eq!(after_the_refusal, before);
+    assert!(recorded.is_ok(), "{recorded:?}");
+}
+
 // ---------------------------------------------------- against the history
 
 /// The files of one commit, each by the path the core forms for it.
@@ -524,6 +745,12 @@ impl Snapshot {
     /// The commit without the file at `path`.
     fn and_without(mut self, path: &Path) -> Self {
         self.files.remove(path).expect("the commit has the file");
+        self
+    }
+
+    /// The commit with `content` in the file at `path`.
+    fn and_with(mut self, path: &Path, content: &str) -> Self {
+        self.files.insert(path.to_owned(), content.into());
         self
     }
 }
@@ -766,4 +993,155 @@ fn an_acceptance_of_current_under_a_version_that_does_not_ask_is_not_evaluated()
 
     // Assert
     assert_eq!(by_eval, []);
+}
+
+#[test]
+fn an_acceptance_a_parent_holds_written_again_is_not_evaluated_again() {
+    // Arrange: someone who is not the chief accepts the new `current`
+    // while the evaluation passes, in a commit: the proposed version is
+    // not formal yet, so the version it replaces has not been replaced.
+    // The next commit edits the argument, which no longer evaluates clean,
+    // and writes the same acceptance again on a line of its own; the one
+    // after adds an acceptance of another reviewer by hand.
+    let mut project = founded();
+    let first = project.policy_version();
+    project.accept("alice", "cell");
+    project.accept("alice", "root");
+    write(&project, &advanced(FIRST));
+    project.accept_part("mallory", "current", Replaced::Version(first));
+    let advanced_on = Snapshot::of(&commit(&project));
+    project.write(&[ARGUMENT.replace("the cell", "another cell")]);
+    let file = project.store().join("mallory.jsonl");
+    let lines = fs::read_to_string(&file).expect("the records of mallory");
+    let again = lines.lines().last().expect("the acceptance");
+    fs::write(&file, format!("{lines}{again}\n")).expect("the line is written again");
+    let written_again = Snapshot::of(&commit(&project));
+    accept_current_by_hand(&project, "dave", first);
+    let with_a_new_one = Snapshot::of(&commit(&project));
+
+    // Act
+    let of_the_copy = one_step(&project, &written_again, &advanced_on);
+    let of_both = one_step(&project, &with_a_new_one, &advanced_on);
+    let since = over(&project, &advanced_on, &[("bbbbbbb", &with_a_new_one)]);
+
+    // Assert: the record an earlier commit added was checked there; the
+    // acceptance no parent has is evaluated, and fails.
+    let new_one =
+        |commit: &str| not_clean(1, commit, "established 0/2").replace("carol.jsonl", "dave.jsonl");
+    assert_eq!(of_the_copy, []);
+    assert_eq!(of_both, [(new_one("HEAD"), false)]);
+    assert_eq!(
+        since
+            .iter()
+            .map(|(said, _)| said.as_str())
+            .collect::<Vec<_>>(),
+        [new_one("commit bbbbbbb")]
+    );
+}
+
+#[test]
+fn a_commit_that_names_another_version_of_inka_is_evaluated_all_the_same() {
+    // Arrange: the commit that adds the acceptance names, in its manifest,
+    // a version of inka other than the one that runs, as a commit made
+    // before the project raised the version it names. In one history its
+    // argument is accepted, in the other it is not.
+    let pinned = "[project]\nname = \"t\"\ninka-version = \"0.0.1\"\n\n[values]\nfiles = []\n\n\
+                  [policy]\nfile = \"project.inkapolicy\"\n";
+    let mut project = founded();
+    let manifest = project.dir.path().join("inka.toml");
+    let first = project.policy_version();
+    let base = Snapshot::of(&commit(&project));
+    let failing = project.fork();
+    write(&failing, &advanced(FIRST));
+    accept_current_by_hand(&failing, "carol", first);
+    let failing_added = Snapshot::of(&commit_as_in(&failing, &project)).and_with(&manifest, pinned);
+    project.accept("alice", "cell");
+    project.accept("alice", "root");
+    write(&project, &advanced(FIRST));
+    accept_current_by_hand(&project, "carol", first);
+    let added = Snapshot::of(&commit(&project)).and_with(&manifest, pinned);
+
+    // Act
+    let of_the_failing = one_step(&project, &failing_added, &base);
+    let of_the_clean = one_step(&project, &added, &base);
+    let since = over(&project, &base, &[("bbbbbbb", &failing_added)]);
+
+    // Assert: the commit is evaluated by the inka that runs, and is not
+    // reported as one that was not checked.
+    assert_eq!(
+        of_the_failing,
+        [(not_clean(1, "HEAD", "established 0/2"), false)]
+    );
+    assert_eq!(of_the_clean, []);
+    assert_eq!(
+        since
+            .iter()
+            .map(|(said, _)| said.as_str())
+            .collect::<Vec<_>>(),
+        [not_clean(1, "commit bbbbbbb", "established 0/2")]
+    );
+}
+
+/// What `branch` holds now, as a commit of the repository of `project`:
+/// by the paths of `project`.
+fn commit_as_in(branch: &Project, project: &Project) -> Files {
+    commit(branch)
+        .into_iter()
+        .map(|(path, content)| {
+            let below = path.strip_prefix(branch.dir.path()).expect("in the branch");
+            (project.dir.path().join(below), content)
+        })
+        .collect()
+}
+
+#[test]
+fn a_commit_whose_evaluation_does_not_pass_for_a_hold_or_cannot_run_fails_its_step() {
+    // Arrange: one history in which every node is established and a hold
+    // fails the overall result, and one in which a node names an `until:`
+    // phase the version replaced does not declare. Each advances the phase
+    // with an acceptance written by hand.
+    let held = with_a_hold_that_fails();
+    let first = held.policy_version();
+    let held_base = Snapshot::of(&commit(&held));
+    write(&held, &advanced(FIRST));
+    accept_current_by_hand(&held, "carol", first);
+    let held_added = Snapshot::of(&commit(&held));
+
+    let mut provisional = founded();
+    provisional.accept("alice", "cell");
+    provisional.accept("alice", "root");
+    let provisional_base = Snapshot::of(&commit(&provisional));
+    write(&provisional, &with_cdr());
+    provisional.write(&[until_cdr()]);
+    accept_current_by_hand(&provisional, "carol", first);
+    let provisional_added = Snapshot::of(&commit(&provisional));
+
+    // Act
+    let of_the_hold = one_step(&held, &held_added, &held_base);
+    let of_the_phase = one_step(&provisional, &provisional_added, &provisional_base);
+
+    // Assert: each fails, and says in a few words why the evaluation does
+    // not pass.
+    assert_eq!(
+        of_the_hold,
+        [(
+            not_clean(
+                1,
+                "HEAD",
+                "established 2/2; 1 hold fails the overall result"
+            ),
+            false
+        )]
+    );
+    assert_eq!(
+        of_the_phase,
+        [(
+            not_clean(
+                1,
+                "HEAD",
+                "`cell` names until:cdr, which the `phases` of the policy does not list"
+            ),
+            false
+        )]
+    );
 }
