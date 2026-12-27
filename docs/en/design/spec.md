@@ -376,6 +376,19 @@ Guarantees:
   file that is a link in the working tree alone is read, written and compared
   with the history through the link; one that is committed as a link is not
   accepted (see [Evaluation semantics](#evaluation-semantics)).
+- A write can name the directory a file must stay under, through no link.
+  `inka serve` names the project's directory for every file a page has it
+  write, and so does the conversion of the names in a policy to accounts for
+  the policy file; the other writes name none. Under the lock, when such a file
+  is about to be replaced, its path is held to that: it is the directory
+  followed by names alone, none of them `.git`, and none of them — the file's
+  own included — is a symbolic link. Each directory on the way, when it is
+  resolved, is itself and no other directory, inside the project or outside
+  it. No link is resolved for the file. This is looked at before the content of
+  the file is compared, before a directory is made or a staging file created
+  for it, and again as the last thing before the rename, and in the same way
+  before the file is put back. A file that is not so is not written, and the
+  write fails with nothing written.
 - The directories a write created are removed when it is put back, while they
   are empty.
 - A write that has answered that it succeeded is durable: the content of each
@@ -409,7 +422,17 @@ Limits:
 - A file that is put back is a new file with the old content and mode, and on
   Unix the old group. Its owner, extended attributes and times are not restored.
 - A directory on the way to a file that is replaced by a link while a write
-  runs leads the write elsewhere.
+  runs leads the write elsewhere. For a file that must stay under a directory,
+  two things are left of that, each between a look at its path and the step
+  that follows it at once. The file that is replaced: a directory swapped after
+  the last look takes the rename where the link leads, while a link put in the
+  place of the file itself then is replaced by the file, and not followed. The
+  staging file, which holds the new content: a directory swapped after the look
+  before it is created has that content written where the link leads; the
+  write is then refused before the rename, and the staging file is removed
+  when its name still leads to it, and named as left behind when it does not.
+  inka looks at a path by name and keeps no directory open: only operations
+  relative to an open directory, following no link, would close the two.
 - A link through a path that does not exist and has `..` in it may not be
   recognised as the same destination as another spelling of it.
 - A file read under one path and written under another is not held to what was
@@ -792,7 +815,16 @@ UI alike.
   force beside the new one until the others are recorded, and the review says
   which rule is not met yet. The chosen node must be on the side of the old hold. The new hold
   belongs to the reviewer who reattached it, and because reattaching includes
-  a release, only someone who may release the old hold can do it. Which node
+  a release, only someone who may release the old hold can do it: a
+  reattachment whose release a `release` rule on the old hold would never
+  count — its filters leave the release out, or no predicate of its
+  requirement counts the reviewer — is refused with the rule and why, and
+  writes nothing (see [Policy language](policy-language.md), Holds, Who may
+  reattach). Without a policy, and with no `release` rule on the hold,
+  anyone may. A defeater written from a hold, which releases that hold in the
+  same step, is not limited in this way: its release is recorded whoever
+  writes it, and leaves the hold in force where the rules do not let it end
+  it. Which node
   is chosen is the reattacher's call; the tool does not judge the choice.
 - No operation makes a judgement not to have happened. A correction is a
   further record with a reason.

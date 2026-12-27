@@ -32,6 +32,7 @@ import type { UncoveredPlace } from '../generated/UncoveredPlace'
 import { failingHoldName, holdLine, targetOf } from '../model/review'
 import { useDrawer } from '../hooks/useDrawer'
 import { useNarrow } from '../hooks/useNarrow'
+import { useRedirect } from '../hooks/useRedirect'
 import { leftOutEntry, whyAHoldFails } from '../model/wording'
 import { graphPath, holdPath, reviewPath } from '../paths'
 import { neutralize } from '../text/neutralize'
@@ -87,14 +88,20 @@ export function ReviewSurface({
 
   // The walk opens on the first hold to ask about, or else on the first
   // target, at its own address: a target has one, and its steps are taken
-  // on it, whatever a page read meanwhile puts first.
+  // on it, whatever a page read meanwhile puts first. It does not open once
+  // the reader has gone to another address, which is theirs to keep.
   const first = toAsk[0]
   const firstTarget = walk[0]
-  useEffect(() => {
-    if (showingHold || requestedId !== undefined || !sessionKnown) return
-    if (first !== undefined) void navigate(holdPath(first.id), { replace: true })
-    else if (firstTarget !== undefined) void navigate(reviewPath(firstTarget), { replace: true })
-  }, [showingHold, requestedId, sessionKnown, first, firstTarget, navigate])
+  const named = showingHold || requestedId !== undefined
+  useRedirect(
+    named || !sessionKnown
+      ? null
+      : first !== undefined
+        ? holdPath(first.id)
+        : firstTarget !== undefined
+          ? reviewPath(firstTarget)
+          : null,
+  )
 
   // A judgement left waiting on a target that is left is dropped, and said.
   const shownKey = showingHold ? `hold:${requestedHold}` : `node:${currentId ?? ''}`

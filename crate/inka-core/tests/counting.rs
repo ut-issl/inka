@@ -1045,6 +1045,68 @@ fn a_release_ends_the_hold_everywhere_it_was_in_force() {
 }
 
 #[test]
+fn without_a_policy_anyone_releases_a_hold_and_every_record_counts_signed_or_not_from_every_front_end()
+ {
+    // Arrange: five leaves, each held by sato, in a project without a
+    // policy.
+    let leaves = ["a", "b", "c", "d", "e"];
+    let mut blocks = vec![block("objective", "root", "the claim", &leaves, &[])];
+    // Each leaf reads differently: an acceptance covers nodes of one kind
+    // and text, so one acceptance must not stand for the five.
+    blocks.extend(
+        leaves
+            .iter()
+            .map(|id| fiat(id, &format!("{id} is taken as given"))),
+    );
+    let mut project = Project::new(&blocks);
+    project.accept("alice", "root");
+    let holds: Vec<Record> = leaves
+        .iter()
+        .map(|id| project.hold("sato", id, "not shown"))
+        .collect();
+    assert_eq!(on_hold(&project.evaluate()), leaves);
+
+    // Act: on each of four leaves, someone other than sato releases the
+    // hold and accepts, unsigned, from one of the front ends; on the fifth,
+    // both records are signed.
+    let front_ends = [
+        Frontend::Review,
+        Frontend::ReviewArgs,
+        Frontend::Serve,
+        Frontend::Browser,
+    ];
+    let release_of = |hold: &Record, reviewer: &str, frontend: Frontend| NodeFields {
+        label: Label::Release,
+        comment: Some("no longer an objection".to_owned()),
+        re: Some(hold.id()),
+        reviewer: reviewer.to_owned(),
+        frontend,
+        ..fields_of(hold)
+    };
+    let accept_of = |hold: &Record, reviewer: &str, frontend: Frontend| NodeFields {
+        label: Label::Accept,
+        comment: None,
+        re: None,
+        reviewer: reviewer.to_owned(),
+        frontend,
+        ..fields_of(hold)
+    };
+    for (hold, frontend) in holds.iter().zip(front_ends) {
+        project.append(release_of(hold, "carol", frontend));
+        project.append(accept_of(hold, "bob", frontend));
+    }
+    project.append_signed(release_of(&holds[4], "erin", Frontend::Review), "1001", 1);
+    project.append_signed(accept_of(&holds[4], "erin", Frontend::Review), "1001", 1);
+
+    // Assert: no hold is left, and each leaf is established by the one
+    // acceptance it has.
+    let evaluation = project.evaluate();
+    assert_eq!(evaluation.holds, []);
+    assert!(evaluation.is_clean(), "{evaluation:?}");
+    assert_eq!(established(&evaluation), ["a", "b", "c", "d", "e", "root"]);
+}
+
+#[test]
 fn an_accept_a_resolved_an_abstain_and_a_new_hold_leave_a_hold_in_force() {
     // Arrange: a pro-side node and a con-side node, each held.
     let mut project = Project::new(&[

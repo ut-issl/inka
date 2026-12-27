@@ -210,6 +210,7 @@ fn a_file_that_is_not_a_record_is_written_through_the_same_operation() {
         &[FileWrite {
             path: &path,
             content: &content,
+            within: None,
         }],
     );
 
@@ -230,10 +231,12 @@ fn a_record_and_another_file_are_written_together_or_not_at_all() {
         FileWrite {
             path: &record,
             content: b"{}\n",
+            within: None,
         },
         FileWrite {
             path: &view,
             content: b"{}",
+            within: None,
         },
     ];
     storage.put(project_dir().join("values.toml"), "limit = 6\n");
@@ -1005,6 +1008,7 @@ impl ReadText for WrittenThroughAfterTheCheck<'_> {
             let write = FileWrite {
                 path: &self.theirs,
                 content: &doubled,
+                within: None,
             };
             self.inner
                 .write(&self.inner.state(), &[write])
