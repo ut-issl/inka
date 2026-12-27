@@ -1051,7 +1051,13 @@ fn without_a_policy_anyone_releases_a_hold_and_every_record_counts_signed_or_not
     // policy.
     let leaves = ["a", "b", "c", "d", "e"];
     let mut blocks = vec![block("objective", "root", "the claim", &leaves, &[])];
-    blocks.extend(leaves.iter().map(|id| fiat(id, "taken as given")));
+    // Each leaf reads differently: an acceptance covers nodes of one kind
+    // and text, so one acceptance must not stand for the five.
+    blocks.extend(
+        leaves
+            .iter()
+            .map(|id| fiat(id, &format!("{id} is taken as given"))),
+    );
     let mut project = Project::new(&blocks);
     project.accept("alice", "root");
     let holds: Vec<Record> = leaves
