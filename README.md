@@ -136,7 +136,8 @@ its own pages; and a decision is recorded only if the target still has the conte
 
 Useful flags: `--port` (default 8080), `--host` (loopback by default, so an argument under review is
 not published to the network), and `--assets <DIR>` to serve a bundle from disk instead of the
-embedded one. The cytoscape JSON of step 2 comes from `inka export` only; the server does not serve it.
+embedded one; a page records only when the core in its bundle is of the server's version. The
+cytoscape JSON of step 2 comes from `inka export` only; the server does not serve it.
 
 ### 5. Start your own project
 

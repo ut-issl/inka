@@ -77,7 +77,10 @@ export interface Core {
     head: { files: Map<string, Uint8Array>; links: string[] },
     parents: { id: string; files: Map<string, Uint8Array>; links: string[] }[],
   ): string[]
-  /** The version of inka the core is built from, as in `0.1.2`. */
+  /**
+   * The version of inka the core is built from, as in `0.1.2`: stated with
+   * every request that has a recording `inka serve` write or sign.
+   */
   coreVersion(): string
   /** The version of inka `inka.toml` names in `[project] inka-version`, if it names one. */
   projectVersion(manifest: Uint8Array): string | undefined

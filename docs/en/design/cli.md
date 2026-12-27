@@ -16,6 +16,28 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
 - A decision that is refused writes nothing, prints `error:` and the reason on standard error, and exits
   with 1. Arguments that cannot be told apart at all — a node with no flag of a decision, two decisions at
   once — are a usage error, which exits with 2 before the project is read.
+- A recording `inka serve` — started with `--as`, or on a loopback address on a device with a valid
+  certificate ([Signing](#signing)) — writes and signs only for a page that computes with the core of its own
+  version. The server writes what the core in the page decided and does not decide again (`web-ui.md`,
+  Foundation), so that core has to be the one of this inka. This is what the command line does with
+  `[project] inka-version`, where an inka of another version stops instead of computing (`spec.md`, The
+  version).
+  - Every request that has the server write or sign (`POST /api/write`, `POST /api/sign`,
+    `POST /api/accounts`) states the version of inka the core of the page is built from. The server compares
+    it with its own version, as a whole text, a pre-release tag included. It keeps no list of which rule came
+    with which version: an older core and a newer one are refused alike.
+  - A request that states another version, or none, is refused with nothing written:
+    `` this page computes with the core of inka 0.0.12, and this server is inka 0.0.13: a recording server
+    writes only what a page computing with the core of its own version decided; nothing was written. Load the
+    page again from this server, or record with inka 0.0.12 ``. The page shows this sentence and does not
+    try again.
+  - The bundle built into `inka` carries the core of that inka, so the page a server serves by itself always
+    records. `inka serve --assets <DIR>` serves a bundle from disk in its place, with whatever core that
+    bundle was built with. When that core is of another version, the page is read-only whatever `--as` says:
+    it shows the argument, offers no decision, starts no session, and says
+    `Nothing is recorded from this page: …` with both versions (`web-ui.md`, Recording a decision). To record
+    through such a bundle, build it from the source of the inka that serves it.
+  - Reading is not held to the version: a page of any core is handed the project and shows it.
 - Wherever a judgement of a record is shown — by `inka eval`, by `inka review --list` and in the walk — it is
   shown with who made it and the front end it was made in, in the words of every front end (`spec.md`,
   Identity): a signed record as `✓ <display name> <<reviewer>>`, an unsigned one as `? <reviewer>`, then

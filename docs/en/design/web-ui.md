@@ -172,6 +172,32 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
 
   The routes that write sit behind the same checks as a decision: the server's own name, its own page, its
   session token. A read-only server routes none of them.
+
+  They sit behind one check more: the core of the page is of the server's own version. The server writes what
+  the page decided and does not make the decision again, so for a page computing with the core of another
+  version of inka it would append a record decided under the rules that core knows, not under its own. A
+  request to `POST /api/write`, `POST /api/sign` or `POST /api/accounts` therefore states, in the header
+  `X-Inka-Core`, the version of inka the core that computed is built from, as the core says it. The server
+  compares it with its own version: the two as texts, whole, a pre-release tag included, as
+  `[project] inka-version` is compared with the inka that runs (`spec.md`, The version). It holds no table of
+  which rule came with which version, and an older core and a newer one are refused alike. A request that
+  states another version, or none, as a bundle from before this check does, is answered with 403, and nothing
+  is written or signed:
+  `{"refused": "core_version", "message": …, "core": "0.0.12", "server": "0.0.13"}`, where `core` is what the
+  request stated, `null` when it stated none. The message is
+  `` this page computes with the core of inka 0.0.12, and this server is inka 0.0.13: a recording server
+  writes only what a page computing with the core of its own version decided; nothing was written. Load the
+  page again from this server, or record with inka 0.0.12 ``, or, for a request that states none,
+  `` this page does not say which version of inka its core is of, and this server is inka 0.0.13: … nothing
+  was written. Load the page again from this server ``. The answer is not a 409: the project did not change,
+  and reading it again would change nothing. The conversion of `POST /api/accounts` is the server's own
+  computation and is held to the check all the same, since the page that asks for it showed the policy with
+  its core. The check comes after those of the name, the page and the token, so that only a page of this
+  server is told which inka it is.
+
+  Reading is not held to the version: `GET /api/files` and `GET /api/session` answer a page of any core. The
+  session says which inka serves, `{"reviewer": …, "inka_version": "0.0.13"}`, so that a page can tell before
+  its first write that it records nothing (see [Recording a decision](#recording-a-decision)).
 - The data the core hands the TypeScript code has one definition, in Rust. The TypeScript types are generated
   from it; the bundle holds no hand-written copy that could drift.
 - Nothing keeps state of its own about the argument. Every page is derived from the project's files as they are
@@ -503,6 +529,21 @@ the same code. Only the `frontend` field tells them apart, and it is there to do
   other address is refused at startup. Review over a network is what opening directly in a browser is for.
 - **Own pages only.** Under `inka serve`, a decision is accepted only from a page this server served for this
   run — another site open in the same browser cannot cause a record to be written.
+- **The server's own core only.** Under `inka serve`, a decision is written only from a page that computes
+  with the core of the server's version (see [Foundation](#foundation)). The bundle built into `inka` carries
+  that core, so the page a server serves by itself is always such a page. A bundle served with
+  `--assets <DIR>` carries whatever core it was built with. When a page opens on a server that records, it
+  compares the version of its core with the `inka_version` of `GET /api/session`; when they differ, or the
+  server states none, the page is read-only. It shows the argument as on a server that records as nobody,
+  starts no session, offers no decision, and says above the surfaces
+  `` Nothing is recorded from this page: this page computes with the core of inka 0.0.12, and the server is
+  inka 0.0.13: a recording server writes only what a page computing with the core of its own version decided.
+  Load the page again from the server, or record with inka 0.0.12. `` A core that could not be loaded has no
+  version to compare: the page then records nothing for the moment and claims no difference, and it compares
+  again with each page read, without asking the server a second time, until the core loads. The server's
+  refusal enforces this, not the page's comparison. A write the server refuses for the core all the same is
+  shown with the server's sentence where a decision that failed is shown; the page then sends no further
+  request that writes or signs, and does not read the project again to try once more.
 - **The hash on screen.** A decision names the view hash of the local view that was displayed. It is recorded
   only if that is still the target's current hash; otherwise nothing is written and the page shows the current
   content. An edit made while the page is open can never be accepted unseen. The check and the write are one
@@ -744,7 +785,10 @@ with GitHub.
   `SHA256SUMS`; a release's core never changes once it is served. The page loads it from there, from its own
   origin. When no core of the version is served and the bundle's own core is of it, the bundle's is used; otherwise
   the page says that the core of that version is not served, and computes nothing. A project that names no version
-  is computed with the bundle's core. Releases made before the core was a release asset have none.
+  is computed with the bundle's core. Releases made before the core was a release asset have none. This is the
+  application opened directly, which writes through no `inka serve`. Under `inka serve` the page computes with
+  the core of its bundle and loads no other: the server stops on a project that names another version than its
+  own, and writes only for a page whose core is of its version (see [Foundation](#foundation)).
 - **The record lines checked against the parent commits.** Each new tip is checked as `inka eval` checks a checkout
   (`cli.md`, Records against the history): the record lines and stored views each parent commit of the tip holds
   must be in the tip, and what the tip holds must be in what the page computes with. The core makes the check, on

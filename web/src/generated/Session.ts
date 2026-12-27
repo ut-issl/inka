@@ -9,4 +9,13 @@ export type Session = {
  * `None` when the server was started without an approver: it then offers
  * no way to record, and the Web UI is read-only throughout.
  */
-reviewer: ReviewerSession | null, };
+reviewer: ReviewerSession | null,
+/**
+ * The version of the inka that serves, as [`crate::version`] gives it.
+ * A recording server writes only what a page computing with the core
+ * of this version decided, so a page whose core is of another version
+ * says at once that it records nothing. `None`, and left out of the
+ * JSON, where no `inka serve` answers: the application opened directly
+ * in a browser, which writes through no server.
+ */
+inka_version?: string, };
