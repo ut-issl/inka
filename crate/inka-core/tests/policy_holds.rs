@@ -10,6 +10,7 @@ use inka_core::eval::Evaluation;
 use inka_core::identity::{Device, Issuers, Provider, test_issuer};
 use inka_core::record::Timestamp;
 use inka_core::record::node::{Frontend, Label, Record};
+use inka_core::recording;
 use inka_core::records::{self, Records};
 use inka_core::review::{self, Operation, QueueState, Raise, Reviewer, derive_queue};
 use inka_core::sign_again;
@@ -936,4 +937,363 @@ fn the_page_says_that_its_reviewer_released_a_failing_hold_their_release_did_not
         assert_eq!(listed[0]["unmet"], serde_json::json!(["release *"]));
         assert_eq!(listed[0]["released"], released, "{listed}");
     }
+}
+
+/// Every file under `dir`, with what it holds: the store, the stored views
+/// and the argument, to see that nothing was written.
+fn files_under(dir: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in fs::read_dir(&next).expect("the directory lists") {
+            let path = entry.expect("an entry reads").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                let read = fs::read(&path).expect("the file reads");
+                files.insert(path, read);
+            }
+        }
+    }
+    files
+}
+
+/// A project of `rules` with sato's hold on `cell`, which is then gone with
+/// the node that listed it: the hold fails the overall result, and can be
+/// reattached to `pack`.
+fn with_a_failing_hold(rules: &str) -> (Project, Record) {
+    let mut project = accepted(rules);
+    let hold = project.hold("sato", "cell", "not shown");
+    project.write(&[REPLACED.to_owned()]);
+    (project, hold)
+}
+
+fn reattach_to_pack(hold: &Record) -> Operation {
+    Operation::Reattach {
+        hold: hold.id(),
+        to: "pack".to_owned(),
+        comment: None,
+    }
+}
+
+/// What the reattachment of `hold` to `pack` by `approver` is refused
+/// with, after seeing that it wrote nothing.
+fn refused_reattachment(project: &mut Project, approver: &str, hold: &Record) -> String {
+    let before = files_under(project.dir.path());
+    let refusal = project
+        .apply(approver, reattach_to_pack(hold))
+        .expect_err("the reattachment is refused");
+    assert_eq!(
+        files_under(project.dir.path()),
+        before,
+        "a refused reattachment writes nothing"
+    );
+    assert!(
+        matches!(
+            refusal,
+            review::DecideError::Refused(recording::Refusal::ReleaseNeverCounts { .. })
+        ),
+        "{refusal:?}"
+    );
+    refusal.to_string()
+}
+
+#[test]
+fn under_a_rule_that_allows_only_the_holder_a_reattachment_by_another_is_refused() {
+    // Arrange
+    let (mut project, old) = with_a_failing_hold("release * {\n    require: holder\n}\n");
+
+    // Act: dave reattaches it, then sato, who placed it.
+    let refusal = refused_reattachment(&mut project, "dave", &old);
+    let by_the_holder = project
+        .apply("sato", reattach_to_pack(&old))
+        .expect("the holder reattaches");
+
+    // Assert: dave's writes no new hold, no release and no view, and names
+    // the rule; sato's ends the old hold and leaves the new one.
+    assert_eq!(
+        refusal,
+        format!(
+            "the hold {} is not reattached by `dave`: reattaching releases it, and the rule \
+             `release *` (no predicate of `holder` counts this reviewer) of the policy would \
+             never count that release, whoever else releases the hold",
+            old.id()
+        )
+    );
+    assert_eq!(by_the_holder.len(), 2, "{by_the_holder:?}");
+    let evaluation = project.evaluate();
+    assert!(!in_force(&evaluation, &old));
+    assert!(in_force(&evaluation, &by_the_holder[0]));
+}
+
+#[test]
+fn a_reattachment_is_refused_exactly_when_no_predicate_of_a_release_rule_counts_its_reviewer() {
+    // sato placed the hold on `cell #power`; alice leads `#power`, frank
+    // `#thermal`, and carol is the chief. The hold is in force on no node.
+    for (require, reattacher, counted) in [
+        // Everyone is one of the reviewers `any(n)` asks for.
+        ("any(1)", "dave", true),
+        ("any(2)", "dave", true),
+        // Whoever holds the role is one of those `role(r, n)` asks for.
+        ("role(chief)", "carol", true),
+        ("role(chief)", "dave", false),
+        ("role(chief, 2)", "carol", true),
+        ("role(chief, 2)", "dave", false),
+        ("including(carol)", "carol", true),
+        ("including(carol)", "dave", false),
+        // A role in charge of a tag the hold was recorded with.
+        ("owner(hold)", "alice", true),
+        ("owner(hold)", "frank", false),
+        // The hold is in force on no node, so no one owns a node of it.
+        ("owner(node)", "frank", false),
+        ("holder", "sato", true),
+        ("forbidden", "sato", false),
+        // A second reviewer is needed beside the holder, and beside the
+        // chief; no one is needed where no predicate counts them.
+        ("any(2) and holder", "dave", true),
+        ("holder and role(chief)", "carol", true),
+        ("holder and role(chief)", "dave", false),
+        ("holder or role(chief)", "carol", true),
+        ("holder or role(chief)", "dave", false),
+        ("holder or any(2)", "dave", true),
+    ] {
+        // Arrange
+        let rules = format!("release * {{\n    require: {require}\n}}\n");
+        let (mut project, old) = with_a_failing_hold(&rules);
+
+        // Act, Assert
+        if counted {
+            let written = project
+                .apply(reattacher, reattach_to_pack(&old))
+                .unwrap_or_else(|refusal| panic!("{require} by {reattacher}: {refusal}"));
+            assert_eq!(written.len(), 2, "{require} by {reattacher}");
+        } else {
+            let refusal = refused_reattachment(&mut project, reattacher, &old);
+            assert!(
+                refusal.contains(&format!(
+                    "the rule `release *` (no predicate of `{require}` counts this reviewer)"
+                )),
+                "{require} by {reattacher}: {refusal}"
+            );
+        }
+    }
+}
+
+#[test]
+fn under_a_rule_that_asks_for_two_of_a_role_a_reattachment_by_one_of_them_is_recorded() {
+    // Arrange: two chiefs release a hold, and there are two.
+    let mut project = Project::new(&[ARGUMENT.to_owned()]);
+    fs::write(
+        project.dir.path().join("inka.toml"),
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("the manifest writes");
+    fs::write(
+        project.dir.path().join("project.inkapolicy"),
+        format!(
+            "{}\nrelease * {{\n    require: role(chief, 2)\n}}\n",
+            DECLARATIONS.replace("role chief { carol }", "role chief { carol, erin }")
+        ),
+    )
+    .expect("the policy writes");
+    project.found_policy("founder");
+    project.accept_all("bob");
+    let old = project.hold("sato", "cell", "not shown");
+    project.write(&[REPLACED.to_owned()]);
+
+    // Act: carol, one of the two chiefs, reattaches it; dave is refused.
+    let refusal = refused_reattachment(&mut project, "dave", &old);
+    let written = project
+        .apply("carol", reattach_to_pack(&old))
+        .expect("one of the two reattaches");
+
+    // Assert: carol's release is one of the two the rule needs, so the old
+    // hold stays beside the new one until erin's is recorded.
+    assert!(refusal.contains("`release *`"), "{refusal}");
+    let evaluation = project.evaluate();
+    assert_eq!(standing(&evaluation, &old).unmet, ["release *"]);
+    assert!(in_force(&evaluation, &written[0]));
+    project.release("erin", &old);
+    let evaluation = project.evaluate();
+    assert!(!in_force(&evaluation, &old));
+    assert!(in_force(&evaluation, &written[0]));
+}
+
+#[test]
+fn a_reattachment_the_filters_of_a_release_rule_would_leave_out_is_refused() {
+    // Arrange: releases count when signed.
+    let rules = "release * {\n    require: any(1)\n    only: signed\n}\n";
+    let (mut project, old) = with_a_failing_hold(rules);
+    let iwata = device("iwata", "1001", 4);
+
+    // Act: dave reattaches it unsigned, then iwata signed.
+    let refusal = refused_reattachment(&mut project, "dave", &old);
+    let written = project
+        .apply_signed("iwata", Some(&iwata), reattach_to_pack(&old), instant(1))
+        .expect("a signed reattachment is recorded");
+
+    // Assert: the rule is named with the filter the release would not
+    // pass, and the signed one ends the old hold.
+    assert_eq!(
+        refusal,
+        format!(
+            "the hold {} is not reattached by `dave`: reattaching releases it, and the rule \
+             `release *` (only: signed leaves the release out) of the policy would never count \
+             that release, whoever else releases the hold",
+            old.id()
+        )
+    );
+    assert_eq!(written.len(), 2, "{written:?}");
+    assert!(!in_force(&project.evaluate(), &old));
+}
+
+#[test]
+fn a_reattachment_under_a_certificate_alone_is_judged_as_the_record_its_key_will_sign() {
+    // Arrange: signed releases by the holder count, and iwata placed the
+    // hold signed. The session's device holds iwata's certificate alone.
+    let rules = "release * {\n    require: holder\n    only: signed\n}\n";
+    let mut project = accepted(rules);
+    let iwata = device("iwata", "1001", 4);
+    let old = signed(
+        &mut project,
+        &iwata,
+        Operation::Hold {
+            target: "cell".to_owned(),
+            comment: Some("not shown".to_owned()),
+        },
+        1,
+    );
+    project.write(&[REPLACED.to_owned()]);
+    let certified = Device::certified(iwata.certificate().clone(), Issuers::shipped(), 0)
+        .expect("the certificate holds");
+    let other = device("dave", "2002", 5);
+    let other = Device::certified(other.certificate().clone(), Issuers::shipped(), 0)
+        .expect("the certificate holds");
+
+    // Act: a session of another account drafts it, then iwata's.
+    let before = files_under(project.dir.path());
+    let refused = project.apply_signed("dave", Some(&other), reattach_to_pack(&old), instant(2));
+    let unchanged = files_under(project.dir.path()) == before;
+    let drafted = project
+        .apply_signed(
+            "iwata",
+            Some(&certified),
+            reattach_to_pack(&old),
+            instant(3),
+        )
+        .expect("the drafts of the holder are written");
+
+    // Assert: the draft is unverified until the key signs it, and is held
+    // to the rule as the signed record: `signed` keeps both, and `holder`
+    // counts iwata's alone.
+    let refusal = refused.expect_err("another account is refused").to_string();
+    assert!(
+        refusal.contains("`release *` (no predicate of `holder` counts this reviewer)"),
+        "{refusal}"
+    );
+    assert!(unchanged, "a refused reattachment writes nothing");
+    assert_eq!(drafted.len(), 2, "{drafted:?}");
+}
+
+#[test]
+fn a_reattachment_is_refused_with_every_release_rule_that_never_counts_it() {
+    // Arrange: two rules on the hold, neither of which counts dave's
+    // unsigned release, and one that is not on it.
+    let rules = "release * {\n    require: holder\n}\n\
+                 release fiat * {\n    require: any(2)\n    only: signed, frontend(browser)\n}\n\
+                 release objective * {\n    require: forbidden\n}\n";
+    let (mut project, old) = with_a_failing_hold(rules);
+
+    // Act
+    let refusal = refused_reattachment(&mut project, "dave", &old);
+
+    // Assert: both, in the order of the file, each with why.
+    assert_eq!(
+        refusal,
+        format!(
+            "the hold {} is not reattached by `dave`: reattaching releases it, and the rules \
+             `release *` (no predicate of `holder` counts this reviewer), `release fiat *` \
+             (only: signed, frontend(browser) leaves the release out) of the policy would \
+             never count that release, whoever else releases the hold",
+            old.id()
+        )
+    );
+}
+
+#[test]
+fn with_no_release_rule_on_the_hold_and_without_a_policy_anyone_reattaches() {
+    // Arrange: a policy whose only `release` rule is not on the hold, and a
+    // project without a policy.
+    let (mut ruled, of_ruled) =
+        with_a_failing_hold("release objective * {\n    require: forbidden\n}\n");
+    let mut plain = Project::new(&[ARGUMENT.to_owned()]);
+    plain.accept_all("bob");
+    let of_plain = plain.hold("sato", "cell", "not shown");
+    plain.write(&[REPLACED.to_owned()]);
+
+    for (project, old) in [(&mut ruled, &of_ruled), (&mut plain, &of_plain)] {
+        // Act: dave, who did not place it, reattaches it.
+        let written = project
+            .apply("dave", reattach_to_pack(old))
+            .expect("the reattachment is recorded");
+
+        // Assert: the new hold and the release, which ends the old hold.
+        assert_eq!(written.len(), 2, "{written:?}");
+        assert_eq!(written[0].label(), Label::Hold);
+        assert_eq!(written[1].label(), Label::Release);
+        let evaluation = project.evaluate();
+        assert!(!in_force(&evaluation, old));
+        assert!(in_force(&evaluation, &written[0]));
+    }
+}
+
+#[test]
+fn a_page_is_told_that_a_reattachment_the_release_rules_never_count_is_refused() {
+    // Arrange: only the holder releases.
+    let (project, old) = with_a_failing_hold("release * {\n    require: holder\n}\n");
+    let argument = project.argument();
+    let pack = argument.view.node("pack").expect("pack is a node");
+    let hash = inka_core::hash::LocalView::of_node(&argument.view, pack, None)
+        .expect("a local view")
+        .view_hash();
+    let before = files_under(project.dir.path());
+
+    // Act: dave asks for it as `inka serve` and the page do.
+    let response = inka_core::wire::decide(
+        project.dir.path(),
+        "dave",
+        inka_core::wire::DecisionRequest {
+            target: Some("pack".to_owned()),
+            view_hash: Some(hash.to_string()),
+            side: pack.side,
+            decision: inka_core::wire::DecisionData::Reattach {
+                hold: old.id().to_string(),
+                comment: None,
+            },
+        },
+        instant(1),
+        Issuers::shipped(),
+        None,
+    );
+
+    // Assert: refused with the rule and why, and nothing is written.
+    let inka_core::wire::DecisionResponse::Refused {
+        message,
+        comment_required,
+    } = response
+    else {
+        panic!("the reattachment is refused: {response:?}");
+    };
+    assert_eq!(
+        message,
+        format!(
+            "the hold {} is not reattached by `dave`: reattaching releases it, and the rule \
+             `release *` (no predicate of `holder` counts this reviewer) of the policy would \
+             never count that release, whoever else releases the hold",
+            old.id()
+        )
+    );
+    assert_eq!(comment_required, None);
+    assert_eq!(files_under(project.dir.path()), before);
 }

@@ -254,6 +254,30 @@ ever reduces what counts, so the full list is an option.
   every tag after `held`, and its selector selects a node the hold is in force on. A hold in force on no node is
   selected by the node it was placed on, as its record describes it: its kind, its id, and the tags it was
   recorded with.
+- **Who may reattach.** Reattaching a hold writes a new hold and a release of the old one (`spec.md`, Recording).
+  It is refused, and nothing is written, when a `release` rule on the old hold would never count that release:
+  the filters of the rule leave it out, or no predicate of its requirement counts its reviewer. A predicate
+  counts a reviewer when they are one of those it asks for, whatever its number: `any(n)` counts everyone,
+  `role(r, n)` whoever holds `r`, `including(a)` the member `a`, `owner(node)` and `owner(hold)` whoever holds a
+  role in charge of such a tag, `holder` the reviewer who placed the hold, and `forbidden` no one.
+  - `and` and `or` are not told apart: under `any(2) and holder` a second reviewer is needed as the holder is,
+    and either reattaches. A release that no predicate counts leaves every predicate as it was, whoever else
+    releases, so it could never help to end the hold, and the reattachment would only add a hold.
+  - A release that a predicate counts is recorded, also where the rule is not met yet: under `any(2)` or
+    `role(r, 2)` it is one of the releases the rule needs, and the old hold stays beside the new one until the
+    others are recorded. The test asks about each predicate alone and so errs toward recording: under
+    `any(1) and holder` the reattachment of another reviewer is recorded, though the holder's release alone
+    would end the hold.
+  - The release is judged as the record it would be: with the roles of the version of the policy it names, the
+    current phase, the front end and the signature of the session, and the hold where it is in force now. A
+    session whose device has only a certificate is judged as the record its key will sign, as a registration
+    is (Defeaters, below).
+  - The refusal names each such rule, in the order of the file, and says why:
+    `` the hold sha256:… is not reattached by `dave`: reattaching releases it, and the rule `release *` (no
+    predicate of `holder` counts this reviewer) of the policy would never count that release, whoever else
+    releases the hold ``; for a filter, `` `release *` (only: signed leaves the release out) ``.
+  - With no `release` rule on the hold, and without a policy, anyone reattaches. A release on its own is not
+    refused in this way: it adds no hold, and is recorded as before.
 - **Which holds stop.** A `hold` rule selects nodes and filters the holds on them with `only`. A hold left out
   stops nothing. With no `hold` rule on a node, every hold on it counts. A hold counts only when it passes every
   `hold` rule on its node.
