@@ -119,7 +119,9 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
     server looks at the path of each file before the write, and the storage holds each file to the project
     again when it replaces it, under the project's lock (`spec.md`, Writes to a working tree): a link put in
     the place of a file, or of a directory on the way to it, after the server looked is refused like one
-    that was there before, with nothing written. A file is read without waiting on it: a pipe in the place
+    that was there before, with nothing written. That holds for the file that is replaced; the staging file
+    that holds the new content before it is renamed, and what is left of both, are in the same section of
+    `spec.md`. A file is read without waiting on it: a pipe in the place
     of a file is refused, and one the snapshot read as a file has changed. A file the snapshot read that is
     gone, or is no longer a file, makes the write a change, which the page reads the project again for; and
     a record file the snapshot saw only as missing is appended to only while it is still missing.
@@ -159,7 +161,10 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
       `POST /api/write`: a link put in the place of the file while GitHub answered, or after that last look
       and before the file is replaced, is not written through. What is left, on either route, is what
       `spec.md`, Writes to a working tree, says of a directory on the way to the file that is swapped for a
-      link between the storage's last look at the path and the rename that follows it at once.
+      link between a look of the storage at the path and the step that follows it at once: after the last
+      look, the rename goes where the link leads; after the look before the staging file is created, the
+      new content is written there, and the write is then refused before the rename. Only operations
+      relative to an open directory, following no link, would close the two.
     - 502, with nothing written, when GitHub gave no answer to read; 500 when the file could not be written.
       Each answer other than 200 is `{"message": …}`. A 500 that also says `"partial": true` is a write
       that replaced the policy file, failed after that and could not put it back: the file may hold the

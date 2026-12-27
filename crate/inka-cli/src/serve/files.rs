@@ -1427,6 +1427,54 @@ mod tests {
     }
 
     #[test]
+    fn a_file_the_storage_refuses_that_no_longer_holds_what_the_page_read_is_a_change() {
+        // Arrange: a write that appends a record to a record file the page
+        // read. By the time the storage refuses the file, it holds other
+        // bytes than the page read; in the control it holds the same.
+        let held = "\n";
+        let project = || {
+            let dir = project_without_a_policy();
+            std::fs::create_dir(dir.path().join("records")).expect("the store");
+            std::fs::write(dir.path().join("records/iwata.jsonl"), held).expect("the file");
+            dir
+        };
+        let (edited, same) = (project(), project());
+        let mut request = appending_a_record();
+        request.state.files.insert(
+            "records/iwata.jsonl".to_owned(),
+            Some(sha256_hex(held.as_bytes())),
+        );
+        let refusing = |dir: &Path, bytes: &'static str| {
+            let file = dir.join("records/iwata.jsonl");
+            written_through(&iwata(), dir, &request, |_, _| {
+                std::fs::write(&file, bytes).expect("the file is written");
+                Err(WriteError::Refused {
+                    path: file.clone(),
+                    reason: format!("{} is a link", file.display()),
+                })
+            })
+        };
+
+        // Act
+        let changed = refusing(edited.path(), "edited\n");
+        let refused = refusing(same.path(), held);
+
+        // Assert: a change the page reads the project again for, which the
+        // route answers with 409; and, with the bytes it read, a refusal.
+        let Ok(WriteOutcome::Changed { message }) = &changed else {
+            panic!("a file that changed is a change: {changed:?}");
+        };
+        assert!(message.contains("iwata.jsonl"), "{message}");
+        let Err(message) = &refused else {
+            panic!("a file as it was read is refused: {refused:?}");
+        };
+        assert!(
+            message.ends_with("is a link; nothing was written"),
+            "{message}"
+        );
+    }
+
+    #[test]
     fn a_manifest_the_page_did_not_read_that_stays_as_it_is_lets_the_write_through() {
         // Arrange
         let dir = project_without_a_policy();

@@ -372,10 +372,13 @@ Guarantees:
   the policy file; the other writes name none. Under the lock, when such a file
   is about to be replaced, its path is held to that: it is the directory
   followed by names alone, none of them `.git`, and none of them — the file's
-  own included — is a symbolic link. No link is resolved for it. This is looked
-  at before the content of the file is compared and again as the last thing
-  before the rename, and in the same way before the file is put back. A file
-  that is not so is not written, and the write fails with nothing written.
+  own included — is a symbolic link. Each directory on the way, when it is
+  resolved, is itself and no other directory, inside the project or outside
+  it. No link is resolved for the file. This is looked at before the content of
+  the file is compared, before a directory is made or a staging file created
+  for it, and again as the last thing before the rename, and in the same way
+  before the file is put back. A file that is not so is not written, and the
+  write fails with nothing written.
 - The directories a write created are removed when it is put back, while they
   are empty.
 - A write that has answered that it succeeded is durable: the content of each
@@ -410,10 +413,16 @@ Limits:
   Unix the old group. Its owner, extended attributes and times are not restored.
 - A directory on the way to a file that is replaced by a link while a write
   runs leads the write elsewhere. For a file that must stay under a directory,
-  that is left only between the last look at its path and the rename that
-  follows it at once: the file is renamed by its path, not into a directory
-  that is held open. A link put in the place of the file itself in that time
-  is replaced by the file, and not followed.
+  two things are left of that, each between a look at its path and the step
+  that follows it at once. The file that is replaced: a directory swapped after
+  the last look takes the rename where the link leads, while a link put in the
+  place of the file itself then is replaced by the file, and not followed. The
+  staging file, which holds the new content: a directory swapped after the look
+  before it is created has that content written where the link leads; the
+  write is then refused before the rename, and the staging file is removed
+  when its name still leads to it, and named as left behind when it does not.
+  inka looks at a path by name and keeps no directory open: only operations
+  relative to an open directory, following no link, would close the two.
 - A link through a path that does not exist and has `..` in it may not be
   recognised as the same destination as another spelling of it.
 - A file read under one path and written under another is not held to what was

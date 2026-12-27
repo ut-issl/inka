@@ -1685,4 +1685,31 @@ mod tests {
             .collect();
         assert_eq!(paths, ["project/records/alice.jsonl"]);
     }
+
+    #[test]
+    fn a_write_the_storage_refuses_is_a_record_file_that_could_not_be_written() {
+        // Arrange
+        let path = PathBuf::from("project/records/alice.jsonl");
+        let refused = WriteError::Refused {
+            path: path.clone(),
+            reason: "project/records is a link, and the write goes through none".to_owned(),
+        };
+
+        // Act
+        let actual = not_written(refused);
+
+        // Assert: the path, and why, as the storage said it.
+        let StoreError::Write {
+            path: named,
+            source,
+        } = actual
+        else {
+            panic!("a write that is refused is not written: {actual:?}");
+        };
+        assert_eq!(named, path);
+        assert_eq!(
+            source.to_string(),
+            "project/records is a link, and the write goes through none"
+        );
+    }
 }
