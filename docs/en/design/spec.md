@@ -665,10 +665,12 @@ Whenever the record is changed, this version is incremented.
   another text, the version is put back by hand. A recording `inka serve`
   and its page do not make the repair (see [Web UI](web-ui.md), The policy
   page). A general repair needs a record to name the version it was written
-  under, which it does not. Until the version is stored, a version that is
-  not the one in the file is not read, and the record counts toward
-  nothing; the failed write names the files it left, and a pull request
-  shows the record without a file under `records/policies/` for it.
+  under, which it does not. Until the version is stored, it is not read
+  once the file holds another text, and so is not formal. The record is
+  still read: an acceptance counts for every other version that has the
+  part with that text and replaces the version the record names. The
+  failed write names the files it left, and a pull request shows the
+  record without a file under `records/policies/` for it.
   `inka check` recomputes the hash of each stored version and fails on one
   that is not its name. A version that is its name once its CRLF line endings
   are taken for LF was not edited — git's line-ending conversion wrote it so —
@@ -1365,14 +1367,17 @@ record can be written.
       is read with the holds counted, on both sides of the step, since the
       hold itself keeps the versions that have the part with that hash from
       being formal in the commit. Such a hold lets no version stay formal,
-      and is written by hand: where a formal version has the part, the
-      recording names the version being replaced, or the version in the
-      file once that one is formal. A hold that names a formal version
+      and, but for a restart, is written by hand: where a formal version
+      has the part, the recording names the version being replaced, or the
+      version in the file once that one is formal. A hold that names a
+      formal version
       passes; so does one on a part no formal version has, as while a first
       version is founded or on a new part; and a release or an abstain of a
       hold is no hold. A hold placed while a restart is reviewed names no
       version, on parts the formal versions have, and fails as well. A hold
-      that a parent has already is not looked at again.
+      that a parent has already is not looked at again, also when the
+      commit has its line once more: the same record written again is no
+      hold the commit adds.
     - An acceptance of `current` a commit adds. It fails when it names a
       version, stored in the commit, whose rule on the part `current` asks
       `eval-clean`, and the commit does not pass the evaluation under that

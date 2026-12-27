@@ -470,8 +470,9 @@ acceptance of the whole file would invite accepting without reading.
     the versions that have the part with that hash from being formal in the commit. Such a hold lets no version
     stay: it keeps the version in the file from being formal, and the version that one replaced would count as
     not replaced, so that a record on a node by someone who has left a role, naming that version, would pass.
-    The recording never writes one where a formal version has the part: there it names the version being
-    replaced, or the version in the file once that one is formal. Three holds pass: one that names a formal
+    But for a restart, the recording never writes one where a formal version has the part: there it names the
+    version being replaced, or the version in the file once that one is formal. A hold is added when no parent
+    has the record: a line that writes again a record a parent has is not one. Three holds pass: one that names a formal
     version; one on a part that no formal version has, as while a first version is founded, or on a new part;
     and a release or an abstain of a hold, which keeps nothing out. A hold placed while a restart is reviewed
     names no version and is on parts the formal versions have, so it fails the step that adds it, as the
@@ -574,9 +575,11 @@ acceptance of the whole file would invite accepting without reading.
       once the file has moved on to another text, the version is put back by hand. The page of the Web UI and
       a recording `inka serve` do not complete the repair (`web-ui.md`, The policy page). A general repair
       needs the record to name the version it was written under, which would be a new version of the record.
-      What the reviewer of the pull request sees: the write that failed named the files it left; the pull
-      request adds a record on a part and no file under `records/policies/` for it; and until the version is
-      stored, a version that is not the one in the file is not read, and the record counts toward nothing.
+      What the reviewer of the pull request sees: the write that failed named the files it left, and the pull
+      request adds a record on a part and no file under `records/policies/` for it. Until the version is
+      stored, it is not read once the file holds another text, and so is not formal. The record itself is
+      still read: an acceptance counts, as any does, for every other version that has the part with that text
+      and replaces the version the record names.
 - **Where.** The parts of a policy are reviewed apart from the argument: with `inka review --policy`, and on a page
   of their own in the Web UI. Each changed part is shown with the difference of the canonical forms from the
   replaced version, and with what its acceptances lack: the rules of the replaced version they do not meet,

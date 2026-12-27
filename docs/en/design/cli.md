@@ -1324,8 +1324,10 @@ commit of HEAD has under `records/` must still be in HEAD, and what HEAD has mus
     load as a project, as when the commit does not hold an evidence file the manifest names. The working tree
     is not read in the place of the commit.
 - Another is a hold on a part of the policy that names no version, or one that is not formal, added while a
-  formal version has a part of that name. Such a hold is written by hand: `inka review --policy <part> --hold`
-  names a version wherever a formal version has the part.
+  formal version has a part of that name. `inka review --policy <part> --hold` names a version wherever a
+  formal version has the part, with one exception: with `--replaces none` while a version is formal, the
+  review of a restart, it records a hold that names no version, and that hold fails the step that adds it,
+  as the restart fails the step that makes it. Any other such hold was written by hand.
   - ``error: records/mallory.jsonl: line 1, which HEAD adds, is a hold on the part `role:lead` of the policy
     and names no formal version, while a formal version has that part: a hold on a part names the version it
     is placed under, and one that names none keeps every version that has the part from being formal``. Under

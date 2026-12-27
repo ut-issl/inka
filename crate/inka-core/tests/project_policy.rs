@@ -7,7 +7,8 @@ use std::fs;
 
 use inka_core::argument::load_argument;
 use inka_core::graph;
-use inka_core::project::load_project;
+use inka_core::project::{load_project, load_project_with};
+use inka_core::storage::{DiskText, Entry, ReadText};
 
 mod common;
 use common::project::{Project, fiat, good};
@@ -311,6 +312,49 @@ fn a_policy_file_that_is_not_one_file_beside_the_records_keeps_the_project_from_
     assert_eq!(loaded_naming("project.inkapolicy"), Ok(()));
     assert_eq!(loaded_naming("./project.inkapolicy"), Ok(()));
     assert_eq!(loaded_naming("policy/project.inkapolicy"), Ok(()));
+}
+
+/// The disk, but for one directory that can be neither opened nor listed,
+/// as one the process has no permission on.
+struct Closed(std::path::PathBuf);
+
+impl ReadText for Closed {
+    fn read(&self, path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+        if path == self.0 {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        DiskText.read(path)
+    }
+
+    fn list(&self, dir: &std::path::Path) -> std::io::Result<Vec<Entry>> {
+        if dir == self.0 {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        DiskText.list(dir)
+    }
+}
+
+#[test]
+fn a_policy_file_that_is_a_directory_that_cannot_be_listed_is_refused_as_a_directory() {
+    // Arrange: the manifest names a directory, which does not open and
+    // does not list.
+    let policy = "phases { design, test }\ncurrent design\n";
+    let project = project_with(&[root_with("leaf"), leaf_until("design")], Some(policy));
+    let dir = project.dir.path();
+    fs::create_dir(dir.join("policy")).expect("the directory creates");
+    fs::write(dir.join("inka.toml"), manifest(Some("policy"))).expect("the manifest writes");
+
+    // Act
+    let error = load_project_with(dir, &Closed(dir.join("policy")))
+        .result
+        .expect_err("a directory is no policy file");
+
+    // Assert: the listing of the project says that it is a directory.
+    let said = error.to_string();
+    assert!(
+        said.contains("inka.toml: policy.file `policy` is a directory: "),
+        "{said}"
+    );
 }
 
 #[test]

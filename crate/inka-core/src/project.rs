@@ -240,7 +240,9 @@ fn load_manifest(project_dir: &Path, reader: &dyn ReadText) -> Result<Manifest, 
 /// A path that does not read and is a directory is refused as the manifest
 /// naming one ([`ManifestError::PolicyFileIsDirectory`]), with the other
 /// paths a policy file is not named by
-/// ([`PolicySection::require_one_file_beside_the_records`]).
+/// ([`PolicySection::require_one_file_beside_the_records`]). It is a
+/// directory when it lists, or when the directory it is in lists it as one:
+/// a directory that can be neither opened nor listed is one all the same.
 fn read_policy(
     project_dir: &Path,
     section: &PolicySection,
@@ -250,7 +252,7 @@ fn read_policy(
     match read_file(&path, reader) {
         Ok(text) => Ok((path, text)),
         // Asked only of a path that does not read as a file.
-        Err(_) if reader.list(&path).is_ok() => Err(LoadError::Manifest {
+        Err(_) if is_directory(&path, reader) => Err(LoadError::Manifest {
             path: project_dir.join("inka.toml"),
             source: ManifestError::PolicyFileIsDirectory {
                 file: section.file.display().to_string(),
@@ -626,6 +628,19 @@ fn read_file(path: &Path, reader: &dyn ReadText) -> Result<String, LoadError> {
         path: path.to_path_buf(),
         source,
     })
+}
+
+/// Whether `path`, which did not read as a file, is a directory: it lists,
+/// or the listing of the directory it is in gives it as one.
+fn is_directory(path: &Path, reader: &dyn ReadText) -> bool {
+    reader.list(path).is_ok()
+        || path.parent().is_some_and(|parent| {
+            reader.list(parent).is_ok_and(|entries| {
+                entries
+                    .iter()
+                    .any(|entry| entry.path == path && entry.kind == EntryKind::Directory)
+            })
+        })
 }
 
 /// Renders every description, collecting undefined-variable diagnostics

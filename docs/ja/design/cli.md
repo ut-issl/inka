@@ -1313,8 +1313,11 @@ decision to record one, such as `--policy <part> --accept` or `--policy <part> -
     マニフェストが挙げる証拠のファイルをコミットが持たないときのように、ファイルをプロジェクトとして
     読み込めない。作業ツリーを、コミットの代わりに読むことはしない。
 - もう 1 つが、ポリシーの部分への hold のうち、バージョンを示さないか、正式でないバージョンを示していて、
-  正式なバージョンがその名前の部分を持つときに追加されたものである。そのような hold は手で書かれたものである。
-  `inka review --policy <part> --hold` は、正式なバージョンがその部分を持つところでは、必ずバージョンを示す。
+  正式なバージョンがその名前の部分を持つときに追加されたものである。`inka review --policy <part> --hold` は、
+  正式なバージョンがその部分を持つところでは、バージョンを示す。例外は 1 つである。正式なバージョンがあるときの
+  `--replaces none`、つまりやり直しのレビューでは、バージョンを示さない hold を記録する。その hold は、やり直しが
+  それを行った段で失敗するのと同じく、それを追加した段で失敗する。それ以外のそのような hold は、手で書かれた
+  ものである。
   - ``error: records/mallory.jsonl: line 1, which HEAD adds, is a hold on the part `role:lead` of the policy
     and names no formal version, while a formal version has that part: a hold on a part names the version it
     is placed under, and one that names none keeps every version that has the part from being formal``。
