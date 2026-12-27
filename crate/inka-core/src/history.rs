@@ -138,7 +138,7 @@ use crate::manifest::parse_manifest;
 use crate::policy::canonical;
 use crate::policy::formal::Standing;
 use crate::record::Recorded;
-use crate::record::node::{Label, same_name};
+use crate::record::node::{Label, RecordId, same_name};
 use crate::record::part::PartRecord;
 use crate::records::{
     POLICIES_DIR, POLICY_EXTENSION, RECORDS_DIR, Records, VIEWS_DIR, version_file,
@@ -224,8 +224,10 @@ pub enum What {
     /// commit's file, from 1: a hold on a part of the policy that names no
     /// version, or one that is not formal, while a formal version has a
     /// part of that name. Such a hold keeps every version that has the part
-    /// from being formal, the one in force among them, and is written by
-    /// hand: the recording names the version.
+    /// from being formal, the one in force among them. But for the review
+    /// of a restart, it is written by hand: the recording names the
+    /// version. A line that writes again a record a parent of the commit
+    /// has is not a hold the commit adds.
     HoldNamesNoFormalVersion {
         /// The number of the line.
         line: usize,
@@ -1772,6 +1774,9 @@ fn versions_of_step(
             .any(|parent| replaced_in(named, parent))
     };
 
+    let held_before = || parts_held(&records_dir, parents);
+    let mut parts_before: Option<Vec<RecordId>> = None;
+
     for (path, content) in head.files {
         if !matches!(kind_of(&records_dir, path), Some(Kind::Records)) {
             continue;
@@ -1808,28 +1813,19 @@ fn versions_of_step(
                         .is_some_and(replaced_in_a_parent)
                         .then_some(What::ReplacedOnPart(index + 1));
                     replaced.or_else(|| {
-                        // A hold that names no formal version lets no
-                        // version stay: it keeps out every version that has
-                        // the part, the one in force among them. Where a
-                        // formal version has a part of that name — in the
-                        // commit, or in a parent, where the hold itself has
-                        // not taken it out yet — the recording names a
-                        // version, and such a hold was written past it. A
-                        // version is formal for a hold as the evaluation
-                        // reads the hold: by its acceptances.
-                        let part = record.part().to_string();
-                        let names_a_formal_version = (named.as_deref())
-                            .is_some_and(|named| standing.is_formal_by_its_acceptances(named));
-                        let a_formal_version_has_it = standing.a_formal_version_has(&part)
-                            || (before.iter().flatten())
-                                .any(|parent| parent.a_formal_version_has(&part));
-                        (record.label() == Label::Hold
-                            && !names_a_formal_version
-                            && a_formal_version_has_it)
-                            .then(|| What::HoldNamesNoFormalVersion {
+                        // The line is added; the hold is, when no parent
+                        // has the record. A record may be written again,
+                        // on a line of its own, and the store keeps it
+                        // once: a hold that was placed while no formal
+                        // version had the part is not placed anew by that.
+                        let part = names_no_formal_version(record, standing, before)?;
+                        let in_a_parent = parts_before.get_or_insert_with(held_before);
+                        (!in_a_parent.contains(&record.id())).then(|| {
+                            What::HoldNamesNoFormalVersion {
                                 line: index + 1,
                                 part,
-                            })
+                            }
+                        })
                     })
                 }
             };
@@ -1892,6 +1888,52 @@ fn versions_of_step(
         }
     }
     found
+}
+
+/// The part `record` is on, when it is a hold on a part that names no
+/// formal version while a formal version has a part of that name:
+/// `standing` is how the versions stand in the commit that has it, and
+/// `before` how they stand in each parent of the commit.
+///
+/// A hold that names no formal version lets no version stay: it keeps out
+/// every version that has the part, the one in force among them. Where a
+/// formal version has a part of that name — in the commit, or in a parent,
+/// where the hold itself has not taken it out yet — the recording names a
+/// version, but for a restart, and such a hold was written past it. A
+/// version is formal for a hold as the evaluation reads the hold: by its
+/// acceptances.
+fn names_no_formal_version(
+    record: &PartRecord,
+    standing: &Standing,
+    before: &[Option<Standing>],
+) -> Option<String> {
+    if record.label() != Label::Hold {
+        return None;
+    }
+    let names_a_formal_version = record
+        .policy_version()
+        .is_some_and(|named| standing.is_formal_by_its_acceptances(&named.to_string()));
+    let part = record.part().to_string();
+    let a_formal_version_has_it = standing.a_formal_version_has(&part)
+        || (before.iter().flatten()).any(|parent| parent.a_formal_version_has(&part));
+    (!names_a_formal_version && a_formal_version_has_it).then_some(part)
+}
+
+/// The records on parts that `parents`, the parents of a commit, hold, by
+/// their identity, in whichever record file: a line of the commit that is
+/// one of these records is that record written again, which changes
+/// nothing of the state.
+fn parts_held(records_dir: &Path, parents: &[State]) -> Vec<RecordId> {
+    (parents.iter())
+        .flat_map(|parent| parent.files)
+        .filter(|(path, _)| matches!(kind_of(records_dir, path), Some(Kind::Records)))
+        .flat_map(|(_, content)| lines(content))
+        .filter_map(|line| std::str::from_utf8(line).ok())
+        .filter_map(|line| match Recorded::from_line(line) {
+            Ok(Recorded::Part(record)) => Some(record.id()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// For each of `lines`, the lines of the record file at `path` in a

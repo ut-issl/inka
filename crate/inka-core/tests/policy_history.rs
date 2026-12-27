@@ -2042,10 +2042,7 @@ fn a_hold_that_names_a_formal_version_holds() {
     // Arrange: a hold as the recording writes it. Before the second
     // version is formal it names the version being replaced, and keeps the
     // second out; once the second is formal it names that one, which stays.
-    let mut project = founded();
-    let founded = commit(&project);
-    let first = project.policy_version();
-    write(&project, &second());
+    // Each is a project of its own, and its commits are read in it.
     let hold = |project: &mut Project, replaced: Replaced| {
         project
             .apply_on_part(
@@ -2058,26 +2055,94 @@ fn a_hold_that_names_a_formal_version_holds() {
             )
             .expect("the hold is recorded")
     };
-    let before = hold(&mut project, Replaced::Version(first));
+    let mut proposing = founded();
+    let founded = commit(&proposing);
+    let first = proposing.policy_version();
+    write(&proposing, &second());
+    let before = hold(&mut proposing, Replaced::Version(first));
     assert_eq!(before.policy_version(), Some(first));
-    let held_before = commit(&project);
+    assert!(proposing.evaluate().policy_not_formal.is_some());
+    let held_before = commit(&proposing);
 
-    let mut project = self::founded();
-    replace_the_first(&mut project);
-    let replaced = commit(&project);
-    let second = project.policy_version();
-    let after = hold(&mut project, Replaced::Version(second));
+    let mut adopted = self::founded();
+    replace_the_first(&mut adopted);
+    let replaced = commit(&adopted);
+    let second = adopted.policy_version();
+    let after = hold(&mut adopted, Replaced::Version(second));
     assert_eq!(after.policy_version(), Some(second));
-    assert_eq!(project.evaluate().policy_not_formal, None);
-    let held_after = commit(&project);
+    assert_eq!(adopted.evaluate().policy_not_formal, None);
+    let held_after = commit(&adopted);
 
     // Act
-    let of_the_replaced = one_step(&project, &held_before, &[("aaaaaaa", &founded)]);
-    let of_the_file = one_step(&project, &held_after, &[("bbbbbbb", &replaced)]);
+    let of_the_replaced = one_step(&proposing, &held_before, &[("aaaaaaa", &founded)]);
+    let of_the_file = one_step(&adopted, &held_after, &[("bbbbbbb", &replaced)]);
 
-    // Assert
+    // Assert: the commits read are those of each project, with the hold
+    // in the file of carol.
+    for (project, commit) in [(&proposing, &held_before), (&adopted, &held_after)] {
+        assert!(commit.contains_key(&project.store().join("carol.jsonl")));
+    }
     assert_eq!(of_the_replaced, [] as [&str; 0]);
     assert_eq!(of_the_file, [] as [&str; 0]);
+}
+
+#[test]
+fn a_hold_a_parent_has_already_is_not_placed_anew_by_a_line_that_writes_it_again() {
+    // Arrange: while the first version is founded, a hold is recorded,
+    // which names no version, as no version is formal. It is released,
+    // and the policy accepted. A later commit has the line of the hold a
+    // second time: the same record, which the store keeps once.
+    let mut project = Project::new(&[ARGUMENT.to_owned()]);
+    fs::write(
+        project.dir.path().join("inka.toml"),
+        manifest_naming("project.inkapolicy"),
+    )
+    .expect("the manifest writes");
+    write(&project, FIRST);
+    let hold = project
+        .apply_on_part(
+            "carol",
+            PartOperation::Hold {
+                part: "role:lead".to_owned(),
+                comment: Some("not this lead".to_owned()),
+            },
+            Replaced::None,
+        )
+        .expect("the hold is recorded");
+    assert_eq!(hold.policy_hash(), None);
+    project
+        .apply_on_part(
+            "carol",
+            PartOperation::Release {
+                hold: hold.id(),
+                comment: Some("so be it".to_owned()),
+            },
+            Replaced::None,
+        )
+        .expect("the release is recorded");
+    project.found_policy("founder");
+    assert_eq!(project.evaluate().policy_not_formal, None);
+    let accepted = commit(&project);
+    let file = project.store().join("carol.jsonl");
+    let lines = fs::read_to_string(&file).expect("the records read");
+    let line = lines.lines().next().expect("the line of the hold");
+    fs::write(&file, format!("{lines}{line}\n")).expect("the line is written again");
+    assert_eq!(project.evaluate().policy_not_formal, None);
+    let again = commit(&project);
+
+    // Act
+    let by_eval = one_step(&project, &again, &[("aaaaaaa", &accepted)]);
+    let since = over(
+        &project,
+        &[("aaaaaaa", &accepted), ("bbbbbbb", &again)],
+        &[("bbbbbbb", &["aaaaaaa"])],
+    );
+
+    // Assert: a formal version has the part now, and the hold is no hold
+    // the commit places: the parent has the record.
+    assert_ne!(accepted[&file], again[&file]);
+    assert_eq!(by_eval, [] as [&str; 0]);
+    assert_eq!(since, [] as [&str; 0]);
 }
 
 #[test]
