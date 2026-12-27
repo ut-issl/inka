@@ -46,6 +46,11 @@
 //!   has been replaced both in the commit and in the parent;
 //! - a record line on a part of the policy the commit adds must not name a
 //!   version that has been replaced in the parent;
+//! - a hold on a part of the policy the commit adds must name a formal
+//!   version, where a version that is formal in the commit or in a parent
+//!   has a part of that name: one that names none keeps every version that
+//!   has the part from being formal, the one in force among them, so that
+//!   the version it replaced would count as not replaced;
 //! - the version in the file of the commit, once it is formal, must be
 //!   formal in the parent or rest on a version that is, where the parent
 //!   has a formal version. One that does neither is a restart, and fails
@@ -133,7 +138,7 @@ use crate::manifest::parse_manifest;
 use crate::policy::canonical;
 use crate::policy::formal::Standing;
 use crate::record::Recorded;
-use crate::record::node::same_name;
+use crate::record::node::{Label, same_name};
 use crate::record::part::PartRecord;
 use crate::records::{
     POLICIES_DIR, POLICY_EXTENSION, RECORDS_DIR, Records, VIEWS_DIR, version_file,
@@ -147,7 +152,8 @@ const MANIFEST: &str = "inka.toml";
 /// One thing a commit holds that is not as it was in what follows it; or
 /// one thing `HEAD` adds or changes that the versions of the
 /// policy do not allow ([`What::ReplacedOnNode`], [`What::ReplacedOnPart`],
-/// [`What::Restart`], [`What::PutBack`], [`What::NotContinued`]).
+/// [`What::HoldNamesNoFormalVersion`], [`What::Restart`], [`What::PutBack`],
+/// [`What::NotContinued`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Missing {
     /// The file, by the path the core forms for it.
@@ -186,7 +192,7 @@ pub enum Holder {
 }
 
 /// What a commit holds that is not as it was.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum What {
     /// A line of a record file, by its number in the commit's file, from 1.
     Line(usize),
@@ -214,6 +220,18 @@ pub enum What {
     /// The same for a record on a part of the policy, which names a version
     /// that has been replaced in a parent of the commit.
     ReplacedOnPart(usize),
+    /// A line of a record file the commit adds, by its number in the
+    /// commit's file, from 1: a hold on a part of the policy that names no
+    /// version, or one that is not formal, while a formal version has a
+    /// part of that name. Such a hold keeps every version that has the part
+    /// from being formal, the one in force among them, and is written by
+    /// hand: the recording names the version.
+    HoldNamesNoFormalVersion {
+        /// The number of the line.
+        line: usize,
+        /// The part the hold is on, as its record names it.
+        part: String,
+    },
     /// The policy file of the commit, whose version is formal, and neither
     /// is formal in a parent of the commit nor rests on a version that is:
     /// a restart of the policy.
@@ -282,8 +300,10 @@ pub enum What {
 pub enum RestsOn {
     /// One parent: the finding says that some parent has something — a
     /// version that has been replaced in it, a policy with a formal
-    /// version. The parent that has it was read, and whatever another
-    /// parent holds does not undo it.
+    /// version, a formal version with a part of some name. The parent that
+    /// has it was read, and whatever another parent holds does not undo
+    /// it. A finding the commit establishes by itself is of this kind too:
+    /// no parent is needed for it.
     OneParent,
     /// The first parent, which alone says which version is in force.
     TheFirstParent,
@@ -301,10 +321,11 @@ impl What {
     ///
     /// Every [`What`] is named here, so that one that is added is placed.
     #[must_use]
-    pub const fn rests_on(self) -> Option<RestsOn> {
+    pub const fn rests_on(&self) -> Option<RestsOn> {
         match self {
             What::ReplacedOnNode(_)
             | What::ReplacedOnPart(_)
+            | What::HoldNamesNoFormalVersion { .. }
             | What::PutBack
             | What::PolicyRemoved => Some(RestsOn::OneParent),
             What::NotContinued => Some(RestsOn::TheFirstParent),
@@ -332,7 +353,7 @@ impl What {
     /// parent of it cannot be read: nothing is known to be wrong, and the
     /// check asked for was not made for the step.
     #[must_use]
-    pub const fn is_not_checked(self) -> bool {
+    pub const fn is_not_checked(&self) -> bool {
         matches!(
             self,
             What::Unreadable
@@ -354,7 +375,7 @@ impl What {
     ///
     /// The path, the line number in the commit, and the commit: never the
     /// text of the line.
-    fn of_versions(self, path: &Path, commit: &str, parents: &str, first: &str) -> Option<String> {
+    fn of_versions(&self, path: &Path, commit: &str, parents: &str, first: &str) -> Option<String> {
         let path = path.display();
         Some(match self {
             What::ReplacedOnNode(line) => format!(
@@ -365,6 +386,12 @@ impl What {
             What::ReplacedOnPart(line) => format!(
                 "{path}: line {line}, which {commit} adds, is on a part of the policy and names \
                  a version that has been replaced in {parents}"
+            ),
+            What::HoldNamesNoFormalVersion { line, part } => format!(
+                "{path}: line {line}, which {commit} adds, is a hold on the part `{part}` of \
+                 the policy and names no formal version, while a formal version has that part: \
+                 a hold on a part names the version it is placed under, and one that names \
+                 none keeps every version that has the part from being formal"
             ),
             What::Restart => format!(
                 "{path}: the policy of {commit} is formal and rests on no version that is formal \
@@ -466,6 +493,7 @@ impl fmt::Display for Missing {
             // Said above.
             What::ReplacedOnNode(_)
             | What::ReplacedOnPart(_)
+            | What::HoldNamesNoFormalVersion { .. }
             | What::Restart
             | What::PutBack
             | What::NotContinued
@@ -613,7 +641,7 @@ pub fn check_records(project_dir: &Path, reader: &dyn ReadText) -> Result<Vec<Mi
 /// then the commits.
 fn in_order(mut missing: Vec<(usize, Missing)>) -> Vec<Missing> {
     missing.sort_by(|(left_order, left), (right_order, right)| {
-        (&left.path, left.what, left_order).cmp(&(&right.path, right.what, right_order))
+        (&left.path, &left.what, left_order).cmp(&(&right.path, &right.what, right_order))
     });
     missing.into_iter().map(|(_, missing)| missing).collect()
 }
@@ -982,6 +1010,7 @@ impl fmt::Display for Removed {
             // Said above.
             What::ReplacedOnNode(_)
             | What::ReplacedOnPart(_)
+            | What::HoldNamesNoFormalVersion { .. }
             | What::Restart
             | What::PutBack
             | What::NotContinued
@@ -1142,7 +1171,7 @@ pub fn check_since(
             )
         }));
         of_step.sort_by(|(left_order, left), (right_order, right)| {
-            (&left.path, left.what, left_order).cmp(&(&right.path, right.what, right_order))
+            (&left.path, &left.what, left_order).cmp(&(&right.path, &right.what, right_order))
         });
         removed.extend(of_step.into_iter().map(|(_, removed)| removed));
     };
@@ -1773,10 +1802,36 @@ fn versions_of_step(
                         && (before.is_empty() || replaced_in_a_parent(&named)))
                     .then_some(What::ReplacedOnNode(index + 1))
                 }),
-                Recorded::Part(record) => record.policy_version().and_then(|named| {
-                    replaced_in_a_parent(&named.to_string())
-                        .then_some(What::ReplacedOnPart(index + 1))
-                }),
+                Recorded::Part(record) => {
+                    let named = record.policy_version().map(|named| named.to_string());
+                    let replaced = (named.as_deref())
+                        .is_some_and(replaced_in_a_parent)
+                        .then_some(What::ReplacedOnPart(index + 1));
+                    replaced.or_else(|| {
+                        // A hold that names no formal version lets no
+                        // version stay: it keeps out every version that has
+                        // the part, the one in force among them. Where a
+                        // formal version has a part of that name — in the
+                        // commit, or in a parent, where the hold itself has
+                        // not taken it out yet — the recording names a
+                        // version, and such a hold was written past it. A
+                        // version is formal for a hold as the evaluation
+                        // reads the hold: by its acceptances.
+                        let part = record.part().to_string();
+                        let names_a_formal_version = (named.as_deref())
+                            .is_some_and(|named| standing.is_formal_by_its_acceptances(named));
+                        let a_formal_version_has_it = standing.a_formal_version_has(&part)
+                            || (before.iter().flatten())
+                                .any(|parent| parent.a_formal_version_has(&part));
+                        (record.label() == Label::Hold
+                            && !names_a_formal_version
+                            && a_formal_version_has_it)
+                            .then(|| What::HoldNamesNoFormalVersion {
+                                line: index + 1,
+                                part,
+                            })
+                    })
+                }
             };
             found.extend(what.map(|what| (path.clone(), what)));
         }

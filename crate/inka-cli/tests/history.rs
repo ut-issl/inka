@@ -2692,6 +2692,103 @@ fn a_record_that_names_the_version_before_its_reviewer_left_a_role_fails_eval_an
     assert_eq!((since.stdout.as_str(), since.code), ("", Some(1)));
 }
 
+/// Writes a hold of `mallory` on the role `lead` of the policy in the file
+/// of the project at `project` that names no version, past the rules of
+/// recording, as a hold written by hand.
+fn hold_naming_no_version(project: &Path) {
+    use inka_core::record::node::{Frontend, Label};
+    use inka_core::record::part::{Part, PartFields, PartRecord};
+
+    let policy = inka_core::argument::load_argument(project)
+        .unwrap_or_else(|rejected| panic!("the project loads: {:?}", rejected.diagnostics))
+        .policy_canonical
+        .expect("the project has a policy");
+    let view_hash = (policy.parts.iter())
+        .find(|part| part.name == "role:lead")
+        .expect("the part")
+        .hash;
+    let record = PartRecord::new(PartFields {
+        part: Part::Role("lead".to_owned()),
+        view_hash,
+        label: Label::Hold,
+        comment: Some("not this lead".to_owned()),
+        re: None,
+        reviewer: "mallory".to_owned(),
+        timestamp: "2026-12-07T23:00:00Z".parse().expect("a timestamp"),
+        phase: Some("draft".to_owned()),
+        until: None,
+        policy_hash: None,
+        frontend: Frontend::Review,
+        signature: None,
+    })
+    .expect("a valid record");
+    inka_core::records::record_on_parts(
+        &inka_core::storage::WorkingTree::new(project),
+        &inka_core::records::store_dir(project),
+        (policy.version, &policy.text),
+        &[record],
+    )
+    .expect("the record is written");
+}
+
+#[test]
+fn a_hold_on_a_part_that_names_no_version_fails_eval_and_eval_since_in_the_step_that_adds_it() {
+    // Arrange: the second version is formal by the chief's acceptances. A
+    // hold on its changed part is then written by hand, naming no version,
+    // which keeps it from being formal; and a commit after it changes
+    // nothing of the records.
+    let sandbox = committed_with_a_policy();
+    let project = sandbox.project();
+    let base = sandbox.git(&sandbox.repo(), &["rev-parse", "--short", "HEAD"]);
+    let first = policy_version(&project);
+    write_policy(&project, &FIRST_POLICY.replace("{ alice }", "{ bob }"));
+    common::accept_parts(
+        &project,
+        "carol",
+        &["role:lead"],
+        usize::MAX,
+        inka_core::recording::Replaced::Version(first),
+    );
+    sandbox.commit("alice is no longer the lead");
+    hold_naming_no_version(&project);
+    let added = sandbox.commit("a hold that names no version");
+
+    // Act
+    let by_eval = sandbox.evaluated();
+    let since = sandbox.evaluated_with(&project, &["--since", &base]);
+    fs::write(project.join("note.txt"), "a note\n").expect("the note writes");
+    sandbox.commit("a note");
+    let after = sandbox.evaluated();
+    let since_the_hold = sandbox.evaluated_with(&project, &["--since", &added]);
+    let since_before_it = sandbox.evaluated_with(&project, &["--since", &base]);
+
+    // Assert: both name the line by its file, its number, its commit and
+    // its part, and stop.
+    let refused = |commit: &str| {
+        with_native_separators(&format!(
+            "error: ./records/mallory.jsonl: line 1, which {commit} adds, is a hold on the \
+             part `role:lead` of the policy and names no formal version, while a formal \
+             version has that part: a hold on a part names the version it is placed under, \
+             and one that names none keeps every version that has the part from being formal\n"
+        ))
+    };
+    assert_eq!(by_eval.stderr, refused("HEAD"));
+    assert_eq!((by_eval.stdout.as_str(), by_eval.code), ("", Some(1)));
+    assert_eq!(since.stderr, refused(&format!("commit {added}")));
+    assert_eq!((since.stdout.as_str(), since.code), ("", Some(1)));
+    // The hold fails the step that adds it and no step after it: with the
+    // hold in a parent, the check says nothing of it, and the evaluation
+    // runs and reports the policy as not accepted, with the hold. A range
+    // that has the step in it still fails.
+    assert_eq!(after.stderr, "", "{after:?}");
+    assert!(
+        after.stdout.contains("the policy is not accepted") && after.stdout.contains("mallory"),
+        "{after:?}"
+    );
+    assert_eq!(since_the_hold, after);
+    assert_eq!(since_before_it.stderr, refused(&format!("commit {added}")));
+}
+
 #[test]
 fn since_fails_on_the_step_that_restarts_the_policy_and_not_on_the_steps_after_it() {
     // Arrange: the chief has left. A commit has a policy with a new chief,
@@ -2772,11 +2869,24 @@ fn outside_a_repository_the_versions_are_reported_as_not_checked_and_the_evaluat
     assert!(evaluated.completed(), "{evaluated:?}");
 }
 
+/// What `inka eval` says of a project whose manifest names `file`, a path
+/// with a `..` in it, as its policy file.
+fn through_a_parent(file: &str) -> String {
+    format!(
+        "error: invalid ./inka.toml: policy.file `{file}` has a `..` component: the check \
+         against the history reads the policy file of a commit as one file beside the records, \
+         and a name that `..` steps back over is read with everything under it, so one file \
+         missing there would leave the versions of the policy unchecked; name the file by its \
+         path from the project directory, without `..`\n"
+    )
+}
+
 #[test]
-fn a_policy_file_outside_the_project_is_said_not_to_be_checked_and_the_evaluation_completes() {
+fn a_policy_file_outside_the_project_is_refused_and_a_commit_that_names_one_is_not_checked() {
     // Arrange: the policy file is moved out of the project, into the
-    // directory above it, and the manifest names it there. The evaluation
-    // reads it; the history of the project does not hold it.
+    // directory above it, and the manifest names it there, in one commit.
+    // The history of the project does not hold it. The next commit puts
+    // both back.
     let sandbox = committed_with_a_policy();
     let project = sandbox.project();
     let base = sandbox.head();
@@ -2792,20 +2902,38 @@ fn a_policy_file_outside_the_project_is_said_not_to_be_checked_and_the_evaluatio
     )
     .expect("the manifest writes");
     let moved = sandbox.commit("the policy, outside the project");
+    let while_outside = sandbox.evaluated();
+    fs::rename(
+        sandbox.repo().join("outside.inkapolicy"),
+        project.join("project.inkapolicy"),
+    )
+    .expect("the policy moves back");
+    fs::write(project.join("inka.toml"), manifest).expect("the manifest writes");
+    let back = sandbox.commit("the policy, in the project again");
 
     // Act
     let by_eval = sandbox.evaluated();
     let since = sandbox.evaluated_with(&project, &["--since", &base]);
 
-    // Assert: `eval` says that the versions were not checked and goes on,
-    // as when the history cannot be read; over a range it is an error, as
-    // a commit whose records cannot be read is.
+    // Assert: the project is not loaded with such a manifest. Of the
+    // commit that holds one, `eval` says that the versions were not checked
+    // and goes on, as when the history cannot be read; over a range it is
+    // an error, as a commit whose records cannot be read is.
+    assert_eq!(
+        while_outside.stderr,
+        with_native_separators(&through_a_parent("../outside.inkapolicy"))
+            .replace("..\\outside.inkapolicy", "../outside.inkapolicy")
+    );
+    assert_eq!(
+        (while_outside.stdout.as_str(), while_outside.code),
+        ("", Some(1))
+    );
     assert_eq!(
         by_eval.stderr,
         with_native_separators(
-            "warning: ./inka.toml: the policy file the manifest of HEAD names cannot be read \
-             from that commit, so the versions of the policy were not checked against the \
-             history\n"
+            "warning: ./inka.toml: the policy file the manifest of a parent commit of HEAD \
+             names cannot be read from that commit, so the versions of the policy of HEAD were \
+             not checked against the history\n"
         )
     );
     assert!(by_eval.completed(), "{by_eval:?}");
@@ -2814,7 +2942,10 @@ fn a_policy_file_outside_the_project_is_said_not_to_be_checked_and_the_evaluatio
         with_native_separators(&format!(
             "error: ./inka.toml: the policy file the manifest of commit {moved} names cannot \
              be read from that commit, so the versions of the policy were not checked against \
-             the history\n"
+             the history\n\
+             error: ./inka.toml: the policy file the manifest of its parent commit {moved} \
+             names cannot be read from that commit, so the versions of the policy of commit \
+             {back} were not checked against the history\n"
         ))
     );
     assert_eq!((since.stdout.as_str(), since.code), ("", Some(1)));
@@ -3002,9 +3133,10 @@ fn a_manifest_that_does_not_parse_in_an_earlier_commit_is_not_passed_over_by_a_r
 #[test]
 fn a_policy_path_that_steps_back_over_a_committed_link_is_said_not_to_be_checked() {
     // Arrange: `sub` is a symbolic link to `nested/child`, and the manifest
-    // names `sub/../project.inkapolicy`: the evaluation follows the link
-    // and reads `nested/project.inkapolicy`, and the commit holds another
-    // file at `project.inkapolicy`.
+    // of one commit names `sub/../project.inkapolicy`: the disk follows the
+    // link and leads to `nested/project.inkapolicy`, and the commit holds
+    // another file at `project.inkapolicy`. The next commit names the
+    // file itself again.
     let sandbox = committed_with_a_policy();
     let project = sandbox.project();
     let base = sandbox.head();
@@ -3023,17 +3155,30 @@ fn a_policy_path_that_steps_back_over_a_committed_link_is_said_not_to_be_checked
     )
     .expect("the manifest writes");
     let linked = sandbox.commit("the policy, named through a link");
+    let while_linked = sandbox.evaluated();
+    fs::write(project.join("inka.toml"), manifest).expect("the manifest writes");
+    let back = sandbox.commit("the policy, named by its path again");
 
     // Act
     let by_eval = sandbox.evaluated();
     let since = sandbox.evaluated_with(&project, &["--since", &base]);
 
-    // Assert: the file the commit holds at the path taken name by name is
-    // not read in the place of the one the evaluation reads.
+    // Assert: the project is not loaded with such a manifest; and of the
+    // commit that holds one, the file it holds at the path taken name by
+    // name is not read in the place of the one the disk leads to.
+    assert_eq!(
+        while_linked.stderr,
+        through_a_parent("sub/../project.inkapolicy")
+    );
+    assert_eq!(
+        (while_linked.stdout.as_str(), while_linked.code),
+        ("", Some(1))
+    );
     assert_eq!(
         by_eval.stderr,
-        "warning: ./inka.toml: the policy file the manifest of HEAD names cannot be read from \
-         that commit, so the versions of the policy were not checked against the history\n"
+        "warning: ./inka.toml: the policy file the manifest of a parent commit of HEAD names \
+         cannot be read from that commit, so the versions of the policy of HEAD were not \
+         checked against the history\n"
     );
     assert!(by_eval.completed(), "{by_eval:?}");
     assert_eq!(
@@ -3041,7 +3186,10 @@ fn a_policy_path_that_steps_back_over_a_committed_link_is_said_not_to_be_checked
         format!(
             "error: ./inka.toml: the policy file the manifest of commit {linked} names cannot \
              be read from that commit, so the versions of the policy were not checked against \
-             the history\n"
+             the history\n\
+             error: ./inka.toml: the policy file the manifest of its parent commit {linked} \
+             names cannot be read from that commit, so the versions of the policy of commit \
+             {back} were not checked against the history\n"
         )
     );
     assert_eq!((since.stdout.as_str(), since.code), ("", Some(1)));

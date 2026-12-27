@@ -219,10 +219,45 @@ fn load_manifest(project_dir: &Path, reader: &dyn ReadText) -> Result<Manifest, 
             source,
         });
     }
-    parse_manifest(&manifest_text).map_err(|source| LoadError::Manifest {
-        path: manifest_path,
-        source,
-    })
+    // The path of the policy file is held here, of the project that is
+    // loaded, and not of a manifest as an earlier commit holds it.
+    parse_manifest(&manifest_text)
+        .and_then(|manifest| {
+            if let Some(section) = &manifest.policy {
+                section.require_one_file_beside_the_records()?;
+            }
+            Ok(manifest)
+        })
+        .map_err(|source| LoadError::Manifest {
+            path: manifest_path,
+            source,
+        })
+}
+
+/// Reads the policy file `section` names in the project at `project_dir`:
+/// its path and its text.
+///
+/// A path that does not read and is a directory is refused as the manifest
+/// naming one ([`ManifestError::PolicyFileIsDirectory`]), with the other
+/// paths a policy file is not named by
+/// ([`PolicySection::require_one_file_beside_the_records`]).
+fn read_policy(
+    project_dir: &Path,
+    section: &PolicySection,
+    reader: &dyn ReadText,
+) -> Result<(PathBuf, String), LoadError> {
+    let path = policy_path(project_dir, section);
+    match read_file(&path, reader) {
+        Ok(text) => Ok((path, text)),
+        // Asked only of a path that does not read as a file.
+        Err(_) if reader.list(&path).is_ok() => Err(LoadError::Manifest {
+            path: project_dir.join("inka.toml"),
+            source: ManifestError::PolicyFileIsDirectory {
+                file: section.file.display().to_string(),
+            },
+        }),
+        Err(error) => Err(error),
+    }
 }
 
 /// The reason this inka must not compute the project at `project_dir`, when
@@ -256,8 +291,7 @@ fn load(project_dir: &Path, reader: &dyn ReadText) -> Result<Project, LoadError>
     // `until:` names.
     let policy = match &manifest.policy {
         Some(section) => {
-            let path = policy_path(project_dir, section);
-            let text = read_file(&path, reader)?;
+            let (path, text) = read_policy(project_dir, section, reader)?;
             let file_id = source_map.add_file(path, text.clone());
             let parse = crate::policy::parse(file_id, &text);
             errors.extend(parse.errors);
@@ -353,17 +387,22 @@ pub fn format_project(
             .map(|formatted| (formatted != text).then_some(formatted));
         files.push(FormattedFile { path, result });
     }
-    // The policy a project names may lie outside the root; it is
-    // formatted with the others, once.
+    // The policy a project names may lie in a directory below the root; it
+    // is formatted with the others, once.
     let mut policies = policy_files(project_dir, reader)?;
+    let mut named = None;
     if let Some(section) = &manifest.policy {
-        let named = policy_path(project_dir, section);
-        if !policies.contains(&named) {
-            policies.push(named);
+        let (path, text) = read_policy(project_dir, section, reader)?;
+        if !policies.contains(&path) {
+            policies.push(path.clone());
         }
+        named = Some((path, text));
     }
     for path in policies {
-        let text = read_file(&path, reader)?;
+        let text = match &named {
+            Some((named, text)) if *named == path => text.clone(),
+            _ => read_file(&path, reader)?,
+        };
         let file_id = source_map.add_file(path.clone(), text.clone());
         let result = crate::policy::format(file_id, &text)
             .map(|formatted| (formatted != text).then_some(formatted));

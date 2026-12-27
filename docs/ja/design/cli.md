@@ -1275,6 +1275,16 @@ decision to record one, such as `--policy <part> --accept` or `--policy <part> -
     続ける。検査する履歴の中で、そのコミットを置き換える必要がある。段が有効なバージョンの上で作られる
     ようにブランチを作り直し、範囲をもう一度検査する。`--since` のない `inka eval` が親に対して検査する
     のは HEAD だけなので、あとのコミットが HEAD になれば、その段は報告しなくなる。
+- もう 1 つが、ポリシーの部分への hold のうち、バージョンを示さないか、正式でないバージョンを示していて、
+  正式なバージョンがその名前の部分を持つときに追加されたものである。そのような hold は手で書かれたものである。
+  `inka review --policy <part> --hold` は、正式なバージョンがその部分を持つところでは、必ずバージョンを示す。
+  - ``error: records/mallory.jsonl: line 1, which HEAD adds, is a hold on the part `role:lead` of the policy
+    and names no formal version, while a formal version has that part: a hold on a part names the version it
+    is placed under, and one that names none keeps every version that has the part from being formal``。
+    `--since` では、コミットを ID で示す。`line 1, which commit 3c4d5e6 adds` である。
+  - それを追加した段で失敗し、その後の段では失敗しない。HEAD の親がすでに持っているそのような hold は
+    報告しない。評価は実行され、hold が release されるまで、ポリシーが受け入れられていないことを、その hold と
+    ともに報告する。
 - `inka eval --json` は、どちらだったかを `total` のあとの `history_check` に出力する。値は `"made"` か
   `"not made"` である。
 

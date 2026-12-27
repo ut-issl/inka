@@ -233,6 +233,87 @@ fn the_errors_of_the_phases_of_a_policy_are_shown_in_the_policy() {
 }
 
 #[test]
+fn a_policy_file_that_is_not_one_file_beside_the_records_keeps_the_project_from_loading() {
+    // Arrange: a project whose policy is also there under `records/`, and
+    // which has a directory `policy/`.
+    let policy = "phases { design, test }\ncurrent design\n";
+    let project = project_with(&[root_with("leaf"), leaf_until("design")], Some(policy));
+    let dir = project.dir.path();
+    fs::create_dir_all(dir.join("records")).expect("the directory creates");
+    fs::write(dir.join("records/project.inkapolicy"), policy).expect("the policy writes");
+    fs::create_dir_all(dir.join("policy")).expect("the directory creates");
+    fs::create_dir_all(dir.join("sub")).expect("the directory creates");
+    let absolute = dir.join("project.inkapolicy");
+    let absolute = absolute.to_str().expect("a path in UTF-8");
+    let loaded_naming = |file: &str| {
+        // A literal string: a path of Windows is written with `\`.
+        let manifest = manifest(None) + &format!("\n[policy]\nfile = '{file}'\n");
+        fs::write(dir.join("inka.toml"), manifest).expect("the manifest writes");
+        // An error of the manifest is said with the manifest, and is
+        // given here without it.
+        let of_the_manifest = format!("invalid {}: ", dir.join("inka.toml").display());
+        load_project(dir).result.map(|_| ()).map_err(|error| {
+            let said = error.to_string();
+            match said.strip_prefix(&of_the_manifest) {
+                Some(reason) => reason.to_owned(),
+                None => said,
+            }
+        })
+    };
+    let beside_the_records = "the check against the history reads the policy file of a commit \
+                              as one file beside the records";
+
+    // Act & Assert: each is an error of the manifest, which names the path
+    // and says why.
+    assert_eq!(
+        loaded_naming("records/project.inkapolicy"),
+        Err(format!(
+            "policy.file `records/project.inkapolicy` is under `records/`: \
+             {beside_the_records}, and with the policy file among the records, one missing \
+             file would leave the record lines unchecked; name a file outside `records/`"
+        ))
+    );
+    for through_a_parent in ["sub/../project.inkapolicy", "../project.inkapolicy"] {
+        assert_eq!(
+            loaded_naming(through_a_parent),
+            Err(format!(
+                "policy.file `{through_a_parent}` has a `..` component: {beside_the_records}, \
+                 and a name that `..` steps back over is read with everything under it, so one \
+                 file missing there would leave the versions of the policy unchecked; name the \
+                 file by its path from the project directory, without `..`"
+            ))
+        );
+    }
+    for directory in ["policy", "."] {
+        assert_eq!(
+            loaded_naming(directory),
+            Err(format!(
+                "policy.file `{directory}` is a directory: {beside_the_records}, and a \
+                 directory is read with everything under it, so one file missing there would \
+                 leave the versions of the policy unchecked; name the policy file itself"
+            ))
+        );
+    }
+    assert_eq!(
+        loaded_naming(absolute),
+        Err(format!(
+            "policy.file `{absolute}` is an absolute path: the check against the history reads \
+             the policy file from the commits of the project, by its path from the project \
+             directory; name the file by that path"
+        ))
+    );
+    // A file that is not there is the error it was, of the file.
+    let missing = loaded_naming("gone.inkapolicy").expect_err("no such file");
+    assert!(missing.starts_with("failed to read "), "{missing}");
+
+    // An ordinary path loads, in a directory too.
+    fs::write(dir.join("policy/project.inkapolicy"), policy).expect("the policy writes");
+    assert_eq!(loaded_naming("project.inkapolicy"), Ok(()));
+    assert_eq!(loaded_naming("./project.inkapolicy"), Ok(()));
+    assert_eq!(loaded_naming("policy/project.inkapolicy"), Ok(()));
+}
+
+#[test]
 fn a_syntax_error_in_the_policy_keeps_the_project_from_loading() {
     // Arrange
     let project = project_with(
