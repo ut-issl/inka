@@ -996,12 +996,15 @@ fn a_conversion_that_does_not_come_from_the_server_s_own_page_is_refused() {
     let server = Server::recording(path, None);
     let body = serde_json::json!({ "state": server.state(), "roles": [], "online": false });
 
-    // Act: without the token of the session, and with another.
-    let (without, _) = server.send("POST", "/api/accounts", None, &body.to_string());
-    let (wrong, _) = server.send("POST", "/api/accounts", Some("guessed"), &body.to_string());
+    // Act: without the token of the session, and with another, from a page
+    // that states the core of this inka, as `send` does.
+    let without = server.send("POST", "/api/accounts", None, &body.to_string());
+    let wrong = server.send("POST", "/api/accounts", Some("guessed"), &body.to_string());
 
-    // Assert
-    assert_eq!((without, wrong), (403, 403));
+    // Assert: refused for the token, not for the core.
+    let not_own_page = "this request does not come from a page this server served for this run";
+    assert_eq!(without, (403, not_own_page.to_owned()));
+    assert_eq!(wrong, (403, not_own_page.to_owned()));
     assert_eq!(policy(path), POLICY);
 }
 

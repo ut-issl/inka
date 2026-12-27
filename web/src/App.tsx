@@ -44,7 +44,7 @@ export function App() {
   useEffect(() => {
     if (state.status === 'ready') setInHand(state.snapshot)
   }, [state])
-  const { reviewer, known: sessionKnown, recordsNothing } = useSessionState(SESSION_URL)
+  const { reviewer, known: sessionKnown, recordsNothing } = useSessionState(SESSION_URL, state)
   // A draft comment is offered only under the content it was written for:
   // every page read forgets those whose target reads otherwise now.
   useEffect(() => {

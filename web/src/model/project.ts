@@ -84,6 +84,10 @@ const readOf = new WeakMap<object, ProjectRead>()
 let startFailure: string | null = null
 
 let session: Promise<Session> | null = null
+/** What the server answered about who it records as, asked once. */
+let answered: Promise<Session> | null = null
+/** Whether the core could not be loaded when the session was last asked for. */
+let undecided = false
 let started: Promise<string | null> | null = null
 /**
  * Why this page records nothing on a server that records: its core is not
@@ -191,42 +195,91 @@ export function readOfPage(page: object): ProjectRead | null {
 }
 
 /**
- * Who the server records as, asked once: it was fixed when `inka serve`
- * started. A server that cannot be asked is one that does not record.
+ * What `inka serve` answered when asked who it records as, asked once: it
+ * was fixed when the server started. A server that cannot be asked is one
+ * that does not record.
+ */
+function answerOf(url: string): Promise<Session> {
+  answered ??= (async () => {
+    try {
+      const response = await fetch(url, { headers: { Accept: 'application/json' } })
+      if (!response.ok) return { reviewer: null }
+      const said = (await response.json()) as Partial<Session>
+      return {
+        reviewer: said.reviewer ?? null,
+        ...(typeof said.inka_version === 'string' ? { inka_version: said.inka_version } : {}),
+      }
+    } catch {
+      return { reviewer: null }
+    }
+  })()
+  return answered
+}
+
+/**
+ * Who this page records as: whoever the server records as, asked once,
+ * where the core of the page is of the server's version, and nobody where
+ * it is not, which {@link recordsNothing} then says. A server that cannot
+ * be asked is one that does not record.
+ *
+ * While the core cannot be loaded its version is not known: the page
+ * records as nobody for now, claims no difference of versions, and the
+ * session is not kept, so that the next call asks the core again
+ * ({@link sessionUndecided}). The server is not asked a second time.
  */
 export function sessionOf(url: string = SESSION_URL): Promise<Session> {
   if (source !== null) {
     session ??= source.session()
     return session
   }
-  session ??= (async () => {
+  if (session !== null) return session
+  let decided = true
+  const attempt = (async (): Promise<Session> => {
+    const said = await answerOf(url)
+    if (said.reviewer === null) return { reviewer: null }
+    let own: string
     try {
-      const response = await fetch(url, { headers: { Accept: 'application/json' } })
-      if (!response.ok) return { reviewer: null }
-      const answered = (await response.json()) as Partial<Session>
-      const reviewer = answered.reviewer ?? null
-      if (reviewer === null) return { reviewer: null }
-      // A server that records writes what this page decides, and only what
-      // a core of its own version decided: with another core the page is
-      // read-only, and says why, in place of failing at its first write.
-      const serving = typeof answered.inka_version === 'string' ? answered.inka_version : undefined
-      const own = (await core()).coreVersion()
-      if (serving !== own) {
-        notRecording = otherCore(own, serving)
-        return { reviewer: null }
-      }
-      return { reviewer, inka_version: serving }
+      own = (await core()).coreVersion()
     } catch {
+      // Not a session that records nothing: one not decided yet.
+      undecided = true
+      decided = false
       return { reviewer: null }
     }
+    undecided = false
+    // A server that records writes what this page decides, and only what
+    // a core of its own version decided: with another core the page is
+    // read-only, and says why, in place of failing at its first write.
+    if (said.inka_version !== own) {
+      notRecording = otherCore(own, said.inka_version)
+      return { reviewer: null }
+    }
+    return said
   })()
-  return session
+  session = attempt
+  // An answer given without the core's version is not kept: this runs
+  // before whoever awaits the answer goes on, so their next call asks again.
+  void attempt.then(() => {
+    if (!decided && session === attempt) session = null
+  })
+  return attempt
+}
+
+/**
+ * Whether the last answer of {@link sessionOf} was given without knowing
+ * the version of the core, which could not be loaded: it says nobody
+ * records, for now, and is to be asked again once the core loads.
+ */
+export function sessionUndecided(): boolean {
+  return undecided
 }
 
 /** Forgets what was read and who records: for tests, which start afresh. */
 export function forgetProject(): void {
   lastRead = null
   session = null
+  answered = null
+  undecided = false
   started = null
   notRecording = null
 }

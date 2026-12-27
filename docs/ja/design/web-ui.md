@@ -524,8 +524,10 @@ Hold that fails the overall result と呼ぶ。それぞれを、記録した人
   開始せず、判断の操作を出さず、各面の上に
   `` Nothing is recorded from this page: this page computes with the core of inka 0.0.12, and the server is
   inka 0.0.13: a recording server writes only what a page computing with the core of its own version decided.
-  Load the page again from the server, or record with inka 0.0.12. `` と表示する。これを強制するのはサーバの
-  拒否であり、ページの比較ではない。それでもサーバが core を理由に書き込みを拒否したときは、失敗した判断を
+  Load the page again from the server, or record with inka 0.0.12. `` と表示する。core を読み込めなかった
+  ときは、比べるバージョンがない。そのあいだページは何も記録せず、バージョンが違うとも表示しない。
+  core を読み込めるまで、ページを読むたびに比較をやり直す。サーバに問い合わせ直すことはしない。
+  これを強制するのはサーバの拒否であり、ページの比較ではない。それでもサーバが core を理由に書き込みを拒否したときは、失敗した判断を
   示す場所に、サーバのメッセージを表示する。ページはそのあと、書き込みや署名のリクエストを送らず、
   プロジェクトを読み直して再試行することもない。
 - **画面上のハッシュ。** 判断のレコードは表示されていた局所ビューのビューハッシュを持つ。それが今も対象の現在の
