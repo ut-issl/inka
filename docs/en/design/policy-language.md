@@ -66,9 +66,9 @@ accept policy role power-lead {
     require: role(power-lead)
 }
 
-// Advancing the phase needs the chief and the safety role.
+// Advancing the phase needs a clean evaluation, the chief and the safety role.
 accept policy current {
-    require: role(chief) and role(safety)
+    require: eval-clean and role(chief) and role(safety)
 }
 
 // Two reviewers, one of them a power lead, for every structure tagged #power except the heritage design.
@@ -148,7 +148,8 @@ else (`spec.md`, Project layout).
   has no phases, and `check` rejects an `until:` in its argument.
 - The `phase` of a record is the `current` of the policy when it was written.
 - Advancing the phase is an edit of `current`, accepted like any part of the policy. The order and the current
-  phase are separate parts, so different people can be asked to accept each.
+  phase are separate parts, so different people can be asked to accept each. A rule on `current` can also ask
+  that the argument is established before the phase advances ([`eval-clean`](#eval-clean)).
 
 ### Rules
 
@@ -203,6 +204,7 @@ role does not hide one made since, and one made in a role still counts after lea
 | `owner(hold)` | one of them holds a role in charge of a tag the hold was recorded with; `release` rules only |
 | `holder` | the reviewer who placed the hold is in the set; `release` rules only |
 | `forbidden` | never |
+| `eval-clean` | the evaluation passed when an acceptance of the set was recorded; rules on the part `current` only |
 
 - Predicates combine with `and` and `or`. `and` binds tighter, and parentheses group. `or` says that either of two
   subsystems may answer.
@@ -212,9 +214,51 @@ role does not hide one made since, and one made in a role still counts after lea
   a power lead, not for three.
 - In a `release` rule, `owner(node)` looks at the nodes the hold is in force on, and is satisfied by a role in
   charge of a tag of any one of them.
-- There is no predicate on the evaluation yet. One that lets a rule on `current` require a clean evaluation before
-  the phase advances (`eval-clean`) is planned, and what "clean" means is open (`open-questions.md`); until then,
-  advancing the phase needs only the acceptances that the rules on `current` ask for.
+- `eval-clean` is the one predicate on the evaluation, and is asked of the part `current` alone (below).
+
+### `eval-clean`
+
+`eval-clean` lets a policy ask that the argument is established before the phase advances. It is written in the
+requirement of a rule on the part `current`, as in `accept policy current { require: eval-clean and role(chief) }`,
+and means: the evaluation passed when the acceptance of the new `current` was recorded.
+
+- **Passes.** The evaluation *passes* when, with the replaced version in the place of the policy in the file,
+  every node is in a good state, no hold fails the overall result, and that version is formal: what `inka eval`
+  reports with the exit code 0.
+- **Under which rules.** The replaced version is the formal version the acceptance names as its `policy_hash`.
+  The argument is evaluated under its rules, in its `current` phase, the reviewers holding the roles their
+  records give them. It is not evaluated under the version being accepted: the requirement would then depend
+  on what it decides, and a version could loosen the rules it is held to. So the argument is established under
+  the rules in force, in the phase that is being left: an `until:` that names that phase still counts, and a
+  rule that applies only from the new phase on is not asked yet. A record on a node written while the proposed
+  version is in the file names that version, which is not formal yet, and holds no role. So where a rule asks
+  for a role, the nodes are accepted under the version in force, before the change of `current` is put in the
+  file.
+- **At recording.** An acceptance of `current` that names a version whose rule on `current` asks `eval-clean`
+  is recorded only while the evaluation passes: the argument as it stands in the working tree, with the
+  records of the store. Otherwise nothing is written, and the refusal says that the rule asks for a clean
+  evaluation and what is not established, in the lines of `inka eval`. Every such acceptance is held to it,
+  whoever gives it and whatever else the requirement asks: under `eval-clean or role(chief)` the acceptance of
+  the chief is refused too while the evaluation fails. A hold, an abstain, a release, and an acceptance of
+  another part are not held to it.
+- **At evaluation.** The evaluation is not made again. `eval-clean` is satisfied when the set has an
+  acceptance: each acceptance of `current` that names the replaced version was recorded while the evaluation
+  passed. The other predicates are asked of the same set as everywhere, so `eval-clean and role(chief)` is
+  satisfied once the chief has accepted. An edit of the argument made later, or a record added later, takes
+  nothing back: the phase that was advanced stays advanced, the policy stays formal, and the argument is
+  reported as not established like any other.
+- **Against the history.** The evaluation trusts the record, and a record is data that anyone who can write to
+  the repository can add. The check against the history verifies it: the commit that adds such an acceptance
+  is evaluated, and the step fails when it does not pass ([Reviewing the policy](#reviewing-the-policy), the
+  check against the history). A record written by hand, or by a tool that did not evaluate, so fails the
+  checks of its pull request.
+- **Where it is written.** Only in a rule that selects the part `current` and no other: `accept policy
+  current`. In a rule on nodes or on holds, and in a rule on the policy with no part or with another part, it
+  is an error of `inka check` at the predicate, and the evaluation reads such a rule as met by nothing. What
+  the predicate is asked of is so read from the heading of its rule.
+- **Where nothing is asked.** A first version and a restart replace no version, so no rule is asked of their
+  `current`. A version whose rules do not ask `eval-clean` holds the acceptances that name it to nothing,
+  whatever the version being accepted asks: that version asks it of the change after it.
 
 ## Filters
 
@@ -432,6 +476,21 @@ acceptance of the whole file would invite accepting without reading.
     and a release or an abstain of a hold, which keeps nothing out. A hold placed while a restart is reviewed
     names no version and is on parts the formal versions have, so it fails the step that adds it, as the
     restart fails the step that makes it.
+  - *An acceptance of `current` under `eval-clean`.* An added acceptance of the part `current` fails when it
+    names a version, stored in the commit, whose rule on `current` asks [`eval-clean`](#eval-clean), and the
+    commit does not pass the evaluation under that version. What is evaluated is the commit that adds the line,
+    and nothing of the working tree: its argument under `argument/`, the values and evidence files its
+    manifest names, its records and its stored versions, with the version the acceptance names in the place
+    of its policy file. The recording evaluated the working tree before the line was written. The commit
+    holds that line and whatever else it adds: the records written since count, and those that name the
+    proposed version hold its roles once the commit makes it formal. Which commit adds the line is read from
+    the history as it is: after a squash or a rebase it is the new commit, evaluated with what that one holds.
+    The argument, the values and the evidence are read from a commit for such a step only. Where they cannot
+    be read, the step is reported as not checked, as a step whose records cannot be read is: a file that is
+    not in the repository, a symbolic link or a submodule where one of them goes, a values or evidence file
+    named by an absolute path or with `..`, evidence the commit does not hold, or files that do not load as a
+    project. A project that advances its phase under `eval-clean` therefore keeps in the repository what its
+    evaluation reads.
   - *A restart.* A step fails when the version in the file of the commit is formal, the parent has a formal
     version, and the version in the file is not formal in the parent and rests on no version that is formal in the
     parent. A first version passes, since the parent has no formal version. The holds are counted on both sides, so
@@ -468,8 +527,8 @@ acceptance of the whole file would invite accepting without reading.
     merge is none when it is formal in, or rests on a formal version of, at least one of the parents that have a
     formal version.
   - *What fails.* Each of these fails the step that makes it and no step after it. So only the pull request that
-    contains a restart, a version put back, a version that does not continue from the one in force, a removal
-    or such a hold fails its checks, and whether it is merged is decided by the repository.
+    contains a restart, a version put back, a version that does not continue from the one in force, a removal,
+    such a hold or such an acceptance fails its checks, and whether it is merged is decided by the repository.
     `inka eval --since <base>` on a pull request checks the merge result when CI checks out the merge commit:
     its first parent is the base branch, so the version of the pull request is held to the version in force
     there.
@@ -520,7 +579,9 @@ acceptance of the whole file would invite accepting without reading.
       stored, a version that is not the one in the file is not read, and the record counts toward nothing.
 - **Where.** The parts of a policy are reviewed apart from the argument: with `inka review --policy`, and on a page
   of their own in the Web UI. Each changed part is shown with the difference of the canonical forms from the
-  replaced version. For a rule, the review also shows the number of nodes it selects and the nodes whose
+  replaced version, and with what its acceptances lack: the rules of the replaced version they do not meet,
+  and, where one of those asks `eval-clean` of `current` and no acceptance it counts is recorded, that
+  `eval-clean` is not met. For a rule, the review also shows the number of nodes it selects and the nodes whose
   requirement changes; opened, each shows its id, the opening of its description, and the requirement before and
   after.
 - **Settling the replaced version.** A front end settles the replaced version before it shows the parts or
@@ -601,6 +662,9 @@ Errors, each with its position in the file:
   `current` or the reverse; an `until:` in a project without a policy.
 - `holder`, `owner(hold)` or `held` outside a `release` rule; `require` in a `hold` rule; `owner(...)`, `held` or
   `when` in a rule on the policy.
+- `eval-clean` in a rule other than one on the part `current` alone, at the predicate: `` only a rule on the
+  part `current` of the policy (`accept policy current`) can ask for `eval-clean`: it asks that the evaluation
+  passed when the acceptance of a new `current` was recorded ``.
 - `fresh` without a phase in a rule on the policy: a record on a part is written in the phase of the version it
   accepts, which cannot be compared with the current phase of the version that is replaced. `fresh(p)` can be
   used, and is read as on a node. The evaluation reads a rule with such a `fresh` as met by nothing.
@@ -631,9 +695,11 @@ before the version becomes formal.
 
 - Since a requirement is monotone, some set of reviewers meets it exactly when it is met with each predicate
   replaced by whether it can be met at all: `any(n)`, `including(a)` and `holder` always, since anyone may log in
-  and record; `forbidden` never; and `role(r, n)` when the role can be held by `n` reviewers, told apart as the
-  counting tells them apart. A member named by `id(...)` is one reviewer. A member named by name is matched by any
-  record with that name, signed by any account or unsigned, so it can be more than one: `role(r, n)` can be met
+  and record; `eval-clean` always, since the argument can be brought to pass the evaluation, so it leaves
+  `current` changeable and hangs on no one; `forbidden` never; and `role(r, n)` when the role can be held by
+  `n` reviewers, told apart as the counting tells them apart. A member named by `id(...)` is one reviewer. A
+  member named by name is matched by any record with that name, signed by any account or unsigned, so it can
+  be more than one: `role(r, n)` can be met
   when the role has a member named by name, or `n` members named by `id(...)`. A rule with `only: signed` still
   lets a name be held by more than one account, so the number of members is never an upper bound. The rules
   that apply to one target are asked together, and for monotone requirements the conjunction can be met exactly
@@ -743,11 +809,13 @@ body       = [ "require" ":" expr ] [ "only" ":" filter { "," filter } ] ;
 expr       = term { "or" term } ;
 term       = atom { "and" atom } ;
 atom       = "any" "(" int ")" | "role" "(" ident [ "," int ] ")" | "including" "(" member ")"
-           | "owner" "(" ( "node" | "hold" ) ")" | "holder" | "forbidden" | "(" expr ")" ;
+           | "owner" "(" ( "node" | "hold" ) ")" | "holder" | "forbidden" | "eval-clean"
+           | "(" expr ")" ;
 filter     = "fresh" [ "(" ident ")" ] | "signed" | "frontend" "(" ident { "," ident } ")" ;
 name       = ident | string ;
 ```
 
 A selector of one word is a pattern; a mode is read only when a pattern follows it. `policy` after a label is the
 policy, not a pattern, so a node with that id is selected with a mode before it. Only the `accept` label takes
-`policy`. `tag-name` is a tag name as the argument writes one.
+`policy`. `tag-name` is a tag name as the argument writes one. `eval-clean` is one word: a `-` is part of an
+identifier.

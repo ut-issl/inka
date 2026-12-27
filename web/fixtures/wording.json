@@ -157,6 +157,30 @@
       "  no acceptance of a part names a version to replace yet"
     ]
   },
+  "policy_not_formal_eval_clean": {
+    "not_formal": {
+      "version": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "replacing": [
+        {
+          "replaces": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+          "formal": true,
+          "kept_out_by": [],
+          "kept_out_through": [],
+          "missing": [
+            { "part": "current", "rules": ["accept policy current"], "eval_clean": true },
+            { "part": "list", "rules": ["accept policy"] }
+          ]
+        }
+      ],
+      "holds": []
+    },
+    "lines": [
+      "the policy is not accepted: its version sha256:4444444444444444444444444444444444444444444444444444444444444444 is not formal",
+      "  to replace sha256:5555555555555555555555555555555555555555555555555555555555555555, acceptances are missing of:",
+      "    current: the acceptances do not meet the rule `accept policy current` of that version; `eval-clean` is not met: no acceptance of it is recorded yet, and one is recorded only while the evaluation passes",
+      "    list: the acceptances do not meet the rule `accept policy` of that version"
+    ]
+  },
   "recording_as": {
     "signed": "✓ Iwata Taro <iwata>",
     "unsigned": "? sato"

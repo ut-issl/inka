@@ -607,7 +607,9 @@ the policy), in the same words, and writes the records it writes.
   the version stated as replaced. The answer says what was recorded as the terminal does:
   `Recorded accept of role:lead, replacing version sha256:….` A further record of the reviewer on the same
   part must say why: the refusal of the core is shown by the part, and the same operation is taken once a
-  comment is given. The comment of one record is not offered for the next.
+  comment is given. The comment of one record is not offered for the next. An Accept of `current` under a
+  version whose rule asks `eval-clean` is refused while the evaluation fails, in the sentence of the core,
+  which says what is not established (`cli.md`, One decision on a part): nothing is written.
 - **What is written.** The record, appended to the reviewer's file, and the canonical text of the version in
   the file under `records/policies/`, unless it is stored already, in the one conditional write of a decision
   (see [Foundation](#foundation)). A request names the version of the policy that was on screen, and the core

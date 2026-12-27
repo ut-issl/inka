@@ -214,6 +214,45 @@ pub trait ReadText {
         let _ = (project, dir, commit);
         Err(Unread::NotKept)
     }
+
+    /// What the commit `commit` holds at each of `paths`, paths inside the
+    /// project at `project`: its files, and the paths it holds as symbolic
+    /// links and as submodules, as [`ReadText::committed`] gives them of
+    /// `HEAD`. A path names a directory, with every file under it, or one
+    /// file. `commit` is named as git names a commit: a caller that read
+    /// the commit before names it by its full id, so that this reading is
+    /// of the same commit. With no path, nothing is held.
+    ///
+    /// This is how the check against the history reads more of one commit
+    /// than it reads of every commit: the argument of a commit that adds
+    /// an acceptance held to `eval-clean` ([`crate::history`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason the commit cannot be read ([`Unread`]):
+    /// [`Unread::Earlier`] when `commit` names no commit that can be read,
+    /// or a file it holds there is not in the repository; [`Unread::Path`]
+    /// for a path that is not inside the project. An implementation that
+    /// keeps no history returns [`Unread::NotKept`], which is what this
+    /// default does.
+    fn tree_at(&self, project: &Path, paths: &[&Path], commit: &str) -> Result<Tree, Unread> {
+        let _ = (project, paths, commit);
+        Err(Unread::NotKept)
+    }
+}
+
+/// What one commit holds at the paths asked for ([`ReadText::tree_at`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Tree {
+    /// The files, each by the path the core forms for it, with its
+    /// content, as [`Committed::head`].
+    pub files: BTreeMap<PathBuf, Vec<u8>>,
+    /// The paths the commit holds as symbolic links, as
+    /// [`Committed::links`].
+    pub links: BTreeSet<PathBuf>,
+    /// The paths the commit holds as submodules, as
+    /// [`Committed::submodules`].
+    pub submodules: BTreeSet<PathBuf>,
 }
 
 /// One line of a file as `HEAD` holds it, with the commit that added it
@@ -570,6 +609,10 @@ impl<S: Storage> ReadText for Pinned<'_, S> {
         commit: &str,
     ) -> Result<BTreeMap<PathBuf, Vec<u8>>, Unread> {
         self.storage.files_at(project, dir, commit)
+    }
+
+    fn tree_at(&self, project: &Path, paths: &[&Path], commit: &str) -> Result<Tree, Unread> {
+        self.storage.tree_at(project, paths, commit)
     }
 }
 
@@ -1326,6 +1369,10 @@ impl ReadText for DiskText {
     ) -> Result<BTreeMap<PathBuf, Vec<u8>>, Unread> {
         git::files_at(project, dir, commit)
     }
+
+    fn tree_at(&self, project: &Path, paths: &[&Path], commit: &str) -> Result<Tree, Unread> {
+        git::tree_at(project, paths, commit)
+    }
 }
 
 /// The name of the lock file a [`WorkingTree`] keeps in its root.
@@ -1532,6 +1579,10 @@ impl ReadText for WorkingTree {
         commit: &str,
     ) -> Result<BTreeMap<PathBuf, Vec<u8>>, Unread> {
         git::files_at(project, dir, commit)
+    }
+
+    fn tree_at(&self, project: &Path, paths: &[&Path], commit: &str) -> Result<Tree, Unread> {
+        git::tree_at(project, paths, commit)
     }
 }
 
@@ -2544,6 +2595,49 @@ impl ReadText for InMemory {
             .filter(|(path, _)| path.starts_with(dir) && *path != dir)
             .map(|(path, content)| (path.clone(), content.clone()))
             .collect())
+    }
+
+    /// What the commit named `commit` holds at or under one of `paths` in
+    /// `project`: a commit of the history or of the range a test gave,
+    /// `HEAD`, a commit of the range or a parent of either, by its full
+    /// id. A commit neither names cannot be read ([`Unread::Earlier`]),
+    /// and a storage that was given neither keeps no history.
+    fn tree_at(&self, project: &Path, paths: &[&Path], commit: &str) -> Result<Tree, Unread> {
+        let paths: Vec<PathBuf> = paths.iter().map(|path| project.join(path)).collect();
+        let history = (self.history.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let range = (self.range.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if history.is_none() && range.is_none() {
+            return Err(Unread::NotKept);
+        }
+        let given = (history.into_iter().flatten())
+            .chain(
+                (range.into_iter().flatten())
+                    .flat_map(|range| range.steps.into_iter().map(|step| step.committed)),
+            )
+            .map(|committed| under(&paths, committed));
+        for committed in given {
+            if committed.full_id == commit {
+                return Ok(Tree {
+                    files: committed.head,
+                    links: committed.links,
+                    submodules: committed.submodules,
+                });
+            }
+            if let Some(parent) =
+                (committed.parents.into_iter()).find(|parent| parent.full_id == commit)
+            {
+                return Ok(Tree {
+                    files: parent.files,
+                    links: parent.links,
+                    submodules: parent.submodules,
+                });
+            }
+        }
+        Err(Unread::Earlier)
     }
 }
 

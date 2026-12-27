@@ -3432,3 +3432,222 @@ fn a_stored_version_committed_with_crlf_is_not_said_to_be_repaired_by_fmt() {
         later
     );
 }
+
+/// The first version of the policy of the tests of `eval-clean`: `carol`
+/// is the chief, and the phase advances only after a clean evaluation.
+const CLEAN_POLICY: &str = "\
+role chief { carol }
+phases { M0, M1 }
+current M0
+
+accept policy {
+    require: role(chief)
+}
+
+accept policy current {
+    require: eval-clean and role(chief)
+}
+";
+
+/// A repository with one commit: the project, whose policy `CLEAN_POLICY`
+/// is formal as a first version, with the manifest `manifest`. No node is
+/// accepted. `more` are further files of the project, each by its name and
+/// its content.
+fn committed_asking_eval_clean(manifest: &str, more: &[(&str, &str)]) -> Sandbox {
+    let sandbox = Sandbox::new();
+    let project = sandbox.project();
+    write_project(&project);
+    fs::write(project.join("inka.toml"), manifest).expect("the manifest writes");
+    for (name, content) in more {
+        fs::write(project.join(name), content).expect("the file writes");
+    }
+    write_policy(&project, CLEAN_POLICY);
+    common::found_policy(&project, "founder");
+    sandbox.commit("the project, with its first policy");
+    sandbox
+}
+
+/// The manifest of a project that names its policy and no other file.
+const MANIFEST_WITH_A_POLICY: &str = "[project]\nname = \"argued\"\n\n[values]\nfiles = []\n\n\
+                                      [policy]\nfile = \"project.inkapolicy\"\n";
+
+/// Advances the phase in the policy file of the project at `project`, and
+/// writes the acceptance of the new `current` by `carol` that names the
+/// version `replaced`, past the rules of recording: by hand, or by a tool
+/// that does not evaluate.
+fn advance_by_hand(project: &Path, replaced: inka_core::hash::ViewHash) {
+    use inka_core::record::node::{Frontend, Label};
+    use inka_core::record::part::{Part, PartFields, PartRecord};
+
+    write_policy(project, &CLEAN_POLICY.replace("current M0", "current M1"));
+    let policy = inka_core::argument::load_argument(project)
+        .unwrap_or_else(|rejected| panic!("the project loads: {:?}", rejected.diagnostics))
+        .policy_canonical
+        .expect("the project has a policy");
+    let view_hash = (policy.parts.iter())
+        .find(|part| part.name == "current")
+        .expect("the part")
+        .hash;
+    let record = PartRecord::new(PartFields {
+        part: Part::Current,
+        view_hash,
+        label: Label::Accept,
+        comment: None,
+        re: None,
+        reviewer: "carol".to_owned(),
+        timestamp: "2026-12-07T23:00:00Z".parse().expect("a timestamp"),
+        phase: Some("M1".to_owned()),
+        until: None,
+        policy_hash: Some(replaced.to_string()),
+        frontend: Frontend::Review,
+        signature: None,
+    })
+    .expect("a valid record");
+    inka_core::records::record_on_parts(
+        &inka_core::storage::WorkingTree::new(project),
+        &inka_core::records::store_dir(project),
+        (policy.version, &policy.text),
+        &[record],
+    )
+    .expect("the record is written");
+}
+
+/// What is said of the acceptance of `current` in the first line of the
+/// file of `carol`, which `commit` adds under a version that asks
+/// `eval-clean`, up to what is said of the evaluation. The path is in the
+/// separators of the machine; what follows it has slashes of its own.
+fn acceptance_of_current(commit: &str) -> String {
+    format!(
+        "{}: line 1, which {commit} adds, is an acceptance of the part `current` of the policy \
+         under a version whose rule asks for a clean evaluation (`eval-clean`), and",
+        with_native_separators("./records/carol.jsonl")
+    )
+}
+
+#[test]
+fn an_acceptance_of_current_added_while_the_commit_does_not_evaluate_clean_fails_its_step() {
+    // Arrange: the first version asks `eval-clean` of `current`, and no
+    // node is accepted. A commit advances the phase with an acceptance of
+    // the chief written by hand; the next one changes no record.
+    let sandbox = committed_asking_eval_clean(MANIFEST_WITH_A_POLICY, &[]);
+    let project = sandbox.project();
+    let base = sandbox.git(&sandbox.repo(), &["rev-parse", "--short", "HEAD"]);
+    advance_by_hand(&project, policy_version(&project));
+    let added = sandbox.commit("the phase advances");
+
+    // Act
+    let by_eval = sandbox.evaluated();
+    let since = sandbox.evaluated_with(&project, &["--since", &base]);
+    fs::write(project.join("note.txt"), "a note\n").expect("the note writes");
+    sandbox.commit("a note");
+    let after = sandbox.evaluated();
+    let since_the_step = sandbox.evaluated_with(&project, &["--since", &added]);
+    let since_before_it = sandbox.evaluated_with(&project, &["--since", &base]);
+
+    // Assert: both name the line by its file, its number and its commit,
+    // with what the evaluation of that commit says first, and stop.
+    let refused = |commit: &str| {
+        format!(
+            "error: {} the argument of {commit} does not pass the evaluation under that \
+             version (established 0/3): such an acceptance is recorded only while the \
+             evaluation passes\n",
+            acceptance_of_current(commit)
+        )
+    };
+    assert_eq!(by_eval.stderr, refused("HEAD"));
+    assert_eq!((by_eval.stdout.as_str(), by_eval.code), ("", Some(1)));
+    assert_eq!(since.stderr, refused(&format!("commit {added}")));
+    assert_eq!((since.stdout.as_str(), since.code), ("", Some(1)));
+    // It fails the step that adds it and no step after it. The evaluation
+    // that then runs trusts the record: the policy is formal, and the
+    // argument is not established.
+    assert_eq!(after.stderr, "", "{after:?}");
+    assert!(
+        after.stdout.starts_with("established 0/3\nblame:\n"),
+        "{after:?}"
+    );
+    assert!(
+        !after.stdout.contains("the policy is not accepted"),
+        "{after:?}"
+    );
+    assert_eq!(since_the_step, after);
+    assert_eq!(since_before_it.stderr, refused(&format!("commit {added}")));
+}
+
+#[test]
+fn an_acceptance_of_current_added_in_a_commit_that_evaluates_clean_passes() {
+    // Arrange: every node is accepted in the commit that advances the
+    // phase, in which the acceptance of the chief is written by hand.
+    let sandbox = committed_asking_eval_clean(MANIFEST_WITH_A_POLICY, &[]);
+    let project = sandbox.project();
+    let base = sandbox.git(&sandbox.repo(), &["rev-parse", "--short", "HEAD"]);
+    let first = policy_version(&project);
+    for id in ["leaf", "other", "root"] {
+        sandbox.accept(&project, "alice", id);
+    }
+    advance_by_hand(&project, first);
+    sandbox.commit("the phase advances on an accepted argument");
+
+    // Act
+    let by_eval = sandbox.evaluated();
+    let since = sandbox.evaluated_with(&project, &["--since", &base]);
+
+    // Assert
+    assert_eq!(
+        (
+            by_eval.stdout.as_str(),
+            by_eval.stderr.as_str(),
+            by_eval.code
+        ),
+        ("established 3/3\n", "", Some(0))
+    );
+    assert_eq!(since, by_eval);
+}
+
+#[test]
+fn an_acceptance_of_current_in_a_commit_that_cannot_be_evaluated_is_said_not_to_be_checked() {
+    // Arrange: the project imports evidence from a file git ignores, so
+    // the commit that advances the phase does not hold it. The working
+    // tree does, and evaluates clean.
+    let sandbox = committed_asking_eval_clean(
+        &format!("{MANIFEST_WITH_A_POLICY}\n[evidence]\nfiles = [\"evidence.json\"]\n"),
+        &[
+            (".gitignore", "evidence.json\n"),
+            ("evidence.json", "{ \"v\": 1, \"tests\": [] }\n"),
+        ],
+    );
+    let project = sandbox.project();
+    let base = sandbox.git(&sandbox.repo(), &["rev-parse", "--short", "HEAD"]);
+    let first = policy_version(&project);
+    for id in ["leaf", "other", "root"] {
+        sandbox.accept(&project, "alice", id);
+    }
+    advance_by_hand(&project, first);
+    let added = sandbox.commit("the phase advances, without the evidence");
+
+    // Act
+    let by_eval = sandbox.evaluated();
+    let since = sandbox.evaluated_with(&project, &["--since", &base]);
+
+    // Assert: `inka eval` says that the acceptance was not checked, as a
+    // warning, and goes on; under `--since` it is an error. The working
+    // tree is not read in the place of the commit.
+    let not_checked = |commit: &str| {
+        format!(
+            "{} {commit} cannot be evaluated (what it holds does not load as a project: cannot \
+             read test evidence file `evidence.json`: no such file), so the acceptance was not \
+             checked against the history\n",
+            acceptance_of_current(commit)
+        )
+    };
+    assert_eq!(by_eval.stderr, format!("warning: {}", not_checked("HEAD")));
+    assert_eq!(
+        (by_eval.stdout.as_str(), by_eval.code),
+        ("established 3/3\n", Some(0))
+    );
+    assert_eq!(
+        since.stderr,
+        format!("error: {}", not_checked(&format!("commit {added}")))
+    );
+    assert_eq!((since.stdout.as_str(), since.code), ("", Some(1)));
+}

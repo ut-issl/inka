@@ -395,6 +395,7 @@ pub fn atom(atom: &Atom) -> String {
         Atom::Owner(Owner::Hold) => "owner(hold)".to_owned(),
         Atom::Holder => "holder".to_owned(),
         Atom::Forbidden => "forbidden".to_owned(),
+        Atom::EvalClean => "eval-clean".to_owned(),
     }
 }
 

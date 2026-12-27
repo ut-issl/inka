@@ -308,6 +308,31 @@ fn binds_and_tighter_than_or() {
 }
 
 #[test]
+fn reads_eval_clean_as_a_predicate_of_one_word() {
+    // Arrange & Act
+    let parse = parse_clean("accept policy current { require: eval-clean and role(chief) }");
+
+    // Assert: the hyphen is of the word, as in the name of a role.
+    let rule = only_rule(&parse);
+    assert_eq!(rule.target.value, Target::Policy(Some(Part::Current)));
+    let require = &rule.require.as_ref().expect("a require").value;
+    let Expr::And(conjuncts) = require else {
+        panic!("expected a conjunction, got {require:?}");
+    };
+    assert!(atom(Atom::EvalClean)(&conjuncts[0]));
+    assert!(matches!(
+        &conjuncts[1],
+        Expr::Atom(atom) if matches!(&atom.value, Atom::Role { name, count: None } if name == "chief")
+    ));
+    // It takes no argument.
+    let (message, at) = first_error("accept policy current { require: eval-clean(1) }");
+    assert_eq!(
+        (message.as_str(), at),
+        ("expected `require:`, `only:` or `}`, found `(`", (0, 43))
+    );
+}
+
+#[test]
 fn groups_with_parentheses() {
     // Arrange & Act
     let parse = parse_clean("accept * { require: (holder or forbidden) and owner(hold) }");
@@ -470,7 +495,7 @@ fn reports_each_kind_of_syntax_error_with_its_position() {
         ),
         (
             "accept * {\n  require: anybody(1)\n}",
-            "expected a predicate (`any`, `role`, `including`, `owner`, `holder` or `forbidden`), found `anybody`",
+            "expected a predicate (`any`, `role`, `including`, `owner`, `holder`, `forbidden` or `eval-clean`), found `anybody`",
             (1, 11),
         ),
         (
@@ -849,6 +874,34 @@ accept structure * #power except b_node, a_node held #x when phase >= cdr {
         let second = canon(&first.text);
 
         // Assert
+        assert_eq!(first.text, second.text);
+        assert_eq!(first.parts, second.parts);
+    }
+
+    #[test]
+    fn eval_clean_is_printed_as_written_and_sorted_among_the_operands() {
+        // Arrange
+        let input = "\
+accept policy current {
+    require: role(chief) and eval-clean
+}
+";
+
+        // Act
+        let printed = print::policy(&parse_clean(input).policy, true);
+        let first = canon(input);
+        let second = canon(&first.text);
+
+        // Assert: the printer keeps the order written, and the canonical
+        // form sorts the operands by their text and reads back as itself.
+        assert_eq!(printed, input);
+        assert!(
+            first
+                .text
+                .contains("require: eval-clean and role(chief, 1)"),
+            "{}",
+            first.text
+        );
         assert_eq!(first.text, second.text);
         assert_eq!(first.parts, second.parts);
     }
