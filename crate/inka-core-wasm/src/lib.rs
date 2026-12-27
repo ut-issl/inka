@@ -710,13 +710,16 @@ fn committed_of(value: &JsValue) -> Result<files::Committed, JsValue> {
     Ok(files::Committed { files, links })
 }
 
-/// The version of inka this core is built from, as in `0.1.2`: the
-/// version a project's `[project] inka-version` names when it is computed
-/// with this core.
+/// The version of inka this core is built from, as in `0.1.2`, as the
+/// core itself gives it ([`inka_core::version`]), which is what `inka`
+/// says of itself: the version a project's `[project] inka-version` names
+/// when it is computed with this core, and the version a page states with
+/// what it has a recording `inka serve` write, which writes only for the
+/// core of its own version.
 #[wasm_bindgen(js_name = coreVersion)]
 #[must_use]
 pub fn core_version() -> String {
-    env!("CARGO_PKG_VERSION").to_owned()
+    inka_core::version().to_owned()
 }
 
 /// The version of inka the manifest `manifest`, the bytes of `inka.toml`,

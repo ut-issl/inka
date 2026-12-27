@@ -75,7 +75,9 @@ const STATE = { files: { 'inka.toml': null }, directories: {} }
 /** A server holding `files`, recording as `reviewer`, answering a write with `writeStatus`. */
 function server(files: Map<string, Uint8Array>, reviewer: Reviewer | null, writeStatus = 200) {
   const fetcher = vi.fn((url: string, _init?: RequestInit) => {
-    if (url.endsWith('/api/session')) return Promise.resolve(Response.json({ reviewer }))
+    if (url.endsWith('/api/session')) {
+      return Promise.resolve(Response.json({ reviewer, inka_version: wasm.coreVersion() }))
+    }
     if (url.endsWith('/api/files')) {
       const encoded: Record<string, string> = {}
       for (const [path, content] of files) encoded[path] = Buffer.from(content).toString('base64')
@@ -132,7 +134,9 @@ describe('the conversion of names to accounts', () => {
   function converting(answer: () => Response) {
     const files = project()
     const fetcher = vi.fn((url: string, _init?: RequestInit) => {
-      if (url.endsWith('/api/session')) return Promise.resolve(Response.json({ reviewer: unsigned }))
+      if (url.endsWith('/api/session')) {
+        return Promise.resolve(Response.json({ reviewer: unsigned, inka_version: wasm.coreVersion() }))
+      }
       if (url.endsWith('/api/files')) {
         const encoded: Record<string, string> = {}
         for (const [path, content] of files) encoded[path] = Buffer.from(content).toString('base64')
@@ -159,7 +163,30 @@ describe('the conversion of names to accounts', () => {
     const [, init] = fetcher.mock.calls.find(([url]) => url.endsWith('/api/accounts'))!
     expect(init?.method).toBe('POST')
     expect(new Headers(init?.headers).get('X-Inka-Session')).toBe('the-token')
+    // The server converts, and the page that asks still says which core it computes with.
+    expect(new Headers(init?.headers).get('X-Inka-Core')).toBe(wasm.coreVersion())
     expect(convertsAccounts()).toBe(true)
+  })
+
+  test('is not made by a server that refuses the core of the page, which says so and writes nothing', async () => {
+    // Arrange
+    const refusal = {
+      refused: 'core_version',
+      message: 'this page computes with the core of inka 0.0.1, and this server is inka 0.0.2: nothing was written',
+      core: '0.0.1',
+      server: '0.0.2',
+    }
+    const fetcher = converting(() => Response.json(refusal, { status: 403 }))
+    const shown = await computePage(undefined)
+
+    // Act: asked twice.
+    const first = await convertAccounts(unsigned, shown, ['lead'], false)
+    const second = await convertAccounts(unsigned, shown, ['lead'], false)
+
+    // Assert: the server's sentence, nothing said to be written in part, and the server asked once.
+    expect(first).toEqual({ outcome: 'failed', message: refusal.message })
+    expect(second).toEqual({ outcome: 'failed', message: refusal.message })
+    expect(requests(fetcher, '/api/accounts')).toHaveLength(1)
   })
 
   test('is a change when the server says the project is not what the page read', async () => {

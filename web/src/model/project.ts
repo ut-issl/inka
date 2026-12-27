@@ -32,6 +32,13 @@
  * registered and on each place a hold does not reach ({@link startSession}),
  * and what that wrote is signed and written as a decision's records are.
  *
+ * Every request that has the server write or sign states the version of
+ * inka the core that computed is built from (`X-Inka-Core`): the server
+ * decides nothing again, and writes only what a core of its own version
+ * decided. A page whose core is of another version than the server's — a
+ * bundle `inka serve --assets` serves, for one — says so once it has asked
+ * the session, and records nothing ({@link recordsNothing}).
+ *
  * A source the page reads from in place of `inka serve` may keep what is
  * decided itself ({@link ProjectSource.record}): the application opened
  * directly signs with the browser's key and holds the work in the browser.
@@ -77,7 +84,44 @@ const readOf = new WeakMap<object, ProjectRead>()
 let startFailure: string | null = null
 
 let session: Promise<Session> | null = null
+/** What the server answered about who it records as, asked once. */
+let answered: Promise<Session> | null = null
+/** Whether the core could not be loaded when the session was last asked for. */
+let undecided = false
 let started: Promise<string | null> | null = null
+/**
+ * Why this page records nothing on a server that records: its core is not
+ * of the server's version. `null` while nothing says so.
+ */
+let notRecording: string | null = null
+
+/** The header a request that writes or signs states the version of inka of its core in. */
+const CORE_HEADER = 'X-Inka-Core'
+
+/** What a recording server holds a page to, as its refusal says it. */
+const OWN_VERSION_ONLY = 'a recording server writes only what a page computing with the core of its own version decided'
+
+/**
+ * What a page whose core is of inka `own` says on a server that is inka
+ * `serving`, or that does not say which it is.
+ */
+function otherCore(own: string, serving: string | undefined): string {
+  return serving === undefined
+    ? `the server does not say which version of inka it is, and this page computes with the core of inka ${own}: ` +
+        `${OWN_VERSION_ONLY}. Record with inka ${own}`
+    : `this page computes with the core of inka ${own}, and the server is inka ${serving}: ` +
+        `${OWN_VERSION_ONLY}. Load the page again from the server, or record with inka ${own}`
+}
+
+/**
+ * Why this page records nothing though `inka serve` records, when it does
+ * not: the core it computes with is not of the server's version, which the
+ * page saw when it asked the session, or the server said when it refused a
+ * write. `null` otherwise. The page can still be read.
+ */
+export function recordsNothing(): string | null {
+  return notRecording
+}
 
 /**
  * Where the project is read from when it is not `inka serve`: the
@@ -151,32 +195,93 @@ export function readOfPage(page: object): ProjectRead | null {
 }
 
 /**
- * Who the server records as, asked once: it was fixed when `inka serve`
- * started. A server that cannot be asked is one that does not record.
+ * What `inka serve` answered when asked who it records as, asked once: it
+ * was fixed when the server started. A server that cannot be asked is one
+ * that does not record.
+ */
+function answerOf(url: string): Promise<Session> {
+  answered ??= (async () => {
+    try {
+      const response = await fetch(url, { headers: { Accept: 'application/json' } })
+      if (!response.ok) return { reviewer: null }
+      const said = (await response.json()) as Partial<Session>
+      return {
+        reviewer: said.reviewer ?? null,
+        ...(typeof said.inka_version === 'string' ? { inka_version: said.inka_version } : {}),
+      }
+    } catch {
+      return { reviewer: null }
+    }
+  })()
+  return answered
+}
+
+/**
+ * Who this page records as: whoever the server records as, asked once,
+ * where the core of the page is of the server's version, and nobody where
+ * it is not, which {@link recordsNothing} then says. A server that cannot
+ * be asked is one that does not record.
+ *
+ * While the core cannot be loaded its version is not known: the page
+ * records as nobody for now, claims no difference of versions, and the
+ * session is not kept, so that the next call asks the core again
+ * ({@link sessionUndecided}). The server is not asked a second time.
  */
 export function sessionOf(url: string = SESSION_URL): Promise<Session> {
   if (source !== null) {
     session ??= source.session()
     return session
   }
-  session ??= (async () => {
+  if (session !== null) return session
+  let decided = true
+  const attempt = (async (): Promise<Session> => {
+    const said = await answerOf(url)
+    if (said.reviewer === null) return { reviewer: null }
+    let own: string
     try {
-      const response = await fetch(url, { headers: { Accept: 'application/json' } })
-      if (!response.ok) return { reviewer: null }
-      const answered = (await response.json()) as Partial<Session>
-      return { reviewer: answered.reviewer ?? null }
+      own = (await core()).coreVersion()
     } catch {
+      // Not a session that records nothing: one not decided yet.
+      undecided = true
+      decided = false
       return { reviewer: null }
     }
+    undecided = false
+    // A server that records writes what this page decides, and only what
+    // a core of its own version decided: with another core the page is
+    // read-only, and says why, in place of failing at its first write.
+    if (said.inka_version !== own) {
+      notRecording = otherCore(own, said.inka_version)
+      return { reviewer: null }
+    }
+    return said
   })()
-  return session
+  session = attempt
+  // An answer given without the core's version is not kept: this runs
+  // before whoever awaits the answer goes on, so their next call asks again.
+  void attempt.then(() => {
+    if (!decided && session === attempt) session = null
+  })
+  return attempt
+}
+
+/**
+ * Whether the last answer of {@link sessionOf} was given without knowing
+ * the version of the core, which could not be loaded: it says nobody
+ * records, for now, and is to be asked again once the core loads.
+ */
+export function sessionUndecided(): boolean {
+  return undecided
 }
 
 /** Forgets what was read and who records: for tests, which start afresh. */
 export function forgetProject(): void {
   lastRead = null
   session = null
+  answered = null
+  undecided = false
   started = null
+  notRecording = null
 }
 
 /**
@@ -202,6 +307,8 @@ const STARTED = null
  * leaves the page as it is.
  */
 export function startSession(reviewer: ReviewerSession): Promise<string | null> {
+  // A server that refused this page's core refuses it again: not asked.
+  if (notRecording !== null) return Promise.resolve(notRecording)
   started ??= (async () => {
     for (let attempt = 0; attempt < 4; attempt += 1) {
       let read: ProjectRead
@@ -511,11 +618,18 @@ export async function convertAccounts(
   if (source !== null) {
     return failed('the names in a role are converted by `inka policy accounts`, or on the page of `inka serve`')
   }
+  if (notRecording !== null) return failed(notRecording)
+  let headers: Record<string, string>
+  try {
+    headers = await writing(reviewer, read)
+  } catch (error) {
+    return failed(message(error))
+  }
   let response: Response
   try {
     response = await fetch(ACCOUNTS_URL, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Inka-Session': reviewer.token },
+      headers,
       body: JSON.stringify({ state: read.state, roles, online }),
     })
   } catch (error) {
@@ -526,6 +640,8 @@ export async function convertAccounts(
   const answer = (await response.json().catch(() => null)) as
     | (Partial<ConversionReport> & { message?: string; partial?: boolean })
     | null
+  const refusal = refusedForCore(answer)
+  if (refusal !== null) return failed(refusal)
   if (!response.ok) {
     const why = failed(answer?.message ?? `the server answered ${response.status} to the conversion`)
     // A write that failed part-way did not put the file back: said so, not as one that wrote nothing.
@@ -565,6 +681,13 @@ async function signRecords(
   const decoder = new TextDecoder()
   const encoder = new TextEncoder()
   const signed = new Map(writes)
+  if (notRecording !== null) return failed(notRecording)
+  let headers: Record<string, string>
+  try {
+    headers = await writing(reviewer, read)
+  } catch (error) {
+    return failed(message(error))
+  }
   for (const [path, content] of writes) {
     if (!path.endsWith('.jsonl')) continue
     const before = decoder.decode(read.files.get(path) ?? new Uint8Array())
@@ -575,13 +698,15 @@ async function signRecords(
     try {
       response = await fetch(SIGN_URL, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Inka-Session': reviewer.token },
+        headers,
         body: JSON.stringify({ records: lines }),
       })
     } catch (error) {
       return failed(`could not reach the server: ${message(error)}`)
     }
     const answer = (await response.json().catch(() => ({}))) as { records?: string[]; message?: string }
+    const refusal = refusedForCore(answer)
+    if (refusal !== null) return failed(refusal)
     if (!response.ok || answer.records?.length !== lines.length) {
       return failed(answer.message ?? `the server answered ${response.status} to the signing`)
     }
@@ -613,11 +738,18 @@ async function write(
       append.push(...after.slice(before.length).split('\n').filter((line) => line !== ''))
     } else files[path] = toBase64(content)
   }
+  if (notRecording !== null) return failed(notRecording)
+  let headers: Record<string, string>
+  try {
+    headers = await writing(reviewer, read)
+  } catch (error) {
+    return failed(message(error))
+  }
   let response: Response
   try {
     response = await fetch(WRITE_URL, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Inka-Session': reviewer.token },
+      headers,
       body: JSON.stringify({ state: read.state, files, append }),
     })
   } catch (error) {
@@ -626,6 +758,8 @@ async function write(
   if (response.ok) return null
   if (response.status === 409) return { outcome: 'changed' }
   const answer = (await response.json().catch(() => ({}))) as { message?: string; partial?: boolean }
+  const refusal = refusedForCore(answer)
+  if (refusal !== null) return failed(refusal)
   const why = answer.message ?? `the server answered ${response.status} to the write`
   // A write that failed part-way did not put everything back: said so, with
   // what to do, instead of as one that recorded nothing.
@@ -636,6 +770,39 @@ async function write(
         note: 'Part of the write may be in the project. Read it again, and look at what it holds, before deciding anything more.',
       }
     : failed(why)
+}
+
+/**
+ * The headers of a request that has the server write or sign for
+ * `reviewer` what was computed from `read`: the session token, and the
+ * version of inka the core that computed is built from. A core that does
+ * not say its version states none, and the server refuses the request.
+ */
+async function writing(reviewer: ReviewerSession, read: ProjectRead): Promise<Record<string, string>> {
+  const computing: Partial<Pick<Core, 'coreVersion'>> = await coreFor(read)
+  const version = computing.coreVersion?.()
+  return {
+    'Content-Type': 'application/json',
+    'X-Inka-Session': reviewer.token,
+    ...(version === undefined ? {} : { [CORE_HEADER]: version }),
+  }
+}
+
+/**
+ * The sentence of the server when `answer` is its refusal of this page's
+ * core, and `null` for any other answer. The refusal is kept: the server
+ * would answer every later request the same, so none is sent, and nothing
+ * is tried again.
+ */
+function refusedForCore(answer: unknown): string | null {
+  if (typeof answer !== 'object' || answer === null) return null
+  const said = answer as { refused?: unknown; message?: unknown }
+  if (said.refused !== 'core_version') return null
+  notRecording =
+    typeof said.message === 'string'
+      ? said.message
+      : `${OWN_VERSION_ONLY}, and this page computes with another; nothing was written`
+  return notRecording
 }
 
 /** The core `read` is computed with: the source's, or the bundle's. */

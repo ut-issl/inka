@@ -45,7 +45,7 @@ export function App() {
   useEffect(() => {
     if (state.status === 'ready') setInHand(state.snapshot)
   }, [state])
-  const { reviewer, known: sessionKnown } = useSessionState(SESSION_URL)
+  const { reviewer, known: sessionKnown, recordsNothing } = useSessionState(SESSION_URL, state)
   // A draft comment is offered only under the content it was written for:
   // every page read forgets those whose target reads otherwise now.
   useEffect(() => {
@@ -86,6 +86,12 @@ export function App() {
             <p className="notice notice--stale" role="alert">
               The review session did not start: {startFailure.replace(/\.$/, '')}. It is started again when the page is
               read again.
+            </p>
+          )}
+          {/* The server records, and not from this page: its core is of another version of inka. */}
+          {recordsNothing === null ? null : (
+            <p className="notice notice--stale" role="status" aria-label="This page records nothing">
+              Nothing is recorded from this page: {recordsNothing.replace(/\.$/, '')}.
             </p>
           )}
           {/* Every verdict below is computed with a policy that is not accepted: what it lacks is said above them. */}
