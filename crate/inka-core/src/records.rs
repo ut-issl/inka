@@ -573,28 +573,42 @@ fn write<S: Storage>(
     }
     let writes: Vec<FileWrite<'_>> = files
         .iter()
-        .map(|(path, content)| FileWrite { path, content })
+        .map(|(path, content)| FileWrite {
+            path,
+            content,
+            within: None,
+        })
         .collect();
     storage
         .write(&storage.state(), &writes)
-        .map_err(|error| match error {
-            WriteError::Changed { path } => StoreError::Changed { path },
-            WriteError::Locked { path } => StoreError::Locked { path },
-            WriteError::Io { path, source } => StoreError::Write { path, source },
-            WriteError::Left {
-                path,
-                source,
-                left,
-                changed,
-                unread,
-            } => StoreError::WriteLeft {
-                path,
-                source,
-                left,
-                changed,
-                unread,
-            },
-        })
+        .map_err(not_written)
+}
+
+/// What a write of the store that the storage did not make fails with.
+fn not_written(error: WriteError) -> StoreError {
+    match error {
+        WriteError::Changed { path } => StoreError::Changed { path },
+        WriteError::Locked { path } => StoreError::Locked { path },
+        WriteError::Io { path, source } => StoreError::Write { path, source },
+        // No record is written under a directory it must stay under.
+        WriteError::Refused { path, reason } => StoreError::Write {
+            path,
+            source: io::Error::other(reason),
+        },
+        WriteError::Left {
+            path,
+            source,
+            left,
+            changed,
+            unread,
+        } => StoreError::WriteLeft {
+            path,
+            source,
+            left,
+            changed,
+            unread,
+        },
+    }
 }
 
 /// The stem of the file under `store`, the record directory of a project,
@@ -1670,5 +1684,32 @@ mod tests {
             .map(|file| file.path.to_string_lossy().replace('\\', "/"))
             .collect();
         assert_eq!(paths, ["project/records/alice.jsonl"]);
+    }
+
+    #[test]
+    fn a_write_the_storage_refuses_is_a_record_file_that_could_not_be_written() {
+        // Arrange
+        let path = PathBuf::from("project/records/alice.jsonl");
+        let refused = WriteError::Refused {
+            path: path.clone(),
+            reason: "project/records is a link, and the write goes through none".to_owned(),
+        };
+
+        // Act
+        let actual = not_written(refused);
+
+        // Assert: the path, and why, as the storage said it.
+        let StoreError::Write {
+            path: named,
+            source,
+        } = actual
+        else {
+            panic!("a write that is refused is not written: {actual:?}");
+        };
+        assert_eq!(named, path);
+        assert_eq!(
+            source.to_string(),
+            "project/records is a link, and the write goes through none"
+        );
     }
 }
