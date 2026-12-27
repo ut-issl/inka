@@ -491,9 +491,42 @@ describe('PolicySurface', () => {
     await user.click(await within(part('list')).findByRole('button', { name: 'Accept' }))
 
     // Assert: not said to have recorded nothing.
-    await screen.findByText('The write failed: records/iwata.jsonl could not be written')
+    await screen.findByText('The write did not end: records/iwata.jsonl could not be written')
     expect(screen.getByText(note)).toBeInTheDocument()
     expect(screen.queryByText(/Nothing was recorded/)).toBeNull()
+  })
+
+  test('reads the project again, and does not say that nothing was recorded, when the write may have been made', async () => {
+    // Arrange: the write failed part-way, or its answer was lost or did not read.
+    const user = userEvent.setup()
+    const partial =
+      'Part of the write may be in the project. Read it again, and look at what it holds, before deciding anything more.'
+    const unknown =
+      'It is not known whether the record was written. Read the project again, and look at what it holds, before deciding again.'
+    server(changed(), [
+      { outcome: 'failed', message: 'records/iwata.jsonl could not be written', note: partial },
+      { outcome: 'failed', message: 'no answer came from the server: Failed to fetch', note: unknown },
+      { outcome: 'failed', message: 'the server did not answer that it wrote', note: unknown },
+    ])
+    const onReload = renderPage({ ...iwata, certificate: 'ssh-ed25519-cert-v01@openssh.com AAAA' })
+    await user.click(await screen.findByRole('button', { name: 'Confirm' }))
+    const accept = () => within(part('list')).getByRole('button', { name: 'Accept' })
+    await within(part('list')).findByRole('button', { name: 'Accept' })
+
+    // Act and assert, one answer at a time: the page is read again after each.
+    await user.click(accept())
+    await screen.findByText('The write did not end: records/iwata.jsonl could not be written')
+    expect(screen.getByText(partial)).toBeInTheDocument()
+    expect(onReload).toHaveBeenCalledTimes(1)
+    await user.click(accept())
+    await screen.findByText('The write did not end: no answer came from the server: Failed to fetch')
+    expect(screen.getByText(unknown)).toBeInTheDocument()
+    expect(onReload).toHaveBeenCalledTimes(2)
+    await user.click(accept())
+    await screen.findByText('The write did not end: the server did not answer that it wrote')
+    expect(onReload).toHaveBeenCalledTimes(3)
+    expect(screen.queryByText(/Nothing was recorded/)).toBeNull()
+    expect(screen.queryByText(/^Recorded /)).toBeNull()
   })
 
   test('offers no operation while the review is computed again for a page read since', async () => {

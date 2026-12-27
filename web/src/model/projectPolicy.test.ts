@@ -77,14 +77,15 @@ const SIGNED = 'U0lHTkVE'
 
 /**
  * A server holding `files`, recording as `reviewer`, answering a write with
- * `writeStatus`, and a signing with `sign`: by default each record back with
- * {@link SIGNED} for its `sig`.
+ * `writeStatus`, or with `write` when given, and a signing with `sign`: by
+ * default each record back with {@link SIGNED} for its `sig`.
  */
 function server(
   files: Map<string, Uint8Array>,
   reviewer: Reviewer | null,
   writeStatus = 200,
   sign?: () => Promise<Response>,
+  write?: () => Promise<Response>,
 ) {
   const fetcher = vi.fn((url: string, init?: RequestInit) => {
     if (url.endsWith('/api/sign')) {
@@ -102,6 +103,7 @@ function server(
       return Promise.resolve(Response.json({ project: 'the-project', files: encoded, state: STATE }))
     }
     if (url.endsWith('/api/write')) {
+      if (write !== undefined) return write()
       return Promise.resolve(
         writeStatus === 200
           ? Response.json({ outcome: 'written' })
@@ -594,6 +596,43 @@ describe('a decision on a part in a session that signs', () => {
     expect(response).toEqual({ outcome: 'changed' })
     expect(requests(fetcher, '/api/sign')).toHaveLength(1)
     expect(requests(fetcher, '/api/write')).toHaveLength(1)
+  })
+
+  test.each([
+    ['the fetch rejects after the request was made', () => Promise.reject(new TypeError('Failed to fetch')), 'no answer came from the server: Failed to fetch'],
+    ['the answer is a 200 whose body does not read', () => Promise.resolve(new Response('<html>', { status: 200 })), 'the server did not answer that it wrote'],
+    ['the answer is a 200 that does not say it wrote', () => Promise.resolve(Response.json({})), 'the server did not answer that it wrote'],
+  ] as const)(
+    'does not say that nothing was recorded when the write got no answer that says what became of it: %s',
+    async (_, answer, why) => {
+      // Arrange: the server signs; the signed record and the version may be written, and the page cannot tell.
+      const fetcher = server(project(), signing, 200, undefined, answer)
+      const shown = await computePage(undefined)
+      const data = reviewed(await policyPage(shown, null))
+
+      // Act
+      const response = await decideOnPart(signing, acceptOf(data, 'list'), shown)
+
+      // Assert: a failure with the note that the record may be there; one signing, one write, no second try.
+      expect(response).toEqual({
+        outcome: 'failed',
+        message: why,
+        note: 'It is not known whether the record was written. Read the project again, and look at what it holds, before deciding again.',
+      })
+      expect(requests(fetcher, '/api/sign')).toHaveLength(1)
+      expect(requests(fetcher, '/api/write')).toHaveLength(1)
+    },
+  )
+
+  test('says the same of an unsigned record on a part whose write got no answer', async () => {
+    server(project(), unsigned, 200, undefined, () => Promise.reject(new TypeError('Failed to fetch')))
+    const shown = await computePage(undefined)
+    const data = reviewed(await policyPage(shown, null))
+
+    const response = await decideOnPart(unsigned, acceptOf(data, 'list'), shown)
+
+    expect(response).toMatchObject({ outcome: 'failed', message: 'no answer came from the server: Failed to fetch' })
+    expect(response.outcome === 'failed' ? response.note : undefined).toMatch(/^It is not known whether the record was written\./)
   })
 
   test('has nothing signed for a decision the core refuses', async () => {

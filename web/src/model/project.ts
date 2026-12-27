@@ -727,7 +727,9 @@ async function signRecords(
 
 /**
  * Writes `writes` on the state of `read`; `null` when every file was
- * written, and the outcome that says otherwise when not. The records a
+ * written, and the outcome that says otherwise when not: a failure with a
+ * `note` when the write may be in the project, in part as the server says,
+ * or whole when no answer that says what became of it was read. The records a
  * decision appended to the reviewer's file are sent as the lines appended,
  * not as the file, so that a write stays small however long the file grows;
  * every other file is sent whole.
@@ -763,9 +765,16 @@ async function write(
       body: JSON.stringify({ state: read.state, files, append }),
     })
   } catch (error) {
-    return failed(`could not reach the server: ${message(error)}`)
+    // The request may have reached the server and its answer been lost: it
+    // is not known that nothing was written.
+    return unanswered(`no answer came from the server: ${message(error)}`)
   }
-  if (response.ok) return null
+  if (response.ok) {
+    // Written, when the server says so: an answer that does not read, or
+    // says something else, does not say what became of the write.
+    const said = (await response.json().catch(() => null)) as { outcome?: unknown } | null
+    return said?.outcome === 'written' ? null : unanswered('the server did not answer that it wrote')
+  }
   if (response.status === 409) return { outcome: 'changed' }
   const answer = (await response.json().catch(() => ({}))) as { message?: string; partial?: boolean }
   const refusal = refusedForCore(answer)
@@ -780,6 +789,21 @@ async function write(
         note: 'Part of the write may be in the project. Read it again, and look at what it holds, before deciding anything more.',
       }
     : failed(why)
+}
+
+/**
+ * What a write whose request went out and whose answer does not say what
+ * became of it comes to: a failure that is not said to have written
+ * nothing, as one the server marks `partial` is not. The write is
+ * conditional on the snapshot, so the same decision taken again on that
+ * snapshot appends nothing twice.
+ */
+function unanswered(why: string): DecisionResponse {
+  return {
+    outcome: 'failed',
+    message: why,
+    note: 'It is not known whether the record was written. Read the project again, and look at what it holds, before deciding again.',
+  }
 }
 
 /**

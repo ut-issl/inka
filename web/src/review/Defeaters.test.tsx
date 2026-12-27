@@ -249,7 +249,7 @@ describe('a defeater written from the review', () => {
     await user.click(screen.getByRole('button', { name: 'Write defeater' }))
 
     expect(
-      await screen.findByText('The write failed: failed to write project/argument/a.inka: the disk is full'),
+      await screen.findByText('The write did not end: failed to write project/argument/a.inka: the disk is full'),
     ).toBeInTheDocument()
     expect(
       screen.getByText('note: the source was left as this write made it, with the defeater `overreach` in it'),

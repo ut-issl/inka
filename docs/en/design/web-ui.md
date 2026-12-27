@@ -88,7 +88,10 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
       again`;
     - the signed record verifies before it is answered, as the store verifies it when it is read: under an
       issuer key inka ships, for the reviewer its certificate names, at an instant inside the validity of
-      the certificate. A certificate that expired since the server started signs nothing:
+      the certificate. The instant is the timestamp of the record: the server does not compare its clock
+      with the validity. So a record stamped before the certificate expires is signed while the server's
+      clock is within five minutes of that timestamp, which may be after the expiry; and a record stamped at
+      the expiry or after it, or before the validity begins, is refused:
       `the signed record does not verify: …`.
 
     The answer is `{"records": […]}`, the signed lines in the order sent. One line that is refused refuses
@@ -744,11 +747,23 @@ the policy), in the same words, and writes the records it writes.
     not it will count (`cli.md`, One decision on a part), and the page reads the project again after the
     write.
   - When the signing is refused, nothing was written, and the page says
-    `Nothing was recorded:` with the reason of the server: a certificate that expired,
-    `the signed record does not verify: …`; a server that was started again, whose token the page does not
-    hold, `the server answered 403 to the signing`; a server that is gone, `could not reach the server: …`.
-    The operation stays offered. A certificate that has expired when the decision is made is refused by the
-    core in the page before anything is sent, `the certificate does not hold: …`.
+    `Nothing was recorded:` with the reason of the server: a record stamped at the expiry of the certificate
+    or after it, `the signed record does not verify: …`; a server that was started again, whose token the
+    page does not hold, `the server answered 403 to the signing`; a server that is gone,
+    `could not reach the server: …`. The signing writes nothing, so a signing whose answer was lost
+    recorded nothing either. The operation stays offered. The core in the page holds the certificate to the
+    instant it stamps the record with, by the clock of the browser: at the expiry or after it, it drafts
+    nothing and nothing is sent, `the certificate does not hold: …`.
+  - When the write was sent and no answer says what became of it — the request went out and no answer came,
+    or the answer is a 200 that does not read `{"outcome": "written"}` — the signed record and the version
+    may be in the project, and the record may count. The page does not say that nothing was recorded. It
+    says `The write did not end:` with the reason, then
+    `It is not known whether the record was written. Read the project again, and look at what it holds,
+    before deciding again.`, and reads the project again, as after a conversion that did not end. A write
+    the server marks as failed part-way is said the same way, with what the server says it may have left.
+    The same holds for a record on a part of a session that records unsigned. A decision on a node whose
+    write got no such answer is said in the same words; the page of the argument is read again when its
+    window comes back into focus, and not at once.
   - When the write is answered with 409, the signed record is not written and is dropped: the page says that
     the project has changed and reads it again, as for a record on a node. A decision taken again is
     drafted and signed again.

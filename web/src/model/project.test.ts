@@ -308,6 +308,29 @@ describe('a decision', () => {
     expect(JSON.parse(body.append[0] ?? '')).toMatchObject({ reviewer: 'iwata', sig: 'U0lHTkVE' })
   })
 
+  test('whose write got no answer that says what became of it is not said to have recorded nothing', async () => {
+    // Arrange: the page is read, and then the answer of the write is lost, or does not read.
+    const reading = server(aocs(), unsigned)
+    const page = (await computePage(undefined)) as unknown as Parameters<typeof acceptanceOf>[0]
+    const answering = (answer: () => Promise<Response>) =>
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((url: string, init?: RequestInit) => (url.endsWith('/api/write') ? answer() : reading(url, init))),
+      )
+    const note =
+      'It is not known whether the record was written. Read the project again, and look at what it holds, before deciding again.'
+
+    // Act
+    answering(() => Promise.reject(new TypeError('Failed to fetch')))
+    const lost = await decide(unsigned, acceptanceOf(page), page)
+    answering(() => Promise.resolve(new Response('<html>', { status: 200 })))
+    const unreadable = await decide(unsigned, acceptanceOf(page), page)
+
+    // Assert: the write may have been made, and the note says so.
+    expect(lost).toEqual({ outcome: 'failed', message: 'no answer came from the server: Failed to fetch', note })
+    expect(unreadable).toEqual({ outcome: 'failed', message: 'the server did not answer that it wrote', note })
+  })
+
   test('on a project that changed since it was read is answered as such', async () => {
     server(aocs(), unsigned, 409)
     const page = (await computePage(undefined)) as unknown as Parameters<typeof acceptanceOf>[0]

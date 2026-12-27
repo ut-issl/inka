@@ -188,10 +188,14 @@ export function PolicySurface({ snapshot, reviewer = null, onReload }: Props) {
         else say('problem', `Nothing was recorded: ${response.message}`)
         break
       case 'failed':
-        // A write that failed part-way may have left part of itself: it is
-        // not said to have recorded nothing.
-        if (response.note) say('problem', `The write failed: ${response.message}`, response.note)
-        else say('problem', `Nothing was recorded: ${response.message}`)
+        // A write that failed part-way may have left part of itself, and
+        // one whose answer was lost may have been made whole: neither is
+        // said to have recorded nothing, and the page is read again, so
+        // that what the project holds now is on screen.
+        if (response.note) {
+          say('problem', `The write did not end: ${response.message}`, response.note)
+          onReload?.()
+        } else say('problem', `Nothing was recorded: ${response.message}`)
         break
     }
     return response

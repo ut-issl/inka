@@ -1304,22 +1304,37 @@ fn with_a_policy_changed_under_signed_only() -> (tempfile::TempDir, String) {
     (dir, base)
 }
 
-/// What `inka eval` prints for the project at `dir`.
-fn eval(dir: &Path) -> String {
+/// The report of `inka eval --json` for the project at `dir`. The command
+/// may exit with 1, as it does while a node lacks an acceptance: what is
+/// held is that it wrote its report.
+fn eval(dir: &Path) -> Value {
     let output = Command::new(env!("CARGO_BIN_EXE_inka"))
         .env(
             "INKA_CONFIG_DIR",
             concat!(env!("CARGO_MANIFEST_DIR"), "/tests/no-device"),
         )
-        .arg("eval")
+        .args(["eval", "--json"])
         .arg(dir)
         .output()
         .expect("inka eval runs");
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    )
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|failure| {
+        panic!(
+            "inka eval --json prints its report ({failure}): {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })
+}
+
+/// Whether the report `report` of `inka eval --json` says that the version
+/// of the policy in the file is not formal. The report is held to being
+/// one: an evaluation that failed has no verdict to read this from.
+fn policy_not_formal(report: &Value) -> bool {
+    assert!(
+        report.get("nodes").is_some_and(Value::is_array),
+        "a report of an evaluation: {report}"
+    );
+    report.get("policy_not_formal").is_some()
 }
 
 /// Records each label on a part through `page`, replacing `base`: a hold,
@@ -1409,8 +1424,8 @@ fn a_signing_session_records_each_label_on_a_part_signed_with_its_stored_version
     assert!(stored.is_file(), "{}", stored.display());
     // `inka eval` counts the signed acceptances under `only: signed`: the
     // version in the file was not accepted before, and is now.
-    assert!(before.contains("the policy is not accepted"), "{before}");
-    assert!(!after.contains("the policy is not accepted"), "{after}");
+    assert!(policy_not_formal(&before), "{before}");
+    assert!(!policy_not_formal(&after), "{after}");
 }
 
 #[test]
@@ -1427,5 +1442,5 @@ fn the_same_records_on_a_part_written_unsigned_do_not_count_where_signed_ones_ar
 
     // Assert: what made the acceptances of the signing session count is
     // their signature.
-    assert!(after.contains("the policy is not accepted"), "{after}");
+    assert!(policy_not_formal(&after), "{after}");
 }

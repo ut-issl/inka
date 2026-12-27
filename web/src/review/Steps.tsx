@@ -288,9 +288,10 @@ export function Steps({
         say('problem', `Nothing was recorded: ${response.message}`)
         return false
       case 'failed':
-        // A write that failed part-way did not put everything back: the
-        // core says what it left, and what to do.
-        if (response.note) say('problem', `The write failed: ${response.message}`, response.note)
+        // A write that failed part-way did not put everything back, and one
+        // whose answer was lost may have been made: the note says what may
+        // be in the project, and what to do.
+        if (response.note) say('problem', `The write did not end: ${response.message}`, response.note)
         else say('problem', `Nothing was recorded: ${response.message}`)
         return false
     }
