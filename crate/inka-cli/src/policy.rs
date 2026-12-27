@@ -133,8 +133,10 @@ type WriteThrough<'a> =
 /// also be what the caller saw. No record is written.
 ///
 /// The policy file is written where its path leads inside the project,
-/// through no link and into no `.git`: that is held when the file is read
-/// and again just before it is written, after GitHub has answered.
+/// through no link and into no `.git`: that is looked at when the file is
+/// read and again after GitHub has answered, and the storage holds it when
+/// it replaces the file, under the project's lock
+/// ([`FileWrite::within`]).
 ///
 /// # Errors
 ///
@@ -284,17 +286,21 @@ fn replaced(
     new: &str,
     write: WriteThrough<'_>,
 ) -> Result<(), Failure> {
-    // Held again, now that the provider has answered: the storage writes
-    // through a link, and one put in the place of the file while it
-    // answered, to a file of the same bytes, is no change of what was read.
+    // Looked at again, now that the provider has answered, for what it
+    // says of a link put in the place of the file while it answered, to a
+    // file of the same bytes, which is no change of what was read. The
+    // storage then holds the file to the project when it replaces it,
+    // under the lock: a link put there after this look is refused as well.
     writable(project_dir, file, "a conversion")
         .map_err(|message| Failure::Refused(format!("{message}; nothing was written")))?;
     let replaced = FileWrite {
         path: file,
         content: new.as_bytes(),
+        within: Some(project_dir),
     };
     write(tree, &tree.state(), &[replaced]).map_err(|failure| match failure {
         WriteError::Changed { .. } => Failure::Changed(failure.to_string()),
+        WriteError::Refused { .. } => Failure::Refused(failure.to_string()),
         WriteError::Left { .. } => Failure::Partial(failure.to_string()),
         _ => Failure::NotWritten(failure.to_string()),
     })
@@ -653,6 +659,48 @@ mod tests {
         assert!(
             message.ends_with(
                 "is a link; a conversion writes no file through one; nothing was written"
+            ),
+            "{message}"
+        );
+        assert_eq!(std::fs::read_to_string(&target).expect("the target"), ROLE);
+        assert!(
+            std::fs::symlink_metadata(&file)
+                .expect("the link")
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_policy_swapped_for_a_link_after_the_last_look_at_it_is_refused_by_the_storage() {
+        // Arrange: the conversion has looked at the path of the policy
+        // file for the last time and hands the write to the storage; before
+        // the storage takes the lock, the file becomes a link to a file
+        // outside the project that holds the same bytes.
+        let outside = tempfile::TempDir::new().expect("create a temp dir");
+        let target = outside.path().join("elsewhere.inkapolicy");
+        std::fs::write(&target, ROLE).expect("the target");
+        let dir = project();
+        let file = dir.path().join("project.inkapolicy");
+        let swapped = |tree: &WorkingTree, state: &ReadState, files: &[FileWrite<'_>]| {
+            std::fs::remove_file(&file).expect("the policy is removed");
+            std::os::unix::fs::symlink(&target, &file).expect("the link");
+            tree.write(state, files)
+        };
+
+        // Act
+        let actual = converting_through(dir.path(), &swapped);
+
+        // Assert: refused by the storage, in its words, with the file
+        // outside as it was and the link still a link.
+        let Err(Failure::Refused(message)) = actual else {
+            panic!("a write through a link is refused: {actual:?}");
+        };
+        assert!(
+            message.ends_with(
+                "project.inkapolicy is a link, and the write goes through none; nothing was \
+                 written"
             ),
             "{message}"
         );

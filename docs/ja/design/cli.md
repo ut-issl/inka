@@ -135,6 +135,9 @@
   経路の 1 つを失った hold がそうである。後者は、ほかのノードに適用されたままでも付け直せる。全体の結果を
   不合格にしていない hold は、付け直すのではなく解除するものであり、拒否のメッセージはそのことを示す。
   hold が置かれた立場と違う立場の付け直し先は拒否する。
+- ポリシーのもとでは、hold への `release` 規則がその release を決して数えない付け直しを、規則と理由を示して
+  拒否する。新しい hold も release も書かない(`policy-language.md` の「hold」節の「誰が付け直せるか」)。
+  コマンドは失敗する。セッションはそのことを示してキューへ進み、終わるときに失敗する。
 
 ### 署名
 
@@ -1301,6 +1304,19 @@ decision to record one, such as `--policy <part> --accept` or `--policy <part> -
     続ける。検査する履歴の中で、そのコミットを置き換える必要がある。段が有効なバージョンの上で作られる
     ようにブランチを作り直し、範囲をもう一度検査する。`--since` のない `inka eval` が親に対して検査する
     のは HEAD だけなので、あとのコミットが HEAD になれば、その段は報告しなくなる。
+- もう 1 つが、ポリシーの部分への hold のうち、バージョンを示さないか、正式でないバージョンを示していて、
+  正式なバージョンがその名前の部分を持つときに追加されたものである。`inka review --policy <part> --hold` は、
+  正式なバージョンがその部分を持つところでは、バージョンを示す。例外は 1 つである。正式なバージョンがあるときの
+  `--replaces none`、つまりやり直しのレビューでは、バージョンを示さない hold を記録する。その hold は、やり直しが
+  それを行った段で失敗するのと同じく、それを追加した段で失敗する。それ以外のそのような hold は、手で書かれた
+  ものである。
+  - ``error: records/mallory.jsonl: line 1, which HEAD adds, is a hold on the part `role:lead` of the policy
+    and names no formal version, while a formal version has that part: a hold on a part names the version it
+    is placed under, and one that names none keeps every version that has the part from being formal``。
+    `--since` では、コミットを ID で示す。`line 1, which commit 3c4d5e6 adds` である。
+  - それを追加した段で失敗し、その後の段では失敗しない。HEAD の親がすでに持っているそのような hold は
+    報告しない。評価は実行され、hold が release されるまで、ポリシーが受け入れられていないことを、その hold と
+    ともに報告する。
 - `inka eval --json` は、どちらだったかを `total` のあとの `history_check` に出力する。値は `"made"` か
   `"not made"` である。
 

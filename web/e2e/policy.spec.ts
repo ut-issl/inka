@@ -26,6 +26,28 @@ test('the policy page is reached from the top of the page and lists every part o
   await expect(policy.getByRole('button', { name: 'Accept' })).toHaveCount(0)
 })
 
+test('a link followed while the page is still opening the review is not undone', async ({ page }) => {
+  // The page opens the review by replacing the address, once it is on
+  // screen. A reader who follows a link at the top before that — here in the
+  // first task after the link is in the document — goes where the link says:
+  // the address they went to is not replaced (#823).
+  await page.addInitScript(() => {
+    const observer = new MutationObserver(() => {
+      const link = [...document.querySelectorAll('a')].find((each) => each.textContent === 'Policy')
+      if (link === undefined) return
+      observer.disconnect()
+      setTimeout(() => link.click(), 0)
+    })
+    observer.observe(document, { childList: true, subtree: true })
+  })
+  await page.goto('/')
+
+  await expect(page.getByRole('region', { name: 'Policy review' })).toContainText(
+    'replaces no version: a first version',
+  )
+  await expect(page).toHaveURL(/#\/policy$/)
+})
+
 test('a role says who each member written as an account is, from the records alone', async ({ page }) => {
   const asked: string[] = []
   page.on('request', (request) => {

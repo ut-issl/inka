@@ -1096,18 +1096,17 @@ fn manifest_naming(file: &str) -> String {
 
 #[test]
 fn a_policy_named_through_a_parent_directory_inside_the_project_is_checked_as_any_other() {
-    // Arrange: the manifest names the policy file by a path that steps
-    // into a directory and back, which the evaluation reads as the file
-    // itself. The policy is then restarted.
+    // Arrange: commits whose manifest names the policy file by a path that
+    // steps into a directory and back. A project is not loaded with such
+    // a manifest, and a commit that holds one is read as it was written:
+    // the path leads to the file itself. The policy is then restarted.
     let mut project = founded();
-    fs::create_dir(project.dir.path().join("sub")).expect("the directory is made");
-    fs::write(
-        project.dir.path().join("inka.toml"),
-        manifest_naming("sub/../project.inkapolicy"),
-    )
-    .expect("the manifest writes");
+    let through_a_parent = |files: Files| -> Files {
+        let named = Snapshot::of(&files).and_naming("sub/../project.inkapolicy");
+        named.files
+    };
     assert_eq!(project.evaluate().policy_not_formal, None);
-    let first = commit(&project);
+    let first = through_a_parent(commit(&project));
     write(
         &project,
         &FIRST
@@ -1117,7 +1116,7 @@ fn a_policy_named_through_a_parent_directory_inside_the_project_is_checked_as_an
     accept_again(&mut project, "role:chief");
     accept_again(&mut project, "role:lead");
     assert_eq!(project.evaluate().policy_not_formal, None);
-    let restarted = commit(&project);
+    let restarted = through_a_parent(commit(&project));
 
     // Act
     let by_eval = one_step(&project, &restarted, &[("aaaaaaa", &first)]);
@@ -1895,12 +1894,19 @@ fn a_change_accepted_by_stating_a_version_that_was_replaced_fails_the_step_that_
     assert_eq!(stating_the_second, [] as [&str; 0]);
 }
 
-/// A hold of `mallory` on the role `lead` of the second version that
-/// names no version, written past the rules of recording.
-fn hold_naming_no_version(project: &Project) {
-    let (of, part) = (&second(), &Part::Role("lead".to_owned()));
+/// A record of `mallory` on the part `part` of the policy `of`, written
+/// past the rules of recording, as by hand: `label`, about the hold `re`
+/// when one is given, naming the version `names` or none.
+fn by_hand(
+    project: &Project,
+    of: &str,
+    part: &Part,
+    label: Label,
+    re: Option<&PartRecord>,
+    names: Option<&str>,
+) -> PartRecord {
     let mut map = inka_core::source::SourceMap::new();
-    let file = map.add_file("p.inkapolicy".into(), of.clone());
+    let file = map.add_file("p.inkapolicy".into(), of.to_owned());
     let parsed = inka_core::policy::parse(file, of);
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
     let canonical = inka_core::policy::canonical::canonical(&parsed.policy);
@@ -1915,14 +1921,14 @@ fn hold_naming_no_version(project: &Project) {
     let record = PartRecord::new(PartFields {
         part: part.clone(),
         view_hash,
-        label: Label::Hold,
-        comment: Some("not this lead".to_owned()),
-        re: None,
+        label,
+        comment: Some("not this one".to_owned()),
+        re: re.map(PartRecord::id),
         reviewer: "mallory".to_owned(),
         timestamp,
         phase: Some("draft".to_owned()),
         until: None,
-        policy_hash: None,
+        policy_hash: names.map(str::to_owned),
         frontend: Frontend::Review,
         signature: None,
     })
@@ -1931,17 +1937,43 @@ fn hold_naming_no_version(project: &Project) {
         &WorkingTree::new(project.dir.path()),
         &project.store(),
         (canonical.version, &canonical.text),
-        &[record],
+        std::slice::from_ref(&record),
     )
     .expect("the record is written");
+    record
+}
+
+/// A hold of `mallory` on the role `lead` of the second version that
+/// names no version, written past the rules of recording.
+fn hold_naming_no_version(project: &Project) -> PartRecord {
+    let lead = Part::Role("lead".to_owned());
+    by_hand(project, &second(), &lead, Label::Hold, None, None)
+}
+
+/// What is said of line 1 of the file of `mallory`, a hold on `part` that
+/// the commit named `commit` adds and that names no formal version.
+fn hold_refused(commit: &str, part: &str) -> String {
+    format!(
+        "records/mallory.jsonl: line 1, which {commit} adds, is a hold on the part `{part}` of \
+         the policy and names no formal version, while a formal version has that part: a hold \
+         on a part names the version it is placed under, and one that names none keeps every \
+         version that has the part from being formal"
+    )
+}
+
+/// `FIRST` with one more role, a part no version before it has.
+fn with_a_deputy() -> String {
+    format!("role deputy {{ dan }}\n{FIRST}")
 }
 
 #[test]
-fn while_a_hold_keeps_the_policy_from_being_formal_the_version_it_replaced_is_not_replaced() {
+fn a_hold_on_a_part_that_names_no_formal_version_fails_the_step_that_adds_it() {
     // Arrange: the second version is formal. One step then has a hold on
     // its changed part that names no version, which keeps it from being
-    // formal, and a record of alice that names the first version.
+    // formal, and a record of alice that names the first version, which
+    // has then not been replaced in that commit.
     let mut project = founded();
+    let first = commit(&project);
     replace_the_first(&mut project);
     let replaced = commit(&project);
     hold_naming_no_version(&project);
@@ -1949,13 +1981,313 @@ fn while_a_hold_keeps_the_policy_from_being_formal_the_version_it_replaced_is_no
     accept_under(&mut project, FIRST);
     let held = commit(&project);
 
+    // The same with a hold that names a version that is not formal: a
+    // text no one accepted.
+    let mut other = founded();
+    replace_the_first(&mut other);
+    let other_replaced = commit(&other);
+    write(&other, &second().replace("{ carol }", "{ dave }"));
+    let proposed = version(&other);
+    write(&other, &second());
+    let lead = Part::Role("lead".to_owned());
+    by_hand(&other, &second(), &lead, Label::Hold, None, Some(&proposed));
+    assert!(other.evaluate().policy_not_formal.is_some());
+    let naming_a_proposal = commit(&other);
+
     // Act
     let by_eval = one_step(&project, &held, &[("bbbbbbb", &replaced)]);
+    let since = over(
+        &project,
+        &[
+            ("aaaaaaa", &first),
+            ("bbbbbbb", &replaced),
+            ("ccccccc", &held),
+        ],
+        &[("bbbbbbb", &["aaaaaaa"]), ("ccccccc", &["bbbbbbb"])],
+    );
+    let of_a_proposal = one_step(&other, &naming_a_proposal, &[("bbbbbbb", &other_replaced)]);
 
-    // Assert: what the check does not claim. No formal version of the
-    // commit rests on the first version, so the line is not failed; the
-    // evaluation reports the policy as not accepted.
+    // Assert: the hold fails the step that adds it, by `inka eval` and
+    // over a range, named by its file, its line, its commit and its part.
+    assert_eq!(by_eval, [hold_refused("HEAD", "role:lead")]);
+    assert_eq!(since, [hold_refused("commit ccccccc", "role:lead")]);
+    assert_eq!(of_a_proposal, [hold_refused("HEAD", "role:lead")]);
+}
+
+#[test]
+fn a_hold_that_names_no_version_on_a_part_the_version_in_force_alone_has_fails_too() {
+    // Arrange: a version with a new role is formal, and a hold on that
+    // role names no version. In the commit that has the hold, no formal
+    // version has the part: the hold keeps the one that has it out.
+    let mut project = founded();
+    let first = project.policy_version();
+    write(&project, &with_a_deputy());
+    project.adopt_policy("carol", first);
+    assert_eq!(project.evaluate().policy_not_formal, None);
+    let adopted = commit(&project);
+    let deputy = Part::Role("deputy".to_owned());
+    by_hand(&project, &with_a_deputy(), &deputy, Label::Hold, None, None);
+    assert!(project.evaluate().policy_not_formal.is_some());
+    let held = commit(&project);
+
+    // Act
+    let by_eval = one_step(&project, &held, &[("bbbbbbb", &adopted)]);
+
+    // Assert: a version that is formal in the parent has the part.
+    assert_eq!(by_eval, [hold_refused("HEAD", "role:deputy")]);
+}
+
+#[test]
+fn a_hold_that_names_a_formal_version_holds() {
+    // Arrange: a hold as the recording writes it. Before the second
+    // version is formal it names the version being replaced, and keeps the
+    // second out; once the second is formal it names that one, which stays.
+    // Each is a project of its own, and its commits are read in it.
+    let hold = |project: &mut Project, replaced: Replaced| {
+        project
+            .apply_on_part(
+                "carol",
+                PartOperation::Hold {
+                    part: "role:lead".to_owned(),
+                    comment: Some("not this lead".to_owned()),
+                },
+                replaced,
+            )
+            .expect("the hold is recorded")
+    };
+    let mut proposing = founded();
+    let founded = commit(&proposing);
+    let first = proposing.policy_version();
+    write(&proposing, &second());
+    let before = hold(&mut proposing, Replaced::Version(first));
+    assert_eq!(before.policy_version(), Some(first));
+    assert!(proposing.evaluate().policy_not_formal.is_some());
+    let held_before = commit(&proposing);
+
+    let mut adopted = self::founded();
+    replace_the_first(&mut adopted);
+    let replaced = commit(&adopted);
+    let second = adopted.policy_version();
+    let after = hold(&mut adopted, Replaced::Version(second));
+    assert_eq!(after.policy_version(), Some(second));
+    assert_eq!(adopted.evaluate().policy_not_formal, None);
+    let held_after = commit(&adopted);
+
+    // Act
+    let of_the_replaced = one_step(&proposing, &held_before, &[("aaaaaaa", &founded)]);
+    let of_the_file = one_step(&adopted, &held_after, &[("bbbbbbb", &replaced)]);
+
+    // Assert: the commits read are those of each project, with the hold
+    // in the file of carol.
+    for (project, commit) in [(&proposing, &held_before), (&adopted, &held_after)] {
+        assert!(commit.contains_key(&project.store().join("carol.jsonl")));
+    }
+    assert_eq!(of_the_replaced, [] as [&str; 0]);
+    assert_eq!(of_the_file, [] as [&str; 0]);
+}
+
+#[test]
+fn a_hold_a_parent_has_already_is_not_placed_anew_by_a_line_that_writes_it_again() {
+    // Arrange: while the first version is founded, a hold is recorded,
+    // which names no version, as no version is formal. It is released,
+    // and the policy accepted. A later commit has the line of the hold a
+    // second time: the same record, which the store keeps once.
+    let mut project = Project::new(&[ARGUMENT.to_owned()]);
+    fs::write(
+        project.dir.path().join("inka.toml"),
+        manifest_naming("project.inkapolicy"),
+    )
+    .expect("the manifest writes");
+    write(&project, FIRST);
+    let hold = project
+        .apply_on_part(
+            "carol",
+            PartOperation::Hold {
+                part: "role:lead".to_owned(),
+                comment: Some("not this lead".to_owned()),
+            },
+            Replaced::None,
+        )
+        .expect("the hold is recorded");
+    assert_eq!(hold.policy_hash(), None);
+    project
+        .apply_on_part(
+            "carol",
+            PartOperation::Release {
+                hold: hold.id(),
+                comment: Some("so be it".to_owned()),
+            },
+            Replaced::None,
+        )
+        .expect("the release is recorded");
+    project.found_policy("founder");
+    assert_eq!(project.evaluate().policy_not_formal, None);
+    let accepted = commit(&project);
+    let file = project.store().join("carol.jsonl");
+    let lines = fs::read_to_string(&file).expect("the records read");
+    let line = lines.lines().next().expect("the line of the hold");
+    fs::write(&file, format!("{lines}{line}\n")).expect("the line is written again");
+    assert_eq!(project.evaluate().policy_not_formal, None);
+    let again = commit(&project);
+
+    // Act
+    let by_eval = one_step(&project, &again, &[("aaaaaaa", &accepted)]);
+    let since = over(
+        &project,
+        &[("aaaaaaa", &accepted), ("bbbbbbb", &again)],
+        &[("bbbbbbb", &["aaaaaaa"])],
+    );
+
+    // Assert: a formal version has the part now, and the hold is no hold
+    // the commit places: the parent has the record.
+    assert_ne!(accepted[&file], again[&file]);
     assert_eq!(by_eval, [] as [&str; 0]);
+    assert_eq!(since, [] as [&str; 0]);
+}
+
+#[test]
+fn a_hold_that_names_no_version_on_a_part_no_formal_version_has_holds() {
+    // Arrange: a first version that is being founded, where no version is
+    // formal and the recording itself names none.
+    let mut founding = Project::new(&[ARGUMENT.to_owned()]);
+    fs::write(
+        founding.dir.path().join("inka.toml"),
+        manifest_naming("project.inkapolicy"),
+    )
+    .expect("the manifest writes");
+    write(&founding, FIRST);
+    let proposed = commit(&founding);
+    let recorded = founding
+        .apply_on_part(
+            "carol",
+            PartOperation::Hold {
+                part: "role:lead".to_owned(),
+                comment: Some("not this lead".to_owned()),
+            },
+            Replaced::None,
+        )
+        .expect("the hold is recorded");
+    assert_eq!(recorded.policy_hash(), None);
+    let held_while_founding = commit(&founding);
+
+    // And a part that is new in a proposed version, held by hand under no
+    // version: no formal version has a part of that name.
+    let project = founded();
+    let first = commit(&project);
+    write(&project, &with_a_deputy());
+    let deputy = Part::Role("deputy".to_owned());
+    by_hand(&project, &with_a_deputy(), &deputy, Label::Hold, None, None);
+    let held_on_a_new_part = commit(&project);
+
+    // Act
+    let while_founding = one_step(&founding, &held_while_founding, &[("aaaaaaa", &proposed)]);
+    let on_a_new_part = one_step(&project, &held_on_a_new_part, &[("aaaaaaa", &first)]);
+
+    // Assert
+    assert_eq!(while_founding, [] as [&str; 0]);
+    assert_eq!(on_a_new_part, [] as [&str; 0]);
+}
+
+#[test]
+fn a_release_or_an_abstain_that_names_no_version_is_not_held_as_a_hold_is() {
+    // Arrange: the second version is formal, with a hold on its changed
+    // part that names it. An abstain on that part and a release of the
+    // hold are then written by hand, naming no version.
+    let mut project = founded();
+    replace_the_first(&mut project);
+    let second = project.policy_version();
+    let hold = project
+        .apply_on_part(
+            "carol",
+            PartOperation::Hold {
+                part: "role:lead".to_owned(),
+                comment: Some("not this lead".to_owned()),
+            },
+            Replaced::Version(second),
+        )
+        .expect("the hold is recorded");
+    let with_the_hold = commit(&project);
+    let lead = Part::Role("lead".to_owned());
+    by_hand(&project, &self::second(), &lead, Label::Abstain, None, None);
+    by_hand(
+        &project,
+        &self::second(),
+        &lead,
+        Label::Release,
+        Some(&hold),
+        None,
+    );
+    assert_eq!(project.evaluate().policy_not_formal, None);
+    let released = commit(&project);
+
+    // Act
+    let by_eval = one_step(&project, &released, &[("bbbbbbb", &with_the_hold)]);
+
+    // Assert: neither keeps a version from being formal.
+    assert_eq!(by_eval, [] as [&str; 0]);
+}
+
+#[test]
+fn a_hold_that_names_no_version_from_an_earlier_step_is_not_failed_again() {
+    // Arrange: the hold is added in one commit. The commits after it have
+    // it from their parent: a record of alice that names the first
+    // version, which has not been replaced while the hold keeps the second
+    // from being formal; and a release of the hold.
+    let mut project = founded();
+    let first = commit(&project);
+    replace_the_first(&mut project);
+    let replaced = commit(&project);
+    let hold = hold_naming_no_version(&project);
+    let with_the_hold = commit(&project);
+    accept_under(&mut project, FIRST);
+    assert!(project.evaluate().policy_not_formal.is_some());
+    let recorded = commit(&project);
+    let lead = Part::Role("lead".to_owned());
+    by_hand(
+        &project,
+        &second(),
+        &lead,
+        Label::Release,
+        Some(&hold),
+        None,
+    );
+    assert_eq!(project.evaluate().policy_not_formal, None);
+    let released = commit(&project);
+    let commits = [
+        ("aaaaaaa", &first),
+        ("bbbbbbb", &replaced),
+        ("ccccccc", &with_the_hold),
+        ("ddddddd", &recorded),
+        ("eeeeeee", &released),
+    ];
+
+    // Act
+    let from_before = over(
+        &project,
+        &commits,
+        &[
+            ("ccccccc", &["bbbbbbb"]),
+            ("ddddddd", &["ccccccc"]),
+            ("eeeeeee", &["ddddddd"]),
+        ],
+    );
+    let from_after = over(
+        &project,
+        &commits,
+        &[("ddddddd", &["ccccccc"]), ("eeeeeee", &["ddddddd"])],
+    );
+    let after_it = one_step(&project, &recorded, &[("ccccccc", &with_the_hold)]);
+    let at_the_release = one_step(&project, &released, &[("ddddddd", &recorded)]);
+
+    // Assert: the hold fails the step that adds it and no step after it.
+    // A range, or a step, that starts after it says nothing of the hold,
+    // and passes the record that names the first version: the evaluation
+    // reports the policy as not accepted for as long as the hold is in
+    // force, and names the hold.
+    assert_eq!(from_before, [hold_refused("commit ccccccc", "role:lead")]);
+    assert_eq!(from_after, [] as [&str; 0]);
+    assert_eq!(after_it, [] as [&str; 0]);
+    assert_eq!(at_the_release, [] as [&str; 0]);
 }
 
 #[test]
@@ -2510,7 +2842,7 @@ fn of_two_parents(
     project: &Project,
     head: &Files,
     parents: [&Snapshot; 2],
-    what: What,
+    what: &What,
 ) -> BTreeSet<What> {
     let storage = InMemory::new();
     for (path, content) in head {
@@ -2534,7 +2866,7 @@ fn of_two_parents(
         .expect("the history is read")
         .into_iter()
         .map(|found| found.what)
-        .filter(|found| found.is_not_checked() || of_the_policy.contains(found) || *found == what)
+        .filter(|found| found.is_not_checked() || of_the_policy.contains(found) || found == what)
         .collect()
 }
 
@@ -2612,6 +2944,23 @@ fn a_finding_is_reported_only_when_every_parent_it_rests_on_was_read() {
         of_the_first_alone: None,
     });
 
+    // A hold on a part that names no version: a formal version has a part
+    // of that name, in the commit as in each parent.
+    let mut project = founded();
+    replace_the_first(&mut project);
+    let replaced = commit(&project);
+    hold_naming_no_version(&project);
+    rows.push(Row {
+        head: commit(&project),
+        parents: [replaced.clone(), replaced],
+        project,
+        what: What::HoldNamesNoFormalVersion {
+            line: 1,
+            part: "role:lead".to_owned(),
+        },
+        of_the_first_alone: None,
+    });
+
     // A policy taken away: one parent has a policy and a formal version.
     let project = founded();
     let with_a_policy = commit(&project);
@@ -2641,7 +2990,7 @@ fn a_finding_is_reported_only_when_every_parent_it_rests_on_was_read() {
     });
 
     for row in &rows {
-        let what = row.what;
+        let what = &row.what;
         let rests_on = what.rests_on().expect("a finding of the versions");
         let read = |files: &Files| Snapshot::of(files);
         // A parent whose manifest names a policy file it does not hold is
@@ -2676,7 +3025,7 @@ fn a_finding_is_reported_only_when_every_parent_it_rests_on_was_read() {
         let expected = |reported: bool, also: Option<What>| -> BTreeSet<What> {
             [
                 Some(What::ParentPolicyUnread),
-                reported.then_some(what),
+                reported.then(|| what.clone()),
                 also,
             ]
             .into_iter()
@@ -2685,7 +3034,7 @@ fn a_finding_is_reported_only_when_every_parent_it_rests_on_was_read() {
         };
         assert_eq!(
             all_read,
-            BTreeSet::from([what]),
+            BTreeSet::from([what.clone()]),
             "{what:?}, every parent read"
         );
         assert_eq!(
@@ -2695,7 +3044,7 @@ fn a_finding_is_reported_only_when_every_parent_it_rests_on_was_read() {
         );
         assert_eq!(
             other_not_read,
-            expected(first_alone, row.of_the_first_alone),
+            expected(first_alone, row.of_the_first_alone.clone()),
             "{what:?}, the other parent not read"
         );
     }
@@ -2743,13 +3092,13 @@ fn a_merge_that_keeps_the_policy_of_a_first_parent_that_is_not_read_is_not_said_
         &ours,
         &merged,
         [&read(&kept), &read(&unrelated)],
-        What::Restart,
+        &What::Restart,
     );
     let first_not_read = of_two_parents(
         &ours,
         &merged,
         [&not_read, &read(&unrelated)],
-        What::Restart,
+        &What::Restart,
     );
 
     // Assert: the merge is no restart when its first parent reads. When

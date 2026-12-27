@@ -107,6 +107,65 @@ describe('App', () => {
     window.location.hash = ''
   })
 
+  test('a link followed the moment the page appears is not undone by the redirect that opens the review', async () => {
+    // Arrange: a project with a policy, and a reader who follows the link to
+    // its page as soon as the link is in the document — before the redirects
+    // of the opening render have been made.
+    const built = {
+      ...snapshot([node('a', { mode: 'objective', root: true }), node('b'), edge('a', 'b')]),
+      policy_version: 'sha256:ff',
+    }
+    const policy = {
+      kind: 'policy',
+      proposal: { version: 'sha256:ff', formal: true, named: [], candidates: [], any_formal: true, proposed: null },
+      review: {
+        version: 'sha256:ff',
+        formal: true,
+        replaced: null,
+        parts: [],
+        holds: [],
+        abstained: [],
+        not_formal: null,
+      },
+      refused: null,
+      records_nothing: null,
+      named_roles: [],
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) =>
+        Promise.resolve(
+          String(url).includes('api/policy')
+            ? Response.json(policy)
+            : String(url).includes('page')
+              ? Response.json({ kind: 'argument', ...built })
+              : new Response('', { status: 404 }),
+        ),
+      ),
+    )
+    const followed = new Promise<void>((resolve) => {
+      const observer = new MutationObserver(() => {
+        const link = screen.queryByRole('link', { name: 'Policy' })
+        if (link === null) return
+        observer.disconnect()
+        link.click()
+        resolve()
+      })
+      observer.observe(document.body, { childList: true, subtree: true })
+    })
+
+    // Act
+    render(<App />)
+    await followed
+
+    // Assert: the page of the policy, and it stays.
+    await screen.findByRole('region', { name: 'Policy review' })
+    await new Promise((settle) => setTimeout(settle, 20))
+    expect(window.location.hash).toBe('#/policy')
+    expect(screen.getByRole('region', { name: 'Policy review' })).toBeInTheDocument()
+    window.location.hash = ''
+  })
+
   test('says beside the count how many records the policy leaves out', async () => {
     // Arrange
     const built = snapshot([node('a', { mode: 'objective', root: true }), node('b'), edge('a', 'b')])
