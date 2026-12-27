@@ -682,6 +682,15 @@ pub struct Session {
     /// `None` when the server was started without an approver: it then offers
     /// no way to record, and the Web UI is read-only throughout.
     pub reviewer: Option<ReviewerSession>,
+    /// The version of the inka that serves, as [`crate::version`] gives it.
+    /// A recording server writes only what a page computing with the core
+    /// of this version decided, so a page whose core is of another version
+    /// says at once that it records nothing. `None`, and left out of the
+    /// JSON, where no `inka serve` answers: the application opened directly
+    /// in a browser, which writes through no server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub inka_version: Option<String>,
 }
 
 /// The identity a recording server was started with. The page shows it and

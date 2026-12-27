@@ -20,6 +20,10 @@ use serde_json::Value;
 mod common;
 use common::{device, local_fixture, valid_device, workspace_fixture};
 
+/// The version of this inka, which the core of a page of its bundle is
+/// built from, and which such a page states with what it has written.
+const THIS_INKA: &str = env!("CARGO_PKG_VERSION");
+
 /// A running `inka serve`, stopped when the test drops it.
 struct Server {
     process: Child,
@@ -122,8 +126,9 @@ impl Drop for Server {
 
 impl Server {
     /// Sends one request as a page of this server sends it — addressed to
-    /// the server, from its own origin, with `token` when given — and
-    /// returns the status code and the body.
+    /// the server, from its own origin, with `token` when given, computing
+    /// with the core of this inka — and returns the status code and the
+    /// body.
     fn send(
         &self,
         method: &str,
@@ -131,14 +136,28 @@ impl Server {
         token: Option<&str>,
         body: Option<&str>,
     ) -> (u16, String) {
+        self.send_from_core(method, path, token, Some(THIS_INKA), body)
+    }
+
+    /// As [`Server::send`], from a page that states `core` as the version
+    /// of inka its core is built from, or states none.
+    fn send_from_core(
+        &self,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        core: Option<&str>,
+        body: Option<&str>,
+    ) -> (u16, String) {
         let mut stream = TcpStream::connect(&self.address).expect("the server should accept");
         let body = body.unwrap_or_default();
         let token = token.map_or(String::new(), |token| {
             format!("X-Inka-Session: {token}\r\n")
         });
+        let core = core.map_or(String::new(), |core| format!("X-Inka-Core: {core}\r\n"));
         write!(
             stream,
-            "{method} {path} HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\n{token}\
+            "{method} {path} HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\n{token}{core}\
              Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len(),
             address = self.address,
@@ -151,12 +170,12 @@ impl Server {
         let (head, body) = response
             .split_once("\r\n\r\n")
             .expect("a response has a header section");
-        let code = head
+        let status = head
             .split_whitespace()
             .nth(1)
-            .and_then(|code| code.parse().ok())
+            .and_then(|status| status.parse().ok())
             .expect("a status code");
-        (code, body.to_owned())
+        (status, body.to_owned())
     }
 }
 
@@ -169,6 +188,9 @@ struct PageOf<'a> {
     approver: String,
     token: String,
     certificate: Option<String>,
+    /// The version of inka the page says its core is built from; `None`
+    /// for a page that says none, as a bundle from before the server asked.
+    core: Option<String>,
 }
 
 impl<'a> PageOf<'a> {
@@ -185,7 +207,15 @@ impl<'a> PageOf<'a> {
                 .to_owned(),
             token: reviewer["token"].as_str().expect("a token").to_owned(),
             certificate: reviewer["certificate"].as_str().map(str::to_owned),
+            core: Some(THIS_INKA.to_owned()),
         }
+    }
+
+    /// The page, computing with a core that says it is of `core`, or says
+    /// nothing.
+    fn with_core(mut self, core: Option<&str>) -> Self {
+        self.core = core.map(str::to_owned);
+        self
     }
 
     /// The files of the project and the state they were read in.
@@ -242,12 +272,16 @@ impl<'a> PageOf<'a> {
                     .expect("UTF-8")
                     .lines()
                     .collect();
-                let (code, body) = self.server.send(
+                let (code, body) = self.server.send_from_core(
                     "POST",
                     "/api/sign",
                     Some(&self.token),
+                    self.core.as_deref(),
                     Some(&serde_json::json!({ "records": appended }).to_string()),
                 );
+                if code == 403 {
+                    return code;
+                }
                 assert_eq!(code, 200, "{body}");
                 let signed: Value = serde_json::from_str(&body).expect("JSON");
                 let mut content = before;
@@ -281,10 +315,11 @@ impl<'a> PageOf<'a> {
                 encoded.insert(path.clone(), Base64::encode_string(content).into());
             }
         }
-        let (code, _) = self.server.send(
+        let (code, _) = self.server.send_from_core(
             "POST",
             "/api/write",
             Some(&self.token),
+            self.core.as_deref(),
             Some(
                 &serde_json::json!({"state": state, "files": encoded, "append": append})
                     .to_string(),
@@ -623,6 +658,8 @@ fn a_recording_server_says_who_it_records_as() {
     assert!(status.contains("200 OK"), "{status}");
     let session: Value = serde_json::from_str(&body).expect("the session should be JSON");
     assert_eq!(session["reviewer"]["approver"], "iwata");
+    // And which inka it is, for a page to compare its core with.
+    assert_eq!(session["inka_version"], THIS_INKA);
 }
 
 #[test]
@@ -1017,4 +1054,154 @@ fn a_session_in_the_terminal_and_under_serve_writes_the_same_records() {
         "{through_serve:#?}\n{through_terminal:#?}"
     );
     assert_eq!(through_serve, through_terminal);
+}
+
+/// Every file of `dir` but the lock, with its bytes: what a refused write
+/// must leave as it was.
+fn everything_in(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    fn walk(dir: &Path, found: &mut Vec<(String, Vec<u8>)>) {
+        for entry in std::fs::read_dir(dir).expect("the directory lists") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                walk(&path, found);
+            } else {
+                let bytes = std::fs::read(&path).expect("the file reads");
+                found.push((path.display().to_string(), bytes));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(dir, &mut found);
+    found.sort();
+    found
+}
+
+#[test]
+fn a_page_whose_core_is_of_another_version_appends_no_record() {
+    // Arrange: a project whose defeater no record registers, so that the
+    // start of a session writes a hold; and pages whose cores are not the
+    // server's — an older one, a newer one, one that differs in its
+    // pre-release tag only, and one that says nothing, as a bundle from
+    // before the server asked.
+    let dir = with_a_defeater();
+    let server = Server::start_with(dir.path(), &["--as", "iwata"]);
+    let before = everything_in(dir.path());
+    let pre_release = format!("{THIS_INKA}-rc.1");
+    let others = [Some("0.0.1"), Some("999.0.0"), Some(&*pre_release), None];
+
+    for core in others {
+        // Act: the page decides with its core — here the native one, in the
+        // place of whatever that core would decide — and asks for the write.
+        let page = PageOf::open(&server).with_core(core);
+        let (files, state) = page.snapshot();
+        let started = inka_core::files::start(
+            &files,
+            "iwata",
+            &now(),
+            inka_core::identity::Issuers::shipped(),
+            None,
+        )
+        .expect("the files are inside the project");
+        assert!(!started.writes.is_empty(), "the start writes a hold");
+        let written = page.write(&files, &state, &started.writes);
+
+        // Assert: refused, and the project is byte for byte what it was.
+        assert_eq!(written, 403, "{core:?}");
+        assert_eq!(everything_in(dir.path()), before, "{core:?}");
+    }
+
+    // The refusal says both versions and what to do, as data and as a
+    // sentence.
+    let token = PageOf::open(&server).token;
+    let (code, body) = server.send_from_core(
+        "POST",
+        "/api/write",
+        Some(&token),
+        Some("0.0.1"),
+        Some(r#"{"state":{"files":{},"directories":{}}}"#),
+    );
+    assert_eq!(code, 403);
+    let refusal: Value = serde_json::from_str(&body).expect("the refusal is JSON");
+    assert_eq!(refusal["refused"], "core_version");
+    assert_eq!(refusal["core"], "0.0.1");
+    assert_eq!(refusal["server"], THIS_INKA);
+    assert_eq!(
+        refusal["message"],
+        format!(
+            "this page computes with the core of inka 0.0.1, and this server is inka {THIS_INKA}: \
+             a recording server writes only what a page computing with the core of its own \
+             version decided; nothing was written. Load the page again from this server, or \
+             record with inka 0.0.1"
+        )
+    );
+
+    // Reading is as it was: a page of another core is still handed the
+    // session and the files.
+    for path in ["/api/session", "/api/files"] {
+        let (code, body) = server.send_from_core("GET", path, None, Some("0.0.1"), None);
+        assert_eq!(code, 200, "{path}: {body}");
+    }
+
+    // And the page of the server's own core records.
+    let holds = PageOf::open(&server).start();
+    assert_eq!(holds.len(), 1, "{holds:?}");
+    assert_eq!(
+        records_apart_from_instants(dir.path(), "iwata").len(),
+        1,
+        "the hold is written"
+    );
+}
+
+#[test]
+fn a_page_whose_core_is_of_another_version_has_no_record_signed() {
+    // Arrange: a server that signs, and the record its page drafts for the
+    // key on the device.
+    let dir = with_a_defeater();
+    let config = valid_device("iwata");
+    let server = Server::start_configured(dir.path(), config.path(), &["--as", "iwata"]);
+    let before = everything_in(dir.path());
+    let page = PageOf::open(&server);
+    let (files, _) = page.snapshot();
+    let started = inka_core::files::start(
+        &files,
+        "iwata",
+        &now(),
+        inka_core::identity::Issuers::shipped(),
+        page.device().as_ref(),
+    )
+    .expect("the files are inside the project");
+    let drafted = String::from_utf8(started.writes["records/iwata.jsonl"].clone()).expect("UTF-8");
+    let body = serde_json::json!({ "records": drafted.lines().collect::<Vec<_>>() }).to_string();
+
+    for core in [Some("0.0.1"), None] {
+        // Act
+        let (code, answer) =
+            server.send_from_core("POST", "/api/sign", Some(&page.token), core, Some(&body));
+
+        // Assert: refused with no signature in the answer, and nothing
+        // written.
+        assert_eq!(code, 403, "{core:?}: {answer}");
+        let refusal: Value = serde_json::from_str(&answer).expect("the refusal is JSON");
+        assert_eq!(refusal["refused"], "core_version", "{core:?}");
+        assert_eq!(refusal.get("records"), None, "{core:?}");
+        assert_eq!(everything_in(dir.path()), before, "{core:?}");
+    }
+    let (code, answer) =
+        server.send_from_core("POST", "/api/sign", Some(&page.token), None, Some(&body));
+    let refusal: Value = serde_json::from_str(&answer).expect("the refusal is JSON");
+    assert_eq!(code, 403);
+    assert_eq!(refusal["core"], Value::Null);
+    assert_eq!(
+        refusal["message"],
+        format!(
+            "this page does not say which version of inka its core is of, and this server is \
+             inka {THIS_INKA}: a recording server writes only what a page computing with the \
+             core of its own version decided; nothing was written. Load the page again from \
+             this server"
+        )
+    );
+
+    // The same records from the page of the server's own core are signed.
+    let (code, answer) = server.send("POST", "/api/sign", Some(&page.token), Some(&body));
+    assert_eq!(code, 200, "{answer}");
 }

@@ -601,16 +601,31 @@ impl Server {
     }
 
     /// Sends one request as a page of this server sends it — addressed to
-    /// the server, from its own origin, with `token` when given — and
+    /// the server, from its own origin, with `token` when given, computing
+    /// with the core of this inka — and
     /// returns the status code and the body.
     fn send(&self, method: &str, path: &str, token: Option<&str>, body: &str) -> (u16, String) {
+        self.send_from_core(method, path, token, Some(env!("CARGO_PKG_VERSION")), body)
+    }
+
+    /// As [`Server::send`], from a page that states `core` as the version
+    /// of inka its core is built from, or states none.
+    fn send_from_core(
+        &self,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        core: Option<&str>,
+        body: &str,
+    ) -> (u16, String) {
         let mut stream = TcpStream::connect(&self.address).expect("the server should accept");
         let token = token.map_or(String::new(), |token| {
             format!("X-Inka-Session: {token}\r\n")
         });
+        let core = core.map_or(String::new(), |core| format!("X-Inka-Core: {core}\r\n"));
         write!(
             stream,
-            "{method} {path} HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\n{token}\
+            "{method} {path} HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\n{token}{core}\
              Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len(),
             address = self.address,
@@ -623,12 +638,12 @@ impl Server {
         let (head, body) = response
             .split_once("\r\n\r\n")
             .expect("a response has a header section");
-        let code = head
+        let status = head
             .split_whitespace()
             .nth(1)
-            .and_then(|code| code.parse().ok())
+            .and_then(|status| status.parse().ok())
             .expect("a status code");
-        (code, body.to_owned())
+        (status, body.to_owned())
     }
 
     fn json(&self, path: &str) -> serde_json::Value {
@@ -770,6 +785,42 @@ fn a_conversion_from_the_page_writes_the_file_the_command_writes_without_the_net
     );
     // No record is written, from the page as from the command.
     assert_eq!(store(copy.path()), records);
+}
+
+#[test]
+fn a_conversion_from_a_page_whose_core_is_of_another_version_writes_nothing() {
+    // Arrange: a project the conversion would change, as the test above
+    // shows, and a page whose core is not of the server's version, or
+    // that says nothing of it.
+    let dir = project();
+    accept_signed(dir.path(), "alice", Provider::GitHub, "583231", "leaf");
+    let before = (policy(dir.path()), store(dir.path()));
+    let server = Server::recording(dir.path(), None);
+    let body =
+        serde_json::json!({ "state": server.state(), "roles": [], "online": false }).to_string();
+
+    for core in [Some("0.0.1"), None] {
+        // Act
+        let (code, answer) =
+            server.send_from_core("POST", "/api/accounts", Some(&server.token()), core, &body);
+
+        // Assert: refused for the core, and neither the policy file nor a
+        // record written.
+        assert_eq!(code, 403, "{core:?}: {answer}");
+        let refusal: serde_json::Value = serde_json::from_str(&answer).expect("JSON");
+        assert_eq!(refusal["refused"], "core_version", "{core:?}");
+        assert_eq!(
+            refusal["server"],
+            env!("CARGO_PKG_VERSION"),
+            "{core:?}: {refusal}"
+        );
+        assert_eq!((policy(dir.path()), store(dir.path())), before, "{core:?}");
+    }
+
+    // The same request from a page of the server's own core converts.
+    let (code, answer) = server.send("POST", "/api/accounts", Some(&server.token()), &body);
+    assert_eq!(code, 200, "{answer}");
+    assert_ne!(policy(dir.path()), before.0);
 }
 
 #[test]

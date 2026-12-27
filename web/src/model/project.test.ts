@@ -16,7 +16,16 @@ import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
 
 import * as wasm from '../../../crate/inka-core-wasm/pkg-test/inka_core_wasm.js'
 import { provideCore } from './core'
-import { choiceOf, computePage, decide, forgetProject, preview, startSession } from './project'
+import {
+  choiceOf,
+  computePage,
+  decide,
+  forgetProject,
+  preview,
+  recordsNothing,
+  sessionOf,
+  startSession,
+} from './project'
 
 /** The root of the repository: the directory above the tests' that holds the core's crate. */
 function repositoryRoot(): string {
@@ -70,10 +79,40 @@ function snapshotOf(files: Map<string, Uint8Array>) {
 
 type Reviewer = { approver: string; display_name: string | null; token: string; certificate: string | null }
 
-/** A server holding `files`, recording as `reviewer`, answering a write with `writeStatus`. */
-function server(files: Map<string, Uint8Array>, reviewer: Reviewer | null, writeStatus = 200) {
+/** What a server that is inka `serving` answers a page whose core states `core`, or states none. */
+function refusalOf(core: string | null, serving: string) {
+  return {
+    refused: 'core_version',
+    message:
+      `this page computes with the core of inka ${core}, and this server is inka ${serving}: a recording server ` +
+      'writes only what a page computing with the core of its own version decided; nothing was written. Load the ' +
+      `page again from this server, or record with inka ${core}`,
+    core,
+    server: serving,
+  }
+}
+
+/**
+ * A server holding `files`, recording as `reviewer`, answering a write with
+ * `writeStatus`. It is inka `serving`, the version of the core of the tests
+ * unless said, and `null` for a server from before it said which it is; it
+ * holds a request that writes or signs to the core of that version, as
+ * `inka serve` does.
+ */
+function server(
+  files: Map<string, Uint8Array>,
+  reviewer: Reviewer | null,
+  writeStatus = 200,
+  serving: string | null = wasm.coreVersion(),
+) {
   const fetcher = vi.fn((url: string, init?: RequestInit) => {
-    if (url.endsWith('/api/session')) return Promise.resolve(Response.json({ reviewer }))
+    if (url.endsWith('/api/session')) {
+      return Promise.resolve(Response.json(serving === null ? { reviewer } : { reviewer, inka_version: serving }))
+    }
+    if (serving !== null && init?.method === 'POST') {
+      const core = new Headers(init.headers).get('X-Inka-Core')
+      if (core !== serving) return Promise.resolve(Response.json(refusalOf(core, serving), { status: 403 }))
+    }
     if (url.endsWith('/api/files')) return Promise.resolve(Response.json(snapshotOf(files)))
     if (url.endsWith('/api/sign')) {
       const { records } = JSON.parse(init?.body as string) as { records: string[] }
@@ -238,7 +277,8 @@ describe('a decision', () => {
     expect(response.outcome).toBe('recorded')
     const [url, init] = fetcher.mock.calls.at(-1) as [string, RequestInit]
     expect(url).toBe('./api/write')
-    expect(init.headers).toMatchObject({ 'X-Inka-Session': 'the-token' })
+    // With the token, the version of inka the core that decided is built from.
+    expect(init.headers).toMatchObject({ 'X-Inka-Session': 'the-token', 'X-Inka-Core': wasm.coreVersion() })
     const body = JSON.parse(init.body as string) as { state: unknown; files: Record<string, string>; append: string[] }
     expect(body.state).toEqual(STATE)
     // The stored view goes whole; the record file only as the line appended.
@@ -259,6 +299,7 @@ describe('a decision', () => {
     const asked = JSON.parse((signCall?.[1] as RequestInit).body as string) as { records: string[] }
     expect(asked.records).toHaveLength(1)
     expect(JSON.parse(asked.records[0] ?? '')).toMatchObject({ reviewer: 'iwata', sig: '-' })
+    expect((signCall?.[1] as RequestInit).headers).toMatchObject({ 'X-Inka-Core': wasm.coreVersion() })
     const [, init] = fetcher.mock.calls.at(-1) as [string, RequestInit]
     const body = JSON.parse(init.body as string) as { append: string[] }
     expect(JSON.parse(body.append[0] ?? '')).toMatchObject({ reviewer: 'iwata', sig: 'U0lHTkVE' })
@@ -283,12 +324,108 @@ describe('a decision', () => {
   })
 })
 
+describe('a page whose core is not of the version of the server that records', () => {
+  /** Every request the page made that is not a read. */
+  const posts = (fetcher: ReturnType<typeof server>) =>
+    fetcher.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === 'POST')
+
+  test('says so once it has asked the session, and records nothing: no session is started and nothing is sent', async () => {
+    // Arrange: the page a server that records as nobody is shown; then a
+    // server of another inka, on a project whose start would write a hold.
+    server(withNewDefeater(), null)
+    const readOnly = await computePage(undefined)
+    forgetProject()
+    const fetcher = server(withNewDefeater(), unsigned, 200, '0.0.1')
+
+    // Act
+    const who = await sessionOf()
+    const page = await computePage(undefined)
+
+    // Assert: read-only, with the reason, and the page of a server that records as nobody.
+    expect(who).toEqual({ reviewer: null })
+    expect(recordsNothing()).toBe(
+      `this page computes with the core of inka ${wasm.coreVersion()}, and the server is inka 0.0.1: a recording ` +
+        'server writes only what a page computing with the core of its own version decided. Load the page again ' +
+        `from the server, or record with inka ${wasm.coreVersion()}`,
+    )
+    expect(page).toEqual(readOnly)
+    expect(posts(fetcher)).toEqual([])
+  })
+
+  test('is read-only on a server that does not say which inka it is', async () => {
+    const fetcher = server(withNewDefeater(), unsigned, 200, null)
+
+    const who = await sessionOf()
+    await computePage(undefined)
+
+    expect(who).toEqual({ reviewer: null })
+    expect(recordsNothing()).toMatch(/^the server does not say which version of inka it is, and this page computes/)
+    expect(posts(fetcher)).toEqual([])
+  })
+
+  test('records on a server of the version of its core, and says nothing', async () => {
+    const fetcher = server(withNewDefeater(), unsigned)
+
+    const who = await sessionOf()
+    await computePage(undefined)
+
+    expect(who).toEqual({ reviewer: unsigned, inka_version: wasm.coreVersion() })
+    expect(recordsNothing()).toBeNull()
+    expect(writesOf(fetcher)).toHaveLength(1)
+  })
+
+  test('says nothing on a server that does not record, whatever inka it is', async () => {
+    server(aocs(), null, 200, '0.0.1')
+
+    await expect(sessionOf()).resolves.toEqual({ reviewer: null })
+
+    expect(recordsNothing()).toBeNull()
+  })
+
+  test('is shown the refusal of a server that refuses its write, and asks nothing more of it', async () => {
+    // Arrange: the server took the page for one of its own when it was
+    // asked the session, and is another inka when the write arrives.
+    const answering = server(aocs(), unsigned)
+    const page = (await computePage(undefined)) as unknown as Parameters<typeof acceptanceOf>[0]
+    const refusing = server(aocs(), unsigned, 200, '999.0.0')
+    const said = refusalOf(wasm.coreVersion(), '999.0.0').message
+
+    // Act: a decision, a second one, and the start of the session again.
+    const first = await decide(unsigned, acceptanceOf(page), page)
+    const second = await decide(unsigned, acceptanceOf(page), page)
+    const start = await startSession(unsigned)
+
+    // Assert: the server's sentence each time, and one request in all — not
+    // a change, which would have the page read the project and try again.
+    expect(answering.mock.calls.length).toBeGreaterThan(0)
+    expect(first).toEqual({ outcome: 'failed', message: said })
+    expect(second).toEqual({ outcome: 'failed', message: said })
+    expect(start).toBe(said)
+    expect(recordsNothing()).toBe(said)
+    expect(posts(refusing)).toHaveLength(1)
+  })
+
+  test('has no record signed by a server that refuses its core', async () => {
+    server(aocs(), signing)
+    const page = (await computePage(undefined)) as unknown as Parameters<typeof acceptanceOf>[0]
+    const refusing = server(aocs(), signing, 200, '999.0.0')
+
+    const response = await decide(signing, acceptanceOf(page), page)
+
+    // The signing is refused, and the write is never asked for.
+    expect(response).toEqual({ outcome: 'failed', message: refusalOf(wasm.coreVersion(), '999.0.0').message })
+    expect(posts(refusing).map(([url]) => url)).toEqual(['./api/sign'])
+  })
+})
+
 describe('a decision on the page on screen', () => {
   /** A server whose readings answer `aocs` with the states `states`, one per reading. */
   function readings(...states: unknown[]) {
     let reading = 0
     const fetcher = vi.fn((url: string, _init?: RequestInit) => {
-      if (url.endsWith('/api/session')) return Promise.resolve(Response.json({ reviewer: unsigned }))
+      if (url.endsWith('/api/session')) {
+        return Promise.resolve(Response.json({ reviewer: unsigned, inka_version: wasm.coreVersion() }))
+      }
       if (url.endsWith('/api/files')) {
         const state = states[Math.min(reading, states.length - 1)]
         reading += 1

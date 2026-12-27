@@ -18,7 +18,9 @@ import type { ReviewerSession } from '../generated/ReviewerSession'
 import type { Session } from '../generated/Session'
 import type { Side } from '../generated/Side'
 import type { Snapshot } from '../generated/Snapshot'
-import { decide, preview, sessionOf } from './project'
+import { decide, preview, recordsNothing, sessionOf } from './project'
+
+export { recordsNothing }
 
 /**
  * Asks the server who it records as. A server that cannot be asked is treated

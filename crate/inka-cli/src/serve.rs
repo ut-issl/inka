@@ -49,7 +49,15 @@
 //!   lock: a decision on content edited since, or beside a record another
 //!   reviewer added since, writes nothing. An editor's save takes no lock, so
 //!   one that lands between the check and the write, to a file the write
-//!   does not replace, is not seen.
+//!   does not replace, is not seen;
+//! - a request that writes or signs states the version of inka the core of
+//!   the page is built from, and is let through only when that is this
+//!   server's own version: the page decides and the server does not decide
+//!   again, so a page computing with the core of another version — one
+//!   `--assets` serves, for one — would have this server write what another
+//!   inka decided. A request that states another version, or none, as a
+//!   bundle from before this check does, is refused with nothing written
+//!   or signed. Reading is not held to it.
 //!
 //! A read-only server on a loopback address also answers only under its own
 //! names, since what it serves is the argument; one that listens beyond this
@@ -120,6 +128,10 @@ const DEFAULT_HTTP_PORT: u16 = 80;
 
 /// Header a decision carries the session token in.
 const TOKEN_HEADER: &str = "x-inka-session";
+
+/// Header a request that writes or signs states the version of inka in:
+/// the one the core the page computed with is built from.
+const CORE_HEADER: &str = "x-inka-core";
 
 /// The content security policy every response carries.
 ///
@@ -557,29 +569,95 @@ fn routes(app: App, assets: Assets) -> Router {
 async fn session(State(app): State<App>) -> Response {
     let session = Session {
         reviewer: app.recording.as_deref().map(Recording::session),
+        inka_version: Some(inka_core::version().to_owned()),
     };
     ([(header::CACHE_CONTROL, "no-store")], Json(session)).into_response()
 }
 
 /// Lets a request through to a recording server's API only if it is
 /// addressed to this server, and lets a request that is not a read through
-/// only if it comes from one of this server's own pages.
+/// only if it comes from one of this server's own pages and that page
+/// computes with the core of this server's version.
 ///
 /// The `Host` check is what defeats a foreign name resolved to the loopback
 /// address: such a page is same-origin with itself and could otherwise read
 /// the session, token included. The token and the `Origin` check are what
-/// stop another site open in the same browser from posting a decision.
+/// stop another site open in the same browser from posting a decision. The
+/// version is looked at last, so that only one of this server's own pages
+/// is told which inka this is.
 async fn guard(State(recording): State<Arc<Recording>>, request: Request, next: Next) -> Response {
     let headers = request.headers();
     if !addressed_here(headers, &recording.hosts) {
         return refuse("this request is not addressed to this server");
     }
-    if request.method() != Method::GET
-        && !(from_own_page(headers, &recording.hosts) && carries(headers, &recording.token))
-    {
-        return refuse("this request does not come from a page this server served for this run");
+    if request.method() != Method::GET {
+        if !(from_own_page(headers, &recording.hosts) && carries(headers, &recording.token)) {
+            return refuse(
+                "this request does not come from a page this server served for this run",
+            );
+        }
+        if let Some(refusal) = other_core(headers, inka_core::version()) {
+            return refusal;
+        }
     }
     next.run(request).await
+}
+
+/// Why a request that writes or signs is refused for the core of its page.
+#[derive(Debug, serde::Serialize)]
+struct OtherCore {
+    /// What kind of refusal this is, for the page to tell it from every
+    /// other answer: always `core_version`.
+    refused: &'static str,
+    /// The sentence the page shows.
+    message: String,
+    /// The version the request stated; `null` when it stated none.
+    core: Option<String>,
+    /// The version of this server.
+    server: &'static str,
+}
+
+/// The refusal of a request whose page does not compute with the core of
+/// `server`, the version of this inka; `None` for one that does.
+///
+/// The server writes what the page decided and does not decide again
+/// (`web-ui.md`, Foundation), so the decision must have been made by this
+/// inka's core: the two versions are compared as texts, whole, a
+/// pre-release tag included, as `[project] inka-version` is compared with
+/// the inka that runs. A request that states no version is from a bundle
+/// that does not say which core it carries, and is refused as well.
+fn other_core(headers: &HeaderMap, server: &'static str) -> Option<Response> {
+    let stated = headers
+        .get(CORE_HEADER)
+        .and_then(|version| version.to_str().ok())
+        .filter(|version| !version.is_empty());
+    if stated == Some(server) {
+        return None;
+    }
+    let rule = "a recording server writes only what a page computing with the core of its own \
+                version decided; nothing was written";
+    let message = match stated {
+        Some(core) => format!(
+            "this page computes with the core of inka {core}, and this server is inka {server}: \
+             {rule}. Load the page again from this server, or record with inka {core}"
+        ),
+        None => format!(
+            "this page does not say which version of inka its core is of, and this server is \
+             inka {server}: {rule}. Load the page again from this server"
+        ),
+    };
+    Some(
+        (
+            StatusCode::FORBIDDEN,
+            Json(OtherCore {
+                refused: "core_version",
+                message,
+                core: stated.map(str::to_owned),
+                server,
+            }),
+        )
+            .into_response(),
+    )
 }
 
 /// Lets a request through to a read-only server's API only if it is
@@ -1444,10 +1522,11 @@ mod tests {
     }
 
     /// The headers a decision from one of this server's own pages carries.
-    const OWN_PAGE: [(&str, &str); 3] = [
+    const OWN_PAGE: [(&str, &str); 4] = [
         ("host", HOST),
         ("origin", "http://127.0.0.1:8080"),
         (TOKEN_HEADER, TOKEN),
+        (CORE_HEADER, inka_core::manifest::RUNNING_VERSION),
     ];
 
     fn records(dir: &Path) -> Vec<serde_json::Value> {
@@ -2544,6 +2623,7 @@ mod tests {
                     ("host", HOST),
                     ("origin", "https://evil.example"),
                     (TOKEN_HEADER, TOKEN),
+                    (CORE_HEADER, inka_core::version()),
                 ],
             ),
             (
@@ -2552,6 +2632,7 @@ mod tests {
                     ("host", HOST),
                     ("origin", "http://127.0.0.1:9999"),
                     (TOKEN_HEADER, TOKEN),
+                    (CORE_HEADER, inka_core::version()),
                 ],
             ),
             (
@@ -2560,6 +2641,7 @@ mod tests {
                     ("host", "evil.example:8080"),
                     ("origin", "http://evil.example:8080"),
                     (TOKEN_HEADER, TOKEN),
+                    (CORE_HEADER, inka_core::version()),
                 ],
             ),
         ];
@@ -2715,7 +2797,12 @@ mod tests {
     /// so the router's guard is what answers; the body is not a write, and
     /// is refused after the guard, with another status than 403.
     async fn passes_guard(app: Router, host: &str, origin: &str) -> bool {
-        let headers = [("host", host), ("origin", origin), (TOKEN_HEADER, TOKEN)];
+        let headers = [
+            ("host", host),
+            ("origin", origin),
+            (TOKEN_HEADER, TOKEN),
+            (CORE_HEADER, inka_core::version()),
+        ];
         let response = raw(app, Method::POST, WRITE_PATH, &headers, Some("{}")).await;
         response.status() != StatusCode::FORBIDDEN
     }
@@ -3152,6 +3239,7 @@ mod tests {
                     ("host", HOST),
                     ("origin", "https://evil.example"),
                     (TOKEN_HEADER, TOKEN),
+                    (CORE_HEADER, inka_core::version()),
                 ],
             ),
             (
@@ -3160,6 +3248,7 @@ mod tests {
                     ("host", "evil.example:8080"),
                     ("origin", "http://evil.example:8080"),
                     (TOKEN_HEADER, TOKEN),
+                    (CORE_HEADER, inka_core::version()),
                 ],
             ),
         ];
@@ -4968,6 +5057,7 @@ mod tests {
                     ("host", HOST),
                     ("origin", "https://evil.example"),
                     (TOKEN_HEADER, TOKEN),
+                    (CORE_HEADER, inka_core::version()),
                 ],
             ),
             (
@@ -4976,6 +5066,7 @@ mod tests {
                     ("host", HOST),
                     ("origin", "http://127.0.0.1:9999"),
                     (TOKEN_HEADER, TOKEN),
+                    (CORE_HEADER, inka_core::version()),
                 ],
             ),
             (
@@ -4984,6 +5075,7 @@ mod tests {
                     ("host", "evil.example:8080"),
                     ("origin", "http://evil.example:8080"),
                     (TOKEN_HEADER, TOKEN),
+                    (CORE_HEADER, inka_core::version()),
                 ],
             ),
         ];
@@ -5006,6 +5098,78 @@ mod tests {
         // guard: it is answered by the route.
         let own = raw(app, Method::POST, ACCOUNTS_PATH, &OWN_PAGE, Some(body)).await;
         assert_ne!(own.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn a_request_that_writes_is_held_to_the_core_of_the_server_s_version() {
+        // Arrange: a server that signs, which routes every route that
+        // writes or signs, and requests one header away from a valid one.
+        let dir = project_with_a_policy();
+        let app = || recording_signed("iwata", Some(iwata_s_device()), dir.path());
+        let own_page_of = |core: Option<&'static str>| {
+            let mut headers = vec![
+                ("host", HOST),
+                ("origin", "http://127.0.0.1:8080"),
+                (TOKEN_HEADER, TOKEN),
+            ];
+            headers.extend(core.map(|core| (CORE_HEADER, core)));
+            headers
+        };
+
+        for path in [WRITE_PATH, SIGN_PATH, ACCOUNTS_PATH] {
+            for core in [Some("0.0.1"), None] {
+                // Act
+                let response = raw(app(), Method::POST, path, &own_page_of(core), Some("{}")).await;
+
+                // Assert: refused by the guard, as data the page reads.
+                assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path} {core:?}");
+                let refusal: serde_json::Value =
+                    serde_json::from_str(&body_of(response).await).expect("the refusal is JSON");
+                assert_eq!(refusal["refused"], "core_version", "{path} {core:?}");
+                assert_eq!(refusal["core"], serde_json::json!(core), "{path} {core:?}");
+                assert_eq!(refusal["server"], inka_core::version(), "{path} {core:?}");
+            }
+            // The core of the server's version gets past the guard: the
+            // route answers, and refuses a body that is no request of its.
+            let own = raw(
+                app(),
+                Method::POST,
+                path,
+                &own_page_of(Some(inka_core::version())),
+                Some("{}"),
+            )
+            .await;
+            assert_eq!(own.status(), StatusCode::UNPROCESSABLE_ENTITY, "{path}");
+
+            // A request that is not from the server's own page is not told
+            // which inka this is, whatever core it states.
+            let foreign = raw(
+                app(),
+                Method::POST,
+                path,
+                &[("host", HOST), (CORE_HEADER, "0.0.1")],
+                Some("{}"),
+            )
+            .await;
+            assert_eq!(foreign.status(), StatusCode::FORBIDDEN, "{path}");
+            assert_eq!(
+                body_of(foreign).await,
+                "this request does not come from a page this server served for this run",
+                "{path}"
+            );
+        }
+        assert!(!dir.path().join("records").exists());
+
+        // Reading is not held to it: a page of another core is handed the
+        // session, which says which inka serves, and the files.
+        let other = [("host", HOST), (CORE_HEADER, "0.0.1")];
+        let session = raw(app(), Method::GET, SESSION_PATH, &other, None).await;
+        assert_eq!(session.status(), StatusCode::OK);
+        let session: serde_json::Value =
+            serde_json::from_str(&body_of(session).await).expect("JSON");
+        assert_eq!(session["inka_version"], inka_core::version());
+        let files = raw(app(), Method::GET, FILES_PATH, &other, None).await;
+        assert_eq!(files.status(), StatusCode::OK);
     }
 
     #[tokio::test]
