@@ -129,6 +129,13 @@ pub struct MissingPart {
     /// its acceptances do not meet. Empty when no rule is on the part and
     /// no acceptance counts for it: one from anyone is missing.
     pub rules: Vec<String>,
+    /// Whether one of those rules asks `eval-clean`, and that is among
+    /// what is missing: no acceptance of the part that the rule counts is
+    /// recorded, and one is recorded only while the evaluation passes
+    /// (`policy-language.md` → `eval-clean`). Left out when it is not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub eval_clean: bool,
 }
 
 /// A hold in force on a part of the policy.
@@ -750,15 +757,16 @@ fn missing(
             let unmet = rules
                 .as_ref()
                 .and_then(|rules| rules.unmet(selected_as, &acceptances, held));
-            let rules = match unmet {
-                Some(unmet) if unmet.is_empty() => return None,
-                Some(unmet) => unmet,
-                None if acceptances.is_empty() => Vec::new(),
+            let (rules, eval_clean) = match unmet {
+                Some(unmet) if unmet.rules.is_empty() => return None,
+                Some(unmet) => (unmet.rules, unmet.eval_clean),
+                None if acceptances.is_empty() => (Vec::new(), false),
                 None => return None,
             };
             Some(MissingPart {
                 part: part.name.clone(),
                 rules,
+                eval_clean,
             })
         })
         .collect()
@@ -1120,9 +1128,15 @@ pub fn missing_part(part: &MissingPart) -> String {
         .rules
         .iter()
         .map(|rule| format!("the acceptances do not meet the rule `{rule}` of that version"))
+        .chain(part.eval_clean.then(|| EVAL_CLEAN_MISSING.to_owned()))
         .collect();
     format!("{}: {}", part.part, rules.join("; "))
 }
+
+/// What [`missing_part`] says when `eval-clean` is among what the
+/// acceptances of a part lack.
+pub const EVAL_CLEAN_MISSING: &str = "`eval-clean` is not met: no acceptance of it is recorded \
+     yet, and one is recorded only while the evaluation passes";
 
 /// One hold in force on a part, as every front end says it.
 #[must_use]

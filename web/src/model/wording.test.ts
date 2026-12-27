@@ -78,7 +78,11 @@ describe('who made a judgement, and where', () => {
   })
 
   test('a policy that is not formal is worded as inka eval words it', () => {
-    for (const each of [wording.policy_not_formal, wording.policy_not_formal_unnamed]) {
+    for (const each of [
+      wording.policy_not_formal,
+      wording.policy_not_formal_unnamed,
+      wording.policy_not_formal_eval_clean,
+    ]) {
       expect(notFormalLines(each.not_formal as NotFormal)).toEqual(each.lines)
     }
   })

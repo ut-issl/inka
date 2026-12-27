@@ -117,10 +117,15 @@ fn a_policy_that_is_not_formal_is_worded_as_the_front_ends_are_tested_on() {
     // Arrange: parts that lack acceptances to replace a version, none
     // missing under no policy, two versions named that are not formal, one
     // of them kept out by a hold on a part of its own and by one on a part
-    // of a version it rests on, and a hold on a part; and a policy no
-    // acceptance of which names a version.
+    // of a version it rests on, and a hold on a part; a policy no
+    // acceptance of which names a version; and one whose `current` lacks
+    // an acceptance under a rule that asks `eval-clean`.
     let wording = wording();
-    for case in ["policy_not_formal", "policy_not_formal_unnamed"] {
+    for case in [
+        "policy_not_formal",
+        "policy_not_formal_unnamed",
+        "policy_not_formal_eval_clean",
+    ] {
         let case = &wording[case];
         let not_formal: NotFormal = serde_json::from_value(case["not_formal"].clone())
             .expect("a policy that is not formal");

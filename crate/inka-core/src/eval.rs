@@ -486,6 +486,57 @@ pub fn left_out_by(rule: &str) -> String {
     format!("left out by the rule `{rule}` of the policy: it stops nothing here")
 }
 
+/// Why a hold that fails the overall result does, `lost_at` being where its
+/// climb was lost: the words every front end gives.
+#[must_use]
+pub fn why_a_hold_fails(lost_at: &[String]) -> String {
+    if lost_at.is_empty() {
+        "no node is left for it to be in force on".to_owned()
+    } else {
+        // Not "nothing is recorded above": a node on a cycle of the recorded
+        // edges is such a place too, with something recorded above it.
+        format!(
+            "what listed its node is gone, and the climb from it is lost at {}",
+            lost_at.join(", ")
+        )
+    }
+}
+
+/// What `inka eval` says of an evaluation that is not clean, a line each,
+/// in its order and its words: how many nodes are established, what the
+/// policy it was made under lacks to be formal, the blame, and the holds
+/// that fail the overall result. The holds in force and the records the
+/// policy leaves out, which fail nothing by themselves, are not among
+/// them.
+#[must_use]
+pub fn not_established_lines(evaluation: &Evaluation) -> Vec<String> {
+    let mut lines = vec![format!(
+        "established {}/{}",
+        evaluation.established_count(),
+        evaluation.total()
+    )];
+    if let Some(not_formal) = &evaluation.policy_not_formal {
+        lines.extend(crate::policy::formal::not_formal_lines(not_formal));
+    }
+    if !evaluation.blame.is_empty() {
+        lines.push("blame:".to_owned());
+        for blame in &evaluation.blame {
+            for reason in &blame.reasons {
+                lines.push(format!("  {}:{}: {reason}", blame.mode.name(), blame.node));
+            }
+        }
+    }
+    let failing: Vec<&HoldStanding> = evaluation.holds.iter().filter(|hold| hold.fails).collect();
+    if !failing.is_empty() {
+        lines.push("holds that fail the overall result:".to_owned());
+        for hold in failing {
+            let why = why_a_hold_fails(&hold.lost_at);
+            lines.push(format!("  {} on {}: {why}", hold.id, hold.target));
+        }
+    }
+    lines
+}
+
 /// The whole argument, evaluated.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Evaluation {

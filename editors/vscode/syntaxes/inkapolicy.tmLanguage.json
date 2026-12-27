@@ -104,7 +104,7 @@
     },
     {
       "name": "support.function.predicate.inkapolicy",
-      "match": "(?<![A-Za-z0-9_-])(any|role|including|owner|holder|forbidden)(?![A-Za-z0-9_-])"
+      "match": "(?<![A-Za-z0-9_-])(any|role|including|owner|holder|forbidden|eval-clean)(?![A-Za-z0-9_-])"
     },
     {
       "name": "support.function.filter.inkapolicy",

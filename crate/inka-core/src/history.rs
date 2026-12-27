@@ -51,6 +51,13 @@
 //!   has a part of that name: one that names none keeps every version that
 //!   has the part from being formal, the one in force among them, so that
 //!   the version it replaced would count as not replaced;
+//! - an acceptance of the part `current` the commit adds, under a version
+//!   whose rule on `current` asks `eval-clean`, must be one the commit
+//!   passes the evaluation with: the evaluation of the argument counts
+//!   such an acceptance as it is recorded, so the step that adds it is
+//!   where it is verified ([`clean_held`]). For that step, and for no
+//!   other, the argument, the values and the evidence of the commit are
+//!   read as well ([`ReadText::tree_at`]);
 //! - the version in the file of the commit, once it is formal, must be
 //!   formal in the parent or rest on a version that is, where the parent
 //!   has a formal version. One that does neither is a restart, and fails
@@ -133,6 +140,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
+use crate::argument::{Argument, load_argument_with};
 use crate::identity::Issuers;
 use crate::manifest::parse_manifest;
 use crate::policy::canonical;
@@ -141,10 +149,10 @@ use crate::record::Recorded;
 use crate::record::node::{Label, RecordId, same_name};
 use crate::record::part::PartRecord;
 use crate::records::{
-    POLICIES_DIR, POLICY_EXTENSION, RECORDS_DIR, Records, VIEWS_DIR, version_file,
+    self, POLICIES_DIR, POLICY_EXTENSION, RECORDS_DIR, Records, VIEWS_DIR, version_file,
     without_carriage_returns,
 };
-use crate::storage::{Committed, Ends, Parent, RangeError, ReadText, Step, Unread};
+use crate::storage::{Committed, Ends, InMemory, Parent, RangeError, ReadText, Step, Tree, Unread};
 
 /// The manifest of a project, by its path inside the project.
 const MANIFEST: &str = "inka.toml";
@@ -233,6 +241,31 @@ pub enum What {
         line: usize,
         /// The part the hold is on, as its record names it.
         part: String,
+    },
+    /// A line of a record file the commit adds, by its number in the
+    /// commit's file, from 1: an acceptance of the part `current` of the
+    /// policy that names a version whose rule on `current` asks
+    /// `eval-clean`, while the argument of the commit does not pass the
+    /// evaluation under that version. The recording writes no such
+    /// acceptance: this one was written past it.
+    NotClean {
+        /// The number of the line.
+        line: usize,
+        /// What the evaluation says, in a few words: how many nodes are
+        /// established, with the holds that fail the overall result and
+        /// that the version is not formal when either is so, or why it
+        /// could not run.
+        summary: String,
+    },
+    /// The same line, where what the evaluation reads of the commit beyond
+    /// its records and its policy — its argument, its values and its
+    /// evidence — cannot be read from the commit: the acceptance was not
+    /// held to `eval-clean`.
+    CleanNotChecked {
+        /// The number of the line.
+        line: usize,
+        /// Why the commit is not evaluated.
+        why: String,
     },
     /// The policy file of the commit, whose version is formal, and neither
     /// is formal in a parent of the commit nor rests on a version that is:
@@ -328,6 +361,7 @@ impl What {
             What::ReplacedOnNode(_)
             | What::ReplacedOnPart(_)
             | What::HoldNamesNoFormalVersion { .. }
+            | What::NotClean { .. }
             | What::PutBack
             | What::PolicyRemoved => Some(RestsOn::OneParent),
             What::NotContinued => Some(RestsOn::TheFirstParent),
@@ -346,6 +380,7 @@ impl What {
             | What::ParentUnreadable
             | What::VersionsUnreadable
             | What::ParentVersionsUnreadable
+            | What::CleanNotChecked { .. }
             | What::PoliciesUnread(_) => None,
         }
     }
@@ -366,6 +401,7 @@ impl What {
                 | What::ParentManifestUnread
                 | What::VersionsUnreadable
                 | What::ParentVersionsUnreadable
+                | What::CleanNotChecked { .. }
                 | What::PoliciesUnread(_)
         )
     }
@@ -394,6 +430,19 @@ impl What {
                  the policy and names no formal version, while a formal version has that part: \
                  a hold on a part names the version it is placed under, and one that names \
                  none keeps every version that has the part from being formal"
+            ),
+            What::NotClean { line, summary } => format!(
+                "{path}: line {line}, which {commit} adds, is an acceptance of the part \
+                 `current` of the policy under a version whose rule asks for a clean evaluation \
+                 (`eval-clean`), and the argument of {commit} does not pass the evaluation under \
+                 that version ({summary}): such an acceptance is recorded only while the \
+                 evaluation passes"
+            ),
+            What::CleanNotChecked { line, why } => format!(
+                "{path}: line {line}, which {commit} adds, is an acceptance of the part \
+                 `current` of the policy under a version whose rule asks for a clean evaluation \
+                 (`eval-clean`), and {commit} cannot be evaluated ({why}), so the acceptance was \
+                 not checked against the history"
             ),
             What::Restart => format!(
                 "{path}: the policy of {commit} is formal and rests on no version that is formal \
@@ -496,6 +545,8 @@ impl fmt::Display for Missing {
             What::ReplacedOnNode(_)
             | What::ReplacedOnPart(_)
             | What::HoldNamesNoFormalVersion { .. }
+            | What::NotClean { .. }
+            | What::CleanNotChecked { .. }
             | What::Restart
             | What::PutBack
             | What::NotContinued
@@ -589,8 +640,7 @@ pub fn check(
                 &committed,
                 Covered::Versions,
             ));
-            let parents: Vec<State> = committed.parents.iter().map(State::of_parent).collect();
-            versions_held(project_dir, State::of(&committed), &parents, issuers)
+            versions_of(project_dir, reader, &committed, issuers)
         }
         Err(Unread::Moved) => return Err(Unread::Moved),
         // The versions are not held to states that were not read whole,
@@ -1013,6 +1063,8 @@ impl fmt::Display for Removed {
             What::ReplacedOnNode(_)
             | What::ReplacedOnPart(_)
             | What::HoldNamesNoFormalVersion { .. }
+            | What::NotClean { .. }
+            | What::CleanNotChecked { .. }
             | What::Restart
             | What::PutBack
             | What::NotContinued
@@ -1148,19 +1200,13 @@ pub fn check_since(
                 }));
             }
         }
-        let parents: Vec<State> = step
-            .committed
-            .parents
-            .iter()
-            .map(State::of_parent)
-            .collect();
         let ids: Vec<&str> = step
             .committed
             .parents
             .iter()
             .map(|parent| parent.id.as_str())
             .collect();
-        let of_versions = versions_held(project_dir, State::of(&step.committed), &parents, issuers);
+        let of_versions = versions_of(project_dir, reader, &step.committed, issuers);
         of_step.extend(of_versions.into_iter().map(|(path, what)| {
             (
                 step.committed.parents.len(),
@@ -1656,6 +1702,21 @@ fn parts_of(path: &Path, content: &[u8], issuers: &Issuers) -> Option<Vec<PartRe
     Some(parts)
 }
 
+/// [`versions_held`] for the commit `committed` is the reading of, held
+/// against its parents as that reading gives them. What more is read of
+/// the commit, for an acceptance held to `eval-clean`, is read through
+/// `reader` from the commit of that id ([`ReadText::tree_at`]).
+fn versions_of(
+    project_dir: &Path,
+    reader: &dyn ReadText,
+    committed: &Committed,
+    issuers: &Issuers,
+) -> Vec<(PathBuf, What)> {
+    let parents: Vec<State> = committed.parents.iter().map(State::of_parent).collect();
+    let tree = |paths: &[&Path]| reader.tree_at(project_dir, paths, &committed.full_id);
+    versions_held(project_dir, State::of(committed), &parents, issuers, &tree)
+}
+
 /// What the commit `head` adds or changes that the versions of the policy
 /// do not allow, held against `parents`, its parent commits: each with the
 /// file it is in. Nothing when the commit holds no project.
@@ -1670,6 +1731,7 @@ fn versions_held(
     head: State,
     parents: &[State],
     issuers: &Issuers,
+    tree: &ReadTree<'_>,
 ) -> Vec<(PathBuf, What)> {
     let commit = held_of(project_dir, head, issuers);
     if let Held::NotRead(not_read) = commit {
@@ -1711,7 +1773,240 @@ fn versions_held(
         ));
     }
     found.extend(established(broken, &read));
+    found.extend(clean_held(project_dir, head, parents, issuers, tree));
     found
+}
+
+/// A reading of more of the commit of a step than every step is read for:
+/// what it holds at the paths given, paths inside the project
+/// ([`ReadText::tree_at`]).
+type ReadTree<'a> = dyn Fn(&[&Path]) -> Result<Tree, Unread> + 'a;
+
+/// The part `current` of a policy, as a record names it.
+const CURRENT: &str = "current";
+
+/// The directory of the argument of a project, by its path inside it.
+const ARGUMENT_DIR: &str = "argument";
+
+/// What the commit `head` adds that is held to `eval-clean`
+/// (`docs/en/design/policy-language.md` → `eval-clean`), `parents` being
+/// its parent commits: each acceptance of the part `current` it adds that
+/// names a version, stored in the commit, whose rule on `current` asks
+/// `eval-clean`, while the commit does not pass the evaluation under that
+/// version ([`What::NotClean`]), or cannot be evaluated
+/// ([`What::CleanNotChecked`]). The commit is one that reads
+/// ([`Held::Read`]). An acceptance is added when no parent holds the
+/// record, in whichever file and on whichever line ([`parts_held`]).
+///
+/// The evaluation trusts such an acceptance as it is recorded, so the
+/// step that adds one is where it is verified: one written by hand, or by
+/// a tool that did not evaluate, fails here. What is evaluated is the
+/// commit itself and nothing of the working tree: its argument, its
+/// values and its evidence, read by `tree` only when the commit adds such
+/// an acceptance, and its records and stored versions, with the version
+/// the acceptance names in the place of the policy in its file
+/// ([`crate::clean`]).
+fn clean_held(
+    project_dir: &Path,
+    head: State,
+    parents: &[State],
+    issuers: &Issuers,
+    tree: &ReadTree<'_>,
+) -> Vec<(PathBuf, What)> {
+    let records_dir = project_dir.join(RECORDS_DIR);
+    // The acceptances of `current` the commit adds, each with the version
+    // it names: found from the lines alone, so that a step without one,
+    // which is nearly every step, reads nothing more.
+    let mut added_on_current = Vec::new();
+    for (path, content) in head.files {
+        if !matches!(kind_of(&records_dir, path), Some(Kind::Records)) {
+            continue;
+        }
+        let lines = lines(content);
+        let added = added_by(&lines, path, parents);
+        for (index, line) in lines.iter().enumerate() {
+            if !added[index] {
+                continue;
+            }
+            let Some(Recorded::Part(record)) = std::str::from_utf8(line)
+                .ok()
+                .and_then(|line| Recorded::from_line(line).ok())
+            else {
+                continue;
+            };
+            if record.label() != Label::Accept || record.part().to_string() != CURRENT {
+                continue;
+            }
+            if let Some(named) = record.policy_version() {
+                added_on_current.push((path.clone(), index + 1, named, record.id()));
+            }
+        }
+    }
+    // The line is added; the acceptance is, when no parent has the record.
+    // A record may be written again, on a line of its own, and the store
+    // keeps it once: it was checked in the step that added it, and is
+    // trusted as every record of an earlier commit is.
+    if !added_on_current.is_empty() {
+        let in_a_parent = parts_held(&records_dir, parents);
+        added_on_current.retain(|(_, _, _, id)| !in_a_parent.contains(id));
+    }
+    if added_on_current.is_empty() {
+        return Vec::new();
+    }
+    // The versions are those the commit stores, as its standing was read
+    // from them, and the one in its policy file, whether it stores a copy
+    // of that one or not. A version that is neither counts toward nothing
+    // in the commit, and holds the acceptance to nothing.
+    let Ok(store) = read_store(project_dir, head, issuers) else {
+        return Vec::new();
+    };
+    let file = file_of(project_dir, head);
+    let asked: Vec<_> = (added_on_current.into_iter())
+        .filter_map(|(path, line, named, _)| {
+            let asking = crate::clean::asking(&store, file.as_ref(), named).ok()??;
+            Some((path, line, asking))
+        })
+        .collect();
+    if asked.is_empty() {
+        return Vec::new();
+    }
+    match evaluated_of(project_dir, head, issuers, tree) {
+        Ok((argument, records)) => (asked.into_iter())
+            .filter_map(|(path, line, asking)| {
+                let summary = asking.passes(&argument, &records).err()?.summary;
+                Some((path, What::NotClean { line, summary }))
+            })
+            .collect(),
+        Err(why) => (asked.into_iter())
+            .map(|(path, line, _)| {
+                let why = why.clone();
+                (path, What::CleanNotChecked { line, why })
+            })
+            .collect(),
+    }
+}
+
+/// The policy in the file of the commit `head`, in its canonical form;
+/// `None` when its manifest names none, or the file does not read as a
+/// policy.
+fn file_of(project_dir: &Path, head: State) -> Option<canonical::Canonical> {
+    let Ok(Named::Inside { file, .. }) = policy_named(project_dir, head) else {
+        return None;
+    };
+    let path = project_dir.join(file);
+    let text = std::str::from_utf8(head.files.get(&path)?).ok()?;
+    let mut map = crate::source::SourceMap::new();
+    let parse = crate::policy::parse(map.add_file(path, text.to_owned()), text);
+    (parse.errors.is_empty()).then(|| canonical::canonical(&parse.policy))
+}
+
+/// What an evaluation reads of the commit `head`, in the project at
+/// `project_dir`: its argument, with its values and its evidence, and its
+/// records, verified under `issuers`. The manifest, the policy file and
+/// the records are those the step was read with; the directory of the
+/// argument and the values and evidence files the manifest names are read
+/// by `tree`, from the same commit.
+///
+/// An error, in the words a step is said not to be checked with, when
+/// something of it cannot be read from the commit: a reading that fails,
+/// as for a file that is not in the repository; a values or evidence file
+/// named by a path that is absolute or has a `..`, which a commit is not
+/// asked for; a symbolic link or a submodule where one of them goes,
+/// which a commit does not hold the content of; or files that do not load
+/// as a project, an evidence file the commit does not hold among them.
+/// The working tree is never read in the place of the commit.
+fn evaluated_of(
+    project_dir: &Path,
+    head: State,
+    issuers: &Issuers,
+    tree: &ReadTree<'_>,
+) -> Result<(Argument, Records), String> {
+    let manifest_text = (head.files.get(&project_dir.join(MANIFEST)))
+        .and_then(|manifest| std::str::from_utf8(manifest).ok())
+        .ok_or_else(|| "its manifest cannot be read".to_owned())?;
+    let manifest =
+        parse_manifest(manifest_text).map_err(|_| "its manifest cannot be read".to_owned())?;
+    let named = (manifest.values.files.iter())
+        .chain(manifest.evidence.iter().flat_map(|section| &section.files));
+    let mut paths = vec![PathBuf::from(ARGUMENT_DIR)];
+    for file in named {
+        let mut inside = PathBuf::new();
+        for name in file.components() {
+            match name {
+                Component::Normal(name) => inside.push(name),
+                Component::CurDir => {}
+                _ => {
+                    return Err(format!(
+                        "its manifest names `{}`, a path that is absolute or has a `..`, which \
+                         is not read from a commit",
+                        file.display()
+                    ));
+                }
+            }
+        }
+        paths.push(inside);
+    }
+    let asked: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    let read = tree(&asked).map_err(|reason| {
+        format!(
+            "its argument, its values or its evidence cannot be read from the history: {reason}"
+        )
+    })?;
+    if let Some(path) = read.links.iter().chain(&read.submodules).next() {
+        let path = path.strip_prefix(project_dir).unwrap_or(path);
+        return Err(format!(
+            "it holds a symbolic link or a submodule at `{}`, which is not read from a commit",
+            path.display()
+        ));
+    }
+    // Each file by one name, without the `.` a project directory may be
+    // written with: the loaders compare the names they form with those
+    // they are given.
+    let plain = |path: &Path| -> PathBuf {
+        (path.components())
+            .filter(|name| !matches!(name, Component::CurDir))
+            .collect()
+    };
+    let reader = InMemory::new();
+    for (path, content) in head.files.iter().chain(&read.files) {
+        reader.put(plain(path), content.clone());
+    }
+    // The commit is evaluated by the inka that runs, whichever version its
+    // manifest names, as every other part of this check reads a commit:
+    // the manifest is given to the loader without that key.
+    reader.put(
+        plain(&project_dir.join(MANIFEST)),
+        without_the_version(manifest_text),
+    );
+    let project_dir = &plain(project_dir);
+    let argument = load_argument_with(project_dir, &reader).map_err(|rejected| {
+        format!(
+            "what it holds does not load as a project: {}",
+            (rejected.diagnostics.errors.first())
+                .map_or_else(|| rejected.cause.to_string(), |error| error.message.clone())
+        )
+    })?;
+    let records = records::load_with(&project_dir.join(RECORDS_DIR), &reader, issuers)
+        .map_err(|error| format!("its records do not load: {error}"))?;
+    Ok((argument, records))
+}
+
+/// The manifest `text` without the version of inka it names
+/// (`[project] inka-version`), and nothing else of it changed in meaning: a
+/// commit is read by the inka that runs, and the loader of a project holds
+/// a manifest to the version it names. A text that is not a TOML table is
+/// returned as it is, and does not load.
+fn without_the_version(text: &str) -> String {
+    let Ok(mut manifest) = text.parse::<toml::Table>() else {
+        return text.to_owned();
+    };
+    let pinned = (manifest.get_mut("project"))
+        .and_then(toml::Value::as_table_mut)
+        .and_then(|project| project.remove("inka-version"));
+    match pinned {
+        Some(_) => manifest.to_string(),
+        None => text.to_owned(),
+    }
 }
 
 /// What of `broken` is reported: everything a step breaks of the rules of

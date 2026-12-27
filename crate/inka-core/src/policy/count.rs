@@ -751,12 +751,23 @@ fn atom_met<R: Counted>(atom: &Atom, set: &[&R], subject: &Subject<'_>, roles: &
         // The reviewer who placed the hold released it, told apart as the
         // counting tells reviewers apart.
         (Atom::Holder, Subject::Hold { hold, .. }) => set.iter().any(|record| record.placed(hold)),
+        // The evaluation passed when an acceptance of the part was
+        // recorded: the recording holds every acceptance of `current`
+        // under a version that asks this to it, and the check against the
+        // history holds the commit that adds one to it, so an acceptance
+        // that counts says so by being there. It is not computed again
+        // here: a later edit of the argument takes nothing back. Asked of
+        // the part `current` alone, which is where a rule that asks it is
+        // read ([`PartRules::new`]).
+        (Atom::EvalClean, Subject::Part) => !set.is_empty(),
         // `owner(hold)` and `holder` speak of a hold, which a rule on nodes
         // or on the policy does not have, and `owner(node)` of a node, which
-        // a part of the policy is not: `inka check` rejects them there.
+        // a part of the policy is not: `inka check` rejects them there, as
+        // it rejects `eval-clean` in a rule on nodes or holds.
         // `forbidden` is never met.
         (Atom::Owner(Owner::Hold) | Atom::Holder, Subject::Node(_))
         | (Atom::Owner(_) | Atom::Holder, Subject::Part)
+        | (Atom::EvalClean, Subject::Node(_) | Subject::Hold { .. })
         | (Atom::Forbidden, _) => false,
     }
 }
@@ -835,6 +846,8 @@ struct OnParts<'a> {
     /// does not declare, or filters by a bare `fresh`, cannot be, and is
     /// met by nothing.
     read: bool,
+    /// Whether its requirement asks `eval-clean`.
+    eval_clean: bool,
 }
 
 impl<'a> PartRules<'a> {
@@ -864,20 +877,41 @@ impl<'a> PartRules<'a> {
                         .iter()
                         .any(|filter| matches!(filter.value, Filter::Fresh(None)))
                 });
+            // Nor is `eval-clean` in a rule that selects another part than
+            // `current`, or more parts than that one, which `inka check`
+            // rejects: what it says is said of an acceptance of `current`.
+            let eval_clean = rule
+                .require
+                .as_ref()
+                .is_some_and(|require| asks_eval_clean(&require.value));
+            let read = read && (!eval_clean || matches!(part, Some(Part::Current)));
             rules.push(OnParts {
                 rule,
                 part: part.as_ref(),
                 heading: canonical::heading(declaration),
                 read,
+                eval_clean,
             });
         }
         Self { rules, phases }
     }
 
-    /// The headings of the rules on `part` that `acceptances` do not meet,
-    /// in the order of the file, the reviewers holding the roles `roles`
-    /// gives them; `None` when no rule is on the part, and the built-in
-    /// `any(1)` is asked instead.
+    /// Whether a rule on the part `current` asks `eval-clean`: an
+    /// acceptance of that part that names this version is then recorded
+    /// only while the evaluation passes (`policy-language.md` →
+    /// `eval-clean`). A rule that asks it of other parts is an error of
+    /// `inka check`, and is met by nothing: there is no acceptance to hold
+    /// to it.
+    pub(crate) fn ask_eval_clean_of_current(&self) -> bool {
+        self.rules
+            .iter()
+            .any(|rule| rule.eval_clean && matches!(rule.part, Some(Part::Current)))
+    }
+
+    /// The rules on `part` that `acceptances` do not meet, by their
+    /// headings, in the order of the file, the reviewers holding the roles
+    /// `roles` gives them; `None` when no rule is on the part, and the
+    /// built-in `any(1)` is asked instead.
     ///
     /// The acceptances are those of the part that count, one per reviewer.
     pub(crate) fn unmet(
@@ -885,32 +919,56 @@ impl<'a> PartRules<'a> {
         part: PolicyPart<'_>,
         acceptances: &[&PartRecord],
         roles: &Roles,
-    ) -> Option<Vec<String>> {
+    ) -> Option<Unmet> {
         let mut on_it = self
             .rules
             .iter()
             .filter(|rule| select::selects_part(rule.part, part))
             .peekable();
         on_it.peek()?;
-        Some(
-            on_it
-                .filter(|rule| {
-                    let kept: Vec<&PartRecord> = acceptances
-                        .iter()
-                        .copied()
-                        .filter(|record| keeps(rule.rule, *record, self.phases))
-                        .collect();
-                    // A rule without `require:` is an error of `inka check`;
-                    // until it is mended it asks for what cannot be given.
-                    let met = rule.read
-                        && rule.rule.require.as_ref().is_some_and(|require| {
-                            met(&require.value, &kept, &Subject::Part, roles)
-                        });
-                    !met
-                })
-                .map(|rule| rule.heading.clone())
-                .collect(),
-        )
+        let mut unmet = Unmet::default();
+        for rule in on_it {
+            let kept: Vec<&PartRecord> = acceptances
+                .iter()
+                .copied()
+                .filter(|record| keeps(rule.rule, *record, self.phases))
+                .collect();
+            // A rule without `require:` is an error of `inka check`;
+            // until it is mended it asks for what cannot be given.
+            let met = rule.read
+                && rule
+                    .rule
+                    .require
+                    .as_ref()
+                    .is_some_and(|require| met(&require.value, &kept, &Subject::Part, roles));
+            if !met {
+                unmet.rules.push(rule.heading.clone());
+                // What `eval-clean` reads: an acceptance the rule counts.
+                // A rule that is not read is met by nothing, whatever is
+                // recorded, and is not said to wait for an acceptance.
+                unmet.eval_clean |= rule.read && rule.eval_clean && kept.is_empty();
+            }
+        }
+        Some(unmet)
+    }
+}
+
+/// What the acceptances of a part do not meet ([`PartRules::unmet`]).
+#[derive(Debug, Default)]
+pub(crate) struct Unmet {
+    /// The headings of the rules that are not met, in the order of the
+    /// file. Empty when every rule on the part is met.
+    pub rules: Vec<String>,
+    /// Whether one of those rules asks `eval-clean` and no acceptance it
+    /// counts is recorded: one is recorded once the evaluation passes.
+    pub eval_clean: bool,
+}
+
+/// Whether `expr` asks `eval-clean`, anywhere in it.
+pub(crate) fn asks_eval_clean(expr: &Expr) -> bool {
+    match expr {
+        Expr::Or(operands) | Expr::And(operands) => operands.iter().any(asks_eval_clean),
+        Expr::Atom(atom) => atom.value == Atom::EvalClean,
     }
 }
 

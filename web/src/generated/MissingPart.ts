@@ -14,4 +14,11 @@ part: string,
  * its acceptances do not meet. Empty when no rule is on the part and
  * no acceptance counts for it: one from anyone is missing.
  */
-rules: Array<string>, };
+rules: Array<string>,
+/**
+ * Whether one of those rules asks `eval-clean`, and that is among
+ * what is missing: no acceptance of the part that the rule counts is
+ * recorded, and one is recorded only while the evaluation passes
+ * (`policy-language.md` → `eval-clean`). Left out when it is not.
+ */
+eval_clean?: boolean, };

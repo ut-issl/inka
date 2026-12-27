@@ -783,7 +783,9 @@ hold は、置かれたノードがどうなっても、解除されるまで残
 - 報告は、件数のあと、blame の前に置く。最初の行はファイルにあるバージョンを示す。続いて、そのバージョンの部分への受け入れが
   置き換えるバージョンとして示しているバージョンごとに、受け入れが足りない部分を並べる。各部分には、そのバージョンの
   `accept policy` 規則のうち受け入れが満たしていないものを付ける。部分に規則がなく、誰も受け入れていなければ
-  `no acceptance` とする。最初のバージョンとやり直しは何も置き換えないので、`under no policy` として並べる。最後に、
+  `no acceptance` とする。そのうちの 1 つが `eval-clean` を求めていて、その規則が数える受け入れが記録されて
+  いないときは、`current` の行が続く。`` …; `eval-clean` is not met: no acceptance of it is recorded yet,
+  and one is recorded only while the evaluation passes `` である。最初のバージョンとやり直しは何も置き換えないので、`under no policy` として並べる。最後に、
   部分に適用中の hold を並べる。
 
   ```text
@@ -847,6 +849,7 @@ hold は、置かれたノードがどうなっても、解除されるまで残
 | `missing` | `replacing` の要素の中で、受け入れが足りない部分ごとに `{"part", "rules"}`。`formal` でなければ空 |
 | `part` | レコードが示す形の部分。`role:<name>`、`phases`、`current`、`list`、`rule:<heading>` |
 | `rules` | 満たしていない規則の見出し。誰か 1 人の受け入れが足りないだけなら空 |
+| `eval_clean` | `missing` の要素の中で、満たしていない規則が `eval-clean` を求めていて、その規則が数える受け入れが記録されていなければ `true`。それ以外では省く |
 | `holds` | 部分に適用中の hold ごとに `{"id", "part", "by", "comment"}`。`kept_out_by` の hold も同じ形 |
 
 - LSP サーバは、論証の各ファイルの 1 行目に、ブロックの判定の上に、1 つのレンズで示す。
@@ -972,7 +975,9 @@ holds in force on parts: 1
   その削除は `list` を変える。
 - 部分のヘッダは `acceptances missing` か `no acceptance missing` を示す。足りないものは、その下に `inka eval` と
   同じ言葉で示す。置き換えるバージョンの `accept policy` 規則のうち受け入れが満たしていないもの、または
-  `no acceptance` である。`your last judgement on it:` は、いまの文面の部分への、置き換えるバージョンを示す
+  `no acceptance` である。そのうちの 1 つが `current` に `eval-clean` を求めていて、その規則が数える受け入れが
+  まだ記録されていないときは、行が続く。`` …; `eval-clean` is not met: no acceptance of it is recorded yet,
+  and one is recorded only while the evaluation passes `` である。`your last judgement on it:` は、いまの文面の部分への、置き換えるバージョンを示す
   レビューする人自身の最後の accept、hold、abstain を、あるときに示す。
 - 続いて、正規形の差分を行ごとに示す。なくなった行には `-`、新しい行には `+` を付け、残った行には何も
   付けない。追加された部分は、すべての行が `+` である。
@@ -1077,6 +1082,15 @@ id(github:9): nothing is known of this account: no record is signed by it; `--on
 - 規則は、すべてのレコードに共通のものである(`spec.md` の「記録」)。`--comment` のない `--hold` と `--release` は
   拒否する。いまの文面の同じ部分への、そのレビューする人の 2 つめ以降のレコードも、コメントがなければ拒否する。
   受け入れは、数えられるかどうかにかかわらず記録する。どの受け入れがバージョンを正式にするかは、評価が読む。
+- `current` の受け入れは、置き換えるバージョンの規則がそれに `eval-clean` を求めているとき、評価が不合格の
+  あいだは拒否する(`policy-language.md` の `eval-clean`)。今の論証を、置き換えるバージョンのもとで評価する。
+  何も書かず、コマンドは 1 で終了する。拒否は、そのバージョンを挙げ、何が確立していないかを、`inka eval` の
+  行を 1 行につないで示す。
+  `` error: the acceptance of `current` is not recorded: a rule of the version sha256:…, which it replaces,
+  asks for a clean evaluation (`eval-clean`), and the evaluation under that version does not pass: established
+  1/2; blame: fiat:cell: no acceptance covers the current content `` である。そのバージョンのもとで
+  `inka eval` が合格するようになれば、同じコマンドが受け入れを記録する。`current` への hold と abstain は、
+  どちらの場合も記録する。
 - 正式なバージョンの部分にも hold を置ける。そのバージョンは正式なままである
   (「[受け入れられていないポリシー](#受け入れられていないポリシー)」)。
 - 証明書だけを持つデバイスは、部分へのレコードを記録しない。拒否のメッセージがそのことを示す。
@@ -1299,6 +1313,33 @@ decision to record one, such as `--policy <part> --accept` or `--policy <part> -
     続ける。検査する履歴の中で、そのコミットを置き換える必要がある。段が有効なバージョンの上で作られる
     ようにブランチを作り直し、範囲をもう一度検査する。`--since` のない `inka eval` が親に対して検査する
     のは HEAD だけなので、あとのコミットが HEAD になれば、その段は報告しなくなる。
+- もう 1 つが、HEAD が追加した部分 `current` の受け入れのうち、それが示すバージョンの規則が `eval-clean` を
+  求めていて、HEAD がそのバージョンのもとで評価に合格しないものである(`policy-language.md` の
+  `eval-clean`)。記録はそのような受け入れを拒否するので、これは、手で書かれたか、評価をしないツールが
+  書いたものである。評価するのはコミットであり、作業ツリーではない。コミットの論証、values、証拠、
+  レコードを評価する。
+  - ``error: records/carol.jsonl: line 1, which HEAD adds, is an acceptance of the part `current` of the
+    policy under a version whose rule asks for a clean evaluation (`eval-clean`), and the argument of HEAD does
+    not pass the evaluation under that version (established 0/3): such an acceptance is recorded only while
+    the evaluation passes``。`--since` では、コミットを ID で示す。`line 1, which commit 3c4d5e6 adds` と
+    `the argument of commit 3c4d5e6` である。括弧の中は、そのコミットをそのバージョンのもとで評価したときに
+    `inka eval` が出力する数である。全体の結果を不合格にしている hold があればその数が続き
+    (`established 2/2; 1 hold fails the overall result`)、バージョンが正式でなければ
+    `that version is not formal` が続く。評価できなかったときは、その理由である。
+  - HEAD の親がすでに持っている受け入れを別の行にもう一度書いたものは、評価し直さない。コミットは、その
+    マニフェストがどの `inka-version` を挙げていても、実行中の inka が評価する。
+  - それを追加した段で失敗し、その後の段では失敗しない。その受け入れが HEAD の親に入ったあとは、評価は
+    それを記録されたものとして数える。
+  - コミットを評価できないときは、その受け入れをこれに照らして検査しない。そのことを、理由とともに 1 行で
+    示す。`inka eval` では `warning:` であり、評価はそのまま続く。`--since` では `error:` である。
+    ``warning: records/carol.jsonl: line 1, which HEAD adds, is an acceptance of the part `current` of the
+    policy under a version whose rule asks for a clean evaluation (`eval-clean`), and HEAD cannot be evaluated
+    (what it holds does not load as a project: cannot read test evidence file `evidence.json`: no such file),
+    so the acceptance was not checked against the history``。理由は次のとおりである。履歴の読み取りが
+    失敗した。マニフェストが、絶対パスか `..` を含むパスで values や証拠のファイルを挙げている。論証、
+    values のファイル、証拠のファイルがあるはずの場所に、シンボリックリンクかサブモジュールがある。
+    マニフェストが挙げる証拠のファイルをコミットが持たないときのように、ファイルをプロジェクトとして
+    読み込めない。作業ツリーを、コミットの代わりに読むことはしない。
 - もう 1 つが、ポリシーの部分への hold のうち、バージョンを示さないか、正式でないバージョンを示していて、
   正式なバージョンがその名前の部分を持つときに追加されたものである。`inka review --policy <part> --hold` は、
   正式なバージョンがその部分を持つところでは、バージョンを示す。例外は 1 つである。正式なバージョンがあるときの
