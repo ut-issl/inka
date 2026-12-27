@@ -3483,6 +3483,69 @@ fiat leaf {
     }
 
     #[test]
+    fn a_reattachment_the_release_rules_never_count_is_refused_in_the_walk_and_writes_nothing() {
+        // Arrange: only the holder releases. bob holds `leaf`, which is
+        // then taken out of the argument with everything that listed it.
+        let dir = project_with(CLAIM);
+        fs::write(
+            dir.path().join("inka.toml"),
+            "[project]\nname = \"review-scenario\"\n\n[values]\nfiles = []\n\n\
+             [policy]\nfile = \"project.inkapolicy\"\n",
+        )
+        .expect("the manifest writes");
+        fs::write(
+            dir.path().join("project.inkapolicy"),
+            "phases { M0 }\ncurrent M0\n\nrelease * {\n    require: holder\n}\n",
+        )
+        .expect("the policy writes");
+        record_from_elsewhere(
+            dir.path(),
+            "bob",
+            inka_core::recording::Operation::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not given at all".to_owned()),
+            },
+            "2026-11-02T00:00:00Z",
+        );
+        let hold = hold_on(dir.path(), "leaf");
+        fs::write(
+            dir.path().join("argument/arg.inka"),
+            "objective other {\n    ```\n    another claim\n    ```\n    supporters: kept\n}\n\n\
+             fiat kept {\n    ```\n    something else\n    ```\n}\n",
+        )
+        .expect("the argument writes");
+        let before = store_of(dir.path());
+
+        // Act: carol, who did not place it, reattaches it to `kept`.
+        let (outcome, transcript, err) = session("carol", dir.path(), false, "e\nkept\n\nq\n");
+
+        // Assert: the session says which rule refuses it and why, fails,
+        // and writes neither the new hold nor the release.
+        let said = format!("{transcript}{err}");
+        assert!(matches!(outcome, Outcome::Failed), "{said}");
+        assert!(
+            said.contains(&format!(
+                "the hold {hold} is not reattached by `carol`: reattaching releases it, and \
+                 the rule `release *` (no predicate of `holder` counts this reviewer) of the \
+                 policy would never count that release, whoever else releases the hold"
+            )),
+            "{said}"
+        );
+        assert!(said.contains("decisions recorded: 0;"), "{said}");
+        assert_eq!(store_of(dir.path()), before, "{said}");
+
+        // Act: bob, who placed it, reattaches it.
+        let bob = walked("bob", dir.path(), "e\nkept\n\nq\n");
+
+        // Assert
+        assert!(bob.contains("recorded hold of fiat:kept\n"), "{bob}");
+        assert!(
+            bob.contains(&format!("recorded release of {hold} (on fiat:leaf)\n")),
+            "{bob}"
+        );
+    }
+
+    #[test]
     fn the_words_offered_follow_the_side_of_the_node_and_what_it_lists() {
         // Arrange: a counterclaim that lists nothing, one that lists an
         // answer, and one that is a bind.

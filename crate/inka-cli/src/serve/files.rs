@@ -603,21 +603,51 @@ fn written_through(
         }
     }
     writes.extend(record_file);
-    for (path, _) in &writes {
+    in_the_project(project_dir, &state, &read, &writes, write)
+}
+
+/// Writes `writes` through `write`, each file where its path leads inside
+/// the project, through no link and into no `.git`; or says why one is
+/// refused. `state` is what the page read, and `read` what the write is
+/// conditional on.
+fn in_the_project(
+    project_dir: &Path,
+    state: &ReadState,
+    read: &ReadState,
+    writes: &[(PathBuf, Vec<u8>)],
+    write: impl FnOnce(&ReadState, &[FileWrite<'_>]) -> Result<(), WriteError>,
+) -> Result<WriteOutcome, String> {
+    for (path, _) in writes {
         if let Err(message) = writable(project_dir, path, "a page") {
             // A file the page read that is no longer what it read changed:
             // the page reads the project again, as for any other change.
-            if state.observed(path) && changed_since(&state, path) {
+            if state.observed(path) && changed_since(state, path) {
                 return Ok(changed(&path.display().to_string()));
             }
             return Err(message);
         }
     }
+    // Looked at above for what it says of a path; held by the storage when
+    // each file is replaced, under the project's lock, so that a link put
+    // there since is not written through.
     let files: Vec<FileWrite<'_>> = writes
         .iter()
-        .map(|(path, content)| FileWrite { path, content })
+        .map(|(path, content)| FileWrite {
+            path,
+            content,
+            within: Some(project_dir),
+        })
         .collect();
-    Ok(outcome_of(write(&read, &files)))
+    match write(read, &files) {
+        // What the look above answers, had the path been so then.
+        Err(WriteError::Refused { path, .. })
+            if state.observed(&path) && changed_since(state, &path) =>
+        {
+            Ok(changed(&path.display().to_string()))
+        }
+        Err(refused @ WriteError::Refused { .. }) => Err(refused.to_string()),
+        written => Ok(outcome_of(written)),
+    }
 }
 
 /// Holds the versions of the policy a write stores, `stored` by name and
@@ -1334,6 +1364,114 @@ mod tests {
         };
         assert!(message.contains("inka.toml"), "{message}");
         assert!(!dir.path().join("records").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_swapped_for_a_link_after_the_look_at_its_path_is_refused_by_the_storage() {
+        // Arrange: a write that appends a record to a record file the page
+        // read. The server has looked at the path of the file and hands the
+        // write to the storage; before the storage takes the lock, the file
+        // becomes a link to a file outside the project that holds the same
+        // bytes, so nothing the page read has changed.
+        let held = "\n";
+        let outside = tempfile::tempdir().expect("a temporary directory");
+        let target = outside.path().join("elsewhere.jsonl");
+        std::fs::write(&target, held).expect("the target");
+        let dir = project_without_a_policy();
+        let file = dir.path().join("records/iwata.jsonl");
+        std::fs::create_dir(dir.path().join("records")).expect("the store");
+        std::fs::write(&file, held).expect("the record file");
+        let mut request = appending_a_record();
+        request.state.files.insert(
+            "records/iwata.jsonl".to_owned(),
+            Some(sha256_hex(held.as_bytes())),
+        );
+
+        // Act
+        let outcome = written_through(&iwata(), dir.path(), &request, |state, files| {
+            std::fs::remove_file(&file).expect("the record file is removed");
+            std::os::unix::fs::symlink(&target, &file).expect("the link");
+            WorkingTree::new(dir.path()).write(state, files)
+        });
+        let unswapped = project_without_a_policy();
+        std::fs::create_dir(unswapped.path().join("records")).expect("the store");
+        std::fs::write(unswapped.path().join("records/iwata.jsonl"), held).expect("the file");
+        let written = written(&iwata(), unswapped.path(), &request);
+
+        // Assert: refused as a path that is a link is, with the file
+        // outside as it was and the link still a link; the same write of a
+        // project nothing was swapped in is made.
+        let Err(message) = &outcome else {
+            panic!("a write through a link is refused: {outcome:?}");
+        };
+        assert!(
+            message.ends_with(
+                "iwata.jsonl is a link, and the write goes through none; nothing was written"
+            ),
+            "{message}"
+        );
+        assert_eq!(std::fs::read_to_string(&target).expect("the target"), held);
+        assert!(
+            std::fs::symlink_metadata(&file)
+                .expect("the link")
+                .file_type()
+                .is_symlink()
+        );
+        assert!(matches!(written, Ok(WriteOutcome::Written)), "{written:?}");
+        assert_eq!(
+            std::fs::read_to_string(unswapped.path().join("records/iwata.jsonl"))
+                .expect("the records"),
+            format!("{held}{}\n", request.append[0])
+        );
+    }
+
+    #[test]
+    fn a_file_the_storage_refuses_that_no_longer_holds_what_the_page_read_is_a_change() {
+        // Arrange: a write that appends a record to a record file the page
+        // read. By the time the storage refuses the file, it holds other
+        // bytes than the page read; in the control it holds the same.
+        let held = "\n";
+        let project = || {
+            let dir = project_without_a_policy();
+            std::fs::create_dir(dir.path().join("records")).expect("the store");
+            std::fs::write(dir.path().join("records/iwata.jsonl"), held).expect("the file");
+            dir
+        };
+        let (edited, same) = (project(), project());
+        let mut request = appending_a_record();
+        request.state.files.insert(
+            "records/iwata.jsonl".to_owned(),
+            Some(sha256_hex(held.as_bytes())),
+        );
+        let refusing = |dir: &Path, bytes: &'static str| {
+            let file = dir.join("records/iwata.jsonl");
+            written_through(&iwata(), dir, &request, |_, _| {
+                std::fs::write(&file, bytes).expect("the file is written");
+                Err(WriteError::Refused {
+                    path: file.clone(),
+                    reason: format!("{} is a link", file.display()),
+                })
+            })
+        };
+
+        // Act
+        let changed = refusing(edited.path(), "edited\n");
+        let refused = refusing(same.path(), held);
+
+        // Assert: a change the page reads the project again for, which the
+        // route answers with 409; and, with the bytes it read, a refusal.
+        let Ok(WriteOutcome::Changed { message }) = &changed else {
+            panic!("a file that changed is a change: {changed:?}");
+        };
+        assert!(message.contains("iwata.jsonl"), "{message}");
+        let Err(message) = &refused else {
+            panic!("a file as it was read is refused: {refused:?}");
+        };
+        assert!(
+            message.ends_with("is a link; nothing was written"),
+            "{message}"
+        );
     }
 
     #[test]

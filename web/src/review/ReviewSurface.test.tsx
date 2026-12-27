@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useEffect, useMemo, useState } from 'react'
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
+import { HashRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import type { FailingHold } from '../generated/FailingHold'
@@ -106,15 +106,7 @@ const FAILS = 'fails'
  * back into focus — moves on to the next, and stays on the last. A reading
  * that `FAILS` keeps the page before it and is counted.
  */
-function Harness({
-  pages,
-  path,
-  recording,
-}: {
-  pages: ReadonlyArray<Snapshot | typeof FAILS>
-  path: string
-  recording: boolean
-}) {
+function Harness({ pages, recording }: { pages: ReadonlyArray<Snapshot | typeof FAILS>; recording: boolean }) {
   const [index, setIndex] = useState(0)
   useEffect(() => {
     const focused = () => setIndex((last) => last + 1)
@@ -135,18 +127,21 @@ function Harness({
     />
   )
   return (
-    <MemoryRouter initialEntries={[path]}>
+    <HashRouter>
       <Where />
       <Routes>
         <Route path="/review/hold/:hold" element={surface} />
         <Route path="/review/:id?" element={surface} />
       </Routes>
-    </MemoryRouter>
+    </HashRouter>
   )
 }
 
 function renderAt(path: string, pages: Snapshot | ReadonlyArray<Snapshot | typeof FAILS>, recording = true) {
-  render(<Harness pages={Array.isArray(pages) ? pages : [pages as Snapshot]} path={path} recording={recording} />)
+  // The hash carries the route, as in the application: the surface opens a
+  // target only at the address in force.
+  window.history.replaceState(null, '', `#${path}`)
+  render(<Harness pages={Array.isArray(pages) ? pages : [pages as Snapshot]} recording={recording} />)
 }
 
 function answer(body: unknown = { outcome: 'recorded' }) {

@@ -25,7 +25,10 @@
 //!   the side of the hold they refer to.
 //! - Reattaching a hold that fails the overall result is a new hold on a
 //!   chosen node of the same side, quoting the old one, and a release of the
-//!   old one naming the new: two records, each under these rules.
+//!   old one naming the new: two records, each under these rules. It is
+//!   refused when a `release` rule on the old hold never counts that
+//!   release: its filters leave it out, or no predicate of its requirement
+//!   counts the reviewer.
 //! - A node is judged from its own local view, whatever the state of the
 //!   nodes it lists.
 //! - No operation takes a record back. A correction is a further record.
@@ -43,7 +46,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use crate::argument::Argument;
-use crate::counting::{HoldRuling, LeftOut, Reviewing, held_nodes};
+use crate::counting::{HoldRuling, LeftOut, NotCounted, Reviewing, held_nodes};
 use crate::eval::EvalError;
 use crate::evidence::EvidenceSet;
 use crate::graph::Side;
@@ -859,6 +862,19 @@ pub enum Refusal {
         id: RecordId,
         in_force_on: Vec<String>,
     },
+    /// A reattachment by a reviewer whose release the `release` rules on
+    /// the old hold never count: it would add a hold and end none.
+    #[error(
+        "the hold {id} is not reattached by `{approver}`: reattaching releases it, and the {} \
+         {} of the policy would never count that release, whoever else releases the hold",
+        if .rules.len() == 1 { "rule" } else { "rules" },
+        .rules.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+    )]
+    ReleaseNeverCounts {
+        id: RecordId,
+        approver: String,
+        rules: Vec<NotCounted>,
+    },
     #[error(
         "`{to}` is on the {} side and the hold was placed on the {} side: a hold is \
          reattached to a node of its own side", .to_side.name(), .hold_side.name()
@@ -1213,6 +1229,25 @@ impl<S> State<'_, S> {
             Label::Release,
             Some(format!("reattached to {} as {}", new.target(), new.id())),
         )?;
+        // Reattaching includes a release, so only someone who may release
+        // the old hold reattaches it: a release the `release` rules on it
+        // never count would end nothing, and leave one hold more. A draft
+        // under a certificate alone is held to the rules as the record its
+        // key will sign, as a registration is.
+        let rules = match self.reviewer.device {
+            Some(device) if !device.signs() => self
+                .ruling
+                .never_counting(old, &release.as_signed_by(device.signer())),
+            _ => self.ruling.never_counting(old, &release),
+        };
+        if !rules.is_empty() {
+            return Err(Refusal::ReleaseNeverCounts {
+                id: old.id(),
+                approver: self.reviewer.approver.to_owned(),
+                rules,
+            }
+            .into());
+        }
         // The new hold is placed as any hold is: for each place the
         // text of the destination stands. The release comes last.
         let mut written = self.for_each_place(new, Some(&quoted))?;

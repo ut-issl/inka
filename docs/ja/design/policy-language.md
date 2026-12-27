@@ -303,6 +303,30 @@ release を隠すことはなく、ロールにいたときの release は、ロ
   タグをすべて持って hold が記録されていて、セレクタがその hold の適用されているノードを選ぶときである。
   どのノードにも適用されていない hold は、レコードが述べる、置かれたノード(kind、id、記録されたときの
   タグ)で選ぶ。
+- **誰が付け直せるか。** hold の付け直しは、新しい hold と、元の hold の release を書く(`spec.md` の「記録」)。
+  元の hold への `release` 規則がその release を決して数えないとき、付け直しは拒否され、何も書かれない。
+  数えないのは、規則のフィルタがその release を除外するとき、要求のどの述語もそのレビューする人を
+  数えないとき、または規則に `require:` がなく、誰にも release させないときである。述語がレビューする人を数えるのは、人数にかかわらず、その人が述語の求める人の 1 人で
+  あるときである。`any(n)` は誰でも数える。`role(r, n)` は `r` を持つ人、`including(a)` はメンバー `a`、
+  `owner(node)` と `owner(hold)` は該当するタグを担当するロールを持つ人、`holder` はその hold を記録した人を
+  数える。`forbidden` は誰も数えない。
+  - `and` と `or` は区別しない。`any(2) and holder` のもとでは、holder と同じく 2 人目のレビューする人も
+    必要なので、どちらも付け直せる。どの述語も数えない release は、ほかに誰が release しても、どの述語の
+    成否も変えない。だから hold の解除に役立つことは決してなく、付け直しは hold を 1 つ増やすだけになる。
+  - 述語が数える release は、規則がまだ満たされなくても記録される。`any(2)` や `role(r, 2)` のもとでは、
+    その release は規則が求める release の 1 つであり、ほかの release が記録されるまで、元の hold は新しい
+    hold と並んで残る。この判定は述語を 1 つずつ見るので、記録する側に倒れる。`any(1) and holder` のもとでは、
+    holder の release だけで hold は解除されるが、ほかのレビューする人の付け直しも記録される。
+  - release は、記録されるはずのレコードとして判定する。そのレコードが示すポリシーのバージョンでのロール、
+    現在のフェーズ、フロントエンド、セッションの署名を使い、hold は現在適用されている場所で見る。端末に
+    証明書だけがあるセッションは、登録と同じく、その鍵が署名したあとのレコードとして判定する(後述
+    「defeater」)。
+  - 拒否は、該当する規則をファイルの順にすべて挙げ、理由を示す。
+    `` the hold sha256:… is not reattached by `dave`: reattaching releases it, and the rule `release *` (no
+    predicate of `holder` counts this reviewer) of the policy would never count that release, whoever else
+    releases the hold ``。フィルタの場合は `` `release *` (only: signed leaves the release out) `` となる。
+  - hold に `release` 規則がかからないとき、およびポリシーがないときは、誰でも付け直せる。単独の release は
+    このようには拒否されない。hold を増やさないので、これまでどおり記録される。
 - **どの hold が止めるか。** `hold` 規則はノードを選び、それらのノードの hold を `only` で絞り込む。除外された hold
   は何も止めない。`hold` 規則のないノードでは、そのノードの hold をすべて数える。hold が数えられるのは、そのノードへの
   `hold` 規則をすべて通るときだけである。
