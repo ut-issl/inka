@@ -769,7 +769,16 @@ UI alike.
   force beside the new one until the others are recorded, and the review says
   which rule is not met yet. The chosen node must be on the side of the old hold. The new hold
   belongs to the reviewer who reattached it, and because reattaching includes
-  a release, only someone who may release the old hold can do it. Which node
+  a release, only someone who may release the old hold can do it: a
+  reattachment whose release a `release` rule on the old hold would never
+  count — its filters leave the release out, or no predicate of its
+  requirement counts the reviewer — is refused with the rule and why, and
+  writes nothing (see [Policy language](policy-language.md), Holds, Who may
+  reattach). Without a policy, and with no `release` rule on the hold,
+  anyone may. A defeater written from a hold, which releases that hold in the
+  same step, is not limited in this way: its release is recorded whoever
+  writes it, and leaves the hold in force where the rules do not let it end
+  it. Which node
   is chosen is the reattacher's call; the tool does not judge the choice.
 - No operation makes a judgement not to have happened. A correction is a
   further record with a reason.

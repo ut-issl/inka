@@ -437,6 +437,48 @@ impl<'a> HoldRules<'a> {
     }
 
     /// The `release` rules on `hold`, in force on the nodes `in_force_on`,
+    /// that never count `release`, a release of it, each with why, in the
+    /// order of the file: none when every rule on the hold counts it, as
+    /// when there is none (`policy-language.md` → Holds, Who may reattach).
+    ///
+    /// A rule counts a release when its filters keep it and a predicate of
+    /// its requirement counts its reviewer ([`counts`]). A release no
+    /// predicate counts changes nothing the rule reads, whoever else
+    /// releases: it is the release of someone the rule does not let
+    /// release.
+    pub(crate) fn never_counting(
+        &self,
+        hold: &Record,
+        in_force_on: &[&ViewNode],
+        release: &Record,
+    ) -> Vec<NotCounted> {
+        let subject = Subject::Hold { hold, in_force_on };
+        self.release_rules_on(hold, in_force_on)
+            .filter_map(|rule| {
+                let why = if let Some(left_out) =
+                    leaves_out(rule.rule, &rule.heading, release, &self.phases)
+                {
+                    NeverCounts::LeftOut(left_out.filters)
+                } else {
+                    match &rule.rule.require {
+                        // A `release` rule without `require:` lets no one
+                        // release.
+                        None => NeverCounts::NoRequirement,
+                        Some(require) if counts(&require.value, release, &subject, &self.roles) => {
+                            return None;
+                        }
+                        Some(require) => NeverCounts::NoPredicate(print::expr(&require.value)),
+                    }
+                };
+                Some(NotCounted {
+                    rule: rule.heading.clone(),
+                    why,
+                })
+            })
+            .collect()
+    }
+
+    /// The `release` rules on `hold`, in force on the nodes `in_force_on`,
     /// in the order of the file.
     fn release_rules_on<'s>(
         &'s self,
@@ -475,6 +517,45 @@ pub struct LeftOut {
     pub rule: String,
     /// The filters of its `only:` the record does not pass, as written.
     pub filters: Vec<String>,
+}
+
+/// A `release` rule on a hold that never counts a release: the release
+/// changes nothing the rule reads, whoever else releases the hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotCounted {
+    /// The heading of the rule in canonical form.
+    pub rule: String,
+    /// Why the rule never counts the release.
+    pub why: NeverCounts,
+}
+
+/// Why a `release` rule never counts a release.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NeverCounts {
+    /// Its filters leave the release out: those of its `only:` the release
+    /// does not pass, as written.
+    LeftOut(Vec<String>),
+    /// No predicate of its requirement, given as written, counts the
+    /// reviewer of the release.
+    NoPredicate(String),
+    /// It has no `require:`, and lets no one release.
+    NoRequirement,
+}
+
+impl std::fmt::Display for NotCounted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "`{}` (", self.rule)?;
+        match &self.why {
+            NeverCounts::LeftOut(filters) => {
+                write!(f, "only: {} leaves the release out", filters.join(", "))?;
+            }
+            NeverCounts::NoPredicate(require) => {
+                write!(f, "no predicate of `{require}` counts this reviewer")?;
+            }
+            NeverCounts::NoRequirement => f.write_str("it has no `require:`")?,
+        }
+        f.write_str(")")
+    }
 }
 
 /// The rule `rule`, by its heading `heading`, when its filters leave
@@ -608,6 +689,32 @@ fn met<R: Counted>(expr: &Expr, set: &[&R], subject: &Subject<'_>, roles: &Roles
             .iter()
             .all(|operand| met(operand, set, subject, roles)),
         Expr::Atom(atom) => atom_met(&atom.value, set, subject, roles),
+    }
+}
+
+/// Whether a predicate of `expr` counts the reviewer of `record`, asked
+/// about `subject`: whether `record` is one of the records the requirement
+/// can be met by.
+///
+/// A predicate counts a reviewer when they are one of those it asks for:
+/// `any(n)` everyone; `role(r, n)` whoever holds `r`; `including(a)` the
+/// member `a`; `owner(...)` whoever holds a role in charge of such a tag;
+/// `holder` whoever placed the hold; `forbidden` no one. That is the
+/// predicate asked of this reviewer alone, with every number read as one.
+/// `and` and `or` are not told apart: under `any(2) and holder` a second
+/// reviewer is needed as the holder is. A record no predicate counts leaves
+/// every predicate as it was, whatever the other records are, and so the
+/// requirement.
+fn counts<R: Counted>(expr: &Expr, record: &R, subject: &Subject<'_>, roles: &Roles) -> bool {
+    match expr {
+        Expr::Or(operands) | Expr::And(operands) => operands
+            .iter()
+            .any(|operand| counts(operand, record, subject, roles)),
+        Expr::Atom(atom) => match &atom.value {
+            Atom::Any(_) => true,
+            Atom::Role { name, .. } => holders(roles, name, &[record]) > 0,
+            other => atom_met(other, &[record], subject, roles),
+        },
     }
 }
 

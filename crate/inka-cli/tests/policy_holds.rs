@@ -313,3 +313,143 @@ fn a_hold_that_fails_the_overall_result_is_listed_with_the_mark_of_the_rule_that
     );
     assert!(listed.contains(&format!("    {lost}\n{mark}")), "{listed}");
 }
+
+/// `other` rests on `pack`: neither `root` nor `leaf` is there, so a hold
+/// placed on `leaf` is in force on no node.
+const REPLACED: &str = "objective other {\n    ```\n    another claim\n    ```\n    supporters: pack\n}\n\n\
+     fiat pack {\n    ```\n    the pack is given\n    ```\n}\n";
+
+/// A project under `rules` with sato's hold on `leaf`, which is then gone
+/// with what listed it: the hold fails the overall result. Returns its
+/// identifier.
+fn with_a_failing_hold(rules: &str) -> (tempfile::TempDir, String) {
+    let dir = project(rules);
+    let id = hold(dir.path(), "sato", "leaf", "not given");
+    fs::write(dir.path().join("argument").join("arg.inka"), REPLACED).expect("the argument writes");
+    (dir, id)
+}
+
+/// Every file under `dir`, with what it holds.
+fn files_under(dir: &Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in fs::read_dir(&next).expect("the directory lists") {
+            let path = entry.expect("an entry reads").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                let read = fs::read(&path).expect("the file reads");
+                files.insert(path, read);
+            }
+        }
+    }
+    files
+}
+
+/// What a refused reattachment of `id` by dave says of the rule
+/// `release *`, which lets only the holder release.
+fn refusal_of(id: &str) -> String {
+    format!(
+        "the hold {id} is not reattached by `dave`: reattaching releases it, and the rule \
+         `release *` (no predicate of `holder` counts this reviewer) of the policy would never \
+         count that release, whoever else releases the hold"
+    )
+}
+
+#[test]
+fn a_reattachment_by_someone_the_release_rules_do_not_allow_is_refused_and_writes_nothing() {
+    // Arrange: only the holder releases.
+    let (dir, id) = with_a_failing_hold("release * {\n    require: holder\n}\n");
+    let path = dir.path();
+    let before = files_under(path);
+
+    // Act: dave reattaches it.
+    let output = review(path, "dave")
+        .args(["--reattach", &id, "--to", "pack"])
+        .output()
+        .expect("inka review runs");
+
+    // Assert: the command fails, names the rule and says why, and writes no
+    // hold, no release and no view.
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!output.status.success(), "{said}");
+    assert!(said.contains(&refusal_of(&id)), "{said}");
+    assert!(!said.contains("recorded"), "{said}");
+    assert_eq!(files_under(path), before, "{said}");
+
+    // Act: sato, who placed it, reattaches it.
+    let by_the_holder = review(path, "sato")
+        .args(["--reattach", &id, "--to", "pack"])
+        .output()
+        .expect("inka review runs");
+
+    // Assert: the new hold and the release are recorded, and the old hold
+    // is ended.
+    let said = String::from_utf8_lossy(&by_the_holder.stdout).into_owned();
+    assert!(by_the_holder.status.success(), "{by_the_holder:?}");
+    assert!(said.contains("recorded hold of fiat:pack"), "{said}");
+    assert!(
+        said.contains(&format!("recorded release of {id}")),
+        "{said}"
+    );
+    let holds = report(path)["holds"].clone();
+    assert_eq!(holds.as_array().map(Vec::len), Some(1), "{holds}");
+    assert_ne!(holds[0]["id"], json!(id));
+}
+
+#[test]
+fn a_reattachment_by_one_of_the_two_reviewers_a_release_rule_asks_for_is_recorded() {
+    // Arrange: two reviewers release a hold.
+    let (dir, id) = with_a_failing_hold("release * {\n    require: any(2)\n}\n");
+    let path = dir.path();
+
+    // Act: dave reattaches it.
+    let output = review(path, "dave")
+        .args(["--reattach", &id, "--to", "pack"])
+        .output()
+        .expect("inka review runs");
+
+    // Assert: both records are written, and the old hold stays in force
+    // beside the new one until the other release is recorded.
+    let said = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(output.status.success(), "{output:?}");
+    assert!(said.contains("recorded hold of fiat:pack"), "{said}");
+    assert!(
+        said.contains(&format!("recorded release of {id}")),
+        "{said}"
+    );
+    let holds = report(path)["holds"].clone();
+    assert_eq!(holds.as_array().map(Vec::len), Some(2), "{holds}");
+    release(path, "bob", &id);
+    let holds = report(path)["holds"].clone();
+    assert_eq!(holds.as_array().map(Vec::len), Some(1), "{holds}");
+    assert_ne!(holds[0]["id"], json!(id));
+}
+
+#[test]
+fn an_unsigned_reattachment_is_refused_where_the_release_rule_counts_signed_releases() {
+    // Arrange: releases count when signed, and no device signs here.
+    let (dir, id) = with_a_failing_hold("release * {\n    require: any(1)\n    only: signed\n}\n");
+    let path = dir.path();
+    let before = files_under(path);
+
+    // Act
+    let output = review(path, "dave")
+        .args(["--reattach", &id, "--to", "pack"])
+        .output()
+        .expect("inka review runs");
+
+    // Assert: the rule is named with the filter the release would not pass.
+    let said = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        said.contains("the rule `release *` (only: signed leaves the release out) of the policy"),
+        "{said}"
+    );
+    assert_eq!(files_under(path), before);
+}

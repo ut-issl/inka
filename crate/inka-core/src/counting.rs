@@ -44,8 +44,8 @@ use crate::identity::Signer;
 use crate::judge::{Judge, judges_of};
 use crate::manifest::PhasesSection;
 use crate::policy::ast::Policy;
-pub use crate::policy::count::LeftOut;
 use crate::policy::count::{HoldRules, NodeRules, Roles};
+pub use crate::policy::count::{LeftOut, NeverCounts, NotCounted};
 use crate::policy::formal::Formality;
 use crate::record::node::{Label, Record, RecordId, same_name};
 use crate::records::Records;
@@ -502,6 +502,18 @@ impl<'a> HoldRuling<'a> {
         self.rules
             .as_ref()
             .map(|rules| rules.releases_left_out(hold, &self.nodes(placement), releases))
+            .unwrap_or_default()
+    }
+
+    /// The `release` rules on `hold` that never count `release`, a release
+    /// of it, each with why: its filters leave the release out, or no
+    /// predicate of its requirement counts its reviewer. None when every
+    /// rule on the hold counts it, as when there is none, or no policy.
+    #[must_use]
+    pub fn never_counting(&self, hold: &Record, release: &Record) -> Vec<NotCounted> {
+        self.rules
+            .as_ref()
+            .map(|rules| rules.never_counting(hold, &self.nodes(&self.place(hold)), release))
             .unwrap_or_default()
     }
 
