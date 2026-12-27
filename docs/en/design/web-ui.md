@@ -115,11 +115,16 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
     Any other file is refused: `` a page writes the records of its reviewer, stored views, argument files
     and the version of the policy a record on a part stores; not `…` ``.
 
-    Every file is written where its path leads inside the project, through no link and into no `.git`. A
-    file is read without waiting on it: a pipe in the place of a file is refused, and one the snapshot read
-    as a file has changed. A file the snapshot read that is gone, or is no longer a file, makes the write a
-    change, which the page reads the project again for; and a record file the snapshot saw only as missing
-    is appended to only while it is still missing.
+    Every file is written where its path leads inside the project, through no link and into no `.git`. The
+    server looks at the path of each file before the write, and the storage holds each file to the project
+    again when it replaces it, under the project's lock (`spec.md`, Writes to a working tree): a link put in
+    the place of a file, or of a directory on the way to it, after the server looked is refused like one
+    that was there before, with nothing written. That holds for the file that is replaced; the staging file
+    that holds the new content before it is renamed, and what is left of both, are in the same section of
+    `spec.md`. A file is read without waiting on it: a pipe in the place
+    of a file is refused, and one the snapshot read as a file has changed. A file the snapshot read that is
+    gone, or is no longer a file, makes the write a change, which the page reads the project again for; and
+    a record file the snapshot saw only as missing is appended to only while it is still missing.
 
     "In one step" holds among inka's own writes, which take the project's lock: no other write of inka lands
     between the check of the state and the write. An editor saving a file takes no lock, so a save that lands
@@ -151,10 +156,15 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
     - 422, with nothing written, when the conversion cannot be made: a role that is not declared, a project
       that does not check or names no policy, a state that does not hold the policy file, and a policy file
       that is a link, lies outside the project or is in a `.git` directory. Where the policy file leads is
-      looked at when the request arrives, and again just before the file is written, once GitHub has
-      answered, as the path of a file of `POST /api/write` is looked at just before its write: a link put in
-      the place of the file while GitHub answered is not written through. A link put there after that last
-      look and before the file is replaced is not seen, on either route.
+      looked at when the request arrives, and again once GitHub has answered; the storage then holds the
+      file to the project when it replaces it, under the project's lock, as it does each file of
+      `POST /api/write`: a link put in the place of the file while GitHub answered, or after that last look
+      and before the file is replaced, is not written through. What is left, on either route, is what
+      `spec.md`, Writes to a working tree, says of a directory on the way to the file that is swapped for a
+      link between a look of the storage at the path and the step that follows it at once: after the last
+      look, the rename goes where the link leads; after the look before the staging file is created, the
+      new content is written there, and the write is then refused before the rename. Only operations
+      relative to an open directory, following no link, would close the two.
     - 502, with nothing written, when GitHub gave no answer to read; 500 when the file could not be written.
       Each answer other than 200 is `{"message": …}`. A 500 that also says `"partial": true` is a write
       that replaced the policy file, failed after that and could not put it back: the file may hold the

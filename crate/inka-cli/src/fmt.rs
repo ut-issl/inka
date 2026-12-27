@@ -128,7 +128,11 @@ fn run_through<S: Storage>(
     if !rewritten.is_empty() {
         let writes: Vec<FileWrite<'_>> = rewritten
             .iter()
-            .map(|(path, content)| FileWrite { path, content })
+            .map(|(path, content)| FileWrite {
+                path,
+                content,
+                within: None,
+            })
             .collect();
         let written = one_content_each(storage, &writes).and_then(|()| {
             storage

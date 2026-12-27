@@ -425,7 +425,10 @@ pub trait Storage: ReadText {
     /// [`WriteError::Io`] when the storage cannot be locked, checked or
     /// written; nothing of the write remains then either. Returns
     /// [`WriteError::Left`] when it could not be written and what had been
-    /// written before the failure could not all be put back.
+    /// written before the failure could not all be put back. Returns
+    /// [`WriteError::Refused`] when a file that must stay under a directory
+    /// ([`FileWrite::within`]) would not; nothing of the write remains
+    /// then.
     fn write(&self, state: &Self::State, files: &[FileWrite<'_>]) -> Result<(), WriteError>;
 
     /// Takes into `state` what `read`, made through this storage, found, as
@@ -464,11 +467,47 @@ pub enum Read<'a> {
     },
 }
 
-/// One file to write: its path and its whole new content.
+/// One file to write: its path and its whole new content, and the
+/// directory the write must stay under, when it must.
 #[derive(Debug, Clone, Copy)]
 pub struct FileWrite<'a> {
     pub path: &'a Path,
     pub content: &'a [u8],
+    /// The directory the file is written under through no link, or `None`
+    /// for a file that is written wherever its path leads, a symbolic link
+    /// written through.
+    ///
+    /// With a directory, `path` is that directory followed by names alone,
+    /// none of them `.git`, and the storage holds the file to it at the
+    /// moment it replaces it, in the one step the write is: no name below
+    /// the directory is a link then, the file itself included, and the
+    /// file that is replaced is the one of that name under the directory.
+    /// Each directory on the way must also be itself when it is resolved,
+    /// and not another directory, of the project or outside it. A file that
+    /// is not held so is not written, and the write fails with
+    /// [`WriteError::Refused`]. It is for a write whose path comes from
+    /// somewhere the writer does not trust: a link inside a project could
+    /// take the write anywhere the process may write.
+    ///
+    /// What is held is the path, looked at by name, and not a directory
+    /// kept open. Two things follow, which only operations relative to an
+    /// open directory that follow no link would close, and the standard
+    /// library has none:
+    ///
+    /// - The destination that is replaced: a directory on the way that is
+    ///   swapped for a link between the last look at the path and the
+    ///   rename that follows it at once takes the rename where the link
+    ///   leads. A link put at the file's own name then is replaced, not
+    ///   followed.
+    /// - The staging file, which holds the new content before the rename:
+    ///   it is created by its path too, after a look of its own, so a
+    ///   directory swapped between that look and its creation has it
+    ///   created, and written, where the link leads. The look before the
+    ///   rename then refuses the write, and the staging file is removed
+    ///   when its name still leads to it; when it does not, the write
+    ///   fails with [`WriteError::Left`], naming it, and not as one that
+    ///   left nothing.
+    pub within: Option<&'a Path>,
 }
 
 /// A storage whose state is held at what had been read when the value was
@@ -622,6 +661,18 @@ pub enum WriteError {
     Locked {
         /// The lock file.
         path: PathBuf,
+    },
+    /// A file that is written under a directory through no link
+    /// ([`FileWrite::within`]) is not there when it is to be replaced: its
+    /// path leaves the directory, goes into `.git`, or goes through a link.
+    /// Nothing of the write remains: what had been written before was put
+    /// back.
+    #[error("{reason}; nothing was written")]
+    Refused {
+        /// The file that was not written, by the path the write named.
+        path: PathBuf,
+        /// Why, naming what stands in the way.
+        reason: String,
     },
     /// The storage could not be locked, checked or written. Nothing of the
     /// write remains: what had been written before the failure was put
@@ -1393,6 +1444,19 @@ const LOCK_PATIENCE: Duration = Duration::from_secs(5);
 ///   its real path. The write reads, compares, replaces and puts back that
 ///   destination and follows no link again. Two paths to one file are one
 ///   destination.
+/// - A file a write names the directory of ([`FileWrite::within`]) stays
+///   under that directory, through no link. Under the lock, when the file
+///   is about to be replaced, its path is held to that: it is the
+///   directory followed by names alone, none of them `.git`, and none of
+///   them — the file's own included — is a symbolic link. Each directory
+///   on the way, when it is resolved, is itself and no other directory,
+///   inside the root or outside it. Its destination is that name under the
+///   real path of the directory, and no link is resolved for it. This is
+///   looked at before the content of the file is compared, before a
+///   directory is made or a staging file created for it, and again as the
+///   last thing before the rename, and in the same way before the file is
+///   put back. A file that is not so is not written, and the write fails
+///   ([`WriteError::Refused`]) with nothing of it remaining.
 /// - The directories a write created are removed when it is put back, while
 ///   they are empty: the tree then reads as it did, and the same write can
 ///   be tried again through the same value.
@@ -1435,7 +1499,18 @@ const LOCK_PATIENCE: Duration = Duration::from_secs(5);
 ///   not restored.
 /// - A directory on the way to a file that is replaced by a link while a
 ///   write runs leads the write elsewhere: a destination is a path, not an
-///   open file.
+///   open file. For a file that stays under a directory
+///   ([`FileWrite::within`]) two things are left of that, both between a
+///   look at its path and the step that follows it at once. The file that
+///   is replaced: a directory swapped after the last look takes the rename
+///   where the link leads, while a link put in the place of the file
+///   itself then is replaced by the file, and not followed. The staging
+///   file: a directory swapped after the look before it is created has
+///   the new content written where the link leads; the write is then
+///   refused before the rename, and a staging file its name no longer
+///   leads to is named as left ([`WriteError::Left`]). Only operations
+///   relative to a directory that is held open, following no link, would
+///   close the two, and the standard library does not offer them.
 /// - A link through a path that does not exist and has `..` in it may not
 ///   be recognised as the same destination as another spelling of it.
 /// - A file read under one path and written under another is not held to
@@ -1813,8 +1888,14 @@ fn replace_one<'f, 'c>(
     };
     // Resolved once. From here on the destination is what is read,
     // compared, replaced and, if it comes to that, put back: the links of
-    // the path are not followed a second time.
-    let destination = on.resolved(file.path).map_err(failed)?;
+    // the path are not followed a second time. A file that stays under a
+    // directory is held to it here, under the lock and before its content
+    // is compared, and its destination is its own name under that
+    // directory: no link is resolved for it.
+    let destination = match file.within {
+        Some(root) => destination_within(file.path, root)?,
+        None => on.resolved(file.path).map_err(failed)?,
+    };
     let before = on.before(file.path, &destination).map_err(failed)?;
     // A destination this write has replaced already — the same path again,
     // or another path to the same file — holds what the write last gave
@@ -1867,11 +1948,22 @@ fn put_one_back(written: &Replaced<'_, '_>, on: &dyn Replacing) -> PutBack {
         Ok(_) => return PutBack::ChangedMeanwhile,
         Err(_) => return PutBack::Unread,
     }
+    // A file that stays under a directory is put back as it was replaced:
+    // only while its destination is still under it through no link.
+    let within = written.file.within;
     let restored = match &written.before {
-        Some(content) => on
-            .replace(&FileWrite { path, content }, destination)
-            .is_ok(),
-        None => on.remove(path, destination).is_ok(),
+        Some(content) => {
+            let back = FileWrite {
+                path,
+                content,
+                within,
+            };
+            on.replace(&back, destination).is_ok()
+        }
+        None => {
+            within.is_none_or(|root| still_within(path, root, destination).is_ok())
+                && on.remove(path, destination).is_ok()
+        }
     };
     if restored {
         PutBack::Done
@@ -1939,6 +2031,8 @@ fn put_back(replaced: &[Replaced<'_, '_>], error: WriteError, on: &dyn Replacing
         // A file that changed after it was read, found when it was to be
         // replaced: what was not put back is named all the same.
         WriteError::Changed { path } => (path, io::Error::other("it changed after it was read")),
+        // A file that would not stay under its directory, likewise.
+        WriteError::Refused { path, reason } => (path, io::Error::other(reason)),
         // A file is replaced, has changed, or fails to be: no other error
         // comes of it.
         other @ WriteError::Locked { .. } => return other,
@@ -1995,6 +2089,10 @@ impl Lock {
 /// create for it, outermost first. When it fails, those directories are
 /// removed again. `destination` is where the write lands
 /// ([`destination_of`]); no link is followed here.
+///
+/// A file that stays under a directory ([`FileWrite::within`]) is held to
+/// it once more when its content is staged, as the last thing before the
+/// rename, which replaces the name it is given and follows no link at it.
 fn replace(file: &FileWrite<'_>, destination: &Path) -> Result<Vec<PathBuf>, WriteError> {
     let failed = |path: &Path| {
         let path = path.to_owned();
@@ -2006,6 +2104,13 @@ fn replace(file: &FileWrite<'_>, destination: &Path) -> Result<Vec<PathBuf>, Wri
             let _ = fs::remove_dir(directory);
         }
     };
+    let held = || match file.within {
+        Some(root) => still_within(file.path, root, destination),
+        None => Ok(()),
+    };
+    // Before anything is made for the file: no directory is created, and
+    // nothing is staged, where the path no longer leads under its root.
+    held()?;
     // The directories that are not there are made one at a time, outermost
     // first, and only those this call made are its own: one that something
     // else made in the meantime is there already, and is not removed.
@@ -2026,23 +2131,39 @@ fn replace(file: &FileWrite<'_>, destination: &Path) -> Result<Vec<PathBuf>, Wri
         }
     }
 
+    // And again as the last thing before the staging file is created, with
+    // the directories made.
+    if let Err(error) = held() {
+        undo(&created);
+        return Err(error);
+    }
+
     // A staging file that could not be removed after a failure holds what
     // this write gave it, and is named as left.
     let mut leftover: Option<PathBuf> = None;
+    // Why the file would not stay under its directory, when that is what
+    // stopped the write.
+    let mut refusal: Option<WriteError> = None;
     let written = stage(destination).and_then(|(temporary, mut out)| {
+        // Which file was staged, where the platform says: its name may
+        // lead elsewhere by the time it is removed.
+        let staged = out.metadata().ok().as_ref().and_then(identity);
         let written = (|| {
             out.write_all(file.content)?;
             out.sync_all()?;
             drop(out);
+            if let Err(error) = held() {
+                let said = io::Error::other(match &error {
+                    WriteError::Refused { reason, .. } => reason.clone(),
+                    other => other.to_string(),
+                });
+                refusal = Some(error);
+                return Err(said);
+            }
             fs::rename(&temporary, destination)
         })();
-        if written.is_err() {
-            // Created by this call, so nobody else's file is removed here.
-            match fs::remove_file(&temporary) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(_) => leftover = Some(temporary),
-            }
+        if written.is_err() && !unstaged(&temporary, staged, file.within.is_some()) {
+            leftover = Some(temporary);
         }
         written
     });
@@ -2051,7 +2172,7 @@ fn replace(file: &FileWrite<'_>, destination: &Path) -> Result<Vec<PathBuf>, Wri
         Err(source) => {
             undo(&created);
             match leftover {
-                None => Err(failed(file.path)(source)),
+                None => Err(refusal.unwrap_or_else(|| failed(file.path)(source))),
                 Some(temporary) => Err(WriteError::Left {
                     path: file.path.to_owned(),
                     source,
@@ -2062,6 +2183,229 @@ fn replace(file: &FileWrite<'_>, destination: &Path) -> Result<Vec<PathBuf>, Wri
             }
         }
     }
+}
+
+/// Which file `metadata` is of, where the platform gives a file a number
+/// that stays its own under whatever name it is reached: on Unix, the
+/// device and the inode. `None` elsewhere.
+#[cfg_attr(
+    unix,
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "there is no such number on the other platforms"
+    )
+)]
+fn identity(metadata: &fs::Metadata) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        Some((metadata.dev(), metadata.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        None
+    }
+}
+
+/// Removes the staging file at `temporary` after a write that failed, and
+/// says whether it is gone.
+///
+/// A file that is not there is gone. For a `held` file — one that stays
+/// under a directory ([`FileWrite::within`]) — that is not taken for
+/// granted: its directory may have been swapped since it was staged, so
+/// the name must lead to the file that was `staged`, where the platform
+/// can tell, and must be there to be removed. Otherwise the staging file
+/// is somewhere this name does not reach, and is left.
+fn unstaged(temporary: &Path, staged: Option<(u64, u64)>, held: bool) -> bool {
+    if held {
+        let found = fs::symlink_metadata(temporary)
+            .ok()
+            .map(|metadata| identity(&metadata));
+        match found {
+            // Not there, or another file under the name.
+            None => return false,
+            Some(found) if staged.is_some() && found != staged => return false,
+            Some(_) => {}
+        }
+    }
+    match fs::remove_file(temporary) {
+        Ok(()) => true,
+        // Created by this write, so nobody else's file is removed here.
+        Err(error) => !held && error.kind() == io::ErrorKind::NotFound,
+    }
+}
+
+/// The names from `root` down to `path`: `path` is `root` followed by
+/// names alone, at least one, and none of them is `.git`. Otherwise, why it
+/// is not. Nothing is looked at on the disk.
+fn names_within<'p>(path: &'p Path, root: &Path) -> Result<Vec<&'p std::ffi::OsStr>, String> {
+    let outside = || format!("{} is not inside {}", path.display(), root.display());
+    let below = path.strip_prefix(root).map_err(|_| outside())?;
+    let mut names = Vec::new();
+    for component in below.components() {
+        let Component::Normal(name) = component else {
+            return Err(outside());
+        };
+        if name.eq_ignore_ascii_case(".git") {
+            return Err(format!("{} is in a .git directory", path.display()));
+        }
+        names.push(name);
+    }
+    if names.is_empty() {
+        return Err(outside());
+    }
+    Ok(names)
+}
+
+/// The real path of the directory a write stays under, which is trusted:
+/// links on the way to it are followed.
+fn real_root(path: &Path, root: &Path) -> Result<PathBuf, WriteError> {
+    let root = if root.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        root
+    };
+    fs::canonicalize(root).map_err(|source| WriteError::Io {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+/// How a directory is given its real path: [`fs::canonicalize`], and in a
+/// test what the disk would answer had it been changed just then.
+type Real<'a> = &'a dyn Fn(&Path) -> io::Result<PathBuf>;
+
+/// Holds each of `names`, from `real_root` down, to what a file written
+/// under a directory through no link passes, and returns where they lead:
+/// the destination of the write. `path` is the path the write named the
+/// file by.
+///
+/// None of the names is a link, each but the last is a directory, and the
+/// last is a regular file. Each directory is then given its real path,
+/// through `real`, and that must be the directory itself — the one the name
+/// was just seen to be, directly in the directory before it — and not
+/// merely one under the root: a name that leads to another directory of
+/// the project by the time it is resolved is refused like one that leads
+/// out of it. It is the same directory when its real path is the path it
+/// was reached by; and, where the platform can tell one file from another
+/// ([`identity`]), when it is the same file directly in the same directory
+/// under another spelling of its name, as a file system that ignores case
+/// gives it. A real name that is `.git` is refused as the written one is.
+///
+/// What is not there yet is made by the write, and ends the look: the
+/// names from there on are taken as they are written.
+fn held_below(
+    path: &Path,
+    real_root: &Path,
+    names: &[&std::ffi::OsStr],
+    real: Real<'_>,
+) -> Result<PathBuf, WriteError> {
+    let refused = |reason: String| WriteError::Refused {
+        path: path.to_owned(),
+        reason,
+    };
+    let unread = |source| WriteError::Io {
+        path: path.to_owned(),
+        source,
+    };
+    let mut at = real_root.to_path_buf();
+    for (index, name) in names.iter().enumerate() {
+        let next = at.join(name);
+        let last = index + 1 == names.len();
+        let metadata = match fs::symlink_metadata(&next) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(names[index..].iter().fold(at, |path, name| path.join(name)));
+            }
+            Err(source) => return Err(unread(source)),
+        };
+        if metadata.file_type().is_symlink() {
+            return Err(refused(format!(
+                "{} is a link, and the write goes through none",
+                next.display()
+            )));
+        }
+        if last {
+            if !metadata.is_file() {
+                return Err(refused(format!("{} is not a regular file", next.display())));
+            }
+            return Ok(next);
+        }
+        if !metadata.is_dir() {
+            return Err(refused(format!("{} is not a directory", next.display())));
+        }
+        let led = real(&next).map_err(unread)?;
+        if led != next && !respelled(&at, &led, &metadata) {
+            return Err(refused(format!(
+                "{} leads to {}, and the write goes through no link",
+                next.display(),
+                led.display()
+            )));
+        }
+        if led
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case(".git"))
+        {
+            return Err(refused(format!(
+                "{} is in a .git directory",
+                path.display()
+            )));
+        }
+        at = led;
+    }
+    Ok(at)
+}
+
+/// Whether `led` is the directory `seen` describes under another spelling
+/// of its name: directly in `at`, and the same file, where the platform
+/// can tell ([`identity`]). Where it cannot, no other spelling is taken.
+fn respelled(at: &Path, led: &Path, seen: &fs::Metadata) -> bool {
+    let Some(seen) = identity(seen) else {
+        return false;
+    };
+    led.parent() == Some(at)
+        && fs::symlink_metadata(led).is_ok_and(|found| identity(&found) == Some(seen))
+}
+
+/// The destination of a write to `path` that stays under `root` through no
+/// link ([`FileWrite::within`]): the real path of `root`, which is trusted,
+/// and under it the names of `path`, none of which is a link or `.git`,
+/// each directory under its real name ([`held_below`]). Unlike
+/// [`destination_of`], it resolves no link below `root`: one that is there
+/// refuses the write.
+///
+/// # Errors
+///
+/// Returns [`WriteError::Refused`] for a path that is not `root` followed
+/// by names, that has `.git` among them, or one of whose names is a link,
+/// leads elsewhere than to itself, or is not what it has to be, and
+/// [`WriteError::Io`] when it cannot be looked at.
+fn destination_within(path: &Path, root: &Path) -> Result<PathBuf, WriteError> {
+    let names = names_within(path, root).map_err(|reason| WriteError::Refused {
+        path: path.to_owned(),
+        reason,
+    })?;
+    let real_root = real_root(path, root)?;
+    held_below(path, &real_root, &names, &|path| fs::canonicalize(path))
+}
+
+/// Whether `destination`, which [`destination_within`] gave for a write to
+/// `path` under `root`, is still under `root` through no link, each of its
+/// names leading to itself: looked at again before anything is made for
+/// the file, before it is staged, and as the last thing before it is
+/// replaced, or removed when it is put back.
+///
+/// # Errors
+///
+/// As [`destination_within`].
+fn still_within(path: &Path, root: &Path, destination: &Path) -> Result<(), WriteError> {
+    let real_root = real_root(path, root)?;
+    let names = names_within(destination, &real_root).map_err(|reason| WriteError::Refused {
+        path: path.to_owned(),
+        reason,
+    })?;
+    held_below(path, &real_root, &names, &|path| fs::canonicalize(path)).map(|_| ())
 }
 
 /// The destination of a write to `path`: the one file the write lands in,
@@ -2629,6 +2973,18 @@ impl Storage for InMemory {
         if let Some(path) = state.first_change(&*current) {
             return Err(WriteError::Changed { path });
         }
+        // There is no link here: a file that stays under a directory is
+        // held to it by its name alone, before any file is written.
+        for file in files {
+            if let Some(root) = file.within
+                && let Err(reason) = names_within(file.path, root)
+            {
+                return Err(WriteError::Refused {
+                    path: file.path.to_owned(),
+                    reason,
+                });
+            }
+        }
         for file in files {
             current
                 .0
@@ -2649,6 +3005,7 @@ mod tests {
         [FileWrite {
             path,
             content: content.as_bytes(),
+            within: None,
         }]
     }
 
@@ -3740,6 +4097,7 @@ mod tests {
                             &[FileWrite {
                                 path: record,
                                 content: content.as_bytes(),
+                                within: None,
                             }],
                         )
                     })
@@ -3842,7 +4200,11 @@ mod tests {
     fn writes<'p>(paths: &'p [PathBuf; 3], content: &'p [u8]) -> Vec<FileWrite<'p>> {
         paths
             .iter()
-            .map(|path| FileWrite { path, content })
+            .map(|path| FileWrite {
+                path,
+                content,
+                within: None,
+            })
             .collect()
     }
 
@@ -4181,6 +4543,7 @@ mod tests {
             .map(|path| FileWrite {
                 path,
                 content: b"new\n",
+                within: None,
             })
             .collect();
 
@@ -4334,14 +4697,17 @@ mod tests {
             FileWrite {
                 path: &paths[0],
                 content: b"once\n",
+                within: None,
             },
             FileWrite {
                 path: &paths[0],
                 content: b"twice\n",
+                within: None,
             },
             FileWrite {
                 path: &paths[2],
                 content: b"new\n",
+                within: None,
             },
         ];
         // The third replacement of the first path is the putting back.
@@ -4427,10 +4793,12 @@ mod tests {
             FileWrite {
                 path: &file,
                 content: b"formatted\n",
+                within: None,
             },
             FileWrite {
                 path: &link,
                 content: b"formatted\n",
+                within: None,
             },
         ];
 
@@ -4552,10 +4920,12 @@ mod tests {
             FileWrite {
                 path: &file,
                 content: b"formatted\n",
+                within: None,
             },
             FileWrite {
                 path: &link,
                 content: b"formatted\n",
+                within: None,
             },
         ];
 
@@ -4580,6 +4950,7 @@ mod tests {
         let through = FileWrite {
             path: &link,
             content: b"new\n",
+            within: None,
         };
         let first = replace_one(&through, &[], &Disk, None).expect("the first is replaced");
         assert_eq!(fs::read_to_string(&a).expect("reads"), "new\n");
@@ -4624,6 +4995,7 @@ mod tests {
             &FileWrite {
                 path: &path,
                 content: b"new\n",
+                within: None,
             },
             &destination,
         )
@@ -4656,6 +5028,7 @@ mod tests {
             .map(|path| FileWrite {
                 path,
                 content: b"new\n",
+                within: None,
             })
             .collect();
         let on = Faulty::failing(&[]);
@@ -4730,10 +5103,12 @@ mod tests {
             FileWrite {
                 path: &paths[0],
                 content: b"new\n",
+                within: None,
             },
             FileWrite {
                 path: &paths[2],
                 content: b"new\n",
+                within: None,
             },
         ];
 
@@ -4828,6 +5203,7 @@ mod tests {
             &[FileWrite {
                 path: &one,
                 content: b"new\n",
+                within: None,
             }],
         )
         .expect("the first name is replaced");
@@ -4849,10 +5225,12 @@ mod tests {
             FileWrite {
                 path: &one,
                 content: b"formatted\n",
+                within: None,
             },
             FileWrite {
                 path: &other,
                 content: b"formatted\n",
+                within: None,
             },
         ];
         tree.write(&tree.state(), &files)
@@ -5343,5 +5721,642 @@ mod regular_files {
                 .expect("read"),
             None
         );
+    }
+}
+
+/// A write that stays under a directory through no link
+/// ([`FileWrite::within`]).
+#[cfg(test)]
+mod within {
+    use super::*;
+
+    const AS_READ: &str = "as read\n";
+
+    /// A project with one file in a directory of its own, and beside the
+    /// project a directory that is not part of it, with a file of the same
+    /// name and the same bytes.
+    struct Places {
+        _dir: tempfile::TempDir,
+        root: PathBuf,
+        /// `sub/policy.txt` in the project.
+        file: PathBuf,
+        /// The directory outside the project.
+        outside: PathBuf,
+        /// `policy.txt` in the directory outside.
+        target: PathBuf,
+    }
+
+    fn places() -> Places {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let root = dir.path().join("project");
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(root.join("sub")).expect("the directory is created");
+        fs::create_dir(&outside).expect("the directory is created");
+        let (file, target) = (root.join("sub/policy.txt"), outside.join("policy.txt"));
+        fs::write(&file, AS_READ).expect("the file is written");
+        fs::write(&target, AS_READ).expect("the file is written");
+        Places {
+            _dir: dir,
+            root,
+            file,
+            outside,
+            target,
+        }
+    }
+
+    /// A write of `new` to `path`, which stays under `root`.
+    fn held<'p>(path: &'p Path, root: &'p Path) -> [FileWrite<'p>; 1] {
+        [FileWrite {
+            path,
+            content: b"new\n",
+            within: Some(root),
+        }]
+    }
+
+    /// Why `result` was refused.
+    fn reason(result: Result<(), WriteError>) -> String {
+        match result {
+            Err(WriteError::Refused { reason, .. }) => reason,
+            other => panic!("the write is refused: {other:?}"),
+        }
+    }
+
+    /// The names in `dir`, the lock file aside.
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .expect("the directory lists")
+            .map(|entry| entry.expect("an entry").file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| name != LOCK_FILE)
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_file_held_under_its_root_is_replaced_and_one_not_there_is_created() {
+        // Arrange
+        let places = places();
+        let new = places.root.join("made/for/it.txt");
+        let storage = WorkingTree::new(&places.root);
+        storage.read(&places.file).expect("the file reads");
+
+        // Act
+        let replaced = storage.write(&storage.state(), &held(&places.file, &places.root));
+        let created = storage.write(&storage.state(), &held(&new, &places.root));
+
+        // Assert
+        replaced.expect("the file is replaced");
+        created.expect("the file is created");
+        assert_eq!(fs::read_to_string(&places.file).expect("reads"), "new\n");
+        assert_eq!(fs::read_to_string(&new).expect("reads"), "new\n");
+        assert_eq!(names(&places.root.join("sub")), ["policy.txt"]);
+    }
+
+    #[test]
+    fn a_path_that_is_not_under_the_root_by_names_alone_is_refused() {
+        // Arrange: a path beside the root, and one that leaves it by `..`.
+        let places = places();
+        let beside = places.target.clone();
+        let through = places.root.join("..").join("outside").join("policy.txt");
+        let storage = WorkingTree::new(&places.root);
+
+        // Act
+        let beside = storage.write(&storage.state(), &held(&beside, &places.root));
+        let through = storage.write(&storage.state(), &held(&through, &places.root));
+        let itself = storage.write(&storage.state(), &held(&places.root, &places.root));
+
+        // Assert
+        for refused in [beside, through, itself] {
+            let reason = reason(refused);
+            assert!(reason.contains("is not inside"), "{reason}");
+        }
+        assert_eq!(fs::read_to_string(&places.target).expect("reads"), AS_READ);
+        assert_eq!(names(&places.outside), ["policy.txt"]);
+    }
+
+    #[test]
+    fn a_path_under_a_git_directory_is_refused_and_nothing_is_made_there() {
+        // Arrange: a `.git` that is there, and one that is not, however it
+        // is written.
+        let places = places();
+        fs::create_dir(places.root.join(".git")).expect("the directory is created");
+        let hook = places.root.join(".git/hooks/pre-commit");
+        let nested = places.root.join("sub/.GIT/config");
+        let storage = WorkingTree::new(&places.root);
+
+        // Act
+        let hook = storage.write(&storage.state(), &held(&hook, &places.root));
+        let nested = storage.write(&storage.state(), &held(&nested, &places.root));
+
+        // Assert
+        for refused in [hook, nested] {
+            let reason = reason(refused);
+            assert!(reason.ends_with("is in a .git directory"), "{reason}");
+        }
+        assert_eq!(names(&places.root.join(".git")), Vec::<String>::new());
+        assert_eq!(names(&places.root.join("sub")), ["policy.txt"]);
+    }
+
+    #[test]
+    fn something_that_is_no_file_or_no_directory_on_the_way_is_refused() {
+        // Arrange: a directory where the file is to be, and a file where a
+        // directory is.
+        let places = places();
+        let directory = places.root.join("sub");
+        let below = places.file.join("deeper.txt");
+        let storage = WorkingTree::new(&places.root);
+
+        // Act
+        let directory = storage.write(&storage.state(), &held(&directory, &places.root));
+        let below = storage.write(&storage.state(), &held(&below, &places.root));
+
+        // Assert
+        let directory = reason(directory);
+        assert!(directory.ends_with("is not a regular file"), "{directory}");
+        let below = reason(below);
+        assert!(below.ends_with("is not a directory"), "{below}");
+        assert_eq!(fs::read_to_string(&places.file).expect("reads"), AS_READ);
+    }
+
+    #[test]
+    fn a_file_refused_after_others_of_the_write_has_them_put_back() {
+        // Arrange: the second file of the write is in `.git`.
+        let places = places();
+        let hook = places.root.join(".git/hooks/pre-commit");
+        let files = [
+            held(&places.file, &places.root)[0],
+            held(&hook, &places.root)[0],
+        ];
+        let storage = WorkingTree::new(&places.root);
+
+        // Act
+        let result = storage.write(&storage.state(), &files);
+
+        // Assert: refused, with nothing of the write remaining.
+        let error = result.expect_err("the write is refused");
+        assert!(
+            matches!(&error, WriteError::Refused { path, .. } if *path == hook),
+            "{error}"
+        );
+        assert!(
+            error
+                .to_string()
+                .ends_with("is in a .git directory; nothing was written"),
+            "{error}"
+        );
+        assert_eq!(fs::read_to_string(&places.file).expect("reads"), AS_READ);
+        assert!(!places.root.join(".git").exists());
+    }
+
+    #[test]
+    fn the_storage_in_memory_holds_a_file_to_its_root_by_its_names() {
+        // Arrange
+        let root = Path::new("/project");
+        let inside = root.join("sub/policy.txt");
+        let outside = Path::new("/outside/policy.txt");
+        let leaving = root.join("../outside/policy.txt");
+        let hook = root.join(".git/hooks/pre-commit");
+        let storage = InMemory::new();
+        storage.put(outside, AS_READ);
+
+        // Act
+        let written = storage.write(&storage.state(), &held(&inside, root));
+        let refused = [outside, &leaving, &hook].map(|path| {
+            // Each with a file that could be written, which is not.
+            let other = root.join("other.txt");
+            let files = [held(&other, root)[0], held(path, root)[0]];
+            storage.write(&storage.state(), &files)
+        });
+        let free = storage.write(
+            &storage.state(),
+            &[FileWrite {
+                path: outside,
+                content: b"new\n",
+                within: None,
+            }],
+        );
+
+        // Assert: refused with nothing written, and written without a root
+        // as it always was.
+        written.expect("a file under the root is written");
+        assert_eq!(storage.get(&inside).as_deref(), Some(&b"new\n"[..]));
+        let before_free = refused.map(reason);
+        assert!(before_free[0].contains("is not inside"), "{before_free:?}");
+        assert!(before_free[1].contains("is not inside"), "{before_free:?}");
+        assert!(
+            before_free[2].ends_with("is in a .git directory"),
+            "{before_free:?}"
+        );
+        assert_eq!(storage.get(&root.join("other.txt")), None);
+        assert_eq!(storage.get(&hook), None);
+        free.expect("a file with no root is written where it is");
+        assert_eq!(storage.get(outside).as_deref(), Some(&b"new\n"[..]));
+    }
+
+    #[cfg(unix)]
+    mod links {
+        use std::os::unix::fs::symlink;
+
+        use super::*;
+
+        /// `sub/policy.txt` made a link to the file outside.
+        fn file_linked(places: &Places) {
+            fs::remove_file(&places.file).expect("the file is removed");
+            symlink(&places.target, &places.file).expect("the link is made");
+        }
+
+        /// `sub` made a link to the directory outside, with what it was
+        /// kept beside it.
+        fn directory_linked(places: &Places) {
+            let sub = places.root.join("sub");
+            fs::rename(&sub, places.root.join("sub-as-it-was")).expect("the directory moves");
+            symlink(&places.outside, &sub).expect("the link is made");
+        }
+
+        fn is_link(path: &Path) -> bool {
+            fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink())
+        }
+
+        #[test]
+        fn a_destination_that_is_a_link_is_refused_and_what_it_leads_to_is_as_it_was() {
+            // Arrange: the link leads to a file of the same bytes, so
+            // nothing that was read has changed.
+            let places = places();
+            let storage = WorkingTree::new(&places.root);
+            storage.read(&places.file).expect("the file reads");
+            file_linked(&places);
+
+            // Act
+            let result = storage.write(&storage.state(), &held(&places.file, &places.root));
+
+            // Assert
+            let reason = reason(result);
+            assert!(
+                reason.ends_with("policy.txt is a link, and the write goes through none"),
+                "{reason}"
+            );
+            assert_eq!(fs::read_to_string(&places.target).expect("reads"), AS_READ);
+            assert!(is_link(&places.file));
+            assert_eq!(names(&places.outside), ["policy.txt"]);
+            assert_eq!(names(&places.root.join("sub")), ["policy.txt"]);
+        }
+
+        #[test]
+        fn a_link_to_a_file_that_is_not_there_is_refused_and_nothing_is_created() {
+            // Arrange
+            let places = places();
+            fs::remove_file(&places.target).expect("the target is removed");
+            file_linked(&places);
+            let storage = WorkingTree::new(&places.root);
+
+            // Act
+            let result = storage.write(&storage.state(), &held(&places.file, &places.root));
+
+            // Assert
+            let reason = reason(result);
+            assert!(reason.contains("is a link"), "{reason}");
+            assert_eq!(names(&places.outside), Vec::<String>::new());
+        }
+
+        #[test]
+        fn a_directory_on_the_way_that_is_a_link_is_refused_for_a_file_there_or_not() {
+            // Arrange: `sub` leads outside, where a file of the name is
+            // and another is not.
+            let places = places();
+            let storage = WorkingTree::new(&places.root);
+            storage.read(&places.file).expect("the file reads");
+            directory_linked(&places);
+            let new = places.root.join("sub/deeper/new.txt");
+
+            // Act
+            let there = storage.write(&storage.state(), &held(&places.file, &places.root));
+            let not_there = storage.write(&storage.state(), &held(&new, &places.root));
+
+            // Assert
+            for refused in [there, not_there] {
+                let reason = reason(refused);
+                assert!(
+                    reason.ends_with("sub is a link, and the write goes through none"),
+                    "{reason}"
+                );
+            }
+            assert_eq!(fs::read_to_string(&places.target).expect("reads"), AS_READ);
+            assert_eq!(names(&places.outside), ["policy.txt"]);
+        }
+
+        #[test]
+        fn a_link_to_another_file_of_the_project_is_refused_too() {
+            // Arrange: no link is written through, wherever it leads.
+            let places = places();
+            let other = places.root.join("other.txt");
+            fs::write(&other, AS_READ).expect("the file is written");
+            fs::remove_file(&places.file).expect("the file is removed");
+            symlink(&other, &places.file).expect("the link is made");
+            let storage = WorkingTree::new(&places.root);
+
+            // Act
+            let result = storage.write(&storage.state(), &held(&places.file, &places.root));
+
+            // Assert
+            let reason = reason(result);
+            assert!(reason.contains("is a link"), "{reason}");
+            assert_eq!(fs::read_to_string(&other).expect("reads"), AS_READ);
+        }
+
+        #[test]
+        fn a_root_reached_through_a_link_is_written_under() {
+            // Arrange: the root is trusted, links on the way to it too.
+            let places = places();
+            let alias = places.outside.join("alias");
+            symlink(&places.root, &alias).expect("the link is made");
+            let file = alias.join("sub/policy.txt");
+            let storage = WorkingTree::new(&alias);
+
+            // Act
+            let result = storage.write(&storage.state(), &held(&file, &alias));
+
+            // Assert
+            result.expect("the file is replaced");
+            assert_eq!(fs::read_to_string(&places.file).expect("reads"), "new\n");
+        }
+
+        #[test]
+        fn a_write_that_names_no_root_goes_through_a_link_as_it_always_did() {
+            // Arrange: the same links, and writes that are held to nothing.
+            let through_file = places();
+            file_linked(&through_file);
+            let through_directory = places();
+            directory_linked(&through_directory);
+
+            // Act
+            let write = |places: &Places| {
+                let storage = WorkingTree::new(&places.root);
+                storage.write(
+                    &storage.state(),
+                    &[FileWrite {
+                        path: &places.file,
+                        content: b"new\n",
+                        within: None,
+                    }],
+                )
+            };
+            let file = write(&through_file);
+            let directory = write(&through_directory);
+
+            // Assert: what each link leads to is replaced, and the link
+            // stays.
+            file.expect("written through the link");
+            directory.expect("written through the link");
+            for places in [&through_file, &through_directory] {
+                assert_eq!(fs::read_to_string(&places.target).expect("reads"), "new\n");
+            }
+            assert!(is_link(&through_file.file));
+            assert!(is_link(&through_directory.root.join("sub")));
+        }
+
+        /// The disk, with something done to it once the content of a
+        /// destination was read to be compared: after the storage held the
+        /// path to its root, and before it replaces the file.
+        struct SwappedAfterTheComparison<F: Fn()>(F);
+
+        impl<F: Fn()> Replacing for SwappedAfterTheComparison<F> {
+            fn resolved(&self, path: &Path) -> io::Result<PathBuf> {
+                Disk.resolved(path)
+            }
+            fn before(&self, path: &Path, destination: &Path) -> io::Result<Option<Vec<u8>>> {
+                let before = Disk.before(path, destination);
+                (self.0)();
+                before
+            }
+            fn replace(
+                &self,
+                file: &FileWrite<'_>,
+                destination: &Path,
+            ) -> Result<Vec<PathBuf>, WriteError> {
+                Disk.replace(file, destination)
+            }
+            fn remove(&self, path: &Path, destination: &Path) -> io::Result<()> {
+                Disk.remove(path, destination)
+            }
+            fn remove_empty_directory(&self, path: &Path) {
+                Disk.remove_empty_directory(path);
+            }
+            fn sync_directory(&self, path: &Path) -> io::Result<()> {
+                Disk.sync_directory(path)
+            }
+        }
+
+        #[test]
+        fn a_file_swapped_for_a_link_after_it_was_compared_is_not_written_through() {
+            // Arrange
+            let places = places();
+            let storage = WorkingTree::new(&places.root);
+            storage.read(&places.file).expect("the file reads");
+            let swap = SwappedAfterTheComparison(|| file_linked(&places));
+
+            // Act
+            let result =
+                storage.write_on(&storage.state(), &held(&places.file, &places.root), &swap);
+
+            // Assert: refused at the last look before the rename, with the
+            // staging file gone.
+            let reason = reason(result);
+            assert!(reason.contains("is a link"), "{reason}");
+            assert_eq!(fs::read_to_string(&places.target).expect("reads"), AS_READ);
+            assert!(is_link(&places.file));
+            assert_eq!(names(&places.outside), ["policy.txt"]);
+            assert_eq!(names(&places.root.join("sub")), ["policy.txt"]);
+        }
+
+        #[test]
+        fn a_directory_swapped_for_a_link_after_the_file_was_compared_is_not_written_through() {
+            // Arrange
+            let places = places();
+            let storage = WorkingTree::new(&places.root);
+            storage.read(&places.file).expect("the file reads");
+            let swap = SwappedAfterTheComparison(|| directory_linked(&places));
+
+            // Act
+            let result =
+                storage.write_on(&storage.state(), &held(&places.file, &places.root), &swap);
+
+            // Assert
+            let reason = reason(result);
+            assert!(reason.contains("sub is a link"), "{reason}");
+            assert_eq!(fs::read_to_string(&places.target).expect("reads"), AS_READ);
+            assert_eq!(names(&places.outside), ["policy.txt"]);
+        }
+
+        #[test]
+        fn a_directory_swapped_for_a_link_to_another_of_the_project_is_not_written_through() {
+            // Arrange: after the file was compared, `sub` becomes a link to
+            // another directory inside the project, which holds a file of
+            // the same name and the same bytes.
+            let places = places();
+            let other = places.root.join("other");
+            fs::create_dir(&other).expect("the directory is created");
+            fs::write(other.join("policy.txt"), AS_READ).expect("the file is written");
+            let storage = WorkingTree::new(&places.root);
+            storage.read(&places.file).expect("the file reads");
+            let swap = SwappedAfterTheComparison(|| {
+                let sub = places.root.join("sub");
+                fs::rename(&sub, places.root.join("sub-as-it-was")).expect("it moves");
+                symlink(&other, &sub).expect("the link is made");
+            });
+
+            // Act
+            let result =
+                storage.write_on(&storage.state(), &held(&places.file, &places.root), &swap);
+
+            // Assert: under the root is not enough.
+            let reason = reason(result);
+            assert!(reason.contains("sub is a link"), "{reason}");
+            assert_eq!(
+                fs::read_to_string(other.join("policy.txt")).expect("reads"),
+                AS_READ
+            );
+            assert_eq!(names(&other), ["policy.txt"]);
+        }
+
+        #[test]
+        fn a_name_that_resolves_to_another_directory_of_the_project_is_refused() {
+            // Arrange: `sub` is seen to be a directory and no link, and is
+            // then resolved to another directory of the project — what the
+            // disk answers when the name is swapped for a link between the
+            // two looks, and swapped back after them.
+            let places = places();
+            let real_root = fs::canonicalize(&places.root).expect("the root resolves");
+            let other = real_root.join("other");
+            fs::create_dir(&other).expect("the directory is created");
+            fs::write(other.join("policy.txt"), AS_READ).expect("the file is written");
+            let names = [
+                std::ffi::OsStr::new("sub"),
+                std::ffi::OsStr::new("policy.txt"),
+            ];
+            let elsewhere = |path: &Path| {
+                if path.ends_with("sub") {
+                    Ok(other.clone())
+                } else {
+                    fs::canonicalize(path)
+                }
+            };
+
+            // Act
+            let swapped = held_below(&places.file, &real_root, &names, &elsewhere);
+            let as_it_is = held_below(&places.file, &real_root, &names, &|path| {
+                fs::canonicalize(path)
+            });
+
+            // Assert: refused though it is under the root, with no link on
+            // the way to it; and the directory itself is its destination.
+            let Err(WriteError::Refused { reason, .. }) = swapped else {
+                panic!("a name that leads elsewhere is refused: {swapped:?}");
+            };
+            assert!(
+                reason.ends_with("other, and the write goes through no link"),
+                "{reason}"
+            );
+            assert_eq!(
+                as_it_is.expect("held"),
+                real_root.join("sub").join("policy.txt")
+            );
+        }
+
+        #[test]
+        fn an_existing_file_is_not_put_back_through_a_link() {
+            // Arrange: a file that was there is replaced; then the
+            // directory it is in is swapped for a link to one outside that
+            // has a file of that name with what the write gave it.
+            let places = places();
+            let file = held(&places.file, &places.root);
+            let first = replace_one(&file[0], &[], &Disk, None).expect("the file is replaced");
+            assert_eq!(first.before.as_deref(), Some(AS_READ.as_bytes()));
+            directory_linked(&places);
+            fs::write(&places.target, "new\n").expect("the file is written");
+
+            // Act: a later file of the write fails, and the write is put
+            // back.
+            let later = places.root.join("later.txt");
+            let error = put_back(
+                &[first],
+                WriteError::Io {
+                    path: later,
+                    source: io::Error::other("the disk is full"),
+                },
+                &Disk,
+            );
+
+            // Assert: the file outside keeps its bytes, and the write says
+            // what it left.
+            assert!(
+                matches!(&error, WriteError::Left { left, .. } if *left == [places.file.clone()]),
+                "{error}"
+            );
+            assert_eq!(fs::read_to_string(&places.target).expect("reads"), "new\n");
+            assert_eq!(names(&places.outside), ["policy.txt"]);
+        }
+
+        #[test]
+        fn a_staging_file_of_a_held_write_that_its_name_no_longer_reaches_is_left() {
+            // Arrange: a staging file; one that is gone from under its
+            // name; and one whose name leads to another file.
+            let places = places();
+            let sub = places.root.join("sub");
+            let (staged, out) = stage(&places.file).expect("a staging file creates");
+            let which = identity(&out.metadata().expect("the metadata"));
+            let gone = sub.join(".inka-gone.inka-tmp");
+            let (other, _other) = stage(&places.file).expect("a staging file creates");
+
+            // Act
+            let not_there = unstaged(&gone, which, true);
+            let another = unstaged(&other, which, true);
+            let found = unstaged(&staged, which, true);
+            let not_held = unstaged(&gone, which, false);
+
+            // Assert: only the file that was staged is removed and said
+            // to be gone; a write that is not held takes a missing one for
+            // gone, as it did.
+            assert!(!not_there);
+            assert!(!another);
+            assert!(other.exists());
+            assert!(found);
+            assert!(!staged.exists());
+            assert!(not_held);
+        }
+
+        #[test]
+        fn a_file_that_was_not_there_is_not_removed_through_a_link_when_it_is_put_back() {
+            // Arrange: a file the write created, and then the directory it
+            // is in swapped for a link to one outside that has a file of
+            // that name with what the write gave it.
+            let places = places();
+            let new = places.root.join("sub/new.txt");
+            let file = held(&new, &places.root);
+            let first = replace_one(&file[0], &[], &Disk, None).expect("the file is created");
+            directory_linked(&places);
+            fs::write(places.outside.join("new.txt"), "new\n").expect("the file is written");
+
+            // Act
+            let error = put_back(
+                &[first],
+                WriteError::Io {
+                    path: places.file.clone(),
+                    source: io::Error::other("the disk is full"),
+                },
+                &Disk,
+            );
+
+            // Assert: the file outside is not removed, and the write says
+            // what it left.
+            assert!(
+                matches!(&error, WriteError::Left { left, .. } if *left == [new.clone()]),
+                "{error}"
+            );
+            assert_eq!(
+                fs::read_to_string(places.outside.join("new.txt")).expect("reads"),
+                "new\n"
+            );
+        }
     }
 }
