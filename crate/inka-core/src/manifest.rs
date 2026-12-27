@@ -8,7 +8,7 @@
 //! values files.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
 
@@ -175,6 +175,55 @@ pub struct PolicySection {
     pub file: PathBuf,
 }
 
+impl PolicySection {
+    /// Why the project is not loaded with this policy file, as far as the
+    /// path alone says: it is absolute, has a `..` component, or is under
+    /// the store of the records. That it names a directory is found when
+    /// it is read ([`ManifestError::PolicyFileIsDirectory`]).
+    ///
+    /// The check against the history reads the policy file of a commit as
+    /// one file, by its path from the project directory, beside what the
+    /// commit holds under `records/` ([`crate::history`]). A path is read
+    /// from a commit with everything under it, and a reading fails when
+    /// one file of it is not in the repository. So a policy file among the
+    /// records would have its absence leave the record lines uncompared,
+    /// and a directory, or a name a `..` steps back over, would have a
+    /// file below it that a clone lacks leave the versions unchecked.
+    ///
+    /// This is held of the project that is loaded, and not by
+    /// [`parse_manifest`]: the manifest of an earlier commit is read as it
+    /// was written, by whichever inka.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`ManifestError`] that names the path and says why.
+    pub fn require_one_file_beside_the_records(&self) -> Result<(), ManifestError> {
+        let file = || self.file.display().to_string();
+        let mut names = self
+            .file
+            .components()
+            .filter_map(|component| match component {
+                Component::CurDir => None,
+                other => Some(other),
+            });
+        let first = names.next();
+        if matches!(first, Some(Component::RootDir | Component::Prefix(_))) {
+            return Err(ManifestError::PolicyFileAbsolute { file: file() });
+        }
+        if first
+            .into_iter()
+            .chain(names)
+            .any(|name| name == Component::ParentDir)
+        {
+            return Err(ManifestError::PolicyFileThroughParent { file: file() });
+        }
+        if first.is_some_and(|name| name.as_os_str() == Path::new(crate::records::RECORDS_DIR)) {
+            return Err(ManifestError::PolicyFileInRecords { file: file() });
+        }
+        Ok(())
+    }
+}
+
 /// The `[values]` section: TOML files resolving `{$var}` in descriptions.
 ///
 /// Paths are relative to the manifest's directory; joining them onto a base
@@ -206,6 +255,40 @@ pub enum ManifestError {
     EmptyProjectName,
     #[error("project.inka-version `{value}` is not a version: write it as in `0.1.2`")]
     MalformedInkaVersion { value: String },
+    /// The policy file is named by an absolute path
+    /// ([`PolicySection::require_one_file_beside_the_records`]).
+    #[error(
+        "policy.file `{file}` is an absolute path: the check against the history reads the \
+         policy file from the commits of the project, by its path from the project directory; \
+         name the file by that path"
+    )]
+    PolicyFileAbsolute { file: String },
+    /// The policy file is named through a `..`.
+    #[error(
+        "policy.file `{file}` has a `..` component: the check against the history reads the \
+         policy file of a commit as one file beside the records, and a name that `..` steps \
+         back over is read with everything under it, so one file missing there would leave \
+         the versions of the policy unchecked; name the file by its path from the project \
+         directory, without `..`"
+    )]
+    PolicyFileThroughParent { file: String },
+    /// The policy file is named under the store of the records.
+    #[error(
+        "policy.file `{file}` is under `records/`: the check against the history reads the \
+         policy file of a commit as one file beside the records, and with the policy file \
+         among the records, one missing file would leave the record lines unchecked; name a \
+         file outside `records/`"
+    )]
+    PolicyFileInRecords { file: String },
+    /// The policy file named is a directory: found when it is read, by
+    /// the loader of the project.
+    #[error(
+        "policy.file `{file}` is a directory: the check against the history reads the policy \
+         file of a commit as one file beside the records, and a directory is read with \
+         everything under it, so one file missing there would leave the versions of the \
+         policy unchecked; name the policy file itself"
+    )]
+    PolicyFileIsDirectory { file: String },
 }
 
 /// Parses and validates the text of an `inka.toml` file.
@@ -276,6 +359,86 @@ mod tests {
         assert_eq!(
             manifest.values.files,
             [PathBuf::from("values.toml"), PathBuf::from("extra.toml")]
+        );
+    }
+
+    #[test]
+    fn a_policy_file_is_named_as_one_file_beside_the_records() {
+        // Arrange
+        let named = |file: &str| PolicySection {
+            file: PathBuf::from(file),
+        };
+        let refused = |file: &str| {
+            named(file)
+                .require_one_file_beside_the_records()
+                .expect_err("the path is refused")
+        };
+        let of = |file: &str| file.to_owned();
+
+        // Act & Assert: a path from the project directory holds, in a
+        // directory too, and so does a name that only starts as `records`
+        // does.
+        for file in [
+            "project.inkapolicy",
+            "./project.inkapolicy",
+            "config/project.inkapolicy",
+            "config/records/project.inkapolicy",
+            "records.inkapolicy",
+        ] {
+            assert_eq!(named(file).require_one_file_beside_the_records(), Ok(()));
+        }
+        for file in [
+            "records/project.inkapolicy",
+            "./records/project.inkapolicy",
+            "records/policies/project.inkapolicy",
+            "records",
+        ] {
+            assert_eq!(
+                refused(file),
+                ManifestError::PolicyFileInRecords { file: of(file) }
+            );
+        }
+        // A `..` is refused wherever it leads: back to the file, out of
+        // the project, or into the records.
+        for file in [
+            "sub/../project.inkapolicy",
+            "../project.inkapolicy",
+            "../../elsewhere/project.inkapolicy",
+            "sub/../records/project.inkapolicy",
+            "records/../project.inkapolicy",
+        ] {
+            assert_eq!(
+                refused(file),
+                ManifestError::PolicyFileThroughParent { file: of(file) }
+            );
+        }
+        let absolute = if cfg!(windows) {
+            "C:\\project.inkapolicy"
+        } else {
+            "/project.inkapolicy"
+        };
+        assert_eq!(
+            refused(absolute),
+            ManifestError::PolicyFileAbsolute { file: of(absolute) }
+        );
+    }
+
+    #[test]
+    fn a_manifest_reads_whatever_policy_file_it_names() {
+        // Arrange: the path is held of the project that is loaded, and a
+        // manifest of an earlier commit reads as it was written.
+        let text = format!(
+            "{}\n[policy]\nfile = \"sub/../records/project.inkapolicy\"\n",
+            manifest_text(Some(PROJECT), Some(VALUES))
+        );
+
+        // Act
+        let manifest = parse_manifest(&text).expect("the manifest reads");
+
+        // Assert
+        assert_eq!(
+            manifest.policy.map(|policy| policy.file),
+            Some(PathBuf::from("sub/../records/project.inkapolicy"))
         );
     }
 

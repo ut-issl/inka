@@ -161,6 +161,125 @@ fn a_manifest_with_a_key_or_a_table_it_does_not_have_is_refused() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
+fn a_policy_file_that_is_not_one_file_beside_the_records_is_refused_with_its_path_and_why() {
+    // Arrange: a project whose policy is also there under `records/`, and
+    // which has the directories `policy/` and `sub/`.
+    let policy = "phases { P0, P1 }\ncurrent P0\n";
+    let dir = scratch(&two_blocks("supporters"));
+    let root = dir.path();
+    for directory in ["records", "policy", "sub"] {
+        std::fs::create_dir(root.join(directory)).expect("create the directory");
+    }
+    for file in [
+        "project.inkapolicy",
+        "records/project.inkapolicy",
+        "policy/project.inkapolicy",
+    ] {
+        std::fs::write(root.join(file), policy).expect("write the policy");
+    }
+    let absolute = root.join("project.inkapolicy");
+    let absolute = absolute.to_str().expect("a path in UTF-8");
+    let name = |file: &str| {
+        // A literal string: a path of Windows is written with `\`.
+        let manifest = format!(
+            "[project]\nname = \"demo\"\n\n[values]\nfiles = []\n\n[policy]\nfile = '{file}'\n"
+        );
+        std::fs::write(root.join("inka.toml"), manifest).expect("write inka.toml");
+    };
+    let beside_the_records = "the check against the history reads the policy file of a commit \
+                              as one file beside the records";
+    let under_a_name = "is read with everything under it, so one file missing there would leave \
+                        the versions of the policy unchecked";
+    let through_a_parent = format!(
+        "has a `..` component: {beside_the_records}, and a name that `..` steps back over \
+         {under_a_name}; name the file by its path from the project directory, without `..`"
+    );
+    let refused = [
+        (
+            "records/project.inkapolicy",
+            format!(
+                "is under `records/`: {beside_the_records}, and with the policy file among the \
+                 records, one missing file would leave the record lines unchecked; name a file \
+                 outside `records/`"
+            ),
+        ),
+        ("sub/../project.inkapolicy", through_a_parent.clone()),
+        ("../project.inkapolicy", through_a_parent),
+        (
+            "policy",
+            format!(
+                "is a directory: {beside_the_records}, and a directory {under_a_name}; name the \
+                 policy file itself"
+            ),
+        ),
+        (
+            absolute,
+            "is an absolute path: the check against the history reads the policy file from the \
+             commits of the project, by its path from the project directory; name the file by \
+             that path"
+                .to_owned(),
+        ),
+    ];
+
+    for (file, why) in &refused {
+        name(file);
+
+        // Act & Assert: `inka check` reports one error, of the manifest,
+        // which names the path and says why; and so does every command
+        // that loads the project.
+        let said = format!("inka.toml: policy.file `{file}` {why}\n");
+        let assert = inka()
+            .current_dir(root)
+            .args(["check", "."])
+            .assert()
+            .failure()
+            .code(1)
+            .stdout("");
+        let stderr = String::from_utf8(assert.get_output().stderr.clone())
+            .expect("diagnostic output should be valid UTF-8");
+        assert!(
+            stderr.starts_with("error: invalid ") && stderr.ends_with(&said),
+            "{stderr}"
+        );
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        for command in ["eval", "fmt"] {
+            inka()
+                .arg(command)
+                .arg(root)
+                .assert()
+                .failure()
+                .code(1)
+                .stdout("")
+                .stderr(predicate::str::ends_with(said.as_str()));
+        }
+        inka()
+            .args(["review", "--list", "--as", "alice", "--path"])
+            .arg(root)
+            .assert()
+            .failure()
+            .stdout("")
+            .stderr(predicate::str::contains(said.as_str()));
+    }
+
+    // An ordinary path checks clean, in a directory too.
+    for file in [
+        "project.inkapolicy",
+        "./project.inkapolicy",
+        "policy/project.inkapolicy",
+    ] {
+        name(file);
+        inka()
+            .current_dir(root)
+            .args(["check", "."])
+            .assert()
+            .success()
+            .stdout("")
+            .stderr("");
+    }
+}
+
+#[test]
 fn a_project_checks_clean_with_no_output() {
     inka()
         .current_dir(local_fixture("clean"))

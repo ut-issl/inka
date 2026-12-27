@@ -1290,6 +1290,18 @@ commit of HEAD has under `records/` must still be in HEAD, and what HEAD has mus
     accepts. The commit must be replaced in the history that is checked: the branch is rebuilt so that the
     step is made on the version in force, and the range is checked again. `inka eval` without `--since`
     checks HEAD alone against its parents, and no longer reports the step once a later commit is at HEAD.
+- Another is a hold on a part of the policy that names no version, or one that is not formal, added while a
+  formal version has a part of that name. `inka review --policy <part> --hold` names a version wherever a
+  formal version has the part, with one exception: with `--replaces none` while a version is formal, the
+  review of a restart, it records a hold that names no version, and that hold fails the step that adds it,
+  as the restart fails the step that makes it. Any other such hold was written by hand.
+  - ``error: records/mallory.jsonl: line 1, which HEAD adds, is a hold on the part `role:lead` of the policy
+    and names no formal version, while a formal version has that part: a hold on a part names the version it
+    is placed under, and one that names none keeps every version that has the part from being formal``. Under
+    `--since` the commit is named by its id: `line 1, which commit 3c4d5e6 adds`.
+  - It fails the step that adds it and no step after it. A hold of this kind that a parent of HEAD has
+    already is not reported: the evaluation runs, and reports the policy as not accepted with the hold until
+    the hold is released.
 - `inka eval --json` says which it was in `history_check`, after `total`: `"made"` or `"not made"`.
 
 ### A range of commits, with `--since`

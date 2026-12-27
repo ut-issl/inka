@@ -26,6 +26,13 @@ like the argument, so it reads like the argument: the same comments, identifiers
   ```
 
   The extension tells an editor and a hosting service, by itself, that the file is an inka policy.
+- The path is taken from the project directory, and names one file outside `records/`. `inka check`, and every
+  command that loads the project, reports an error of `inka.toml` for a path that is absolute, has a `..`
+  component, is under `records/`, or names a directory. The error names the path and says why: the check against
+  the history (Reviewing the policy) reads the policy file of a commit as one file beside the records. A path is
+  read from a commit with everything under it, and a reading fails when one file of it is not in the repository,
+  as in a partial clone. A policy file among the records would so leave the record lines uncompared, and a
+  directory, or a name that a `..` steps back over, would leave the versions unchecked, for one missing file.
 - The lexical rules are those of the argument: `//` line comments, identifiers matching
   `[A-Za-z_][A-Za-z0-9_-]*`, `::` for namespaces, and tags written as in the argument. Indentation and line
   breaks carry no meaning.
@@ -359,7 +366,8 @@ acceptance of the whole file would invite accepting without reading.
     of that version, and only when that version is formal. One that names a version that is not formal counts
     for nothing and holds no role.
   - *A hold placed by hand.* It can keep versions from being formal and can make none formal, and only a release
-    ends it (Two holds on one part, below).
+    ends it (Two holds on one part, below). One that names no formal version, on a part a formal version has,
+    fails the check against the history in the step that adds it.
 - **What counts for a part.** Of the judgements on a part that name the replaced version, each reviewer's last one
   counts, when it is an accept. A later judgement of the same reviewer that names another version does not take
   back an acceptance that names this one. A stored version whose text does not read as a policy is never formal,
@@ -371,7 +379,8 @@ acceptance of the whole file would invite accepting without reading.
   version it replaced, the one that one replaced, and so on — stay formal, and every other version that has the
   part with that hash is kept from being formal, whether the part changed or not. So a version that was formal
   when the hold was written stays formal, and eval reports the hold; a hold that names no version, or one that
-  is not formal, keeps every version that has the part from being formal. A version does not rest on one that is
+  is not formal, keeps every version that has the part from being formal, and where a formal version has that
+  part the check against the history fails the step that adds it. A version does not rest on one that is
   formal only with it: the acceptance of a part taken back names the later version and is on a part of the
   earlier one, and a hold that names the earlier version does not let the later one stay. Nothing here compares
   versions in time. `hold` and `release` rules select nodes, so on a part every hold counts and any one counting
@@ -435,6 +444,20 @@ acceptance of the whole file would invite accepting without reading.
     recorded again with a version that has not been replaced. So someone who has left a role cannot state the
     version in which they held it as the one a new change replaces: the evaluation alone would count their
     acceptance, and this step fails.
+  - *A hold on a part.* An added hold fails when it names no version, or a version that is not formal in the
+    commit, while a version that is formal in the commit or in a parent of it has a part of that name. Whether
+    the version the hold names is formal is read as the evaluation reads a hold, without the holds; which
+    versions have the part is read with the holds counted, and in the parents too, since the hold itself keeps
+    the versions that have the part with that hash from being formal in the commit. Such a hold lets no version
+    stay: it keeps the version in the file from being formal, and the version that one replaced would count as
+    not replaced, so that a record on a node by someone who has left a role, naming that version, would pass.
+    But for a restart, the recording never writes one where a formal version has the part: there it names the
+    version being replaced, or the version in the file once that one is formal. A hold is added when no parent
+    has the record: a line that writes again a record a parent has is not one. Three holds pass: one that names a formal
+    version; one on a part that no formal version has, as while a first version is founded, or on a new part;
+    and a release or an abstain of a hold, which keeps nothing out. A hold placed while a restart is reviewed
+    names no version and is on parts the formal versions have, so it fails the step that adds it, as the
+    restart fails the step that makes it.
   - *A restart.* A step fails when the version in the file of the commit is formal, the parent has a formal
     version, and the version in the file is not formal in the parent and rests on no version that is formal in the
     parent. A first version passes, since the parent has no formal version. The holds are counted on both sides, so
@@ -471,33 +494,58 @@ acceptance of the whole file would invite accepting without reading.
     merge is none when it is formal in, or rests on a formal version of, at least one of the parents that have a
     formal version.
   - *What fails.* Each of these fails the step that makes it and no step after it. So only the pull request that
-    contains a restart, a version put back, a version that does not continue from the one in force or a removal
-    fails its checks, and whether it is merged is decided by the repository. `inka eval --since <base>` on a pull
-    request checks the merge result when CI checks out the merge commit: its first parent is the base branch, so
-    the version of the pull request is held to the version in force there.
+    contains a restart, a version put back, a version that does not continue from the one in force, a removal
+    or such a hold fails its checks, and whether it is merged is decided by the repository.
+    `inka eval --since <base>` on a pull request checks the merge result when CI checks out the merge commit:
+    its first parent is the base branch, so the version of the pull request is held to the version in force
+    there.
   - *What the check does not claim.* It holds a step to its parents and to nothing earlier, and does not check an
     earlier step again: a line that passed in the step that added it is not looked at afterwards. A record that names
     a version that has not been replaced passes, whichever version it is. It may be a formal version beside the
     one in the file, as after two branches that each replaced the same version. It may be a hash the state does
     not know. Of the version a change replaces, the check says only that the result continues from the version in
     force in the first parent.
-  - *What a state whose version in the file is not formal does not show.* Three things follow from reading each
-    state by itself, and none is failed.
-    - A first parent whose version in the file is not formal may have several formal versions that have not been
-      replaced: after a merge of two branches that each replaced the same version, or after a restart. Which of
-      them the proposal was made on is not read from that state, and the step that makes the proposal formal
-      passes when it is based on any one of them. Where there is one such version, as in a history without such a
-      merge, that one is in force.
-    - While a hold keeps the version in the file from being formal, the version it replaced has not been replaced
-      in that state. A record on a node that names that version passes in a commit that has such a hold, also
-      when the hold was written by hand and names no version. The evaluation reports the policy as not accepted
-      for as long as the hold is in force.
-    - After a restart, the versions the restart left behind are known only while the version in the file is
-      formal. While it is not — a later change is proposed, or a hold keeps it out — a version that was formal
-      before the restart, and that no formal version rests on, has not been replaced in that state. A record that
-      names it passes: on a node when the commit or the parent is such a state, on a part when the parent is.
-      Acceptances that pass so can make the proposed change formal on top of that version, and the restarted
-      version is then the one left behind.
+  - *A hold that was added before.* The rule on holds is held of the step that adds the hold, as every rule
+    here. A hold that names no formal version and is in the history already, from a step that was not checked
+    or from before this rule, is not failed again: the steps after it pass, and while it is in force the
+    evaluation reports the policy as not accepted and names the hold. In a commit that has it, the version the
+    policy in the file replaced has not been replaced, and a record on a node that names that version passes.
+    A release ends it.
+  - *Known limits.* Three things are not failed. Each follows from reading each state by itself and one step
+    at a time; closing it would need a mechanism the check does not have; and each arises only from a record
+    written by hand or after a rare branch, where the review of the pull request sees the choice.
+    - *A proposal made while two formal versions are not replaced.* A first parent whose version in the file
+      is not formal may have several formal versions that have not been replaced: after a merge of two
+      branches that each replaced the same version, or after a restart. Which of them the proposal was made on
+      is not read from that state, and the step that makes the proposal formal passes when it is based on any
+      one of them. Where there is one such version, as in a history without such a merge, that one is in
+      force. An exact answer walks the first-parent line back to the last commit whose version in the file was
+      formal, and the check reads one step. What the reviewer of the pull request sees: the acceptances the
+      pull request adds name the version they replace as their `policy_hash`, and where several choices remain
+      no front end proposes one, so a reviewer stated it (Settling the replaced version, below).
+    - *After a restart, while a later change is proposed.* The versions a restart left behind are known only
+      while the version in the file is formal. While it is not — a later change is proposed, or a hold that
+      names a formal version keeps it out — a version that was formal before the restart, and that no formal
+      version rests on, has not been replaced in that state. A record that names it passes: on a node when
+      the commit or the parent is such a state, on a part when the parent is. Acceptances that pass so can
+      make the proposed change formal on top of that version, and the restarted version is then the one left
+      behind. Telling such a version apart needs a mark of the restart in the store, and no file, lock or
+      field of a record marks one. What the reviewer of the pull request sees: the restart failed the check of
+      the pull request that made it, so it was merged knowingly; and the record lines the later pull request
+      adds name, as their `policy_hash`, a version that is not the one the restart put in force.
+    - *A record on a part left without its stored version.* A write that fails, and whose undo fails too, can
+      leave a record on a part in the store without the version it was written on (`spec.md`, Records).
+      The same decision made again with `inka review --policy` stores the version while the record it would
+      write is the one that is there. Once the version in the file has become formal, the same decision is
+      another record, which names that version itself, and stores the version as any record on a part does;
+      once the file has moved on to another text, the version is put back by hand. The page of the Web UI and
+      a recording `inka serve` do not complete the repair (`web-ui.md`, The policy page). A general repair
+      needs the record to name the version it was written under, which would be a new version of the record.
+      What the reviewer of the pull request sees: the write that failed named the files it left, and the pull
+      request adds a record on a part and no file under `records/policies/` for it. Until the version is
+      stored, it is not read once the file holds another text, and so is not formal. The record itself is
+      still read: an acceptance counts, as any does, for every other version that has the part with that text
+      and replaces the version the record names.
 - **Where.** The parts of a policy are reviewed apart from the argument: with `inka review --policy`, and on a page
   of their own in the Web UI. Each changed part is shown with the difference of the canonical forms from the
   replaced version. For a rule, the review also shows the number of nodes it selects and the nodes whose
@@ -570,6 +618,9 @@ result (`web-ui.md`, The policy page). The conversion keeps the policy from bein
 - eval never converts names: names are matched with reviewer names, and `id(...)` with certificates.
 
 ## What `inka check` reports
+
+A `file` under `[policy]` that does not name one file beside the records (The file, above) is an error of
+`inka.toml`, and nothing of the policy is read.
 
 Errors, each with its position in the file:
 

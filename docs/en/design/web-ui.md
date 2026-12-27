@@ -629,7 +629,9 @@ the policy), in the same words, and writes the records it writes.
 - **A record left without its version is not repaired here.** A write that failed part-way and could not be
   undone can leave a record on a part without the stored version. `inka review --policy` with the same
   decision stores the version and answers that the record is there already. The page does not: the same
-  decision is refused as the record that is there, and nothing is written.
+  decision is refused as the record that is there, and nothing is written. This is kept as a known limit
+  (`policy-language.md`, Reviewing the policy, Known limits): the server takes no stored version without a
+  record on a part appended in the same write, and gets no way to store one alone.
 - **A formal policy.** When the version in the file is formal the page says
   `the policy is accepted: version sha256:… is formal` and `no part of the policy has changed`, asks for no
   version, and lists the holds in force, which take their release and their abstain; such a record names that

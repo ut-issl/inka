@@ -278,6 +278,16 @@ bind actuator_authority_ok {
   (see [Policy language](policy-language.md)); `[values] files`; and the
   version of inka the project uses (see [Front ends](#front-ends)). Unknown
   keys are rejected.
+- `[policy] file` names one file by its path from the project directory,
+  outside `records/`. A project is not loaded, by `inka check` or by any
+  other command, when the path is absolute, has a `..` component, is under
+  `records/`, or names a directory: an error of `inka.toml` that names the
+  path and says why. The check against the history reads the policy file of
+  a commit as one file beside the records (see
+  [Evaluation semantics](#evaluation-semantics)); a path is read from a
+  commit with everything under it, and one file of it that the repository
+  lacks fails the reading. `[values] files` and `[evidence] files` are not
+  held so: no commit is asked for them.
 - The phases are declared in the policy (`phases` and `current`), and a
   project without `[policy]` has none. A policy is not formal until its parts
   are accepted with `inka review --policy`, and the argument is not
@@ -667,7 +677,20 @@ Whenever the record is changed, this version is incremented.
   The record and the version are written in one conditional write. A write
   that fails and cannot be undone may still leave the record without the
   version: the same operation made again is refused as the record that is
-  there already, and stores the version first when it is not stored.
+  there already, and stores the version first when it is not stored. This
+  repair is a known limit. It is made only while the operation made again
+  is the same record, so while it would name the same version: once the
+  version in the file is formal, the operation is another record, which
+  stores the version as any record on a part does; once the file holds
+  another text, the version is put back by hand. A recording `inka serve`
+  and its page do not make the repair (see [Web UI](web-ui.md), The policy
+  page). A general repair needs a record to name the version it was written
+  under, which it does not. Until the version is stored, it is not read
+  once the file holds another text, and so is not formal. The record is
+  still read: an acceptance counts for every other version that has the
+  part with that text and replaces the version the record names. The
+  failed write names the files it left, and a pull request shows the
+  record without a file under `records/policies/` for it.
   `inka check` recomputes the hash of each stored version and fails on one
   that is not its name. A version that is its name once its CRLF line endings
   are taken for LF was not edited — git's line-ending conversion wrote it so —
@@ -1275,10 +1298,12 @@ record can be written.
     working tree is not held to them: a line that is in no commit is not
     checked. A line is added by a commit when no parent of the commit has
     it, so a line a merge takes from one of its parents is checked in the
-    step that wrote it. Six things stop the evaluation: an added record on
+    step that wrote it. Seven things stop the evaluation: an added record on
     a node that names a version that has been replaced both in the commit
     and in the parent; an added record on a part of the policy that names a
-    version that has been replaced in the parent; a policy that is formal in
+    version that has been replaced in the parent; an added hold on a part
+    of the policy that names no version, or one that is not formal, while
+    a formal version has a part of that name; a policy that is formal in
     the commit, where the parent has a formal version, and that is not
     formal in the parent and rests on no version that is, which is a
     restart; a policy that is formal in the commit and has been replaced in
@@ -1288,7 +1313,8 @@ record can be written.
     the one in force; and a commit without a
     policy, because it has no manifest or its manifest names none, where
     the parent has a policy and a formal version. A record is named by the path,
-    the number of the line and the commit; a restart, a version put back
+    the number of the line and the commit, and a hold with its part as
+    well; a restart, a version put back
     and a policy that does not continue by the policy file and the commit;
     and a removed policy by `inka.toml`
     and the commit. Each fails the step that makes it and no step after it.
@@ -1338,6 +1364,25 @@ record can be written.
       becomes formal, the one that releases the hold, and fails that step
       and no other. Which version rests on which is read without the holds:
       a hold does not undo what a version replaced.
+    - A hold a commit adds. It fails when it names no version, or one that
+      is not formal in the commit, while a version that is formal in the
+      commit or in a parent of it has a part of that name. Whether the
+      version it names is formal is read without the holds, as the
+      evaluation reads what a hold lets stay; which versions have the part
+      is read with the holds counted, on both sides of the step, since the
+      hold itself keeps the versions that have the part with that hash from
+      being formal in the commit. Such a hold lets no version stay formal,
+      and, but for a restart, is written by hand: where a formal version
+      has the part, the recording names the version being replaced, or the
+      version in the file once that one is formal. A hold that names a
+      formal version
+      passes; so does one on a part no formal version has, as while a first
+      version is founded or on a new part; and a release or an abstain of a
+      hold is no hold. A hold placed while a restart is reviewed names no
+      version, on parts the formal versions have, and fails as well. A hold
+      that a parent has already is not looked at again, also when the
+      commit has its line once more: the same record written again is no
+      hold the commit adds.
     - A merge. A line a merge adds fails when the version it names has been
       replaced in the merge and in any one parent, or, on a part, in any one
       parent. The first parent alone says which version is in force: the
@@ -1359,11 +1404,16 @@ record can be written.
       after a merge of two branches that each replaced the same version,
       the step that makes the proposal formal passes when it is based on
       any one of them: which of them was in force is not read from that
-      commit. In a commit whose policy in the file is not formal, the version
-      that policy replaced has not been replaced while a hold keeps the
-      policy from being formal, and the versions a restart left behind are
-      not known: a record that names such a version is not failed (see
-      [Policy language](policy-language.md)).
+      commit. In a commit whose policy in the file is not formal, the
+      versions a restart left behind are not known: a record that names one
+      is not failed. And the version that policy replaced has not been
+      replaced while a hold keeps the policy from being formal: a record on
+      a node that names it passes. A hold that does so by naming no formal
+      version fails the step that adds it (A hold a commit adds, above),
+      and one that is in the history already is not failed again. These,
+      and a record on a part left without its stored version
+      ([Records](#records)), are the known limits of the check (see
+      [Policy language](policy-language.md), Known limits).
     - What is read of a commit. For each state of a step — the commit, and
       each parent of it — the check either has everything it reads of that
       state, or the step is reported as not checked. It never takes "the
@@ -1403,7 +1453,12 @@ record can be written.
         lies inside one, since nothing of a submodule is read and what is
         at the name is not known; and
         when the state holds no file at the path: nothing, a directory, or
-        a symbolic link.
+        a symbolic link. A project is not loaded with a path that is
+        absolute, has a `..`, is under `records/` or names a directory
+        ([Project layout](#project-layout)), so a commit that passed
+        `inka check` names one file beside the records. A commit that names
+        such a path all the same, made by an earlier inka or past the
+        check, is read as it is written, as above.
       - The policy file itself. It is not read when it is not UTF-8, does
         not parse, or declares phases that do not read: the evaluation
         loads no such file. Whatever else `inka check` reports of a policy
@@ -1449,7 +1504,9 @@ record can be written.
         that has been replaced in a parent, a version put back, and a
         policy taken away. Each says that some parent has something. The
         parent that has it is read, and it is reported whatever the other
-        parents are.
+        parents are. A hold that names no formal version is of this kind:
+        the commit, or a parent that is read, has a formal version with the
+        part.
       - The first parent: a policy that does not continue from the one in
         force. It is reported when the first parent is read.
       - Every parent: a restart, which says that no parent has a formal

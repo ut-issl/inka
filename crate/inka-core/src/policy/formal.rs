@@ -327,6 +327,9 @@ pub struct Standing {
     /// Each version that is formal by its acceptances with a version it
     /// rests on.
     rests_on: Vec<(String, String)>,
+    /// The names of the parts of the formal versions, the holds in force
+    /// counted, each once.
+    formal_parts: Vec<String>,
 }
 
 impl Standing {
@@ -399,11 +402,19 @@ impl Standing {
                     .collect::<Vec<_>>()
             })
             .collect();
+        let mut formal_parts: Vec<String> = (versions.iter().zip(&formal))
+            .filter(|(_, formal)| **formal)
+            .flat_map(|(version, _)| version.canonical.parts.iter())
+            .map(|part| part.name.clone())
+            .collect();
+        formal_parts.sort_unstable();
+        formal_parts.dedup();
         Some(Self {
             file: has_file.then(|| versions[0].name.clone()),
             formal: names(&formal),
             accepted: names(&without_holds),
             rests_on,
+            formal_parts,
         })
     }
 
@@ -427,6 +438,21 @@ impl Standing {
     #[must_use]
     pub fn is_formal(&self, version: &str) -> bool {
         self.formal.iter().any(|formal| formal == version)
+    }
+
+    /// Whether `version` is formal by its acceptances, whatever hold is in
+    /// force: what a hold on a part that names it lets stay formal. A hold
+    /// that names no version, or one that is not formal so, lets none stay.
+    #[must_use]
+    pub fn is_formal_by_its_acceptances(&self, version: &str) -> bool {
+        self.accepted.iter().any(|accepted| accepted == version)
+    }
+
+    /// Whether a formal version ([`Standing::formal`]) has a part named
+    /// `part`, as a record names it, whatever its text.
+    #[must_use]
+    pub fn a_formal_version_has(&self, part: &str) -> bool {
+        self.formal_parts.iter().any(|name| name == part)
     }
 
     /// The version in the file, when it is formal.
