@@ -111,7 +111,6 @@ fn page(project: &Project, reviewer: Option<&str>, replaced: Option<&Choice>) ->
         reviewer.map(Reviewing::unsigned),
         Issuers::shipped(),
         replaced,
-        false,
     )
     .expect("the files are inside the project")
 }
@@ -616,10 +615,42 @@ fn a_policy_that_is_no_longer_the_version_on_screen_is_a_change() {
     assert_eq!(decided.writes, Files::new());
 }
 
-#[test]
-fn a_session_under_a_certificate_alone_is_told_so_and_records_nothing_on_a_part() {
-    // Arrange: the certificate of `iwata`, whose key is kept elsewhere.
-    let project = project(FIRST);
+/// `iwata` is the chief, whose acceptance of a part counts only signed.
+const SIGNED_ONLY: &str = "\
+role chief { iwata }
+
+accept policy {
+    require: role(chief)
+    only: signed
+}
+";
+
+/// [`SIGNED_ONLY`] with a role added: a change of the parts `role:lead` and
+/// `list`, which is judged under the rule of the version it replaces.
+const SIGNED_ONLY_CHANGED: &str = "\
+role chief { iwata }
+role lead { alice }
+
+accept policy {
+    require: role(chief)
+    only: signed
+}
+";
+
+/// A project whose policy [`SIGNED_ONLY`] is formal as a first version, and
+/// whose file holds [`SIGNED_ONLY_CHANGED`]; with the version it replaces.
+fn changed_under_signed_only() -> (Project, Choice) {
+    let mut project = project(SIGNED_ONLY);
+    project.found_policy("founder");
+    let base = Choice::Version(project.policy_version().to_string());
+    write(&project, SIGNED_ONLY_CHANGED);
+    (project, base)
+}
+
+/// The device of `iwata` with its key, and the same device holding its
+/// certificate alone, as the core of a page holds it for a session that
+/// signs.
+fn iwata_s_devices() -> (Device, Device) {
     let key = test_issuer::device_key(4);
     let certificate = Grant {
         reviewer: "iwata",
@@ -630,49 +661,256 @@ fn a_session_under_a_certificate_alone_is_told_so_and_records_nothing_on_a_part(
         valid_before: u64::MAX,
     }
     .issue(key.public_key(), &test_issuer::current());
-    let device =
-        Device::certified(certificate, Issuers::shipped(), 0).expect("the certificate holds");
-    let sentence = "a record on a part of the policy is written signed with the key on this \
-                    device, or unsigned: this device holds a certificate alone, and a record on \
-                    a part is not signed where its key is kept; nothing was written";
+    let certified = Device::certified(certificate.clone(), Issuers::shipped(), 0)
+        .expect("the certificate holds");
+    let device = Device::new(key, certificate, Issuers::shipped(), 0).expect("the device signs");
+    (device, certified)
+}
 
-    // Act
-    let shown = data(
-        files::policy_page(
-            &files_of(project.dir.path()),
-            Some(Reviewing::signed(device.signer())),
-            Issuers::shipped(),
-            None,
-            true,
-        )
-        .expect("the files are inside the project"),
-    );
-    let decided = files::decide_on_part_in(
+/// The decision `decision` of `iwata` under `device`, on the files of
+/// `project`, with the version in the file as the one on screen.
+fn decide_under(
+    project: &Project,
+    device: &Device,
+    replaced: Choice,
+    decision: PartDecisionData,
+) -> files::Decided {
+    files::decide_on_part_in(
         &files_of(project.dir.path()),
         "iwata",
         PartDecisionRequest {
             version: project.policy_version().to_string(),
-            replaced: Choice::NoVersion,
-            decision: accept("list"),
+            replaced,
+            decision,
         },
         instant(),
         Issuers::shipped(),
-        Some(&device),
+        Some(device),
         Frontend::Serve,
     )
-    .expect("the files are inside the project");
+    .expect("the files are inside the project")
+}
 
-    // Assert: the parts are shown, and the page is told what it cannot do.
-    assert!(shown.review.is_some());
-    assert_eq!(shown.records_nothing.as_deref(), Some(sentence));
-    assert_eq!(
-        decided.response,
-        DecisionResponse::Refused {
-            message: sentence.to_owned(),
-            comment_required: None
-        }
+/// The record on a part the last line of `content` holds.
+fn last_part_record(content: &[u8]) -> inka_core::record::part::PartRecord {
+    let text = std::str::from_utf8(content).expect("text");
+    match Recorded::from_line(text.lines().last().expect("a line")).expect("a record") {
+        Recorded::Part(record) => record,
+        Recorded::Node(_) => panic!("a record on a part"),
+    }
+}
+
+/// Writes what a decision under a certificate alone wrote into the
+/// project, as a page and its server do: the draft signed by the key of
+/// `device`, in place of the draft, and the version beside it. Returns the
+/// draft and the signed record.
+fn sign_and_write_back(
+    project: &Project,
+    writes: &Files,
+    device: &Device,
+) -> (
+    inka_core::record::part::PartRecord,
+    inka_core::record::part::PartRecord,
+) {
+    let name = "records/iwata.jsonl";
+    let draft = last_part_record(&writes[name]);
+    let signed = device
+        .sign(draft.fields())
+        .expect("the key signs")
+        .verified(Issuers::shipped())
+        .expect("the signed record verifies");
+    let before = fs::read_to_string(project.dir.path().join(name)).unwrap_or_default();
+    let mut files = writes.clone();
+    files.insert(
+        name.to_owned(),
+        format!(
+            "{before}{}\n",
+            serde_json::to_string(&signed).expect("a record serializes")
+        )
+        .into_bytes(),
     );
-    assert_eq!(decided.writes, Files::new());
+    write_back(project, &files);
+    (draft, signed)
+}
+
+#[test]
+fn a_session_under_a_certificate_alone_drafts_the_record_the_key_of_the_device_writes() {
+    // Arrange: the device of `iwata`, and the same certificate without its
+    // key, which is what the core of a page holds.
+    let project = project(SIGNED_ONLY);
+    let (device, certified) = iwata_s_devices();
+    assert!(!certified.signs());
+    let version = project.policy_version();
+    let stored = format!(
+        "records/policies/{}.inkapolicy",
+        version.to_string().trim_start_matches("sha256:")
+    );
+
+    // Act: the same accept under the certificate alone, and under the key.
+    let drafted = decide_under(&project, &certified, Choice::NoVersion, accept("list"));
+    let keyed = decide_under(&project, &device, Choice::NoVersion, accept("list"));
+
+    // Assert: the answer names the record the key writes, and the files
+    // written are the reviewer's file and the version of the policy.
+    assert!(
+        matches!(drafted.response, DecisionResponse::Recorded { .. }),
+        "{:?}",
+        drafted.response
+    );
+    assert_eq!(drafted.response, keyed.response);
+    assert_eq!(
+        drafted.writes.keys().collect::<Vec<_>>(),
+        ["records/iwata.jsonl", stored.as_str()]
+    );
+    assert_eq!(drafted.writes[&stored], keyed.writes[&stored]);
+    // The draft is addressed to the key, with the placeholder for `sig`.
+    let draft = last_part_record(&drafted.writes["records/iwata.jsonl"]);
+    let signature = draft.signature().expect("addressed to the key");
+    assert_eq!(signature.key_id, device.key_id());
+    assert_eq!(
+        signature.cert,
+        device.certificate_line().expect("a certificate line")
+    );
+    assert_eq!(signature.sig, inka_core::identity::UNSIGNED_SIG);
+    // It does not verify, so a store holding it would not load.
+    assert!(draft.clone().verified(Issuers::shipped()).is_err());
+    // Once the key fills the signature in, it is the record the device
+    // writes, byte for byte, under the identifier the draft had.
+    let signed = device.sign(draft.fields()).expect("the key signs");
+    assert_eq!(signed.id(), draft.id());
+    assert_eq!(
+        format!(
+            "{}\n",
+            serde_json::to_string(&signed).expect("a record serializes")
+        )
+        .into_bytes(),
+        keyed.writes["records/iwata.jsonl"]
+    );
+}
+
+#[test]
+fn every_label_drafted_under_a_certificate_alone_counts_once_the_key_has_signed_it() {
+    // Arrange: a change of a policy whose parts are accepted by signed
+    // records only.
+    let (project, base) = changed_under_signed_only();
+    let (device, certified) = iwata_s_devices();
+    let reviewing = || Some(Reviewing::signed(certified.signer()));
+    let shown = || {
+        data(
+            files::policy_page(
+                &files_of(project.dir.path()),
+                reviewing(),
+                Issuers::shipped(),
+                Some(&base),
+            )
+            .expect("the files are inside the project"),
+        )
+    };
+    let record = |decision| {
+        let decided = decide_under(&project, &certified, base.clone(), decision);
+        assert!(
+            matches!(decided.response, DecisionResponse::Recorded { .. }),
+            "{:?}",
+            decided.response
+        );
+        let (draft, signed) = sign_and_write_back(&project, &decided.writes, &device);
+        assert_eq!(signed.id(), draft.id());
+        signed
+    };
+    let said = |comment: &str| Some(comment.to_owned());
+
+    // Act: a hold, an abstain on it, its release, an abstain on a part, and
+    // then an accept of every part, each drafted, signed and written.
+    assert_eq!(shown().records_nothing, None);
+    let hold = record(PartDecisionData::Hold {
+        part: "list".to_owned(),
+        comment: "is this every rule?".to_owned(),
+    });
+    let with_hold = shown().review.expect("a review");
+    record(PartDecisionData::Abstain {
+        part: None,
+        hold: Some(hold.id().to_string()),
+        comment: said("not mine to release"),
+    });
+    let abstained = shown().review.expect("a review");
+    record(PartDecisionData::Release {
+        hold: hold.id().to_string(),
+        comment: "it is".to_owned(),
+    });
+    let released = shown().review.expect("a review");
+    record(PartDecisionData::Abstain {
+        part: Some("role:lead".to_owned()),
+        hold: None,
+        comment: None,
+    });
+    let own_abstain = shown().review.expect("a review");
+    for part in ["role:lead", "list"] {
+        record(PartDecisionData::Accept {
+            part: part.to_owned(),
+            comment: said("read"),
+        });
+    }
+    let accepted = shown();
+    // A further record on a part the signed records of the session are on
+    // must say why, as under the key: they are the session's own.
+    let again = decide_under(&project, &certified, base.clone(), accept("list"));
+
+    // Assert: each record is the session's own once signed, the hold was in
+    // force and is released, and the acceptances make the version formal
+    // under a rule that keeps signed records only.
+    assert_eq!(with_hold.holds.len(), 1);
+    assert_eq!(with_hold.holds[0].id, hold.id().to_string());
+    assert_eq!(abstained.abstained, [hold.id().to_string()]);
+    assert_eq!(released.holds, Vec::new());
+    let own = |review: &inka_core::policy::review::PolicyReview, name: &str| {
+        (review.parts.iter())
+            .find(|part| part.part == name)
+            .and_then(|part| part.own)
+    };
+    assert_eq!(own(&own_abstain, "role:lead"), Some(Label::Abstain));
+    assert!(!own_abstain.formal);
+    assert!(accepted.proposal.formal, "{:?}", accepted.review);
+    assert!(
+        matches!(
+            again.response,
+            DecisionResponse::Refused {
+                comment_required: Some(true),
+                ..
+            }
+        ),
+        "{:?}",
+        again.response
+    );
+    assert_eq!(again.writes, Files::new());
+    // Every line of the store verifies: none is a draft.
+    let loaded = inka_core::records::load(&project.store(), Issuers::shipped())
+        .expect("the store loads and verifies");
+    let of_iwata: Vec<_> = (loaded.on_parts().iter())
+        .filter(|record| record.reviewer() == "iwata")
+        .collect();
+    assert_eq!(of_iwata.len(), 6);
+    assert!(of_iwata.iter().all(|record| record.signer().is_some()));
+}
+
+#[test]
+fn an_unsigned_acceptance_does_not_count_where_the_rule_keeps_signed_records() {
+    // Arrange: the same change, accepted by `iwata` without a signature.
+    let (project, base) = changed_under_signed_only();
+
+    // Act
+    for part in ["role:lead", "list"] {
+        let decided = decide(&project, "iwata", base.clone(), accept(part));
+        assert!(
+            matches!(decided.response, DecisionResponse::Recorded { .. }),
+            "{:?}",
+            decided.response
+        );
+        write_back(&project, &decided.writes);
+    }
+    let shown = data(page(&project, Some("iwata"), Some(&base)));
+
+    // Assert: what makes the signed acceptances count is the signature.
+    assert!(!shown.proposal.formal);
 }
 
 #[test]

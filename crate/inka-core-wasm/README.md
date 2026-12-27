@@ -49,8 +49,10 @@ sshsig(rawPublicKey, namespace, message, rawSignature); // that sshsig, base64, 
   `recordWithSignature`, and proves itself to the issuer through `signedData` and `sshsig`: the format of an sshsig
   and of a signed record lives in the core (`inka_core::identity::outside`), and what comes out is byte for byte what
   a key the core holds makes.
-- A record on a part of the policy is written unsigned, or not at all: under a certificate `decideOnPart` refuses
-  in the words of the core and writes nothing, and `policyPage` says so in `records_nothing`. The version replaced
+- A record on a part of the policy is drafted as a record on a node is: under a certificate `decideOnPart` hands
+  back the draft, its `sig` `-`, with the version of the policy it stores. The key on the device of `inka serve`
+  signs it (`POST /api/sign`); `recordToSign` and `recordWithSignature`, through which a key a browser keeps
+  signs, take a record on a node only. `policyPage` answers `records_nothing` as `null`. The version replaced
   is JSON text, `{"kind": "no_version"}` or `{"kind": "version", "version": "sha256:…"}`.
 - The queue choice is JSON text with the lists `state`, `tag` and `namespace` and the name `order`, spelled as
   `inka review --state`, `--tag`, `--namespace` and `--order` take them.
@@ -85,6 +87,8 @@ The vitest suites (`tests/`):
 - `outside.test.ts`: a key imported into Node's WebCrypto signs the drafts of the signing session, and the records
   `recordWithSignature` makes are those the native build writes with the key itself (`decide-keyed`), byte for byte;
   a signature by another key or over other bytes is refused; and the sshsig of a request to the issuer is built.
+  The draft of a record on a part of the policy is the native one, byte for byte, and is the record the session
+  holding the key writes but for its signature.
 
 That the unsigned record, signed with a device key, is the record that key writes — and that the record a session
 under a certificate alone writes, once the key fills `sig` in, is the record the device writes — is tested natively,

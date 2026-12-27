@@ -11,9 +11,12 @@
  * stated as the version replaced, which it sends back to the core.
  *
  * Nothing is recorded before the reviewer has confirmed the version the
- * records put forward, or stated another. A page that records nothing — a
- * read-only server, or a session whose records on parts cannot be signed —
- * shows everything and offers no operation.
+ * records put forward, or stated another. A page that records nothing on a
+ * part — a read-only server, or the application opened directly, which
+ * holds no record on a part to be sent — shows everything and offers no
+ * operation. Under `inka serve` a session records on a part whether it
+ * signs or not: the record of one that signs is signed by the server
+ * before it is written.
  *
  * Beside the review, the page of a server that records offers the conversion
  * of `inka policy accounts`: the names in the roles rewritten as accounts, by

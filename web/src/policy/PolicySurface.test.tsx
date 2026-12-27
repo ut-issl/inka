@@ -591,10 +591,101 @@ describe('PolicySurface', () => {
     expect(sent(fetcher)).toEqual([])
   })
 
-  test('says why a session that signs records nothing on a part, and offers no operation', async () => {
-    // Arrange: the core's sentence for a session under a certificate alone.
+  describe('in a session that signs', () => {
+    /** The session of a server on a device with a valid certificate. */
+    const signing: ReviewerSession = {
+      approver: 'iwata',
+      display_name: 'Iwata Satoru',
+      token: 'the-token',
+      certificate: 'ssh-ed25519-cert-v01@openssh.com AAAA',
+    }
+
+    test('offers every operation and records each label on a part and on a hold', async () => {
+      // Arrange: the core says of no session that it records nothing on a part.
+      const user = userEvent.setup()
+      const fetcher = server(changed())
+      const onReload = renderPage(signing)
+      await screen.findByText('parts that changed: 2')
+      expect(screen.queryByRole('status', { name: 'This session records nothing on a part' })).toBeNull()
+      await user.click(screen.getByRole('button', { name: 'Confirm' }))
+      const onRule = () => within(part('rule:accept'))
+      await onRule().findByRole('button', { name: 'Accept' })
+      const replaced = { kind: 'version', version: BASE }
+
+      // Act: an accept, a hold and an abstain on a part; an abstain and a release on a hold.
+      await user.click(onRule().getByRole('button', { name: 'Accept' }))
+      await screen.findByText(`Recorded accept of rule:accept * #power, replacing version ${BASE}.`)
+      await user.type(onRule().getByLabelText('Comment'), 'why the chief?')
+      await user.click(onRule().getByRole('button', { name: 'Place hold' }))
+      await screen.findByText(`Recorded hold of rule:accept * #power, replacing version ${BASE}.`)
+      await user.click(within(part('list')).getByRole('button', { name: 'Abstain' }))
+      await screen.findByText(`Recorded abstain of list, replacing version ${BASE}.`)
+      const held = () => within(screen.getByRole('group', { name: 'Hold on list' }))
+      await user.click(held().getByRole('button', { name: 'Abstain' }))
+      await screen.findByText(`Recorded abstain of sha256:0d (on list), replacing version ${BASE}.`)
+      await user.type(held().getByLabelText('Comment'), 'the rule is back')
+      await user.click(held().getByRole('button', { name: 'Release hold' }))
+      await screen.findByText(`Recorded release of sha256:0d (on list), replacing version ${BASE}.`)
+
+      // Assert: the five labels, each one decision, and the page read again after each.
+      expect(sent(fetcher)).toEqual([
+        { version: FILE, replaced, decision: { label: 'accept', part: 'rule:accept * #power', comment: null } },
+        { version: FILE, replaced, decision: { label: 'hold', part: 'rule:accept * #power', comment: 'why the chief?' } },
+        { version: FILE, replaced, decision: { label: 'abstain', part: 'list', hold: null, comment: null } },
+        { version: FILE, replaced, decision: { label: 'abstain', part: null, hold: 'sha256:0d', comment: null } },
+        { version: FILE, replaced, decision: { label: 'release', hold: 'sha256:0d', comment: 'the rule is back' } },
+      ])
+      expect(onReload).toHaveBeenCalledTimes(5)
+    })
+
+    test('says why when the server did not sign the record, and that nothing was recorded', async () => {
+      // Arrange: the signing refused for a certificate that expired, and a server that is gone.
+      const user = userEvent.setup()
+      const expired =
+        "the signed record does not verify: the record's timestamp 2026-12-27T09:00:00Z lies outside the certificate's validity, 1970-01-01T00:00:00Z to 2026-12-26T00:00:00Z"
+      const gone = 'could not reach the server: Failed to fetch'
+      server(changed(), [
+        { outcome: 'failed', message: expired },
+        { outcome: 'failed', message: gone },
+      ])
+      const onReload = renderPage(signing)
+      await user.click(await screen.findByRole('button', { name: 'Confirm' }))
+      const accept = () => within(part('list')).getByRole('button', { name: 'Accept' })
+      await within(part('list')).findByRole('button', { name: 'Accept' })
+
+      // Act and assert: the reason of the server, and the page is not read again for it.
+      await user.click(accept())
+      await screen.findByText(`Nothing was recorded: ${expired}`)
+      await user.click(accept())
+      await screen.findByText(`Nothing was recorded: ${gone}`)
+      expect(onReload).not.toHaveBeenCalled()
+      // The operation is still offered: the same decision can be taken again.
+      expect(accept()).toBeEnabled()
+    })
+
+    test('reads the project again when the write of the signed record met a project that changed', async () => {
+      // Arrange: the record was signed, and the write was answered with 409.
+      const user = userEvent.setup()
+      server(changed(), [{ outcome: 'changed' }])
+      const onReload = renderPage(signing)
+      await user.click(await screen.findByRole('button', { name: 'Confirm' }))
+
+      // Act
+      await user.click(await within(part('list')).findByRole('button', { name: 'Accept' }))
+
+      // Assert
+      await screen.findByText(
+        'The project has changed since the policy was shown, so nothing was recorded. What it says now is on screen.',
+      )
+      expect(onReload).toHaveBeenCalledTimes(1)
+      expect(screen.queryByText(/^Recorded /)).toBeNull()
+    })
+  })
+
+  test('says why a page that holds its work in the browser records nothing on a part, and offers no operation', async () => {
+    // Arrange: what the application opened directly says of its session.
     const sentence =
-      'a record on a part of the policy is written signed with the key on this device, or unsigned: this device holds a certificate alone, and a record on a part is not signed where its key is kept; nothing was written'
+      'a record on a part of the policy is not held in the browser to be sent: `inka review --policy` writes one; nothing was written'
     server(changed({ records_nothing: sentence }))
 
     // Act

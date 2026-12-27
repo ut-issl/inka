@@ -485,3 +485,57 @@ fn the_list_of_another_name_than_the_certificate_is_shown_and_writes_nothing() {
     assert_eq!(String::from_utf8(listed).expect("UTF-8"), unsigned);
     assert_eq!(files(), before);
 }
+
+#[test]
+fn a_device_whose_key_is_gone_records_on_a_part_as_on_a_node_unsigned_and_warned() {
+    // Arrange: the certificate of carol on a device, and no key beside it.
+    // The command line builds no draft for a key kept elsewhere: such a
+    // certificate cannot sign, on a part as on a node.
+    let dir = project();
+    let path = dir.path();
+    write(
+        path,
+        &FIRST.replace("role(lead)", "role(lead) or role(chief)"),
+    );
+    let config = common::valid_device("carol");
+    fs::remove_file(config.path().join("device_ed25519")).expect("the key file is removed");
+    let record = |args: &[&str]| {
+        let output = inka()
+            .env("INKA_CONFIG_DIR", config.path())
+            .args(["review", "--path"])
+            .arg(path)
+            .args(["--as", "carol"])
+            .args(args)
+            .output()
+            .expect("inka review runs");
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stderr).expect("UTF-8")
+    };
+
+    // Act: one record on a part, and one on a node.
+    let on_a_part = record(&["--policy", "rule:accept * #power", "--accept"]);
+    let part = last_record(path, "carol");
+    let on_a_node = record(&["leaf", "--accept"]);
+    let node = last_record(path, "carol");
+
+    // Assert: both are warned of in the same words and written unsigned;
+    // neither is a draft, and the store loads.
+    for said in [&on_a_part, &on_a_node] {
+        assert!(
+            said.contains("warning: the certificate on this device cannot sign: ")
+                && said.contains("records are written unsigned, under --as"),
+            "{said}"
+        );
+    }
+    assert_eq!(part["target"], "policy:rule:accept * #power");
+    assert_eq!(node["target"], "fiat:leaf");
+    for record in [&part, &node] {
+        assert!(record.get("sig").is_none_or(Value::is_null), "{record}");
+        assert!(record.get("cert").is_none_or(Value::is_null), "{record}");
+    }
+    inka_core::records::load(
+        &path.join("records"),
+        &inka_core::identity::test_issuer::issuers(),
+    )
+    .expect("the store loads");
+}

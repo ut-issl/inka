@@ -1006,11 +1006,24 @@ record can be written.
     out what such a key signs for a record, or for the sshsig of a request
     to the issuer, and wraps the 64 bytes of signature it gets back into the
     signed record or the sshsig: what the browser's key makes is byte for
-    byte what a key the core holds makes. A record on a part of
-    the policy is not signed this way: it is written signed with a key the
-    core holds, or unsigned. For a device that holds a certificate alone the
-    core refuses it before anything is written, since the draft would stay
-    in the store unsigned, and a store with such a line does not load.
+    byte what a key the core holds makes.
+  - A device that holds a certificate alone, its key being kept outside the
+    core, gets a draft from the core: the record with the `key_id` and the
+    `cert` its signature will carry and `-` in place of the signature. The
+    identifier of the draft is already that of the signed record. A record
+    on a node and a record on a part of the policy are drafted alike. A
+    draft does not verify, and a store with such a line does not load: the
+    core hands the draft back to its caller, and it is not written to the
+    project until the key has signed it where it is kept. Under
+    `inka serve` the key on the device signs the draft of either kind, and
+    a signed record on a part is written with the stored version of the
+    policy in one write (`web-ui.md`, Foundation, The policy page). A key
+    kept in a browser signs the draft of a record on a node and of no
+    record on a part: the Web UI opened directly records nothing on a
+    part. The command line holds no certificate alone: it signs with the
+    key on the device, and where the key cannot be used it warns and
+    records unsigned under `--as`, on a node and on a part alike
+    (`cli.md`, Signing).
   - The two builds are compared on each change: the native build writes what
     it computes from the fixtures, the Wasm build is handed the same files
     and requests and must answer the same bytes, and the golden vectors of

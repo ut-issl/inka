@@ -4,7 +4,7 @@ The Web UI of an inka argument: a review surface that walks the review queue one
 graph of the whole argument, and, for a project with a policy, a page where the parts of the policy are
 reviewed. Read-only unless `inka serve` was started with a reviewer; then the review
 surface, and the local view beside the graph, record decisions and write the defeaters raised in them, the
-policy page records on the parts of the policy for a session that records unsigned, and
+policy page records on the parts of the policy, signed by the server when the session signs, and
 those are the only things the Web UI can change.
 This bundle is the single implementation of the Web UI invariants in
 [`docs/design/web-ui.md`](../docs/en/design/web-ui.md) — behaviour described
@@ -210,6 +210,7 @@ overlap, a child is below its parent), never pixels.
 | A hold needs a reason; one decision is one append | `review/Steps.tsx` | `recording.spec.ts` |
 | Policy page: what `inka review --policy` shows and writes | `policy/PolicySurface.tsx` | `PolicySurface.test.tsx` |
 | A record on a part is written with its stored version | `model/project.ts` | `projectPolicy.test.ts`, `serve.rs` |
+| A signing session has a record on a part signed first | `model/project.ts` | `projectPolicy.test.ts`, `serve.rs` |
 | Deterministic identity and ordering | `inka-core` `wire.rs` | its Rust tests; `fixtures.test.ts` |
 | One card per node; a multi-parent node appears once | `graph/visibility.ts` | `visibility.test.ts`, `graph.spec.ts` |
 | Visible iff a root or a child of an expanded, visible node | `graph/visibility.ts` | `visibility.test.ts` |

@@ -67,11 +67,32 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
     on the device. A record is held to its form, not decided on: it is the session reviewer's, made in
     `inka serve`, stamped within five minutes of the server's clock, and unsigned or addressed to this key —
     written with its `key_id` and `cert` and `-` for `sig`, as the core in the page writes it for a session
-    that signs. A record on a node is signed; a record of another record version is refused
-    (`spec.md`, Records). A record on a part of the policy is refused: the core of a page drafts none
-    for a session that signs (`spec.md`, Front ends), so none is signed where the key is kept.
-    `` a record on a part of the policy is not signed here: a page writes one only for a session that records
-    unsigned, and `inka review --policy` writes one signed with the key on this device ``.
+    that signs. A record of another record version is refused (`spec.md`, Records). A record on a node and a
+    record on a part of the policy ([The policy page](#the-policy-page)) are signed alike, and the server
+    decides nothing about either. It does not look at the target, the hash or the version of the policy a
+    record names, and reads no file of the project to sign: the core in the page decided those from the
+    project, and the write holds the record to the project as it then is. The server signs what its
+    reviewer's page drafted, and refuses what is not that:
+    - the request passed the checks of the routes that write (below), and the server holds a key: a server
+      that records unsigned has no such route;
+    - the line reads as a record of this inka's record version, with every field such a record has and no
+      other;
+    - its `reviewer` is the session's reviewer, which is the one the certificate on the device names, its
+      `frontend` is `serve`, and its timestamp is within five minutes of the server's clock;
+    - a record on a part is the draft and nothing else: it carries the `key_id` and the `cert` of the device,
+      as texts, whole, and `-` for `sig`. Sent unsigned it is refused: `` a record on a part of the policy is
+      signed as the core of the page drafts it for this session: with the `key_id` and the `cert` of this
+      device, and `-` for `sig` ``. A record on a node may come unsigned too;
+    - a record with a signature in `sig`, or with the `key_id` or the `cert` of another key or another
+      certificate, is refused: `a record that is signed already, or addressed to another key, is not signed
+      again`;
+    - the signed record verifies before it is answered, as the store verifies it when it is read: under an
+      issuer key inka ships, for the reviewer its certificate names, at an instant inside the validity of
+      the certificate. A certificate that expired since the server started signs nothing:
+      `the signed record does not verify: …`.
+
+    The answer is `{"records": […]}`, the signed lines in the order sent. One line that is refused refuses
+    the whole request, with status 422 and `{"message": …}`: nothing is signed. The route writes nothing.
   - `POST /api/write`, on a recording server: what a decision wrote, with the state of the snapshot it was
     computed from, written in one step if that state still holds and with nothing written otherwise. Only
     what a decision writes is written:
@@ -86,9 +107,12 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
       When `inka.toml` cannot be read or does not parse, the whole write is
       refused: `inka.toml cannot be read: …`, or `inka.toml does not read: …`. Each refusal is answered
       with status 422 and writes nothing. A record on a part of the policy
-      ([The policy page](#the-policy-page)) is among the records of a session that records unsigned, held to
-      the same form: the session reviewer's, made in `inka serve`, stamped within five minutes and unsigned.
-      On a server that signs it is refused with the sentence of `POST /api/sign`;
+      ([The policy page](#the-policy-page)) is among these records and is held as a record on a node is:
+      the session reviewer's, made in `inka serve`, stamped within five minutes; unsigned on a server that
+      records unsigned, and on a server that signs, verifying under its certificate and signed with the key
+      on this device. A draft, whose `sig` is `-`, does not verify and is refused,
+      `a record does not verify: …`, as is a record another key signed: no line that would keep the store
+      from loading is written;
     - stored views, whole, each held to the hash its name is, as the core stores them; one that is there and
       is that view is kept as it is, and one that is there and is not is replaced only when the snapshot
       read its bytes;
@@ -643,7 +667,8 @@ the policy), in the same words, and writes the records it writes.
 - **The operations.** On a part: Accept, Place hold, which must say why, and Abstain. On a hold in force:
   Release hold, which must say why, and Abstain. Each is one record, made by the core through the function
   `inka review --policy` records through, with the `frontend` value of the page's records on nodes, and names
-  the version stated as replaced. The answer says what was recorded as the terminal does:
+  the version stated as replaced. Each is offered to a session that records unsigned and to one that signs
+  alike. The answer says what was recorded as the terminal does:
   `Recorded accept of role:lead, replacing version sha256:….` A further record of the reviewer on the same
   part must say why: the refusal of the core is shown by the part, and the same operation is taken once a
   comment is given. The comment of one record is not offered for the next.
@@ -695,16 +720,44 @@ the policy), in the same words, and writes the records it writes.
     `The policy file may have been changed. What it holds now is on screen: look at it before converting
     again.`, and reads the project again.
   - The conversion writes no record, so a session that signs is offered it too.
-- **A session that signs records nothing on a part.** The core of a page holds the certificate alone, and a
-  record on a part is not signed where the key is kept (`spec.md`, Front ends). The page shows everything,
-  says so in the sentence of the core, and offers no operation on a part or on a hold;
-  `inka review --policy` on the same device records signed. So a page records on a part only under
-  `inka serve --as <reviewer>` on a device without a valid certificate, unsigned.
+- **A session that signs.** Under `inka serve` on a device with a valid certificate, a record on a part goes
+  the way a record on a node goes (see [Foundation](#foundation)), for every label: an accept, a hold and an
+  abstain on a part, a release of a hold and an abstain on a hold.
+  - The core of the page holds the certificate alone. It drafts the record with the `key_id` and the `cert`
+    of the certificate and `-` in place of the signature, and hands it back with the version of the policy
+    to store. The identifier of the draft is already that of the signed record, so the answer names the
+    record, and a release names its hold, before anything is signed.
+  - The page sends the draft to `POST /api/sign`. The server signs it with the key on the device, holding it
+    to the session and to its form and to nothing of the policy.
+  - The page sends the signed record and the version to `POST /api/write`, in the one conditional write of a
+    record on a part, under the rules of that write unchanged: the version is the canonical form of the
+    policy the server reads, it is written before the record, and a version file that appeared after the
+    snapshot makes the write a change. The server verifies the record under the certificate of the device
+    before it writes it.
+  - A draft is never written. The rule that a certificate alone signs no record on a part
+    (`spec.md`, Front ends) is this: the draft is held in the page until the key has signed it, and the
+    write of a server that signs refuses a line that does not verify.
+  - The record counts as any signed record: a rule that keeps only signed records, `only: signed`, keeps it
+    once it is written. The rules are not asked about the draft: a record on a part is recorded whether or
+    not it will count (`cli.md`, One decision on a part), and the page reads the project again after the
+    write.
+  - When the signing is refused, nothing was written, and the page says
+    `Nothing was recorded:` with the reason of the server: a certificate that expired,
+    `the signed record does not verify: …`; a server that was started again, whose token the page does not
+    hold, `the server answered 403 to the signing`; a server that is gone, `could not reach the server: …`.
+    The operation stays offered. A certificate that has expired when the decision is made is refused by the
+    core in the page before anything is sent, `the certificate does not hold: …`.
+  - When the write is answered with 409, the signed record is not written and is dropped: the page says that
+    the project has changed and reads it again, as for a record on a node. A decision taken again is
+    drafted and signed again.
+  - Both requests state the version of inka of the core in `X-Inka-Core`, as every request that writes or
+    signs does.
 - **Read-only.** A server started without a reviewer shows everything above and offers no operation, and says
   so. The version to compare against can still be chosen, since that writes nothing. It does not offer the
   conversion of names to accounts, which writes the policy file, and has no route for it.
-- **Opened directly in a browser.** The page is shown and records nothing: the session signs, and the work
-  held in the browser holds judgements on nodes only. The conversion of names to accounts is not offered
+- **Opened directly in a browser.** The page is shown and records nothing on a part, and says so: the work
+  held in the browser holds judgements on nodes only, and the key a browser keeps signs a record on a node
+  and no record on a part (`spec.md`, Front ends). The conversion of names to accounts is not offered
   there yet: it is the server that writes the policy file, and the application opened directly has none
   (#469). A project computed with the core of a version of inka from before this page has no entry for it.
 

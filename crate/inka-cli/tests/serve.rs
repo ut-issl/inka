@@ -264,7 +264,15 @@ impl<'a> PageOf<'a> {
         let mut writes = writes.clone();
         if self.certificate.is_some() {
             for (path, content) in writes.clone() {
-                if !path.starts_with("records/") || path.starts_with("records/views/") {
+                // The record files, as the page has them signed: not the
+                // stored views, nor the version of the policy a record on a
+                // part stores.
+                let is_record_file = path.starts_with("records/")
+                    && !path.starts_with("records/views/")
+                    && std::path::Path::new(&path)
+                        .extension()
+                        .is_some_and(|extension| extension == "jsonl");
+                if !is_record_file {
                     continue;
                 }
                 let before = files.get(&path).cloned().unwrap_or_default();
@@ -365,6 +373,44 @@ impl<'a> PageOf<'a> {
             now(),
             inka_core::identity::Issuers::shipped(),
             self.device().as_ref(),
+        )
+        .expect("the files are inside the project");
+        let response = serde_json::to_value(&decided.response).expect("JSON");
+        if !decided.writes.is_empty() {
+            assert_eq!(self.write(&files, &state, &decided.writes), 200);
+        }
+        response
+    }
+
+    /// Makes the decision on a part of the policy `decision` is, on the
+    /// version in the file, replacing what `replaced` states, and has what
+    /// it wrote — the record, drafted for the key when the session signs,
+    /// and the version of the policy — signed and written; the response.
+    fn decide_on_part(&self, replaced: &Value, decision: &Value) -> Value {
+        let (files, state) = self.snapshot();
+        let page = serde_json::to_value(
+            inka_core::files::policy_page(
+                &files,
+                None,
+                inka_core::identity::Issuers::shipped(),
+                None,
+            )
+            .expect("the files are inside the project"),
+        )
+        .expect("JSON");
+        let request = serde_json::json!({
+            "version": page["proposal"]["version"],
+            "replaced": replaced,
+            "decision": decision,
+        });
+        let decided = inka_core::files::decide_on_part_in(
+            &files,
+            &self.approver,
+            serde_json::from_value(request).expect("a request"),
+            now(),
+            inka_core::identity::Issuers::shipped(),
+            self.device().as_ref(),
+            inka_core::record::node::Frontend::Serve,
         )
         .expect("the files are inside the project");
         let response = serde_json::to_value(&decided.response).expect("JSON");
@@ -1204,4 +1250,170 @@ fn a_page_whose_core_is_of_another_version_has_no_record_signed() {
     // The same records from the page of the server's own core are signed.
     let (code, answer) = server.send("POST", "/api/sign", Some(&page.token), Some(&body));
     assert_eq!(code, 200, "{answer}");
+}
+
+/// A project whose policy, formal as a first version, keeps only signed
+/// acceptances of its parts, and whose file holds a change of it: the role
+/// `lead` added, which changes the parts `role:lead` and `list`. With the
+/// version the change replaces.
+fn with_a_policy_changed_under_signed_only() -> (tempfile::TempDir, String) {
+    let policy = "role chief { iwata }\n\naccept policy {\n    require: role(chief)\n    \
+                  only: signed\n}\n";
+    let dir = tempfile::tempdir().expect("a temp dir creates");
+    std::fs::write(
+        dir.path().join("inka.toml"),
+        "[project]\nname = \"parts\"\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("the manifest writes");
+    std::fs::write(dir.path().join("project.inkapolicy"), policy).expect("the policy writes");
+    std::fs::create_dir(dir.path().join("argument")).expect("the directory creates");
+    std::fs::write(
+        dir.path().join("argument/arg.inka"),
+        "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
+         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
+    )
+    .expect("the argument writes");
+    common::found_policy(dir.path(), "founder");
+    let base = inka_core::argument::load_argument(dir.path())
+        .unwrap_or_else(|rejected| panic!("the project loads: {:?}", rejected.diagnostics))
+        .policy_canonical
+        .expect("a policy")
+        .version
+        .to_string();
+    std::fs::write(
+        dir.path().join("project.inkapolicy"),
+        policy.replace(
+            "role chief { iwata }\n",
+            "role chief { iwata }\nrole lead { alice }\n",
+        ),
+    )
+    .expect("the policy writes");
+    (dir, base)
+}
+
+/// What `inka eval` prints for the project at `dir`.
+fn eval(dir: &Path) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_inka"))
+        .env(
+            "INKA_CONFIG_DIR",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/no-device"),
+        )
+        .arg("eval")
+        .arg(dir)
+        .output()
+        .expect("inka eval runs");
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+/// Records each label on a part through `page`, replacing `base`: a hold,
+/// an abstain on it, its release, an abstain on a part, and an accept of
+/// each part that changed.
+fn record_each_label_on_a_part(page: &PageOf<'_>, base: &str) {
+    let replaced = serde_json::json!({"kind": "version", "version": base});
+    let record = |decision: Value| {
+        let response = page.decide_on_part(&replaced, &decision);
+        assert_eq!(response["outcome"], "recorded", "{decision}: {response}");
+        response["records"][0].as_str().expect("an id").to_owned()
+    };
+    let hold = record(serde_json::json!(
+        {"label": "hold", "part": "list", "comment": "is this every role?"}
+    ));
+    record(serde_json::json!(
+        {"label": "abstain", "hold": hold, "comment": "not mine to release"}
+    ));
+    record(serde_json::json!({"label": "release", "hold": hold, "comment": "it is"}));
+    record(serde_json::json!({"label": "abstain", "part": "role:lead", "comment": null}));
+    record(serde_json::json!({"label": "accept", "part": "role:lead", "comment": "read"}));
+    record(serde_json::json!({"label": "accept", "part": "list", "comment": "read"}));
+}
+
+#[test]
+fn a_signing_session_records_each_label_on_a_part_signed_with_its_stored_version() {
+    // Arrange: a change of a policy whose parts only signed records accept,
+    // served on a device with a valid certificate of the chief.
+    let (dir, base) = with_a_policy_changed_under_signed_only();
+    let config = valid_device("iwata");
+    let before = eval(dir.path());
+    let server = Server::start_configured(dir.path(), config.path(), &["--as", "iwata"]);
+    let page = PageOf::open(&server);
+    assert!(page.certificate.is_some(), "the session signs");
+
+    // Act: the page drafts each record with the certificate, has the server
+    // sign it, and writes it with the version of the policy.
+    record_each_label_on_a_part(&page, &base);
+    let after = eval(dir.path());
+
+    // Assert: every record is there with its label, signed by the device of
+    // iwata, and the store reads back with every line verified.
+    let loaded = inka_core::records::load(
+        &dir.path().join("records"),
+        &inka_core::identity::test_issuer::issuers(),
+    )
+    .expect("the store loads, every line verified");
+    let of_iwata: Vec<_> = (loaded.on_parts().iter())
+        .filter(|record| record.reviewer() == "iwata")
+        .collect();
+    let labels: Vec<_> = (of_iwata.iter())
+        .map(|record| (record.label().name(), record.part().to_string()))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            ("hold", "list".to_owned()),
+            ("abstain", "list".to_owned()),
+            ("release", "list".to_owned()),
+            ("abstain", "role:lead".to_owned()),
+            ("accept", "role:lead".to_owned()),
+            ("accept", "list".to_owned()),
+        ]
+    );
+    for record in &of_iwata {
+        assert_eq!(
+            record.signer().map(inka_core::identity::Signer::reviewer),
+            Some("iwata"),
+            "{record:?}"
+        );
+        assert_eq!(record.frontend(), inka_core::record::node::Frontend::Serve);
+        assert_eq!(record.policy_hash(), Some(base.as_str()));
+    }
+    let text = std::fs::read_to_string(dir.path().join("records/iwata.jsonl")).expect("the file");
+    assert!(!text.contains("\"sig\":\"-\""), "no draft is on the disk");
+    // The version in the file is stored beside the records.
+    let version = inka_core::argument::load_argument(dir.path())
+        .unwrap_or_else(|rejected| panic!("the project loads: {:?}", rejected.diagnostics))
+        .policy_canonical
+        .expect("a policy")
+        .version
+        .to_string();
+    let stored = dir.path().join(format!(
+        "records/policies/{}.inkapolicy",
+        version.trim_start_matches("sha256:")
+    ));
+    assert!(stored.is_file(), "{}", stored.display());
+    // `inka eval` counts the signed acceptances under `only: signed`: the
+    // version in the file was not accepted before, and is now.
+    assert!(before.contains("the policy is not accepted"), "{before}");
+    assert!(!after.contains("the policy is not accepted"), "{after}");
+}
+
+#[test]
+fn the_same_records_on_a_part_written_unsigned_do_not_count_where_signed_ones_are_asked_for() {
+    // Arrange: the same project, served on a device without a certificate.
+    let (dir, base) = with_a_policy_changed_under_signed_only();
+    let server = Server::start_with(dir.path(), &["--as", "iwata"]);
+    let page = PageOf::open(&server);
+    assert!(page.certificate.is_none(), "the session records unsigned");
+
+    // Act
+    record_each_label_on_a_part(&page, &base);
+    let after = eval(dir.path());
+
+    // Assert: what made the acceptances of the signing session count is
+    // their signature.
+    assert!(after.contains("the policy is not accepted"), "{after}");
 }

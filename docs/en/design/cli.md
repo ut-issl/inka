@@ -1088,7 +1088,12 @@ A part with the flag of a decision records that one decision and exits. Its `fro
   whether or not it will count: which acceptances make a version formal is read by the evaluation.
 - A hold on a part of a formal version can be placed, and leaves that version formal
   ([A policy that is not accepted](#a-policy-that-is-not-accepted)).
-- A device that holds a certificate alone records nothing on a part, and the refusal says so.
+- The record is signed with the key on the device when its certificate is valid, and is unsigned otherwise,
+  as a record on a node is ([Signing](#signing)). The command line drafts no record for a key kept elsewhere: a
+  certificate whose key is not on the device, or cannot be read, cannot sign, which is warned of, and the
+  record on a part is written unsigned under `--as`, as a record on a node is. A draft, with `-` in place of
+  its signature, is made only for the page of `inka serve` on a device with a valid certificate, where the key
+  on the device signs it before it is written (`web-ui.md`, The policy page).
 
 ### The session
 

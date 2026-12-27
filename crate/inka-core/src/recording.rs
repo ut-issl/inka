@@ -1860,6 +1860,18 @@ pub enum Replaced {
 /// the version in the file first when it is not stored, which is how a
 /// record that a failed write left without its version gets it back.
 ///
+/// The record is signed with the reviewer's device, as a record on a node
+/// is. A device that holds its certificate alone
+/// ([`crate::identity::Device::certified`]) gives a draft, as it does of a
+/// record on a node: the record with the `key_id` and the `cert` its
+/// signature will carry and [`crate::identity::UNSIGNED_SIG`] in place of
+/// the signature, written through `reviewer.storage` beside the version.
+/// A draft does not verify, and a store with one does not load: whoever
+/// holds such a device hands the core a storage that is not the project —
+/// a page hands it the files in memory — has the key sign the draft where
+/// it is kept, and writes the signed record and the version to the project
+/// in one write. No draft is written to a project.
+///
 /// The version the record replaces, which it names as its `policy_hash`,
 /// is the one `replaced` states, held to being formal; once the version in
 /// the file is formal, it is that version itself ([`Replaced`]). A release
@@ -1878,8 +1890,6 @@ pub enum Replaced {
 /// Returns [`DecideError::NoPolicy`] in a project without a
 /// policy, [`DecideError::UnknownPart`] when the policy has no such part,
 /// [`DecideError::AmbiguousPart`] when it has more than one of that name,
-/// [`DecideError::PartUnderCertificateAlone`] when the reviewer's device
-/// holds a certificate alone, which signs no record on a part,
 /// [`DecideError::ReplacedVersionNotFormal`] when the version stated as
 /// replaced is not formal, [`DecideError::Refused`] with the rule that
 /// refuses the operation, and [`DecideError::Store`] when the records
@@ -1891,14 +1901,6 @@ pub fn apply_on_part<S: Storage>(
     timestamp: Timestamp,
 ) -> Result<PartRecord, DecideError> {
     let policy = reviewer.policy_canonical.ok_or(DecideError::NoPolicy)?;
-    // Before anything is read or written. A device that holds a certificate
-    // alone gives a draft, which the key signs where it is kept: a page has
-    // the records on nodes signed so, and no front end a record on a part.
-    // Written here, the draft would stay as it is, and a store with one
-    // line that does not verify does not load.
-    if reviewer.device.is_some_and(|device| !device.signs()) {
-        return Err(DecideError::PartUnderCertificateAlone);
-    }
     let store = reviewer.records_dir;
     // As in `apply`: the store is read into the state, which is then held.
     records::load_to_record_with(store, reviewer.storage, reviewer.issuers)?;
