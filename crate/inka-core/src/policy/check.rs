@@ -104,6 +104,18 @@ pub fn check<D>(
     checker.found
 }
 
+/// What the rule a requirement is written in is on: what its predicates
+/// may ask.
+#[derive(Clone, Copy)]
+struct On {
+    label: Label,
+    /// A rule on the parts of the policy.
+    policy: bool,
+    /// A rule on the policy that selects the part `current` and no other:
+    /// `accept policy current`.
+    current_alone: bool,
+}
+
 struct Checker<'a, D> {
     /// Each role by name, the first declaration of a name.
     roles: HashMap<&'a str, &'a Role>,
@@ -274,7 +286,14 @@ impl<'a, D> Checker<'a, D> {
                 require.span,
                 "a `hold` rule has no `require:`: it filters the holds with `only:`".to_owned(),
             ),
-            (Some(require), _) => self.expr(&require.value, label, on_policy),
+            (Some(require), _) => {
+                let on = On {
+                    label,
+                    policy: on_policy,
+                    current_alone: matches!(rule.target.value, Target::Policy(Some(Part::Current))),
+                };
+                self.expr(&require.value, on);
+            }
             (None, Label::Hold) => {}
             (None, _) => self.error(
                 heading_span(rule),
@@ -298,11 +317,16 @@ impl<'a, D> Checker<'a, D> {
         }
     }
 
-    fn expr(&mut self, expr: &'a Expr, label: Label, on_policy: bool) {
+    fn expr(&mut self, expr: &'a Expr, on: On) {
+        let On {
+            label,
+            policy: on_policy,
+            current_alone,
+        } = on;
         let atom = match expr {
             Expr::Or(operands) | Expr::And(operands) => {
                 for operand in operands {
-                    self.expr(operand, label, on_policy);
+                    self.expr(operand, on);
                 }
                 return;
             }
@@ -329,6 +353,19 @@ impl<'a, D> Checker<'a, D> {
                     format!(
                         "a rule on the policy cannot ask for `{written}`: a part of the policy \
                          carries no tag"
+                    ),
+                );
+            }
+            // Asked of the part `current` and of nothing else: the rule
+            // selects that part alone, so that what it asks is read from
+            // its heading.
+            Atom::EvalClean if !current_alone => {
+                self.error(
+                    span,
+                    format!(
+                        "only a rule on the part `current` of the policy (`accept policy \
+                         current`) can ask for `{written}`: it asks that the evaluation passed \
+                         when the acceptance of a new `current` was recorded"
                     ),
                 );
             }
@@ -373,7 +410,7 @@ impl<'a, D> Checker<'a, D> {
                 }
             }
             Atom::Including(member) => self.member(&member.value, member.span),
-            Atom::Any(_) | Atom::Holder | Atom::Forbidden => {}
+            Atom::Any(_) | Atom::Holder | Atom::Forbidden | Atom::EvalClean => {}
         }
     }
 
@@ -807,7 +844,9 @@ impl<'a, D> Checker<'a, D> {
     ///
     /// `any(n)` and `holder` can always be met, since anyone may log in and
     /// record, and so can `including(a)` unless `a` is left out; `forbidden`
-    /// never, unless the reading takes it as met. `role(r, n)` can be met
+    /// never, unless the reading takes it as met. `eval-clean` can be met:
+    /// the argument can be brought to pass the evaluation, so it leaves the
+    /// part `current` changeable. `role(r, n)` can be met
     /// when the role can be held by `n` reviewers, told apart as the counting
     /// tells them apart: a member named by `id(...)` is one reviewer, and a
     /// member named by name is matched by any record with that name, signed
@@ -891,7 +930,7 @@ impl<'a, D> Checker<'a, D> {
                     )
                 })
             }
-            Atom::Any(_) | Atom::Holder => None,
+            Atom::Any(_) | Atom::Holder | Atom::EvalClean => None,
         }
     }
 }
@@ -1375,6 +1414,70 @@ accept policy rule #power { require: role(chief) }
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn eval_clean_is_asked_by_a_rule_on_the_part_current_alone() {
+        // Arrange, Act: the rule on `current`, with and without `or`; then
+        // each rule that cannot ask it — on nodes, on holds, on every part
+        // of the policy, and on another part.
+        let asked = check_rules(
+            "accept policy current { require: eval-clean and (role(chief) or any(2)) }\n",
+        );
+        let elsewhere = check_rules(
+            "accept fiat * { require: eval-clean }\n\
+             resolved * { require: any(1) or eval-clean }\n\
+             release * { require: holder and eval-clean }\n\
+             accept policy phases { require: eval-clean }\n\
+             accept policy rule { require: role(chief) and eval-clean }\n",
+        );
+        let every_part = check_policy(
+            "role chief { dave }\naccept * { require: role(chief) }\n\
+             accept policy { require: eval-clean and role(chief) }\n",
+        );
+
+        // Assert: an error at the predicate, wherever it stands in the
+        // requirement.
+        let refused = || {
+            error(
+                "only a rule on the part `current` of the policy (`accept policy current`) can \
+                 ask for `eval-clean`: it asks that the evaluation passed when the acceptance \
+                 of a new `current` was recorded",
+                "eval-clean",
+            )
+        };
+        assert_eq!(asked, []);
+        assert_eq!(
+            elsewhere,
+            [refused(), refused(), refused(), refused(), refused()]
+        );
+        assert_eq!(every_part, [refused()]);
+    }
+
+    #[test]
+    fn eval_clean_can_be_met_so_it_locks_no_part_and_hangs_on_no_one() {
+        // Arrange: the chief is alone, and the rule on `current` asks for
+        // a clean evaluation beside them, or for one alone.
+        let with_the_chief = "role chief { dave }\naccept * { require: role(chief) }\n\
+             phases { draft, pdr }\ncurrent draft\n\
+             accept policy current { require: eval-clean and role(chief) }\n";
+        let alone = with_the_chief.replace("eval-clean and role(chief)", "eval-clean");
+
+        // Act
+        let plain = check_policy(with_the_chief);
+        let single_points = check_policy_with(with_the_chief, true);
+        let alone = check_policy_with(&alone, true);
+
+        // Assert: `eval-clean` is read as one that can be met, so the part
+        // is not one no later version could change; with the option the
+        // rule hangs on the chief for `role(chief)`, and on no one for
+        // `eval-clean`.
+        assert_eq!(plain, []);
+        assert_eq!(
+            single_points,
+            [hangs("accept policy current", "dave", "`current`")]
+        );
+        assert_eq!(alone, []);
     }
 
     #[test]

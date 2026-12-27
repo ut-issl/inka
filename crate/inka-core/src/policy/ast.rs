@@ -193,6 +193,9 @@ pub enum Atom {
     Owner(Owner),
     Holder,
     Forbidden,
+    /// `eval-clean`: the evaluation passed when the acceptance of the part
+    /// `current` was recorded (`policy-language.md` → `eval-clean`).
+    EvalClean,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

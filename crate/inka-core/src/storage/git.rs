@@ -27,7 +27,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::thread;
 
-use super::{AddedLine, Committed, Ends, Parent, RangeError, Step, Unread};
+use super::{AddedLine, Committed, Ends, Parent, RangeError, Step, Tree, Unread};
 
 /// The variables that select a repository, or a part of one, whatever
 /// directory git runs in: those `git rev-parse --local-env-vars` lists, but
@@ -112,6 +112,49 @@ pub(super) fn files_at(
         }
     }
     Ok(files)
+}
+
+/// What `commit` holds at or under each of `paths`, paths inside the
+/// project at `project`: what [`super::ReadText::tree_at`] returns for a
+/// working tree.
+pub(super) fn tree_at(project: &Path, paths: &[&Path], commit: &str) -> Result<Tree, Unread> {
+    let place = Place::of(project, paths)?;
+    // What follows `--end-of-options` is a revision, whatever it starts
+    // with.
+    let named = format!("{commit}^{{commit}}");
+    let resolved = place.git(&[
+        OsStr::new("rev-parse"),
+        OsStr::new("--verify"),
+        OsStr::new("--quiet"),
+        OsStr::new("--end-of-options"),
+        OsStr::new(&named),
+    ])?;
+    if !resolved.status.success() {
+        return Err(Unread::Earlier);
+    }
+    let commit = text(&resolved.stdout);
+    let listed = place.listed(&commit).map_err(|error| match error {
+        Unread::Parent => Unread::Earlier,
+        other => other,
+    })?;
+    let blobs: BTreeSet<&str> = listed.files.values().map(String::as_str).collect();
+    let contents = place.contents(&blobs)?;
+    let mut files = BTreeMap::new();
+    for (path, blob) in &listed.files {
+        // A file that is listed and not in the repository, as in a partial
+        // clone, is not one the commit does not hold.
+        match contents.get(blob.as_str()) {
+            Some(Some(content)) => {
+                files.insert(path.clone(), content.clone());
+            }
+            _ => return Err(Unread::Earlier),
+        }
+    }
+    Ok(Tree {
+        files,
+        links: listed.links,
+        submodules: listed.submodules,
+    })
 }
 
 /// The commits after `since` up to `HEAD` that change something at or under

@@ -795,8 +795,10 @@ argument is not established, whatever its nodes say.
 - The report follows the count, before the blame. Its first line names the version in the file. Then, for each
   version that an acceptance of one of its parts names as the one it replaces, the parts whose acceptances are
   missing, each with the `accept policy` rules of that version its acceptances do not meet, or `no acceptance`
-  when no rule is on the part and no one has accepted it. A first version and a restart replace none, and are
-  listed `under no policy`. The holds in force on its parts come last.
+  when no rule is on the part and no one has accepted it. Where one of those rules asks `eval-clean` and no
+  acceptance it counts is recorded, the line of `current` goes on: `` …; `eval-clean` is not met: no acceptance
+  of it is recorded yet, and one is recorded only while the evaluation passes ``. A first version and a
+  restart replace none, and are listed `under no policy`. The holds in force on its parts come last.
 
   ```text
   established 4/4
@@ -859,6 +861,7 @@ argument is not established, whatever its nodes say.
 | `missing` | In an entry of `replacing`, each part that lacks acceptances: `{"part", "rules"}`; empty if not `formal` |
 | `part` | The part, as a record names it: `role:<name>`, `phases`, `current`, `list` or `rule:<heading>` |
 | `rules` | The headings of the rules not met; empty when one acceptance from anyone is missing |
+| `eval_clean` | `true` when a rule not met asks `eval-clean` and no acceptance it counts is recorded; else left out |
 | `holds` | Each hold in force on a part: `{"id", "part", "by", "comment"}`; `kept_out_by` gives its holds so too |
 
 - The LSP server says it in one lens on the first line of every file of the argument, above the verdicts
@@ -984,8 +987,10 @@ holds in force on parts: 1
   changes the `list`.
 - The header of a part says `acceptances missing` or `no acceptance missing`. What is missing is said under it in
   the words of `inka eval`: the `accept policy` rules of the version replaced its acceptances do not meet, or
-  `no acceptance`. `your last judgement on it:` gives the reviewer's own last accept, hold or abstain on the part
-  as it reads now that names the version replaced, when there is one.
+  `no acceptance`. Where one of those rules asks `eval-clean` of `current` and no acceptance it counts is
+  recorded, the line goes on: `` …; `eval-clean` is not met: no acceptance of it is recorded yet, and one is
+  recorded only while the evaluation passes ``. `your last judgement on it:` gives the reviewer's own last
+  accept, hold or abstain on the part as it reads now that names the version replaced, when there is one.
 - The difference of the canonical forms follows, line by line: a line that is gone under `-`, a new one under
   `+`, and one that stayed under neither. An added part is all `+`.
 - For a rule, a line says how many nodes it selects and of how many the requirement changes
@@ -1089,6 +1094,14 @@ A part with the flag of a decision records that one decision and exits. Its `fro
 - The rules are those of every record (`spec.md`, Recording): `--hold` and `--release` without `--comment` are
   refused, and so is a further record of the reviewer on the same part as it reads now. An acceptance is recorded
   whether or not it will count: which acceptances make a version formal is read by the evaluation.
+- An acceptance of `current` is refused while the evaluation fails, where a rule of the version replaced asks
+  `eval-clean` of it (`policy-language.md`, `eval-clean`). The argument is evaluated as it stands, under the
+  version replaced. Nothing is written, and the command exits with 1. The refusal names that version and gives
+  what is not established, in the lines of `inka eval` joined into one:
+  `` error: the acceptance of `current` is not recorded: a rule of the version sha256:…, which it replaces,
+  asks for a clean evaluation (`eval-clean`), and the evaluation under that version does not pass: established
+  1/2; blame: fiat:cell: no acceptance covers the current content ``. Once `inka eval` would pass under that
+  version, the same command records the acceptance. A hold or an abstain on `current` is recorded either way.
 - A hold on a part of a formal version can be placed, and leaves that version formal
   ([A policy that is not accepted](#a-policy-that-is-not-accepted)).
 - The record is signed with the key on the device when its certificate is valid, and is unsigned otherwise,
@@ -1317,6 +1330,33 @@ commit of HEAD has under `records/` must still be in HEAD, and what HEAD has mus
     accepts. The commit must be replaced in the history that is checked: the branch is rebuilt so that the
     step is made on the version in force, and the range is checked again. `inka eval` without `--since`
     checks HEAD alone against its parents, and no longer reports the step once a later commit is at HEAD.
+- Another is an acceptance of the part `current` that HEAD adds, where a rule of the version it names asks
+  `eval-clean` and HEAD does not pass the evaluation under that version (`policy-language.md`, `eval-clean`).
+  The recording refuses such an acceptance, so this one was written by hand or by a tool that did not
+  evaluate. What is evaluated is the commit, not the working tree: its argument, its values, its evidence and
+  its records.
+  - ``error: records/carol.jsonl: line 1, which HEAD adds, is an acceptance of the part `current` of the
+    policy under a version whose rule asks for a clean evaluation (`eval-clean`), and the argument of HEAD does
+    not pass the evaluation under that version (established 0/3): such an acceptance is recorded only while
+    the evaluation passes``. Under `--since` the commit is named by its id: `line 1, which commit 3c4d5e6 adds`,
+    `the argument of commit 3c4d5e6`. What is in brackets is the count `inka eval` would print for that
+    commit under that version, followed, when either is so, by how many holds fail the overall result
+    (`established 2/2; 1 hold fails the overall result`) and by `that version is not formal`; or the reason
+    the evaluation could not run.
+  - An acceptance a parent of HEAD holds already, written again on a line of its own, is not evaluated
+    again. The commit is evaluated by the inka that runs, whichever `inka-version` its manifest names.
+  - It fails the step that adds it and no step after it. Once the acceptance is in a parent of HEAD, the
+    evaluation counts it as it is recorded.
+  - When the commit cannot be evaluated, the acceptance is not held to it, and one line says so with the
+    reason: a `warning:` of `inka eval`, after which the evaluation goes on, and an `error:` under `--since`.
+    ``warning: records/carol.jsonl: line 1, which HEAD adds, is an acceptance of the part `current` of the
+    policy under a version whose rule asks for a clean evaluation (`eval-clean`), and HEAD cannot be evaluated
+    (what it holds does not load as a project: cannot read test evidence file `evidence.json`: no such file),
+    so the acceptance was not checked against the history``. The reasons are a reading of the history that
+    fails; a values or evidence file the manifest names by a path that is absolute or has a `..`; a symbolic
+    link or a submodule where the argument, a values file or an evidence file goes; and files that do not
+    load as a project, as when the commit does not hold an evidence file the manifest names. The working tree
+    is not read in the place of the commit.
 - Another is a hold on a part of the policy that names no version, or one that is not formal, added while a
   formal version has a part of that name. `inka review --policy <part> --hold` names a version wherever a
   formal version has the part, with one exception: with `--replaces none` while a version is formal, the

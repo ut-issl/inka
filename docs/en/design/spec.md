@@ -287,7 +287,10 @@ bind actuator_authority_ok {
   [Evaluation semantics](#evaluation-semantics)); a path is read from a
   commit with everything under it, and one file of it that the repository
   lacks fails the reading. `[values] files` and `[evidence] files` are not
-  held so: no commit is asked for them.
+  held so. A commit is asked for them by one check only, that of an
+  acceptance held to `eval-clean`, which reports its step as not checked
+  when one of them is not read from the commit (see
+  [Evaluation semantics](#evaluation-semantics)).
 - The phases are declared in the policy (`phases` and `current`), and a
   project without `[policy]` has none. A policy is not formal until its parts
   are accepted with `inka review --policy`, and the argument is not
@@ -852,6 +855,30 @@ UI alike.
   as not registered.
 - A node can be judged from its own local view while its supporters and
   defeaters are still unestablished.
+- An accept of the part `current` of the policy is held to `eval-clean`
+  (see [Policy language](policy-language.md), `eval-clean`). Where the
+  version it names as replaced has a rule on `current` that asks
+  `eval-clean`, the accept is recorded only while the evaluation passes
+  under that version: the argument as it stands, read through the storage
+  the record is written through, with the records of the store, evaluated
+  with that version — its rules, its `current` phase, the roles the records
+  give — in the place of the policy in the file. The text of that version
+  is the policy in the file when the accept names that one, whether or not
+  its copy is stored, so that a record left without its stored version
+  ([Records](#records)) does not let an accept past the evaluation; any
+  other version named is formal, and so stored. The evaluation passes when
+  every node is in a good state, no hold fails the overall result, and that
+  version is formal. Otherwise the accept is refused and nothing is
+  written: the refusal names the version, says that its rule asks for a
+  clean evaluation, and gives what is not established in the lines of
+  `inka eval` — the count, the blame, the holds that fail the overall
+  result — or the reason the argument does not load or evaluate. The write
+  is conditional on the argument that was evaluated, as on the records. A
+  hold, an abstain and a release on `current`, and a record on any other
+  part, are not held to it; neither is an accept that names no version, or
+  a version whose rules do not ask it. The evaluation of the argument does
+  not make this evaluation again: an accept that is recorded counts as
+  recorded.
 
 ## Identity
 
@@ -1311,12 +1338,15 @@ record can be written.
     working tree is not held to them: a line that is in no commit is not
     checked. A line is added by a commit when no parent of the commit has
     it, so a line a merge takes from one of its parents is checked in the
-    step that wrote it. Seven things stop the evaluation: an added record on
+    step that wrote it. Eight things stop the evaluation: an added record on
     a node that names a version that has been replaced both in the commit
     and in the parent; an added record on a part of the policy that names a
     version that has been replaced in the parent; an added hold on a part
     of the policy that names no version, or one that is not formal, while
-    a formal version has a part of that name; a policy that is formal in
+    a formal version has a part of that name; an added acceptance of the
+    part `current` that names a version whose rule on `current` asks
+    `eval-clean`, while the commit does not pass the evaluation under that
+    version; a policy that is formal in
     the commit, where the parent has a formal version, and that is not
     formal in the parent and rests on no version that is, which is a
     restart; a policy that is formal in the commit and has been replaced in
@@ -1326,8 +1356,9 @@ record can be written.
     the one in force; and a commit without a
     policy, because it has no manifest or its manifest names none, where
     the parent has a policy and a formal version. A record is named by the path,
-    the number of the line and the commit, and a hold with its part as
-    well; a restart, a version put back
+    the number of the line and the commit, a hold with its part as
+    well, and an acceptance of `current` with what the evaluation of the
+    commit says first; a restart, a version put back
     and a policy that does not continue by the policy file and the commit;
     and a removed policy by `inka.toml`
     and the commit. Each fails the step that makes it and no step after it.
@@ -1396,6 +1427,37 @@ record can be written.
       that a parent has already is not looked at again, also when the
       commit has its line once more: the same record written again is no
       hold the commit adds.
+    - An acceptance of `current` a commit adds. It fails when it names a
+      version, stored in the commit, whose rule on the part `current` asks
+      `eval-clean`, and the commit does not pass the evaluation under that
+      version (see [Policy language](policy-language.md), `eval-clean`).
+      The evaluation of the argument counts such an acceptance as it is
+      recorded, so the step that adds one is where it is verified. What is
+      evaluated is the commit that adds the line: its argument under
+      `argument/`, the values and evidence files its manifest names, its
+      records and its stored versions, with the version the acceptance
+      names — its rules, its `current` phase — in the place of the policy
+      file of the commit. Nothing of the working tree and nothing of a
+      parent is evaluated. The commit passes as the recording has it: every
+      node in a good state, no hold failing the overall result, and the
+      version named formal in the commit. The records of the commit are all
+      read, the acceptance itself and those written after it among them, so
+      a record that names the proposed version holds the roles of that
+      version once the commit makes it formal; the recording evaluated
+      without them. An acceptance that names no version, a version the
+      commit does not store or that does not read as a policy, or a version
+      whose rules do not ask `eval-clean` is not evaluated. The version in
+      the policy file of the commit is read from that file, whether the
+      commit stores a copy of it or not. Neither is an acceptance a parent
+      has already, by the identity of the record: written again on a line
+      of its own it is the same record, and a record an earlier commit
+      added is trusted as every earlier commit is, since the step that
+      added it is where it was checked. The commit is evaluated by the inka
+      that runs: the `inka-version` its manifest names is not held against
+      it, here as in the rest of the check. A failure is reported with the
+      count of the nodes that are established, with how many holds fail the
+      overall result and that the version is not formal when either is so,
+      or with the reason the evaluation could not run.
     - A merge. A line a merge adds fails when the version it names has been
       replaced in the merge and in any one parent, or, on a part, in any one
       parent. The first parent alone says which version is in force: the
@@ -1492,11 +1554,25 @@ record can be written.
         and verifies both times counts once. A stored version that hashes
         to its name and does not parse is passed over, as the evaluation
         passes over it.
+      - For a commit that adds an acceptance held to `eval-clean`, and for
+        no other state: the directory `argument/` and the values and
+        evidence files the manifest of the commit names, in a reading of
+        that commit alone, named by its full id. They are not read when
+        that reading fails, as for a file that is not in the repository;
+        when the manifest names one of the files by a path that is absolute
+        or has a `..`, which no commit is asked for; when the commit holds
+        a symbolic link or a submodule where one of them goes; or when what
+        the commit holds does not load as a project — an evidence file the
+        commit does not hold, an argument that does not parse or does not
+        form a graph. The
+        acceptance is then reported as not checked, with its line and the
+        reason, and nothing else of the step depends on it.
 
       A step with a state that is not read is reported once for each thing
       that is not read, with the commit: the manifest or the policy file
       with `inka.toml`, the record lines with `records/`, the stored
-      versions with `records/policies/`. When it is the commit of the
+      versions with `records/policies/`; and an acceptance that was not
+      held to `eval-clean` with its record file and its line. When it is the commit of the
       step, nothing else is said of its versions. When it is a parent, the
       step is still held to the parents that are read, as far as they
       establish something by themselves (A parent that is not read,
@@ -1519,7 +1595,8 @@ record can be written.
         parent that has it is read, and it is reported whatever the other
         parents are. A hold that names no formal version is of this kind:
         the commit, or a parent that is read, has a formal version with the
-        part.
+        part. So is an acceptance of `current` that does not pass the
+        evaluation, which the commit establishes by itself.
       - The first parent: a policy that does not continue from the one in
         force. It is reported when the first parent is read.
       - Every parent: a restart, which says that no parent has a formal

@@ -120,6 +120,7 @@ fn unmet(part: &str, rules: &[&str]) -> MissingPart {
     MissingPart {
         part: part.to_owned(),
         rules: rules.iter().map(|rule| (*rule).to_owned()).collect(),
+        eval_clean: false,
     }
 }
 

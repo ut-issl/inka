@@ -151,10 +151,16 @@ pub fn of_change(
 
 /// The version stored under `hash` in `records`, parsed; `None` when it is
 /// not stored or does not parse.
-pub(super) fn stored(records: &Records, hash: ViewHash) -> Option<Policy> {
+pub(crate) fn stored(records: &Records, hash: ViewHash) -> Option<Policy> {
     let (_, text) = records.versions().iter().find(|(name, _)| *name == hash)?;
+    read(hash, text)
+}
+
+/// The version `hash`, whose canonical text is `text`, parsed; `None` when
+/// the text does not parse.
+pub(crate) fn read(hash: ViewHash, text: &str) -> Option<Policy> {
     let mut map = SourceMap::new();
-    let file = map.add_file(format!("{hash}.inkapolicy").into(), text.clone());
+    let file = map.add_file(format!("{hash}.inkapolicy").into(), text.to_owned());
     let parse = super::parse(file, text);
     parse.errors.is_empty().then_some(parse.policy)
 }

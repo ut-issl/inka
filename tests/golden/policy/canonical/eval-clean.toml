@@ -1,0 +1,89 @@
+# `eval-clean`, the predicate of a rule on the part `current`: it is written as one word, and sorted among the
+# operands of `and` by its text, before `role(chief, 1)`.
+
+policy = """
+accept policy current{require:role(chief) and eval-clean}
+accept policy { require: role(chief) or (role(safety,2) and any(3)) }
+current   pdr
+phases{draft,pdr,cdr}
+role safety { erin, frank }
+role chief { dave }
+"""
+
+canonical = """
+role chief { dave }
+
+role safety { erin, frank }
+
+phases { draft, pdr, cdr }
+
+current pdr
+
+accept policy current {
+    require: eval-clean and role(chief, 1)
+}
+
+accept policy {
+    require: any(3) and role(safety, 2) or role(chief, 1)
+}
+"""
+
+version = "sha256:510195ec43952c789670bda1927ee92f0d869c8dc107523bd5b6063509cb8668"
+
+[[parts]]
+name = "role:chief"
+text = """
+role chief { dave }
+"""
+hash = "sha256:ef44f93219051f14179cd71c8c500a93c1bafe0204aeb83e292d36625d6c0b37"
+
+[[parts]]
+name = "role:safety"
+text = """
+role safety { erin, frank }
+"""
+hash = "sha256:371cd1882d472640915781fdcee8821418299154a8f11192c9b4f28650ab6bd1"
+
+[[parts]]
+name = "phases"
+text = """
+phases { draft, pdr, cdr }
+"""
+hash = "sha256:6369e1fad304e895541d31bc6577d4caf394ab74c635f8ee1adac547cd35f711"
+
+[[parts]]
+name = "current"
+text = """
+current pdr
+"""
+hash = "sha256:66f91af2fe498876df5c53ff03a4ce47911d924b703117eb47f151db020745dd"
+
+[[parts]]
+name = "rule:accept policy current"
+text = """
+accept policy current {
+    require: eval-clean and role(chief, 1)
+}
+"""
+hash = "sha256:ac4e8de84905f66880d633fea7adc5e6d15e2f8fbcd928d749dc57f5a1b50078"
+
+[[parts]]
+name = "rule:accept policy"
+text = """
+accept policy {
+    require: any(3) and role(safety, 2) or role(chief, 1)
+}
+"""
+hash = "sha256:a87000e8026f45a496c7735e15adab7d5b9960821979e8db86957fe7aeec99ad"
+
+[[parts]]
+name = "list"
+text = """
+role chief
+role safety
+phases
+current
+accept policy current
+accept policy
+"""
+hash = "sha256:579980105f772469d733f78719833dfb09ffd5566415274f38607d064e7a3373"

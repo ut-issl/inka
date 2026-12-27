@@ -124,6 +124,7 @@ fn lacking(replaces: Option<&str>, missing: &[(String, Vec<String>)]) -> Replaci
             .map(|(part, rules)| MissingPart {
                 part: part.clone(),
                 rules: rules.clone(),
+                eval_clean: false,
             })
             .collect(),
     }

@@ -70,12 +70,12 @@ are the parts of #406 still to come.
    a key on the device, carrying the certificate of that key, and verified
    offline (`spec.md`, Identity); removed or changed record lines detected;
    phase transitions as accepted events (an accepted edit of
-   `current` in the policy; an `eval-clean` predicate that requires a clean
-   evaluation first is planned, and its meaning is open).
+   `current` in the policy, which a rule can hold to a clean evaluation
+   first with the predicate `eval-clean`).
    **Delivered:** the check of record lines against the git history, by
    `inka eval` for one step and by `inka eval --since <commit>` for a range
-   (#406: #420, #421). Signed records and `inka auth` are not delivered
-   (#406: #467); nor is `eval-clean` (#474).
+   (#406: #420, #421), and `eval-clean` (#474). Signed records and
+   `inka auth` are not delivered (#406: #467).
 6. **Evidence-provider extensions.** Function-granularity test evidence
    (source-side adapter collection; reviewable source with CRLF-only normalization);
    execution-closure hashing recorded per evidence item, surfacing

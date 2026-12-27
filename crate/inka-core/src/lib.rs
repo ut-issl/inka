@@ -2,6 +2,7 @@
 pub mod argument;
 pub mod ast;
 mod attach;
+pub mod clean;
 pub mod counting;
 pub mod deadline;
 pub mod defeater_notes;

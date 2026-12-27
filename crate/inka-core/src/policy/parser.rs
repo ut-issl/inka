@@ -659,6 +659,7 @@ impl Parser {
         let atom = match word.value.as_str() {
             "holder" => Atom::Holder,
             "forbidden" => Atom::Forbidden,
+            "eval-clean" => Atom::EvalClean,
             "any" => {
                 self.expect(&TokenKind::LeftParen, "`(` after `any`")?;
                 let count = self.count()?;
@@ -702,7 +703,7 @@ impl Parser {
                 return self.fail(
                     word.span,
                     format!(
-                        "expected a predicate (`any`, `role`, `including`, `owner`, `holder` or `forbidden`), found `{other}`"
+                        "expected a predicate (`any`, `role`, `including`, `owner`, `holder`, `forbidden` or `eval-clean`), found `{other}`"
                     ),
                 );
             }

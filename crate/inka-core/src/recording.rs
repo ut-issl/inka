@@ -35,6 +35,10 @@
 //! - A record is new. One whose identifier the store already has is the same
 //!   record, which the store keeps once where it first stood, and writing it
 //!   again would be reported as done and change nothing: it is refused.
+//! - An accept of the part `current` of the policy, where a rule of the
+//!   version it replaces asks `eval-clean`, is recorded only while the
+//!   argument passes the evaluation under that version
+//!   ([`crate::clean`]).
 //!
 //! Which records count once they are written is [`crate::counting`]'s.
 
@@ -926,6 +930,35 @@ pub enum Refusal {
         id: RecordId,
         why: crate::sign_again::NotOffered,
     },
+    /// An acceptance of the part `current` of the policy, where a rule of
+    /// the version it replaces asks `eval-clean`, and the evaluation does
+    /// not pass under that version.
+    #[error(
+        "the acceptance of `current` is not recorded: a rule of the version {version}, which \
+         it replaces, asks for a clean evaluation (`eval-clean`), and the evaluation under \
+         that version does not pass: {}",
+        on_one_line(.lines)
+    )]
+    EvalNotClean {
+        /// The version stated as replaced.
+        version: ViewHash,
+        /// What is not established, in the lines of `inka eval`.
+        lines: Vec<String>,
+    },
+}
+
+/// The lines of a report as one line, which a refusal is: each after the
+/// one before it, with `; ` between them, and a line that opens a list,
+/// ending with `:`, followed by its first entry directly.
+fn on_one_line(lines: &[String]) -> String {
+    let mut said = String::new();
+    for line in lines {
+        if !said.is_empty() {
+            said.push_str(if said.ends_with(':') { " " } else { "; " });
+        }
+        said.push_str(line.trim());
+    }
+    said
 }
 
 fn article(label: Label) -> String {
@@ -1920,6 +1953,14 @@ pub enum Replaced {
 /// [`crate::policy::formal`], and not here: an acceptance that will not
 /// count is recorded all the same.
 ///
+/// One rule is of the part `current` alone. An acceptance of it that
+/// names, as the version replaced, a version whose rule on `current` asks
+/// `eval-clean` is recorded only while the argument of the project passes
+/// the evaluation under that version ([`crate::clean`]): the evaluation of
+/// the argument counts such an acceptance as it is recorded, and does not
+/// evaluate again. The project is the one `reviewer.records_dir` is the
+/// store of, read through the storage of `reviewer`.
+///
 /// # Errors
 ///
 /// Returns [`DecideError::NoPolicy`] in a project without a
@@ -1927,7 +1968,8 @@ pub enum Replaced {
 /// [`DecideError::AmbiguousPart`] when it has more than one of that name,
 /// [`DecideError::ReplacedVersionNotFormal`] when the version stated as
 /// replaced is not formal, [`DecideError::Refused`] with the rule that
-/// refuses the operation, and [`DecideError::Store`] when the records
+/// refuses the operation, [`Refusal::EvalNotClean`] among them, and
+/// [`DecideError::Store`] when the records
 /// cannot be read or written, or have changed since they were read.
 pub fn apply_on_part<S: Storage>(
     reviewer: &Reviewer<'_, S>,
@@ -1940,8 +1982,9 @@ pub fn apply_on_part<S: Storage>(
     // As in `apply`: the store is read into the state, which is then held.
     records::load_to_record_with(store, reviewer.storage, reviewer.issuers)?;
     let storage = &Pinned::new(reviewer.storage);
-    let existing = records::load_to_record_with(store, storage, reviewer.issuers)?;
-    let found = Formality::of_canonical(policy, &existing);
+    let loaded = records::load_to_record_with(store, storage, reviewer.issuers)?;
+    let existing = &loaded;
+    let found = Formality::of_canonical(policy, existing);
     let named = if found.is_formal(policy.version) {
         Some(policy.version)
     } else {
@@ -2022,6 +2065,9 @@ pub fn apply_on_part<S: Storage>(
         }
         .into());
     }
+    if label == Label::Accept && record.part().to_string() == CURRENT {
+        clean_under(reviewer, storage, &loaded, named)?;
+    }
     records::record_on_parts(
         storage,
         store,
@@ -2029,6 +2075,66 @@ pub fn apply_on_part<S: Storage>(
         std::slice::from_ref(&record),
     )?;
     Ok(record)
+}
+
+/// The part `current` of a policy, as a record names it.
+const CURRENT: &str = "current";
+
+/// Holds an acceptance of the part `current` that names `named` as the
+/// version replaced to the `eval-clean` of that version
+/// (`policy-language.md` → `eval-clean`): where a rule of it on `current`
+/// asks so, the argument of the project, read through `storage` as it
+/// stands, must pass the evaluation with that version in the place of the
+/// policy in the file, `records` being those of the store. A version
+/// whose rules do not ask it, and no version, hold the acceptance to
+/// nothing. The version is read from the policy in the file when it is
+/// that one, and from the store otherwise ([`crate::clean::asking`]).
+///
+/// The project is the one `reviewer.records_dir` is the store of. It is
+/// read through the storage the record is written through, so that the
+/// write is conditional on the argument that was evaluated.
+fn clean_under<S: Storage>(
+    reviewer: &Reviewer<'_, S>,
+    storage: &Pinned<'_, S>,
+    records: &Records,
+    named: Option<ViewHash>,
+) -> Result<(), DecideError> {
+    let Some(named) = named else {
+        return Ok(());
+    };
+    // The version in the file is read from the file: the store may lack
+    // its copy, which this write puts back. Any other version named is
+    // formal, so it is stored and reads; were it not, what it asks would
+    // not be known, and the record is refused as one that names a version
+    // that is not formal.
+    let asking = crate::clean::asking(records, reviewer.policy_canonical, named)
+        .map_err(|_| DecideError::ReplacedVersionNotFormal { version: named })?;
+    let Some(asking) = asking else {
+        return Ok(());
+    };
+    let version = asking.version;
+    let project_dir = reviewer.records_dir.parent().unwrap_or(Path::new(""));
+    let argument =
+        crate::argument::load_argument_with(project_dir, storage).map_err(|rejected| {
+            Refusal::EvalNotClean {
+                version,
+                lines: vec![format!(
+                    "the argument does not load: {}",
+                    rejected
+                        .diagnostics
+                        .errors
+                        .first()
+                        .map_or_else(|| rejected.cause.to_string(), |error| error.message.clone())
+                )],
+            }
+        })?;
+    asking
+        .passes(&argument, records)
+        .map_err(|not_clean| Refusal::EvalNotClean {
+            version,
+            lines: not_clean.lines,
+        })?;
+    Ok(())
 }
 
 /// What a record on a part says, apart from who says it, when, and the

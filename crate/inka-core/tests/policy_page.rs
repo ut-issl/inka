@@ -1008,3 +1008,53 @@ fn a_version_stated_that_does_not_read_is_refused_only_while_the_policy_is_not_f
     );
     assert_eq!(refused.writes, Files::new());
 }
+
+#[test]
+fn an_accept_of_current_under_eval_clean_is_refused_by_the_page_while_the_evaluation_fails() {
+    // Arrange: the first version asks `eval-clean` of `current`, and is
+    // formal. No node is accepted, and the phase is advanced in the file.
+    let asking = "\
+role chief { carol }
+phases { draft, pdr }
+current draft
+
+accept policy current {
+    require: eval-clean and role(chief)
+}
+";
+    let mut project = project(asking);
+    project.found_policy("founder");
+    let first = project.policy_version();
+    write(&project, &asking.replace("current draft", "current pdr"));
+    let replaced = || Choice::Version(first.to_string());
+
+    // Act: the chief accepts on the page, before and after the argument is
+    // accepted.
+    let refused = decide(&project, "carol", replaced(), accept("current"));
+    project.accept("alice", "cell");
+    project.accept("alice", "root");
+    let recorded = decide(&project, "carol", replaced(), accept("current"));
+
+    // Assert: the refusal is the sentence of the core, and hands back no
+    // file; once the evaluation passes, the record is written.
+    assert_eq!(
+        refused.response,
+        DecisionResponse::Refused {
+            message: format!(
+                "the acceptance of `current` is not recorded: a rule of the version {first}, \
+                 which it replaces, asks for a clean evaluation (`eval-clean`), and the \
+                 evaluation under that version does not pass: established 0/2; blame: \
+                 fiat:cell: no acceptance covers the current content; objective:root: no \
+                 acceptance covers the current content"
+            ),
+            comment_required: None,
+        }
+    );
+    assert_eq!(refused.writes, Files::new());
+    assert!(
+        matches!(recorded.response, DecisionResponse::Recorded { .. }),
+        "{:?}",
+        recorded.response
+    );
+    assert!(recorded.writes.contains_key("records/carol.jsonl"));
+}

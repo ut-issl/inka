@@ -220,10 +220,20 @@ export function notFormalLines(notFormal: NotFormal): string[] {
   return lines
 }
 
-/** One part of the policy whose acceptances are missing, as `inka eval` words it. */
+/** What is said of a part when `eval-clean` is among what its acceptances lack, as `inka eval` words it. */
+const EVAL_CLEAN_MISSING =
+  '`eval-clean` is not met: no acceptance of it is recorded yet, and one is recorded only while the evaluation passes'
+
+/**
+ * One part of the policy whose acceptances are missing, as `inka eval` words
+ * it: each rule of the replaced version they do not meet, and that
+ * `eval-clean` is not met where one of those rules asks it and no acceptance
+ * it counts is recorded.
+ */
 export function missingPart(part: MissingPart): string {
   if (part.rules.length === 0) return `${part.part}: no acceptance`
   const rules = part.rules.map((rule) => `the acceptances do not meet the rule \`${rule}\` of that version`)
+  if (part.eval_clean === true) rules.push(EVAL_CLEAN_MISSING)
   return `${part.part}: ${rules.join('; ')}`
 }
 
