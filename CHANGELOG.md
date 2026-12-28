@@ -32,8 +32,10 @@ inka no longer has project formats: from here on, compatibility is managed by th
 - Records are of version 3, and the hash of a node takes in its tags.
   A record of version 2 is an error that names both versions, and so is a stored view without tags.
   Remove the files under `records/` and review the argument again; the holds go with the records.
-- The commit that moves a project removes record lines, so `inka eval --since` fails on a range that contains it.
-  Check from the commit of the move on.
+- The commit that moves a project removes record lines.
+  `inka eval` fails while that commit is HEAD, since it holds HEAD against its parents, and `inka eval --since` fails
+  on a range that contains it.
+  Make a commit after the move, as the first new record does, and check from the commit of the move on.
 - The `.gitattributes` of a new project has a third line, `records/policies/** -text`.
   Add it to an existing one.
 - `inka serve`: `POST /api/write` and `POST /api/sign` are refused with 403 unless the header `X-Inka-Core` carries
@@ -103,8 +105,9 @@ inka no longer has project formats: from here on, compatibility is managed by th
 
 - The record carries its own version in `v`, which is incremented whenever the record changes.
   It is not tied to a version of the project.
-- The golden vectors under `tests/golden` are replayed natively and in Wasm, and CI compares all of them with
-  `main`.
+- The golden vectors of views, records and policies are replayed natively and in Wasm, and those of test evidence
+  natively.
+  CI compares everything under `tests/golden` with `main`.
 - The Japanese documents say バージョン for a version.
 - This release ships no new issuer key.
 
