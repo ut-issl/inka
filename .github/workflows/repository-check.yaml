@@ -249,9 +249,9 @@ jobs:
           persist-credentials: false
 
       - name: Install Tombi
-        uses: tombi-toml/setup-tombi@93af05be5192c07d1d893656d1477e2935ea1385 # v1.12.5
+        uses: tombi-toml/setup-tombi@7354b83f5c3d7844eec6f38bfa48100a554fec52 # v1.12.6
         with:
-          version: '1.12.5'
+          version: '1.12.6'
 
       - name: Lint TOML
         if: github.event_name != 'pull_request'
