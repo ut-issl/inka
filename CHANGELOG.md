@@ -5,6 +5,109 @@ Each `## v<version>` section becomes the body of its GitHub Release, and `CHANGE
 GitHub Releases keep line breaks, so write one sentence per line.
 See [RELEASING.md](RELEASING.md) for how a release is cut.
 
+## v0.0.14
+
+This release adds the policy language: a project states, in a file that is reviewed like the argument, whose agreement
+each part of the argument needs.
+It breaks compatibility: a project of v0.0.13 is not read until it is moved, and its argument is reviewed again.
+By the rule in `RELEASING.md` such a release bumps the minor version; this one carries a patch version as an
+exception.
+inka no longer has project formats: from here on, compatibility is managed by the version of inka.
+`docs/en/design/policy-language.md` describes the language, and `docs/en/design/cli.md` the commands.
+
+### Breaking changes
+
+- `inka.toml` names no format.
+  A `format` key is an unknown key, whatever its value, and `inka init` writes none.
+  Remove the key from an existing project.
+- `[phases]` in `inka.toml` is an unknown table.
+  The phases are declared by `phases { … }` and `current …` in a policy file, which `[policy] file` in `inka.toml`
+  names.
+  A project without phases needs neither.
+- A project with a policy is not established while the policy in the file is not accepted: accept its parts with
+  `inka review --policy`.
+- `inka init` without `--phases` makes a project without phases and without a policy.
+  With `--phases a,b,c` it also writes `project.inkapolicy`.
+  `--phases` has no default.
+- Records are of version 3, and the hash of a node takes in its tags.
+  A record of version 2 is an error that names both versions, and so is a stored view without tags.
+  Remove the files under `records/` and review the argument again; the holds go with the records.
+- The commit that moves a project removes record lines, so `inka eval --since` fails on a range that contains it.
+  Check from the commit of the move on.
+- The `.gitattributes` of a new project has a third line, `records/policies/** -text`.
+  Add it to an existing one.
+- `inka serve`: `POST /api/write` and `POST /api/sign` are refused with 403 unless the header `X-Inka-Core` carries
+  the version of the server.
+  The page sends it, and shows itself read-only when its core is of another version.
+- The branch the application opened directly in a browser makes for a reviewer is named without a percent sign:
+  `inka/a-b` where it was `inka/a%2Db`.
+- `inka-core`: the code of the earlier formats is removed, `Record::approver` is `Record::reviewer`, and the records
+  of a project are read into the struct `Records`.
+
+### The policy language
+
+- A policy is one `.inkapolicy` file with a grammar of its own.
+  Such files were parsed and formatted since v0.0.12; from this release the policy takes effect.
+  It declares roles, with their members and the tags they are in charge of, the phases, and rules.
+- The rules are `accept`, `resolved`, `release` and `hold`.
+  A rule selects nodes by mode, by id or namespace (`power::*`) and by tag.
+  `require:` joins predicates with `and` and `or`: `any(n)`, `role(r, n)`, `including(a)`, `owner(node)`,
+  `owner(hold)`, `holder`, `forbidden` and `eval-clean`.
+  `only:` lists filters on the records: `fresh`, `fresh(p)`, `signed` and `frontend(...)`.
+- Rules only add: every rule that applies to a node has to be met, and there is no `not`.
+  A project without a policy counts as before: one acceptance from anyone, and anyone releases a hold.
+- A member of a role is a name or an account, `id(github:583231)`.
+  An account is matched against the certificate of a signed record, so a renamed account stays the same member.
+- `inka check` checks a policy against the argument, and reports a part of the policy that no one could replace
+  under its own rules.
+- `inka eval` and `inka review` say how many records the rules left out, and list each with the reason under
+  `--verbose`.
+  `inka eval --json` gives them as `left_out`.
+- The language server renames a block of a namespace.
+
+### Reviewing the policy
+
+- A policy is accepted part by part: each role, `phases`, `current`, each rule, and the list of the headings.
+  A version of the policy becomes formal under the rules and the roles of the version it replaces.
+  The roles of a record are read from the version it was made under.
+- `inka review --policy` lists the parts that changed, shows what a changed rule changes for the nodes, and
+  records on a part.
+  `--online` says who each account in a role is now.
+- The Web UI has a page for the policy with the same parts and decisions.
+  A session of `inka serve` that signs also signs a record on a part.
+- `inka policy accounts [<role>...] --online` converts the names in a role to accounts, and the policy page does the
+  same from the browser.
+  A name that cannot be converted is left as it is.
+- A reattachment of a hold is refused when a `release` rule would never count the person who makes it.
+- `inka eval --since <commit>` checks the versions of the policy against the parent commits, as it checks the
+  records.
+  It fails a step that adds a hold on a part naming no formal version.
+- A rule on `current` may ask `eval-clean`: an acceptance that advances the phase is recorded only while the
+  evaluation passes, and the check against the history evaluates that commit again.
+  A project that uses it keeps what the evaluation reads, the evidence included, in the repository.
+- A policy path that is absolute, has a `..`, is under `records/` or names a directory is an error of `inka.toml`.
+- The limits of the check against the history that are kept are listed under Known limits in
+  `policy-language.md`.
+
+### The Web UI and `inka serve`
+
+- A decision can be made from the local view beside the graph, with the same steps as on the review surface.
+- The local view shows the contract body of a `test` bind in full under its reference, and so does `inka review`.
+- A link followed while the page was still opening the review is kept.
+- A write of `inka serve` refuses a link, and a path that leaves the project, at the moment it replaces a file.
+  A directory swapped between the last check and the rename is not prevented; `spec.md` says so.
+- When the answer to a write is lost, the page says that the outcome is unknown and asks for a reload, where it
+  said that nothing was recorded.
+
+### Other changes
+
+- The record carries its own version in `v`, which is incremented whenever the record changes.
+  It is not tied to a version of the project.
+- The golden vectors under `tests/golden` are replayed natively and in Wasm, and CI compares all of them with
+  `main`.
+- The Japanese documents say バージョン for a version.
+- This release ships no new issuer key.
+
 ## v0.0.13
 
 This release moves the computing of the Web UI into the browser and adds what a reviewer needs around a signed record.
