@@ -53,7 +53,7 @@ use inka_core::eval::{BlameReason, LeftOutRecord};
 use inka_core::graph::Side;
 use inka_core::identity::{Device, Issuers};
 use inka_core::judge::{self, Judge};
-use inka_core::local::{ChildrenContent, LocalContent};
+use inka_core::local::{ChildrenContent, ItemContent, LocalContent};
 use inka_core::queue::QueueChoice;
 #[cfg(test)]
 use inka_core::queue::QueueOrder;
@@ -1177,7 +1177,65 @@ fn write_shown(
             )?;
         }
     }
+    write_items(&content.items, screen, out)?;
     writeln!(out)
+}
+
+/// What a terminal says in the place of the image of a figure.
+pub(crate) const IMAGE_NOT_SHOWN: &str =
+    "the image is not shown in a terminal: open the file to see what you judge";
+
+/// The items the target reaches — the terms, figures and tables its
+/// description refers to, and those their bodies refer to — as a tree under
+/// `items`, in the order the view hash numbers them: each under the comment
+/// on it, in a frame that carries its kind, its id and its display name in
+/// the top edge and its body inside, in full: an acceptance of the target
+/// binds to it. A line wider than the terminal is wrapped, never cut.
+///
+/// A terminal shows no image. The foot of a figure's frame names the file,
+/// its type and the digest the acceptance binds to, and says that the image
+/// is to be looked at in the file.
+fn write_items(items: &[ItemContent], screen: Screen, out: &mut impl Write) -> io::Result<()> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    // Two columns of indent, three of guide, then the frame's own four.
+    let width = screen.width.saturating_sub(2 + 3 + 4);
+    let entries = items.iter().map(|item| {
+        let mut lines = comment_lines(item.comment.as_deref(), screen);
+        let title = format!(
+            "{} {} {} \"{}\"",
+            item.kind.name(),
+            screen.id().apply_to(sanitize(&item.id)),
+            screen.dim().apply_to("──"),
+            sanitize(&item.name)
+        );
+        let footer = item.figure.as_ref().map_or_else(Vec::new, |figure| {
+            [
+                format!("file: {} ({})", figure.path, figure.media_type),
+                figure.digest.clone(),
+                IMAGE_NOT_SHOWN.to_owned(),
+            ]
+            .iter()
+            .flat_map(|line| wrap(line, width))
+            .collect()
+        });
+        lines.extend(frame(
+            &wrap(&item.body, width),
+            Some(&title),
+            &footer,
+            Frame::Child,
+            screen,
+        ));
+        Tree::new(lines.join("\n")).with_multiline(true)
+    });
+    let tree = Tree::new(screen.key().apply_to("items:").to_string())
+        .with_glyphs(GUIDES)
+        .with_leaves(entries);
+    for line in tree.to_string().lines() {
+        writeln!(out, "  {line}")?;
+    }
+    Ok(())
 }
 
 /// The narrowest a description is wrapped to, however small the terminal.
@@ -1440,7 +1498,7 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 /// embedding, override, and isolate controls go too, so text cannot be shown
 /// in an order other than the one that was hashed. Other format characters,
 /// such as the joiners emoji are built from, stay.
-fn sanitize(line: &str) -> String {
+pub(crate) fn sanitize(line: &str) -> String {
     line.chars()
         .filter(|&c| (!c.is_control() || c == '\t') && !is_bidi_control(c))
         .collect()
@@ -3818,11 +3876,154 @@ fiat leaf {
         );
         assert!(
             alice.contains(
-                "  changed since you accepted it:\n  items:\n  - term \"reaction wheel\"\n  \
-                 + term \"reaction wheel\"\n\n"
+                "  items:\n  └─ ╭─ term rw ── \"reaction wheel\" ─────────╮\n     \
+                 │ A wheel that stores angular momentum. │\n     \
+                 ╰───────────────────────────────────────╯\n"
             ),
             "{alice}"
         );
+        assert!(
+            alice.contains(
+                "  changed since you accepted it:\n  items:\n    term \"reaction wheel\":\n      \
+                 body:\n      - A flywheel.\n      + A wheel that stores angular momentum.\n\n"
+            ),
+            "{alice}"
+        );
+    }
+
+    #[test]
+    fn a_target_is_shown_with_every_item_it_reaches_and_a_figure_with_its_file() {
+        // Arrange: the leaf refers to a term twice and to a figure; the
+        // term refers to a table, which the leaf does not name. The root
+        // refers to nothing.
+        let dir = project_with(
+            "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
+             fiat leaf {\n    ```\n    each {@rw} of {@layout} is a {@rw}\n    ```\n}\n\n\
+             // As the supplier names it.\n\
+             term rw #aocs {\n    ```\n    A flywheel.\n\n    Sized by the {@budget}, whose every line is long enough not to fit the width of the terminal.\n    ```\n    name: \"reaction wheel\"\n}\n\n\
+             figure layout {\n    ```\n    The pyramid.\n    ```\n    name: \"Figure 1\"\n    file: \"figures/layout.svg\"\n}\n\n\
+             table budget {\n    ```\n    | wheel | margin |\n    | 1     | 30 %   |\n    ```\n    name: \"momentum budget\"\n}\n",
+        );
+        let image =
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"1\" height=\"1\"/></svg>";
+        fs::create_dir(dir.path().join("figures")).expect("the directory creates");
+        fs::write(dir.path().join("figures/layout.svg"), image).expect("the image writes");
+
+        // Act: the leaf is shown first, then the root.
+        let transcript = walked("alice", dir.path(), "s\nq\n");
+
+        // Assert: under the local view of the leaf, each item once in the
+        // order it is reached, its body in full and wrapped, the comment
+        // above it; the figure with its file, its type and the digest of
+        // its image, and that the image is not shown.
+        let expected = "  items:\n  \
+             ├─ // As the supplier names it.\n  \
+             │  ╭─ term rw ── \"reaction wheel\" ─────────────────────╮\n  \
+             │  │ A flywheel.                                       │\n  \
+             │  │                                                   │\n  \
+             │  │ Sized by the momentum budget, whose every line is │\n  \
+             │  │ long enough not to fit the width of the terminal. │\n  \
+             │  ╰───────────────────────────────────────────────────╯\n  \
+             ├─ ╭─ table budget ── \"momentum budget\" ─╮\n  \
+             │  │ | wheel | margin |                  │\n  \
+             │  │ | 1     | 30 %   |                  │\n  \
+             │  ╰─────────────────────────────────────╯\n  \
+             └─ ╭─ figure layout ── \"Figure 1\" ───────────────────────╮\n     \
+             │ The pyramid.                                        │\n     \
+             ├─────────────────────────────────────────────────────┤\n     \
+             │ file: figures/layout.svg (image/svg+xml)            │\n     \
+             │ sha256:b131556c36b0323b4981999443b5b22f7e35032e604d │\n     \
+             │ 152b2d6698fc072e88c1                                │\n     \
+             │ the image is not shown in a terminal: open the file │\n     \
+             │ to see what you judge                               │\n     \
+             ╰─────────────────────────────────────────────────────╯\n";
+        assert!(transcript.contains(expected), "{transcript}");
+        // The root lists the leaf and refers to no item itself.
+        assert_eq!(transcript.matches("  items:\n").count(), 1, "{transcript}");
+    }
+
+    /// One entry of a stored item table.
+    fn stored_item(
+        kind: inka_core::view::ItemKind,
+        name: &str,
+        body: &str,
+        comment: Option<&str>,
+        image: Option<&str>,
+    ) -> inka_core::hash::StoredItem {
+        inka_core::hash::StoredItem {
+            kind,
+            name: name.to_owned(),
+            body: body.to_owned(),
+            comment: comment.map(str::to_owned),
+            image_hash: image.map(str::to_owned),
+            references: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_difference_of_the_items_says_which_item_changed_and_what_of_it() {
+        use inka_core::view::ItemKind::{Figure, Table, Term};
+        // Arrange: a term whose body and comment changed, a figure whose
+        // image changed, a term under another name, a table that is gone
+        // and a term that is new; one term stayed as it was.
+        let before = [
+            stored_item(Term, "wheel", "one\ntwo", Some("old note"), None),
+            stored_item(Figure, "Figure 1", "The layout.", None, Some("sha256:aa")),
+            stored_item(Term, "bus", "The bus.", None, None),
+            stored_item(Table, "budget", "| a |", None, None),
+            stored_item(Term, "kept", "As it was.", None, None),
+        ];
+        let now = [
+            stored_item(Term, "wheel", "one\n2", None, None),
+            stored_item(Figure, "Figure 1", "The layout.", None, Some("sha256:bb")),
+            stored_item(Term, "power bus", "The bus.", None, None),
+            stored_item(Term, "kept", "As it was.", None, None),
+            stored_item(Term, "spare", "A spare.", None, None),
+        ];
+        let changed = inka_core::wire::ItemsChange::between(&before, &[0], &now, &[0])
+            .expect("the tables differ");
+
+        // Act
+        let lines = walk::items_difference(&changed);
+
+        // Assert
+        assert_eq!(
+            lines,
+            [
+                "  term \"wheel\":",
+                "    body:",
+                "      one",
+                "    - two",
+                "    + 2",
+                "    comment:",
+                "    - old note",
+                "  figure \"Figure 1\":",
+                "    image: was sha256:aa, is now sha256:bb",
+                "  term \"power bus\", named \"bus\" before:",
+                "- table \"budget\"",
+                "+ term \"spare\"",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_difference_of_the_items_says_when_only_the_references_changed() {
+        // Arrange
+        let table = [stored_item(
+            inka_core::view::ItemKind::Term,
+            "wheel",
+            "A wheel.",
+            None,
+            None,
+        )];
+        let changed = inka_core::wire::ItemsChange::between(&table, &[0], &table, &[0, 0])
+            .expect("the references differ");
+
+        // Act
+        let lines = walk::items_difference(&changed);
+
+        // Assert
+        assert_eq!(lines, ["  the references to them changed"]);
     }
 
     #[test]
