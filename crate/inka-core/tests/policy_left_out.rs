@@ -229,6 +229,7 @@ fn a_hold_a_hold_rule_leaves_out_is_listed_on_each_node_it_is_left_out_on() {
             node: Some("cell".to_owned()),
             hold: None,
             rules: vec![rule("hold * #power", &["signed"])],
+            until: None,
         }]
     );
 }
@@ -262,6 +263,7 @@ fn a_hold_two_rules_leave_out_on_two_nodes_is_listed_once_a_node_with_both_rules
         node: Some(node.to_owned()),
         hold: None,
         rules: rules.clone(),
+        until: None,
     };
     assert_eq!(evaluation.left_out, [entry("cell"), entry("twin")]);
 }

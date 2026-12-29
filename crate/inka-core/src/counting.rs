@@ -34,8 +34,8 @@ use std::sync::Arc;
 
 use crate::argument::Argument;
 use crate::eval::{
-    BlameReason, EvalError, HoldStanding, LeftOutOn, LeftOutRecord, PhaseOrder, Standing,
-    expired_deadline,
+    BlameReason, EvalError, HoldStanding, LeftOutOn, LeftOutRecord, PastUntil, PhaseOrder,
+    Standing, expired_deadline,
 };
 use crate::evidence::EvidenceSet;
 use crate::graph::Side;
@@ -933,6 +933,7 @@ fn left_out_record(
         node: node.map(str::to_owned),
         hold: hold.map(str::to_owned),
         rules,
+        until: None,
     }
 }
 
@@ -1013,8 +1014,43 @@ impl<'a> Counting<'a> {
     }
 
     /// The acceptances of `node`, its current view hash being `hash`: the
-    /// last judgements on it whose label is an acceptance on its side.
+    /// last judgements on it whose label is an acceptance on its side, and
+    /// that are not past their own `until`.
     fn acceptances(&self, node: &ViewNode, hash: ViewHash) -> Vec<&'a Record> {
+        self.fitting(node, hash)
+            .into_iter()
+            .filter(|record| self.past_until(record).is_none())
+            .collect()
+    }
+
+    /// Why the own `until` of the acceptance `record` leaves it out, or
+    /// `None` when it has none or is not past it. The reservation is its
+    /// reviewer's: past the phase it names the acceptance no longer counts,
+    /// as none counts for a node past the `until:` of the node. It stays
+    /// the reviewer's last judgement all the same, so an earlier acceptance
+    /// of theirs does not count in its place: going on takes a new record.
+    fn past_until(&self, record: &Record) -> Option<PastUntil> {
+        self.phases.past_own_until(record.until()?)
+    }
+
+    /// The acceptances of `node` that are past their own `until`, each
+    /// with why: they are found whatever else stands on the node, and in a
+    /// project without a policy too.
+    fn acceptances_past_until(&self, node: &ViewNode, hash: ViewHash) -> Vec<LeftOutRecord> {
+        self.fitting(node, hash)
+            .into_iter()
+            .filter_map(|record| {
+                let until = self.past_until(record)?;
+                let mut left_out = left_out_record(record, Some(&node.id), None, Vec::new());
+                left_out.until = Some(until);
+                Some(left_out)
+            })
+            .collect()
+    }
+
+    /// The last judgements on `node`, its current view hash being `hash`,
+    /// whose label is an acceptance on its side.
+    fn fitting(&self, node: &ViewNode, hash: ViewHash) -> Vec<&'a Record> {
         // The label that is an acceptance on this node's side. A node no
         // objective reaches is on neither, and nothing accepts it. A bind
         // whose evidence is not imported takes none: only a dismissal, on
@@ -1034,28 +1070,33 @@ impl<'a> Counting<'a> {
     }
 
     /// The acceptances of `node`, its current view hash being `hash`, that
-    /// the filters of a rule that applies to it leave out, each with every
-    /// such rule. They are found whatever else stands on the node — a hold
-    /// in force, a deadline passed — since what the filters do to a record
-    /// does not hang on those. Without a policy, none.
+    /// are left out of what counts: those past their own `until`, and then
+    /// those the filters of a rule that applies to it leave out, each with
+    /// every such rule. They are found whatever else stands on the node — a
+    /// hold in force, a deadline passed — since what leaves a record out
+    /// does not hang on those. Without a policy, only those their own
+    /// `until` leaves out.
     pub(crate) fn acceptances_left_out(
         &self,
         node: &ViewNode,
         hash: ViewHash,
     ) -> Vec<LeftOutRecord> {
+        let mut left_out = self.acceptances_past_until(node, hash);
         let Some(rules) = &self.rules else {
-            return Vec::new();
+            return left_out;
         };
         let acceptances = self.acceptances(node, hash);
         if acceptances.is_empty() {
-            return Vec::new();
+            return left_out;
         }
-        rules
-            .judge(node, &acceptances)
-            .left_out
-            .into_iter()
-            .map(|(record, rules)| left_out_record(record, Some(&node.id), None, rules))
-            .collect()
+        left_out.extend(
+            rules
+                .judge(node, &acceptances)
+                .left_out
+                .into_iter()
+                .map(|(record, rules)| left_out_record(record, Some(&node.id), None, rules)),
+        );
+        left_out
     }
 
     /// The holds on `node` that the `hold` rules there leave out, in record

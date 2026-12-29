@@ -1909,6 +1909,7 @@ mod tests {
                 decision: Decision::Accept {
                     target: "leaf".to_owned(),
                     comment: None,
+                    until: None,
                 },
             },
         };
@@ -3085,6 +3086,10 @@ fiat leaf {
     const LEAF_PROMPT: &str =
         "[a]ccept  place [h]old  a[b]stain  raise [d]efeater  [s]kip  [q]uit > ";
     const HOLD_PROMPT: &str = "re[l]ease hold  a[b]stain  [t]urn into defeater  [s]kip  [q]uit > ";
+    /// [`LEAF_PROMPT`] in a project with phases, where an accept can be
+    /// given until one of them.
+    const LEAF_PROMPT_WITH_PHASES: &str = "[a]ccept  accept [u]ntil a phase  place [h]old  a[b]stain  raise [d]efeater  [s]kip  \
+                                           [q]uit > ";
 
     #[test]
     fn a_defeater_of_the_source_is_registered_when_a_session_starts_and_only_then() {
@@ -3116,6 +3121,7 @@ fiat leaf {
                 decision: Decision::Accept {
                     target: "leaf".to_owned(),
                     comment: None,
+                    until: None,
                 },
             },
         };
@@ -4926,6 +4932,7 @@ fiat leaf {
         let accept = |target: &str| inka_core::recording::Operation::Accept {
             target: target.to_owned(),
             comment: None,
+            until: None,
         };
         record_from_elsewhere(
             dir.path(),
@@ -5170,7 +5177,7 @@ fiat leaf {
             again.contains("╭─ leaf_is_assumed ── defeater standing"),
             "{transcript}"
         );
-        assert!(again.contains(LEAF_PROMPT), "{transcript}");
+        assert!(again.contains(LEAF_PROMPT_WITH_PHASES), "{transcript}");
         assert_eq!(
             labels_of(dir.path(), "alice"),
             ["hold", "release", "abstain"]
@@ -7175,6 +7182,7 @@ fiat leaf {
             inka_core::recording::Operation::Accept {
                 target: "one".to_owned(),
                 comment: None,
+                until: None,
             },
             "2026-11-02T00:00:00Z",
         );
@@ -7277,6 +7285,177 @@ fiat leaf {
         let source =
             fs::read_to_string(dir.path().join("argument/arg.inka")).expect("the source reads");
         assert!(source.contains("    until: M1\n"), "{source}");
+    }
+
+    // --- The reviewer's own `until` in the walk (#35) --------------------
+
+    #[test]
+    fn in_a_project_with_phases_an_accept_is_given_until_one_with_the_key_u() {
+        // Arrange: a project of two phases, in the first.
+        let dir = project_with(CLAIM);
+        in_phase(dir.path(), "M0");
+
+        // Act: alice accepts the leaf until M1, by its number, and the root
+        // with no `until`.
+        let transcript = walked("alice", dir.path(), "u\n7\n2\na\n");
+
+        // Assert: the key is offered directly after the accept; the phases
+        // from the current one on are offered by number, none first.
+        assert!(transcript.contains(LEAF_PROMPT_WITH_PHASES), "{transcript}");
+        assert!(
+            transcript.contains(
+                "until: [0] none  [1] M0  [2] M1\nuntil (a number; none when empty) > \
+                 please answer a number from 0 to 2\n"
+            ),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("recorded accept of fiat:leaf until M1\n"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("recorded accept of objective:root\n"),
+            "{transcript}"
+        );
+        let records = records_of(dir.path(), "alice");
+        assert_eq!(records[0]["label"], "accept", "{records:?}");
+        assert_eq!(records[0]["until"], "M1", "{records:?}");
+        assert!(records[1]["until"].is_null(), "{records:?}");
+
+        // Act: with `--all`, the judgement is shown with its `until`.
+        let (_, again, _) = session("alice", dir.path(), true, "q\n");
+
+        // Assert
+        assert!(
+            again.contains("  your judgement: accept until M1\n"),
+            "{again}"
+        );
+    }
+
+    #[test]
+    fn an_until_left_empty_in_the_walk_records_the_accept_without_one() {
+        // Arrange
+        let dir = project_with(CLAIM);
+        in_phase(dir.path(), "M0");
+
+        // Act: alice asks for an `until` and names none.
+        let transcript = walked("alice", dir.path(), "u\n\nq\n");
+
+        // Assert
+        assert!(
+            transcript.contains("recorded accept of fiat:leaf\n"),
+            "{transcript}"
+        );
+        assert!(records_of(dir.path(), "alice")[0]["until"].is_null());
+    }
+
+    #[test]
+    fn a_phase_the_project_is_past_is_not_offered_for_the_until_of_an_accept() {
+        // Arrange: a project of two phases that is in the second.
+        let dir = project_with(CLAIM);
+        in_phase(dir.path(), "M1");
+
+        // Act
+        let transcript = walked("alice", dir.path(), "u\n1\nq\n");
+
+        // Assert: only the current phase takes a number.
+        assert!(
+            transcript.contains("until: [0] none  [1] M1\n"),
+            "{transcript}"
+        );
+        assert_eq!(records_of(dir.path(), "alice")[0]["until"], "M1");
+    }
+
+    #[test]
+    fn without_phases_the_walk_offers_no_until() {
+        // Arrange: a project without a policy has no phases.
+        let dir = project_with(CLAIM);
+
+        // Act: the key is not one of those offered.
+        let transcript = walked("alice", dir.path(), "u\nq\n");
+
+        // Assert
+        assert!(transcript.contains(LEAF_PROMPT), "{transcript}");
+        assert!(!transcript.contains("[u]ntil"), "{transcript}");
+        assert!(
+            transcript.contains("please answer a, h, b, d, s or q\n"),
+            "{transcript}"
+        );
+        assert_eq!(
+            records_of(dir.path(), "alice"),
+            [] as [serde_json::Value; 0]
+        );
+    }
+
+    #[test]
+    fn a_resolved_is_given_until_a_phase_in_the_walk_as_an_accept_is() {
+        // Arrange: a counterclaim with an answer, in a project with phases;
+        // its registration is released.
+        let dir = project_with(
+            "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n    defeaters: doubt\n}\n\n\
+             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
+             fiat doubt {\n    ```\n    too wide\n    ```\n    defeaters: answer\n}\n\n\
+             fiat answer {\n    ```\n    as wide as the evidence\n    ```\n}\n",
+        );
+        in_phase(dir.path(), "M0");
+        walked("zoe", dir.path(), "q\n");
+        for (id, at) in [
+            ("doubt", "2026-11-03T00:00:00Z"),
+            ("answer", "2026-11-03T00:00:01Z"),
+        ] {
+            record_from_elsewhere(
+                dir.path(),
+                "zoe",
+                inka_core::recording::Operation::Release {
+                    hold: hold_on(dir.path(), id).parse().expect("an identifier"),
+                    comment: Some("registered only".to_owned()),
+                },
+                at,
+            );
+        }
+
+        // Act: alice marks the counterclaim resolved until M0.
+        let alice = walked("alice", dir.path(), "s\ns\nu\n1\nq\n");
+
+        // Assert
+        assert!(
+            alice.contains(
+                "mark [r]esolved  resolved [u]ntil a phase  [n]ot resolved  a[b]stain  answer \
+                 [d]efeater  [s]kip  [q]uit > "
+            ),
+            "{alice}"
+        );
+        assert!(
+            alice.contains("recorded resolved of fiat:doubt until M0\n"),
+            "{alice}"
+        );
+        let records = records_of(dir.path(), "alice");
+        assert_eq!(records[0]["label"], "resolved", "{records:?}");
+        assert_eq!(records[0]["until"], "M0", "{records:?}");
+    }
+
+    #[test]
+    fn the_walk_says_a_record_past_its_own_until_among_the_records_left_out() {
+        // Arrange: alice accepts the leaf until M0, and the project moves
+        // to M1.
+        let dir = project_with(CLAIM);
+        in_phase(dir.path(), "M0");
+        walked("alice", dir.path(), "u\n1\nq\n");
+        in_phase(dir.path(), "M1");
+
+        // Act: with `--verbose`, bob starts a walk and leaves it.
+        let (_, transcript, _) = session_saying("bob", dir.path(), true, "q\n");
+
+        // Assert: the record is listed before the first target, with its
+        // `until` and the current phase, and the leaf is offered again.
+        assert!(
+            transcript.starts_with(
+                "records left out by the policy: 1\n  accept by ? alice in inka review on leaf: \
+                 left out by its own until:M0: the current phase `M1` is past it\n"
+            ),
+            "{transcript}"
+        );
+        assert!(transcript.contains("fiat:leaf ── pro ── "), "{transcript}");
     }
 
     // --- The walk without a policy and under one (#752) ------------------
@@ -7413,6 +7592,7 @@ fiat leaf {
             Decision::Accept {
                 target: "leaf".to_owned(),
                 comment: None,
+                until: None,
             },
         );
         assert!(matches!(outcome, Outcome::Ok), "{said}{err}");

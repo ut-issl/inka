@@ -1397,7 +1397,10 @@ mod tests {
                 target: Some("leaf".to_owned()),
                 view_hash: Some(hash.to_owned()),
                 side: Some(inka_core::graph::Side::Pro),
-                decision: inka_core::wire::DecisionData::Accept { comment: None },
+                decision: inka_core::wire::DecisionData::Accept {
+                    comment: None,
+                    until: None,
+                },
             },
             "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
             inka_core::identity::Issuers::shipped(),

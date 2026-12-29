@@ -178,6 +178,7 @@ fn acceptance(target: &str) -> Operation {
     Operation::Accept {
         target: target.to_owned(),
         comment: None,
+        until: None,
     }
 }
 
@@ -540,7 +541,10 @@ fn a_page_asks_for_every_operation_through_one_request_and_the_server_records_it
         storage = after;
         (response, reading_of(&storage))
     };
-    let acceptance = || DecisionData::Accept { comment: None };
+    let acceptance = || DecisionData::Accept {
+        comment: None,
+        until: None,
+    };
 
     // An accept on the pro side and a resolved on the con side; a hold.
     assert!(matches!(
@@ -551,7 +555,10 @@ fn a_page_asks_for_every_operation_through_one_request_and_the_server_records_it
         step(
             "alice",
             Some("doubt"),
-            DecisionData::Resolved { comment: None },
+            DecisionData::Resolved {
+                comment: None,
+                until: None
+            },
             2
         )
         .0,
@@ -642,10 +649,22 @@ fn a_request_the_rules_or_the_request_itself_rule_out_is_refused_and_writes_noth
     };
 
     // A rule: an acceptance of a node on hold.
-    let message = refused_with(Some("leaf"), DecisionData::Accept { comment: None });
+    let message = refused_with(
+        Some("leaf"),
+        DecisionData::Accept {
+            comment: None,
+            until: None,
+        },
+    );
     assert!(message.starts_with("`leaf` is on hold"), "{message}");
     // A decision on a node that names no node.
-    let message = refused_with(None, DecisionData::Accept { comment: None });
+    let message = refused_with(
+        None,
+        DecisionData::Accept {
+            comment: None,
+            until: None,
+        },
+    );
     assert_eq!(
         message,
         "a decision on a node names the node and the view hash that was shown"
@@ -696,7 +715,10 @@ fn a_request_the_rules_or_the_request_itself_rule_out_is_refused_and_writes_noth
             target: Some("answer".to_owned()),
             view_hash: Some(placed.view_hash().to_string()),
             side: Some(Side::Pro),
-            decision: DecisionData::Accept { comment: None },
+            decision: DecisionData::Accept {
+                comment: None,
+                until: None,
+            },
         },
         instant(7),
         inka_core::identity::Issuers::shipped(),
@@ -912,7 +934,7 @@ fn a_page_gives_each_node_that_takes_a_record_its_situation() {
     // A project without a policy has no phases, and offers none.
     assert_eq!(
         page(&storage, "carol")["deadlines"],
-        serde_json::json!({"offered": [], "passed": [], "unnamable": []})
+        serde_json::json!({"offered": [], "passed": [], "unnamable": [], "ahead": []})
     );
     storage.put(
         Path::new(PROJECT).join("inka.toml"),
@@ -930,7 +952,12 @@ fn a_page_gives_each_node_that_takes_a_record_its_situation() {
     // the policy declares, which the project is in.
     assert_eq!(
         sent["deadlines"],
-        serde_json::json!({"offered": ["M1"], "passed": [], "unnamable": []})
+        serde_json::json!({
+            "offered": ["M1"],
+            "passed": [],
+            "unnamable": [],
+            "ahead": ["M1"],
+        })
     );
 
     // Assert: a node of the con side that lists something takes a resolved;
@@ -1744,7 +1771,10 @@ fn an_accept_after_a_release_on_the_same_text_is_refused_for_want_of_a_reason_an
         &storage,
         "carol",
         Some("leaf"),
-        DecisionData::Accept { comment: None },
+        DecisionData::Accept {
+            comment: None,
+            until: None,
+        },
         3,
     );
     let (accepted, _) = send(
@@ -1753,6 +1783,7 @@ fn an_accept_after_a_release_on_the_same_text_is_refused_for_want_of_a_reason_an
         Some("leaf"),
         DecisionData::Accept {
             comment: Some("checked".to_owned()),
+            until: None,
         },
         4,
     );
@@ -2188,7 +2219,10 @@ fn a_stored_view_rewritten_after_it_was_validated_stops_the_write() {
         &storage,
         "alice",
         Some("leaf"),
-        DecisionData::Accept { comment: None },
+        DecisionData::Accept {
+            comment: None,
+            until: None,
+        },
         1,
     );
     assert!(

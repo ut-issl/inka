@@ -429,6 +429,149 @@ describe('the review of a project', () => {
     ])
   })
 
+  /** {@link basePage} in a project whose phases from the current one on are `phases`. */
+  function withPhases(phases: string[]): Snapshot {
+    const page = basePage()
+    page.deadlines = { offered: phases, passed: ['M0'], unnamable: [], ahead: phases }
+    return page
+  }
+
+  test('in a project with phases an accept takes an until, none by default, and sends the phase chosen', async () => {
+    const user = userEvent.setup()
+    const fetcher = answer()
+    renderAt('/review/leaf', [withPhases(['M1', 'M2']), withPhases(['M1', 'M2'])])
+
+    // The phases from the current one on, and none first, which is chosen.
+    const until = screen.getByLabelText('Until (optional)')
+    expect(within(until).getAllByRole('option').map((option) => option.textContent)).toEqual(['no until', 'M1', 'M2'])
+    expect(until).toHaveValue('')
+    expect(
+      screen.getByText('An accept given until a phase no longer counts once the project is past that phase.'),
+    ).toBeInTheDocument()
+
+    await user.selectOptions(until, 'M2')
+    await user.click(screen.getByRole('button', { name: 'Accept' }))
+
+    await screen.findByText('Recorded accept of fiat:leaf until M2.')
+    expect(sentAll(fetcher)).toEqual([
+      { target: 'leaf', view_hash: HASH, side: 'pro', decision: { label: 'accept', comment: null, until: 'M2' } },
+    ])
+  })
+
+  test('an accept recorded with no until chosen sends none', async () => {
+    const user = userEvent.setup()
+    const fetcher = answer()
+    renderAt('/review/leaf', [withPhases(['M1']), withPhases(['M1'])])
+
+    await user.click(screen.getByRole('button', { name: 'Accept' }))
+
+    await screen.findByText('Recorded accept of fiat:leaf.')
+    expect(sentAll(fetcher)).toEqual([
+      { target: 'leaf', view_hash: HASH, side: 'pro', decision: { label: 'accept', comment: null } },
+    ])
+  })
+
+  test('an accept that waits for a hold says the until it was given, and is sent with it', async () => {
+    const user = userEvent.setup()
+    const fetcher = answer()
+    const first = withPhases(['M1'])
+    find(first, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given')]
+    renderAt('/review/leaf', [first, withPhases(['M1']), withPhases(['M1'])])
+
+    await user.selectOptions(screen.getByLabelText('Until (optional)'), 'M1')
+    await user.click(screen.getByRole('button', { name: 'Accept' }))
+
+    const held = screen.getByRole('region', { name: 'A hold in force on the node' })
+    expect(held).toHaveTextContent('Your accept until M1 is recorded once every hold on the node is released.')
+    await user.type(within(held).getByLabelText('Comment'), 'it is given')
+    await user.click(within(held).getByRole('button', { name: 'Release hold' }))
+
+    await screen.findByText('Recorded accept of fiat:leaf until M1.')
+    expect(sentAll(fetcher).at(-1)).toEqual({
+      target: 'leaf',
+      view_hash: HASH,
+      side: 'pro',
+      decision: { label: 'accept', comment: null, until: 'M1' },
+    })
+  })
+
+  test('a resolved takes an until as an accept does', async () => {
+    const user = userEvent.setup()
+    const fetcher = answer()
+    const page = withPhases(['M1'])
+    find(page, 'doubt').situation = 'con_with_shape'
+    renderAt('/review/doubt', [page, withPhases(['M1'])])
+
+    expect(
+      screen.getByText('A resolved given until a phase no longer counts once the project is past that phase.'),
+    ).toBeInTheDocument()
+    await user.selectOptions(screen.getByLabelText('Until (optional)'), 'M1')
+    await user.click(screen.getByRole('button', { name: 'Mark resolved' }))
+
+    await screen.findByText('Recorded resolved of fiat:doubt until M1.')
+    expect(sentAll(fetcher)).toEqual([
+      { target: 'doubt', view_hash: HASH, side: 'con', decision: { label: 'resolved', comment: null, until: 'M1' } },
+    ])
+  })
+
+  test('a dismissal takes an until, and a hold placed from the same step does not', async () => {
+    const user = userEvent.setup()
+    const fetcher = answer({ outcome: 'recorded', records: ['sha256:new'] })
+    const page = withPhases(['M1'])
+    const doubt = find(page, 'doubt')
+    doubt.mode = 'bind'
+    doubt.situation = 'con_without_evidence'
+    doubt.without_evidence = { cause: 'veriq_not_evaluated' }
+    renderAt('/review/doubt', [page, page])
+
+    await user.selectOptions(screen.getByLabelText('Until (optional)'), 'M1')
+    await user.type(screen.getByLabelText('Comment'), 'the unit was scrapped')
+    await user.click(screen.getByRole('button', { name: 'Dismiss' }))
+    await screen.findByText('Recorded dismiss of bind:doubt until M1.')
+
+    cleanup()
+    renderAt('/review/doubt', [page, page])
+    await user.selectOptions(screen.getByLabelText('Until (optional)'), 'M1')
+    await user.type(screen.getByLabelText('Comment'), 'it stands')
+    await user.click(screen.getByRole('button', { name: 'Place hold' }))
+    await screen.findByText('Recorded place hold of bind:doubt.')
+
+    expect(sentAll(fetcher).map((sent) => (sent as { decision: unknown }).decision)).toEqual([
+      { label: 'dismiss', comment: 'the unit was scrapped', until: 'M1' },
+      { label: 'hold', comment: 'it stands' },
+    ])
+  })
+
+  test('no until is offered without phases, on a node that takes nothing that agrees to it, or by an earlier core', () => {
+    // A project without phases.
+    renderAt('/review/leaf', basePage())
+    expect(screen.getByRole('button', { name: 'Accept' })).toBeInTheDocument()
+    expect(screen.queryByLabelText('Until (optional)')).not.toBeInTheDocument()
+    cleanup()
+
+    // A counterclaim that lists nothing takes a hold and an abstain only.
+    renderAt('/review/doubt', withPhases(['M1']))
+    expect(screen.getByRole('button', { name: 'Place hold' })).toBeInTheDocument()
+    expect(screen.queryByLabelText('Until (optional)')).not.toBeInTheDocument()
+    cleanup()
+
+    // A page computed by a core that knows no `until` of a record: it
+    // would record the judgement without it.
+    const earlier = withPhases(['M1'])
+    delete (earlier.deadlines as { ahead?: string[] }).ahead
+    renderAt('/review/leaf', earlier)
+    expect(screen.getByRole('button', { name: 'Accept' })).toBeInTheDocument()
+    expect(screen.queryByLabelText('Until (optional)')).not.toBeInTheDocument()
+  })
+
+  test("shows the until of the reviewer's own judgement", () => {
+    const page = withPhases(['M1', 'M2'])
+    find(page, 'leaf').own = { label: 'accept', comment: 'fine for now', until: 'M2' }
+    renderAt('/review/leaf', page)
+
+    expect(screen.getByText('your judgement: accept until M2 — fine for now')).toBeInTheDocument()
+  })
+
   test('a hold placed on a bind whose evidence was not there shows the reference its text was hashed with', () => {
     const page = basePage()
     page.failing_holds = [

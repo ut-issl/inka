@@ -175,6 +175,11 @@ pub struct Deadlines {
     /// The phases from the current one on whose name an `until:` cannot be
     /// written with.
     pub unnamable: Vec<String>,
+    /// The phases from the current one on, in their order: those the
+    /// `until` of a record, the reservation of its reviewer, may name. A
+    /// record names a phase as it is, whatever its name. Empty in a project
+    /// without phases, where no record takes an `until`.
+    pub ahead: Vec<String>,
 }
 
 impl Deadlines {
@@ -194,6 +199,7 @@ impl Deadlines {
             offered,
             passed: phases.order[..current].to_vec(),
             unnamable,
+            ahead: phases.order[current..].to_vec(),
         }
     }
 }
@@ -276,6 +282,11 @@ pub struct OwnJudgement {
     pub label: Label,
     /// The comment it carries, when it has one.
     pub comment: Option<String>,
+    /// The phase of its `until`, the reviewer's reservation, when it has
+    /// one: past it the record no longer counts. Left out when it has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub until: Option<String>,
 }
 
 /// One node with everything any surface shows of it.
@@ -743,9 +754,22 @@ pub struct DecisionRequest {
 #[serde(tag = "label", rename_all = "snake_case")]
 pub enum DecisionData {
     /// An accept, with an optional note: on a node of the pro side.
-    Accept { comment: Option<String> },
+    /// `until` is the reviewer's reservation, when they make one: the phase
+    /// past which the record no longer counts.
+    Accept {
+        comment: Option<String>,
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional))]
+        until: Option<String>,
+    },
     /// A resolved, with an optional note: on a node of the con side.
-    Resolved { comment: Option<String> },
+    /// `until` is as on an accept.
+    Resolved {
+        comment: Option<String>,
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional))]
+        until: Option<String>,
+    },
     /// A hold placed on the node; it must say why.
     Hold { comment: String },
     /// No judgement: on the target, or, with `hold`, on whether the hold
@@ -759,7 +783,13 @@ pub enum DecisionData {
     Release { hold: String, comment: String },
     /// Sets aside the target, a bind of the con side whose evidence is not
     /// imported, because the evidence cannot be gathered; it must say why.
-    Dismiss { comment: String },
+    /// `until` is as on an accept.
+    Dismiss {
+        comment: String,
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional))]
+        until: Option<String>,
+    },
     /// Places the hold with the record identifier `hold`, which fails the
     /// overall result, on the target: a new hold there, and a release of
     /// the old one.
@@ -1378,6 +1408,7 @@ fn acceptance(
     side: Option<Side>,
     label: Label,
     comment: Option<String>,
+    until: Option<String>,
 ) -> Result<Operation, String> {
     match side {
         Some(shown) if Label::acceptance_on(shown) != label => Err(format!(
@@ -1386,7 +1417,11 @@ fn acceptance(
             Label::acceptance_on(shown).name(),
             label.name()
         )),
-        _ => Ok(Operation::Accept { target, comment }),
+        _ => Ok(Operation::Accept {
+            target,
+            comment,
+            until,
+        }),
     }
 }
 
@@ -1451,16 +1486,21 @@ fn operation_of(request: DecisionRequest) -> Result<(Operation, Expected), Strin
         .parse::<ViewHash>()
         .map_err(|_| format!("`{view_hash}` is not a view hash"))?;
     let operation = match decision {
-        DecisionData::Accept { comment } => acceptance(target, side, Label::Accept, comment)?,
-        DecisionData::Resolved { comment } => acceptance(target, side, Label::Resolved, comment)?,
+        DecisionData::Accept { comment, until } => {
+            acceptance(target, side, Label::Accept, comment, until)?
+        }
+        DecisionData::Resolved { comment, until } => {
+            acceptance(target, side, Label::Resolved, comment, until)?
+        }
         DecisionData::Hold { comment } => Operation::Hold {
             target,
             comment: Some(comment),
         },
         DecisionData::Abstain { comment, .. } => Operation::Abstain { target, comment },
-        DecisionData::Dismiss { comment } => Operation::Dismiss {
+        DecisionData::Dismiss { comment, until } => Operation::Dismiss {
             target,
             comment: Some(comment),
+            until,
         },
         DecisionData::Reattach { hold, comment } => Operation::Reattach {
             hold: hold_named(&hold)?,
@@ -2124,6 +2164,7 @@ mod tests {
             None => Operation::Accept {
                 target,
                 comment: None,
+                until: None,
             },
             Some(comment) => Operation::Hold {
                 target,
@@ -2842,7 +2883,14 @@ mod tests {
         let response = decide(
             dir.path(),
             "iwata",
-            request("lonely", &shown, DecisionData::Accept { comment: None }),
+            request(
+                "lonely",
+                &shown,
+                DecisionData::Accept {
+                    comment: None,
+                    until: None,
+                },
+            ),
             stamp(),
             crate::identity::Issuers::shipped(),
             None,
@@ -2969,7 +3017,14 @@ mod tests {
         let response = decide(
             dir.path(),
             "iwata",
-            request("lonely", &shown, DecisionData::Accept { comment: None }),
+            request(
+                "lonely",
+                &shown,
+                DecisionData::Accept {
+                    comment: None,
+                    until: None,
+                },
+            ),
             stamp(),
             crate::identity::Issuers::shipped(),
             None,
@@ -2985,7 +3040,10 @@ mod tests {
         // Arrange
         let dir = diamond();
         let shown = hash_on_screen(dir.path(), "lonely");
-        let accept = || DecisionData::Accept { comment: None };
+        let accept = || DecisionData::Accept {
+            comment: None,
+            until: None,
+        };
         let refusal = |request: DecisionRequest| match decide(
             dir.path(),
             "iwata",

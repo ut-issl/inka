@@ -66,6 +66,31 @@ export function isAcceptance(judgement: Judgement): boolean {
 }
 
 /**
+ * Whether a judgement takes the `until` of its reviewer, the phase past which
+ * the record no longer counts: what agrees to the node does, an accept, a
+ * resolved and a dismissal.
+ */
+export function takesUntil(judgement: Judgement): boolean {
+  return judgement === 'accept' || judgement === 'resolved' || judgement === 'dismiss'
+}
+
+/**
+ * The phases the `until` of a record may name on a page: those from the
+ * current one on. None in a project without phases. A page computed by an
+ * earlier core, which a project can name as the version it is computed with,
+ * has no such field: none is offered, since that core would record the
+ * judgement without its `until`.
+ */
+export function phasesAhead(deadlines: { readonly ahead?: readonly string[] }): readonly string[] {
+  return deadlines.ahead ?? []
+}
+
+/** A judgement of the reviewer's own as it is said: its label, and the phase of its `until` when it has one. */
+export function ownJudgement(own: { readonly label: string; readonly until?: string }): string {
+  return own.until === undefined ? own.label : `${own.label} until ${own.until}`
+}
+
+/**
  * The status of a node by the names of `web-ui.md`, every one that applies:
  * a node on hold, one whose acceptances are of an earlier text, and one that
  * fails through any other cause of its own, in that order. A defeater that

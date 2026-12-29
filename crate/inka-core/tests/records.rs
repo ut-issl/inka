@@ -252,6 +252,7 @@ fn records_on_nodes_and_on_every_kind_of_part_are_written_and_read_back_unchange
             Operation::Accept {
                 target: "leaf".to_owned(),
                 comment: None,
+                until: None,
             },
             1,
         )
@@ -343,6 +344,7 @@ fn a_record_on_a_node_names_the_version_in_the_file_and_its_current_phase() {
         Operation::Accept {
             target: "leaf".to_owned(),
             comment: None,
+            until: None,
         },
         1,
     )
@@ -370,6 +372,7 @@ fn a_record_on_a_node_without_a_policy_names_no_version_and_no_phase() {
         Operation::Accept {
             target: "leaf".to_owned(),
             comment: None,
+            until: None,
         },
         1,
     )
@@ -565,6 +568,7 @@ fn a_record_of_another_record_version_keeps_the_store_from_loading_and_recording
         Operation::Accept {
             target: "leaf".to_owned(),
             comment: None,
+            until: None,
         },
         2,
     );
@@ -1689,6 +1693,7 @@ fn a_store_changed_before_the_write_gets_neither_the_record_nor_the_version() {
         Operation::Accept {
             target: "leaf".to_owned(),
             comment: None,
+            until: None,
         },
         1,
     )

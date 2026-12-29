@@ -318,6 +318,7 @@ fn a_hold_a_hold_rule_leaves_out_stops_nothing() {
         Operation::Accept {
             target: "cell".to_owned(),
             comment: None,
+            until: None,
         },
     );
     assert!(accepted.is_ok(), "{accepted:?}");

@@ -4,7 +4,9 @@
 //! The flags are the labels a record can carry: `--accept`, `--resolved`,
 //! `--hold`, `--abstain` and `--dismiss` on a node, `--abstain --on <hold>`
 //! and `--release <hold>` on a hold, and `--reattach <hold> --to <node>`,
-//! which writes a hold and a release together.
+//! which writes a hold and a release together. `--until <phase>` goes with
+//! `--accept`, `--resolved` and `--dismiss`: the reservation of the
+//! reviewer, past which the record no longer counts.
 //!
 //! Every decision is applied by [`core_review::apply`], the function `inka
 //! serve` applies a page's request by: what is recorded, what is refused and
@@ -28,14 +30,18 @@ use super::{Screen, Session, sanitize};
 #[derive(Debug)]
 pub enum Decision {
     /// `<node> --accept`: the node, which is on the pro side, is accepted.
+    /// With `--until <phase>`, until the project is past that phase.
     Accept {
         target: String,
         comment: Option<String>,
+        until: Option<String>,
     },
     /// `<node> --resolved`: the node, which is on the con side, is resolved.
+    /// With `--until <phase>`, until the project is past that phase.
     Resolved {
         target: String,
         comment: Option<String>,
+        until: Option<String>,
     },
     /// `<node> --hold`: a hold is placed on the node. It must say why, and
     /// the rules refuse it when it does not.
@@ -50,10 +56,12 @@ pub enum Decision {
     },
     /// `<node> --dismiss`: the node, a bind of the con side whose evidence
     /// is not imported, is set aside. It must say why, and the rules refuse
-    /// it when it does not, or when the node is not such a bind.
+    /// it when it does not, or when the node is not such a bind. With
+    /// `--until <phase>`, until the project is past that phase.
     Dismiss {
         target: String,
         comment: Option<String>,
+        until: Option<String>,
     },
     /// `--abstain --on <hold>`: no judgement on whether the hold should be
     /// released.
@@ -139,18 +147,28 @@ fn operation_of(
 ) -> Result<Operation, String> {
     let hold = |named: &str| hold_named(context, named);
     Ok(match decision {
-        Decision::Accept { target, comment } => {
+        Decision::Accept {
+            target,
+            comment,
+            until,
+        } => {
             on_the_side(argument, target, Side::Pro)?;
             Operation::Accept {
                 target: target.clone(),
                 comment: comment.clone(),
+                until: until.clone(),
             }
         }
-        Decision::Resolved { target, comment } => {
+        Decision::Resolved {
+            target,
+            comment,
+            until,
+        } => {
             on_the_side(argument, target, Side::Con)?;
             Operation::Accept {
                 target: target.clone(),
                 comment: comment.clone(),
+                until: until.clone(),
             }
         }
         Decision::Hold { target, comment } => Operation::Hold {
@@ -161,9 +179,14 @@ fn operation_of(
             target: target.clone(),
             comment: comment.clone(),
         },
-        Decision::Dismiss { target, comment } => Operation::Dismiss {
+        Decision::Dismiss {
+            target,
+            comment,
+            until,
+        } => Operation::Dismiss {
             target: target.clone(),
             comment: comment.clone(),
+            until: until.clone(),
         },
         Decision::AbstainOn {
             hold: named,
@@ -495,7 +518,8 @@ pub(super) fn remaining_on(nodes: &[NodeData], released_on: &[String]) -> Vec<St
 
 /// The confirmation of one record: the label and what it is on.
 /// A record about a hold — a release, an abstain on a hold — names the hold,
-/// and in brackets what the hold was placed on.
+/// and in brackets what the hold was placed on. A record that carries its
+/// reviewer's `until` says the phase after what it is on.
 pub(super) fn record_line(record: &Record, screen: Screen) -> String {
     let style = screen.styled(match record.label() {
         Label::Accept | Label::Resolved | Label::Release | Label::Dismiss => {
@@ -506,9 +530,12 @@ pub(super) fn record_line(record: &Record, screen: Screen) -> String {
     });
     let recorded = style.apply_to(format!("recorded {}", record.label().name()));
     let target = screen.target(record.target().kind(), record.target().id());
+    let until = record
+        .until()
+        .map_or_else(String::new, |until| format!(" until {}", sanitize(until)));
     match record.re() {
-        Some(hold) => format!("{recorded} of {hold} (on {target})"),
-        None => format!("{recorded} of {target}"),
+        Some(hold) => format!("{recorded} of {hold} (on {target}){until}"),
+        None => format!("{recorded} of {target}{until}"),
     }
 }
 

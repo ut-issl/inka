@@ -23,6 +23,7 @@ import type { NodeData } from '../generated/NodeData'
 import type { NodeEffect } from '../generated/NodeEffect'
 import type { NotFormal } from '../generated/NotFormal'
 import type { PartHold } from '../generated/PartHold'
+import type { PastUntil } from '../generated/PastUntil'
 import type { PartReview } from '../generated/PartReview'
 import type { PolicyReview } from '../generated/PolicyReview'
 import type { Proposal } from '../generated/Proposal'
@@ -159,16 +160,32 @@ export function leftOutCount(count: number): string {
 }
 
 /**
- * One record the filters of the policy leave out, as `inka eval --verbose`
- * words it: what it is, who made it and where, the node it is left out on or
- * the hold it refers to, and each rule there that leaves it out with the
- * filters it does not pass.
+ * What is said of a record its own `until` leaves out, as `inka eval
+ * --verbose` words it: the phase it names, and the current phase it is read
+ * against.
+ */
+export function pastOwnUntil(until: PastUntil): string {
+  const start = `left out by its own until:${until.phase}: `
+  if (until.current === null) return `${start}the project has no phases`
+  return until.listed
+    ? `${start}the current phase \`${until.current}\` is past it`
+    : `${start}the \`phases\` of the policy does not list it, and the current phase is \`${until.current}\``
+}
+
+/**
+ * One record left out, as `inka eval --verbose` words it: what it is, who
+ * made it and where, the node it is left out on or the hold it refers to,
+ * and each rule there that leaves it out with the filters it does not pass.
+ * An acceptance past its own `until` says that instead.
  */
 export function leftOutEntry(record: LeftOutRecord): string {
   const place = record.hold !== undefined ? `of hold ${record.hold}` : `on ${record.node ?? record.target}`
-  const rules = record.rules
-    .map((rule) => `left out by the rule \`${rule.rule}\` of the policy: not ${rule.filters.join(', ')}`)
-    .join('; ')
+  const rules = [
+    ...(record.until === undefined ? [] : [pastOwnUntil(record.until)]),
+    ...record.rules.map(
+      (rule) => `left out by the rule \`${rule.rule}\` of the policy: not ${rule.filters.join(', ')}`,
+    ),
+  ].join('; ')
   return `${record.label} by ${judge(record.by)} ${place}: ${rules}`
 }
 
