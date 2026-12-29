@@ -460,12 +460,15 @@ pub fn snapshot(reader: &dyn ReadText, project_dir: &Path) -> Result<Files, Snap
     // The images of the figures: the core reads each to check it and to
     // hash the nodes that reach it. One that is not there is left out, and
     // the page says so, as it does of the project on the disk.
+    // No more of a file is handed over than tells the core that it is
+    // too large for an image.
     for image in figure_files(&files) {
-        take(
+        take_up_to(
             reader,
             &bounds,
             project_dir,
             &project_dir.join(&image),
+            Some(crate::items::MAX_IMAGE_BYTES + 1),
             &mut files,
         )?;
     }
@@ -510,30 +513,17 @@ pub fn snapshot(reader: &dyn ReadText, project_dir: &Path) -> Result<Files, Snap
 /// looked at.
 #[must_use]
 pub fn figure_files(files: &Files) -> Vec<String> {
-    let mut source_map = crate::source::SourceMap::new();
-    let mut paths = std::collections::BTreeSet::new();
-    for (path, bytes) in files {
-        let argument = path.starts_with("argument/")
-            && Path::new(path)
-                .extension()
-                .is_some_and(|extension| extension == "inka");
-        let Some(text) = argument.then(|| std::str::from_utf8(bytes).ok()).flatten() else {
-            continue;
-        };
-        let file_id = source_map.add_file(PathBuf::from(path), String::new());
-        let Ok(tokens) = crate::lexer::Lexer::new(file_id, text).lex() else {
-            continue;
-        };
-        for item in crate::parser::parse(file_id, &tokens).items {
-            if let crate::ast::ItemKind::Figure(file) = &item.kind {
-                let image = crate::items::project_path(&file.path.value);
-                if !image.is_empty() {
-                    paths.insert(image);
-                }
-            }
-        }
-    }
-    paths.into_iter().collect()
+    crate::items::figure_files(
+        files
+            .iter()
+            .filter(|(path, _)| {
+                path.starts_with("argument/")
+                    && Path::new(path)
+                        .extension()
+                        .is_some_and(|extension| extension == "inka")
+            })
+            .map(|(_, bytes)| bytes.as_slice()),
+    )
 }
 
 /// The manifest `bytes` is, when it reads.
@@ -918,6 +908,19 @@ fn take(
     path: &Path,
     files: &mut Files,
 ) -> Result<Option<Vec<u8>>, SnapshotError> {
+    take_up_to(reader, bounds, project_dir, path, None, files)
+}
+
+/// [`take`], reading no more than `limit` bytes of the file when one is
+/// given ([`ReadText::read_up_to`]).
+fn take_up_to(
+    reader: &dyn ReadText,
+    bounds: &Bounds,
+    project_dir: &Path,
+    path: &Path,
+    limit: Option<usize>,
+    files: &mut Files,
+) -> Result<Option<Vec<u8>>, SnapshotError> {
     let Some(name) = named(project_dir, path) else {
         return Ok(None);
     };
@@ -928,7 +931,11 @@ fn take(
     if !metadata.is_file() {
         return Err(SnapshotError::of(path, "not a regular file"));
     }
-    match reader.read(path) {
+    let outcome = match limit {
+        Some(limit) => reader.read_up_to(path, limit),
+        None => reader.read(path),
+    };
+    match outcome {
         Ok(content) => {
             files.insert(name, content.clone());
             Ok(Some(content))

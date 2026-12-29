@@ -1888,6 +1888,38 @@ fn the_snapshot_hands_over_the_image_of_every_figure_and_no_other_image() {
 }
 
 #[test]
+fn the_snapshot_hands_over_no_more_of_an_image_than_tells_that_it_is_too_large() {
+    // Arrange: the image of the figure is three times the limit.
+    let dir = project_with_a_figure();
+    let limit = inka_core::items::MAX_IMAGE_BYTES;
+    fs::write(dir.path().join("figures/layout.svg"), vec![b' '; 3 * limit])
+        .expect("the image is written");
+
+    // Act
+    let snapshot =
+        files::snapshot(&WorkingTree::new(dir.path()), dir.path()).expect("the project reads");
+    let page = json_of(
+        &files::page(&snapshot, None, Issuers::shipped(), &QueueChoice::default())
+            .expect("paths inside the project"),
+    );
+
+    // Assert: one byte past the limit, which the page says is too large.
+    assert_eq!(snapshot["figures/layout.svg"].len(), limit + 1);
+    let messages: Vec<&str> = page["findings"]
+        .as_array()
+        .expect("the findings")
+        .iter()
+        .filter_map(|finding| finding["message"].as_str())
+        .collect();
+    assert!(
+        messages.contains(
+            &"the file of the figure is larger than 5 MiB: `figures/../figures/layout.svg`"
+        ),
+        "{messages:?}"
+    );
+}
+
+#[test]
 fn a_project_with_a_figure_is_presented_from_its_snapshot_as_on_the_disk() {
     // Arrange: the figures whose files are not there are taken out, so
     // that the project loads.
