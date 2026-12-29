@@ -149,4 +149,96 @@ describe('a target that refers to a figure', () => {
 
     expect(offered()).not.toContain('Accept')
   })
+
+  describe('accepted while a hold is in force on it', () => {
+    /** The target under a hold of another reviewer, then as it reads once the hold is released, read twice. */
+    function pages(): Snapshot[] {
+      const held = pageWith('a')
+      held.nodes[0]!.holds = [
+        {
+          id: 'sha256:aa',
+          by: { reviewer: 'sato', display_name: null, frontend: 'serve' },
+          comment: 'not given',
+          target: 'fiat:wheels',
+          text: null,
+          abstained: false,
+          released: false,
+          tags: [],
+          without_target: false,
+          same_as_now: true,
+          remaining_holders: [],
+        },
+      ]
+      return [held, pageWith('a'), pageWith('a')]
+    }
+
+    /** Answers what is asked about the image with `image`, and records every decision sent. */
+    function serving(image: () => Response) {
+      const decisions: unknown[] = []
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((url: string, init?: RequestInit) => {
+          if (String(url).includes('/api/files/')) return Promise.resolve(image())
+          decisions.push((JSON.parse(String(init?.body)) as { decision: unknown }).decision)
+          return Promise.resolve(Response.json({ outcome: 'recorded', records: ['sha256:01'] }))
+        }),
+      )
+      return decisions
+    }
+
+    /** Accepts with the image on screen, makes the image show nothing, and releases the hold. */
+    async function acceptThenLoseTheImage(user: ReturnType<typeof userEvent.setup>) {
+      fireEvent.load(screen.getByRole('img', { name: 'Figure 1' }))
+      await user.click(screen.getByRole('button', { name: 'Accept' }))
+      fireEvent.error(screen.getByRole('img', { name: 'Figure 1' }))
+      await waitFor(() => expect(screen.queryByRole('img')).toBeNull())
+      await user.type(screen.getByLabelText('Comment'), 'it is given')
+      await user.click(screen.getByRole('button', { name: 'Release hold' }))
+    }
+
+    test('the accept that waited for the hold waits for an image that is being fetched again, and is sent once it is shown', async () => {
+      const user = userEvent.setup()
+      const decisions = serving(() => new Response(null, { status: 404, statusText: 'Not Found' }))
+      await show(...pages())
+
+      await acceptThenLoseTheImage(user)
+
+      // The page read again asks for the image again: the accept is kept, and not sent.
+      const recording = await screen.findByRole('region', { name: 'Recording the judgement' })
+      await waitFor(() =>
+        expect(recording).toHaveTextContent(
+          'The image of “Figure 1” is being fetched: the accept is recorded once it is shown.',
+        ),
+      )
+      expect(decisions).toEqual([{ label: 'release', hold: 'sha256:aa', comment: 'it is given' }])
+
+      fireEvent.load(screen.getByRole('img', { name: 'Figure 1' }))
+
+      await screen.findByText('Recorded accept of fiat:wheels.')
+      expect(decisions).toEqual([
+        { label: 'release', hold: 'sha256:aa', comment: 'it is given' },
+        { label: 'accept', comment: null },
+      ])
+    })
+
+    test('the accept that waited for the hold is dropped, and that is said, when the image has changed by then', async () => {
+      const user = userEvent.setup()
+      const decisions = serving(() => new Response(null, { status: 409 }))
+      await show(...pages())
+
+      await acceptThenLoseTheImage(user)
+      await screen.findByRole('region', { name: 'Recording the judgement' })
+      // Asked for again on the page read again, the image shows nothing again.
+      fireEvent.error(await screen.findByRole('img', { name: 'Figure 1' }))
+
+      // Assert: nothing but the release was sent, the surface says why, and the
+      // target stays, with no accept offered until its image is shown.
+      await screen.findByText(
+        'no accept recorded: the image of “Figure 1” has changed since the page was read. The accept is dropped: give it again once the image is shown.',
+      )
+      expect(decisions).toEqual([{ label: 'release', hold: 'sha256:aa', comment: 'it is given' }])
+      expect(offered()).not.toContain('Accept')
+      expect(screen.queryByText(/was not recorded: the target was left/)).toBeNull()
+    })
+  })
 })

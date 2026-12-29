@@ -230,6 +230,58 @@ describe('Markdown', () => {
       expect(container).toHaveTextContent('after')
     })
 
+    test('a reference in the label of a link and in its definition match, as they do in the text', () => {
+      // `[x][{@rw}]` with `[{@rw}]: https://example.org`: one label, written twice.
+      const pieces = [text('see [x]['), reference('rw', 'wheel'), text(']\n\n['), reference('rw', 'wheel'), text(']: https://example.org')]
+      const { unmount } = render(<Markdown text={pieces.map((piece) => piece.text).join('')} />)
+      const expanded = screen.getByRole('link', { name: 'x' }).getAttribute('href')
+      unmount()
+
+      const { container } = renderPieces(pieces)
+
+      // The same link as the expanded text gives, and no other.
+      expect(expanded).toBe('https://example.org')
+      expect(screen.getByRole('link', { name: 'x' })).toHaveAttribute('href', 'https://example.org')
+      expect(screen.getAllByRole('link')).toHaveLength(1)
+      expect(container.textContent).not.toMatch(/[\uE000-\uF8FF]/u)
+    })
+
+    test('where references are names only, each is its display name as text, without a link', () => {
+      const pieces = [text('Each *spare* '), reference('rw', '**wheel**'), text(' of [the set](https://example.com/set)')]
+      const { container } = render(
+        <Markdown text={pieces.map((piece) => piece.text).join('')} pieces={pieces} references="names" />,
+      )
+
+      // The display name is not read as Markdown, as where it is a link; the text around it is.
+      expect(container.textContent).toContain('Each spare **wheel** of the set')
+      expect(container.querySelector('strong')).toBeNull()
+      expect(container.querySelector('em')).toHaveTextContent('spare')
+      expect(container.querySelector('.item-reference')).toBeNull()
+      // A Markdown link is still one.
+      expect(screen.getByRole('link', { name: 'the set' })).toHaveAttribute('href', 'https://example.com/set')
+    })
+
+    test('where no link is followed, a Markdown link is its text, its title and its destination, as text', () => {
+      const pieces = [text('see [the '), reference('rw', 'wheel'), text(' set](https://example.com/set "all four") and <https://example.com/auto>')]
+      const { container } = render(
+        <Markdown text={pieces.map((piece) => piece.text).join('')} pieces={pieces} references="names" anchors={false} />,
+      )
+
+      expect(container.querySelector('a')).toBeNull()
+      expect(screen.getByText('the wheel set')).toHaveClass('md-unlinked')
+      expect(screen.getByText('“all four”')).toBeInTheDocument()
+      expect(screen.getByText('https://example.com/set')).toBeInTheDocument()
+      expect(screen.getAllByText('https://example.com/auto')).toHaveLength(2)
+    })
+
+    test.each(PAYLOADS)('never lets %s act where no link is followed', (_name, payload) => {
+      const { container } = render(<Markdown text={`before\n\n${payload}\n\nafter`} anchors={false} />)
+
+      expectInert(container)
+      expect(container.querySelector('a')).toBeNull()
+      expect(container).toHaveTextContent('after')
+    })
+
     test('pieces that are not the text are not drawn: the text is, without links', () => {
       const { container } = render(
         <Markdown text="the text as it is hashed" pieces={[text('another '), reference('rw', 'text')]} />,

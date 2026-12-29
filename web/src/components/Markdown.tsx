@@ -20,6 +20,11 @@
  * of a Markdown link, in a destination and wherever else text is shown as
  * text: the link written around it wins.
  *
+ * A place that holds no link of its own — a preview, a card of the graph —
+ * draws every reference as its display name alone (`references="names"`),
+ * and a preview draws a Markdown link as its text and its destination
+ * without making it one (`anchors={false}`).
+ *
  * This is the one function through which text from the argument becomes
  * markup. Everything else — a comment, an id, an evidence target, the comment
  * of a record — is written as a text node (`text/markup.test.ts` holds the
@@ -101,6 +106,23 @@ const components: Components = {
   },
 }
 
+/**
+ * How a link is drawn where nothing may be followed, as in a preview: its
+ * text, its title and where it leads, all as text.
+ */
+const unlinked: Components = {
+  ...components,
+  a({ href, title, children }) {
+    return (
+      <>
+        <span className="md-unlinked">{children}</span>
+        <Title title={title} />
+        {href ? <code className="md-destination">{href}</code> : null}
+      </>
+    )
+  },
+}
+
 /** The element a reference to an item is in the parsed tree. Text cannot write one: raw HTML is not parsed. */
 const REFERENCE = 'inka-item-reference'
 
@@ -108,9 +130,9 @@ const REFERENCE = 'inka-item-reference'
  * Puts the references of a description back where their stand-ins are in
  * the parsed tree: an element of its own in running text, and the display
  * name alone inside a link, in an attribute, and in anything else that
- * holds text.
+ * holds text. With `names`, every reference is its display name alone.
  */
-function placeReferences(marked: Marked) {
+function placeReferences(marked: Marked, names: boolean) {
   const plain = (value: unknown): unknown =>
     typeof value === 'string' ? marked.plain(value) : Array.isArray(value) ? value.map(plain) : value
   const visit = (node: TreeNode, linked: boolean): void => {
@@ -139,7 +161,8 @@ function placeReferences(marked: Marked) {
       )
     })
   }
-  return () => (tree: TreeNode) => visit(tree, false)
+  // Where references are names only, the whole text is read as the text of a link is.
+  return () => (tree: TreeNode) => visit(tree, names)
 }
 
 /** How a reference is drawn: the link to its item, around its display name. */
@@ -153,19 +176,38 @@ const withReferences = {
 /** Destinations reach the renderers as written; each decides what is safe. */
 const asWritten = (url: string): string => url
 
-export function Markdown({ text, pieces }: { text: string; pieces?: readonly Piece[] | undefined }) {
+interface Props {
+  readonly text: string
+  /** `text` cut where its references to items stand. */
+  readonly pieces?: readonly Piece[] | null | undefined
+  /**
+   * What a reference is drawn as: a link to its item, or, with `names`, its
+   * display name alone — for a place that holds no link of its own, such
+   * as a preview or a card. Either way the display name is text, and
+   * Markdown in it is not interpreted.
+   */
+  readonly references?: 'links' | 'names'
+  /** Whether a Markdown link is followed; where not, it is its text and its destination. */
+  readonly anchors?: boolean
+}
+
+export function Markdown({ text, pieces, references = 'links', anchors = true }: Props) {
   // The pieces are drawn only when they are the text: what is on screen is
   // then the text with links, and never another text.
   const marked = useMemo(() => {
-    if (pieces === undefined || !pieces.some((piece) => piece.kind === 'reference')) return null
+    if (pieces == null || !pieces.some((piece) => piece.kind === 'reference')) return null
     if (pieces.map((piece) => piece.text).join('') !== text) return null
     return mark(pieces, neutralize)
   }, [text, pieces])
-  const plugins = useMemo(() => (marked === null ? [neutralizeParsed] : [neutralizeParsed, placeReferences(marked)]), [marked])
+  const names = references === 'names'
+  const plugins = useMemo(
+    () => (marked === null ? [neutralizeParsed] : [neutralizeParsed, placeReferences(marked, names)]),
+    [marked, names],
+  )
   return (
     <div className="md">
       <ReactMarkdown
-        components={marked === null ? components : withReferences}
+        components={!anchors ? unlinked : marked === null || names ? components : withReferences}
         rehypePlugins={plugins}
         urlTransform={asWritten}
       >

@@ -150,6 +150,28 @@ describe('ItemsSurface', () => {
     await user.click(within(screen.getByRole('article', { name: 'term reaction wheel' })).getByRole('link', { name: 'Figure 1' }))
 
     await waitFor(() => expect(screen.getByRole('article', { name: 'figure Figure 1' })).toHaveFocus())
+
+    // The address is the figure's now. Narrowed to the terms again, the
+    // same reference leads to the same address: the figure is shown again.
+    await user.click(screen.getByRole('button', { name: 'Terms (1)' }))
+    expect(screen.queryByRole('article', { name: 'figure Figure 1' })).toBeNull()
+    expect(window.location.hash).toBe('#/items/layout')
+    await user.click(within(screen.getByRole('article', { name: 'term reaction wheel' })).getByRole('link', { name: 'Figure 1' }))
+
+    expect(window.location.hash).toBe('#/items/layout')
+    await waitFor(() => expect(screen.getByRole('article', { name: 'figure Figure 1' })).toHaveFocus())
+  })
+
+  test('a reference to the item the address already names goes to it again', async () => {
+    const user = userEvent.setup()
+    renderAt('/items/layout')
+    const figure = screen.getByRole('article', { name: 'figure Figure 1' })
+    await user.click(screen.getByRole('button', { name: 'All (3)' }))
+    expect(figure).not.toHaveFocus()
+
+    await user.click(within(screen.getByRole('article', { name: 'term reaction wheel' })).getByRole('link', { name: 'Figure 1' }))
+
+    await waitFor(() => expect(figure).toHaveFocus())
   })
 
   test('says that the argument has no item of an address that names none', () => {

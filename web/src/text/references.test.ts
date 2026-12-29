@@ -61,13 +61,32 @@ describe('mark', () => {
     expect(marked.source).toBe('\uE101\uE000\uE000\uE000\uE000&#xE100;')
   })
 
-  test('a stand-in that numbers a piece of text names no reference', () => {
+  test('a stand-in that numbers no reference names none', () => {
     const marked = mark([text('plain'), reference('rw', 'wheel')], same)!
     const first = marked.source.slice('plain'.length, 'plain'.length + 1)
-    const forged = `${first}\uE000\uE000\uE000\uE000`
+    const forged = `${first}\uE000\uE000\uE000\uE001`
 
     expect(marked.split(forged)).toEqual([forged])
     expect(marked.plain(forged)).toBe(forged)
+  })
+
+  test('references that read the same and name the same item share one stand-in, and others do not', () => {
+    const pieces = [
+      reference('rw', 'wheel'),
+      text(' '),
+      reference('rw', 'wheel'),
+      text(' '),
+      reference('spare', 'wheel'),
+      text(' '),
+      reference('rw', 'reaction wheel'),
+    ]
+    const marked = mark(pieces, same)!
+    const [first, again, other, renamed] = marked.source.split(' ')
+
+    // The parser reads the two places as one text, as it does in the description.
+    expect(again).toBe(first)
+    expect(new Set([first, other, renamed]).size).toBe(3)
+    expect(marked.split(marked.source)).toEqual(pieces.map((piece) => (piece.kind === 'text' ? piece.text : piece)))
   })
 
   test('cleans the display name it hands back', () => {

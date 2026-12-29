@@ -50,10 +50,13 @@ export function ItemsSurface({ snapshot, nodes }: Props) {
     [items],
   )
   const asked = requested === undefined ? undefined : items.find((item) => item.id === requested)
+  // A link followed to the address the page is already at changes no
+  // address: it is counted, so that the item is gone to all the same.
+  const [followed, setFollowed] = useState(0)
   // An item asked for by its address is shown whatever kind is chosen.
   useEffect(() => {
     if (asked !== undefined) setKind((chosen) => (chosen === null || chosen === asked.kind ? chosen : null))
-  }, [asked])
+  }, [asked, followed])
   const listed = kind === null ? items : items.filter((item) => item.kind === kind)
   // The item the address names is gone to, and takes the keyboard.
   useEffect(() => {
@@ -62,10 +65,17 @@ export function ItemsSurface({ snapshot, nodes }: Props) {
     if (shown === null) return
     shown.scrollIntoView?.({ block: 'start' })
     shown.focus({ preventScroll: true })
-  }, [asked, listed.length])
+  }, [asked, listed.length, followed])
 
   return (
-    <main className="items" aria-labelledby="items-heading">
+    <main
+      className="items"
+      aria-labelledby="items-heading"
+      onClick={(event) => {
+        const link = event.target instanceof Element ? event.target.closest('a') : null
+        if (link !== null && link.getAttribute('href') === window.location.hash) setFollowed((count) => count + 1)
+      }}
+    >
       <h2 id="items-heading" className="items__heading">
         Terms, figures and tables
       </h2>

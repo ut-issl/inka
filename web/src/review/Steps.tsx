@@ -14,7 +14,10 @@
  * A target that refers to a figure is offered an accept or a resolved only
  * once the image of each figure of its local view is on screen: while one
  * is being fetched, has changed or could not be fetched, the step says so
- * and offers the other judgements alone (`web-ui.md`, Contract text).
+ * and offers the other judgements alone (`web-ui.md`, Contract text). The
+ * same holds when a judgement that waited for the holds is sent in step 5:
+ * it waits for an image that is being fetched, and is dropped, which is
+ * said, for one that has changed or could not be fetched.
  *
  * The judgement waits in this page until step 5, and is dropped if the
  * reviewer leaves the target before then: the surface says so. What may be
@@ -44,7 +47,7 @@ import {
 import { previewText } from '../model/session'
 import { person, reviewDetail } from '../model/wording'
 import { neutralize } from '../text/neutralize'
-import { useFiguresNotShown } from '../components/Figure'
+import { useFiguresCheck } from '../components/Figure'
 import { useDraft } from '../hooks/useDraft'
 import { useNarrow } from '../hooks/useNarrow'
 import { DefeaterForm } from './DefeaterForm'
@@ -113,7 +116,8 @@ export function Steps({
 }: StepsProps) {
   const narrow = useNarrow()
   // No figure is accepted unseen: why the target cannot be accepted now, if a figure of it is not on screen.
-  const unseen = useFiguresNotShown(node)
+  const figures = useFiguresCheck()
+  const unseen = figures(node)
   const [step, setStep] = useState<Step>('judge')
   const [pending, setPending] = useState<Pending | null>(null)
   /** The holds gone through on this visit. */
@@ -259,7 +263,7 @@ export function Steps({
     if (!node || node.view_hash === null || !node.side) return
     const on = { id: node.id, hash: node.view_hash, side: node.side }
     // Not offered while a figure is not on screen, and not taken either.
-    if (isAcceptance(judgement) && unseen !== null) return
+    if (isAcceptance(judgement) && figures(node) !== null) return
     if (isAcceptance(judgement)) {
       setPending({ judgement, comment, hash: on.hash, side: on.side })
       toHolds()
@@ -350,6 +354,10 @@ export function Steps({
       return
     }
     if (awaiting === snapshot) return
+    // The judgement is kept while an image of the target is still being
+    // fetched — the local view was drawn again, and its images with it —
+    // and goes on once each is on screen, or is known not to be.
+    if (figures(node)?.fetching) return
     setAwaiting(null)
     void acceptNow()
   })
@@ -367,6 +375,19 @@ export function Steps({
     if (!node.situation) return notRecorded(`${target} takes no decision now`)
     const left = stoppingHolds(node).length
     if (left > 0) return notRecorded(`${left === 1 ? '1 hold remains' : `${left} holds remain`} on ${target}`)
+    // No figure is accepted unseen, at the moment the acceptance is sent
+    // as when it was chosen: an image that has changed or could not be
+    // fetched since drops the judgement, which is said, and the target
+    // stays on screen with what its image says.
+    // Read as the images are at this moment, not as they were when the
+    // steps were last drawn.
+    const unseen = figures(node)
+    if (unseen !== null) {
+      const why = unseen.reason.charAt(0).toLowerCase() + unseen.reason.slice(1)
+      say('problem', `no ${name} recorded: ${why}. The ${name} is dropped: give it again once the image is shown.`)
+      reset()
+      return
+    }
     const response = await send(
       { id: node.id, hash: pending.hash, side: pending.side },
       { label: pending.judgement === 'resolved' ? 'resolved' : 'accept', comment: pending.comment },
@@ -447,7 +468,15 @@ export function Steps({
         <h3 ref={heading} tabIndex={-1} className="steps__heading">
           Recording the judgement
         </h3>
-        <p role="status">Reading the project again before the {pending?.judgement === 'resolved' ? 'resolved' : 'accept'} is recorded…</p>
+        {awaiting !== null && awaiting !== snapshot && unseen?.fetching ? (
+          <p role="status">
+            {neutralize(
+              `${unseen.reason}: the ${pending?.judgement === 'resolved' ? 'resolved' : 'accept'} is recorded once it is shown.`,
+            )}
+          </p>
+        ) : (
+          <p role="status">Reading the project again before the {pending?.judgement === 'resolved' ? 'resolved' : 'accept'} is recorded…</p>
+        )}
       </section>
     )
   }

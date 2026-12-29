@@ -96,4 +96,65 @@ describe('ItemReference', () => {
     expect(shown).toHaveFocus()
     expect(window.location.hash).toBe(before)
   })
+
+  test('a click with a modifier is left to the browser, which opens the link as any other', async () => {
+    const user = userEvent.setup()
+    const here: ItemsHere = new Map([[rw.id, { anchor: 'the-anchor', item: rw }]])
+    render(
+      <ItemsHereContext.Provider value={here}>
+        <ItemReference item="aocs::rw">reaction wheel</ItemReference>
+        <article id="the-anchor" tabIndex={-1}>
+          the item in full
+        </article>
+      </ItemsHereContext.Provider>,
+    )
+    const link = screen.getByRole('link', { name: 'reaction wheel' })
+    const clicks: boolean[] = []
+    // Whether the page took the click for itself, read after its own handler.
+    const seen = (event: MouseEvent) => {
+      clicks.push(event.defaultPrevented)
+      event.preventDefault()
+    }
+    document.addEventListener('click', seen)
+
+    for (const modifier of ['Control', 'Meta', 'Shift', 'Alt']) {
+      await user.keyboard(`{${modifier}>}`)
+      await user.click(link)
+      await user.keyboard(`{/${modifier}}`)
+    }
+
+    expect(clicks).toEqual([false, false, false, false])
+    expect(screen.getByRole('article')).not.toHaveFocus()
+    // A plain click is the page's.
+    await user.click(link)
+    expect(clicks.at(-1)).toBe(true)
+    expect(screen.getByRole('article')).toHaveFocus()
+    document.removeEventListener('click', seen)
+  })
+
+  test('a preview shows a display name in the body as the text it is, and follows no link written in the body', async () => {
+    const user = userEvent.setup()
+    const odd = item('odd', 'term', '**wheel**', [text('A flywheel.')])
+    const set = item('set', 'term', 'wheel set', [
+      text('Four of '),
+      reference('odd', '**wheel**'),
+      text(', see [the drawing](https://example.org/drawing).'),
+    ])
+    const items = new Map([odd, set].map((one) => [one.id, listed(one)]))
+    render(
+      <PageItemsContext.Provider value={{ page: null, items }}>
+        <ItemReference item="set">wheel set</ItemReference>
+      </PageItemsContext.Provider>,
+    )
+
+    await user.hover(screen.getByRole('link', { name: 'wheel set' }))
+    const preview = await screen.findByRole('note', { name: 'Preview of wheel set' })
+
+    // As the item in full shows it: the name is not read as Markdown.
+    expect(preview).toHaveTextContent('Four of **wheel**, see the drawing')
+    expect(preview.querySelector('strong')).toBeNull()
+    // Where the link leads is said, and nothing in the preview is followed.
+    expect(preview).toHaveTextContent('https://example.org/drawing')
+    expect(preview.querySelector('a, button, input')).toBeNull()
+  })
 })
