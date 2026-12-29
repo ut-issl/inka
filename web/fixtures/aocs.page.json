@@ -34,6 +34,12 @@
         "mode": "bind",
         "comment": "actuator_authority_ok is a shared node: also referenced from momentum_ok\n(momentum.inka).",
         "description": "Reaction-wheel torque and momentum capacity carry a margin of at least 30 % against sustained worst-case disturbance torque",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "Reaction-wheel torque and momentum capacity carry a margin of at least 30 % against sustained worst-case disturbance torque"
+          }
+        ],
         "evidence": {
           "kind": "veriq",
           "target": "aocs.verify_momentum_budget",
@@ -87,6 +93,12 @@
         "mode": "objective",
         "comment": null,
         "description": "Throughout the mission, the attitude control subsystem maintains the pointing performance required for observation operations and the safety of the vehicle, including under anomalies",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "Throughout the mission, the attitude control subsystem maintains the pointing performance required for observation operations and the safety of the vehicle, including under anomalies"
+          }
+        ],
         "evidence": null,
         "children": {
           "comment": null,
@@ -94,22 +106,46 @@
             {
               "id": "pointing_ok",
               "comment": null,
-              "description": "In steady-state observation mode, the pointing control error is at most 0.05 deg (3σ)"
+              "description": "In steady-state observation mode, the pointing control error is at most 0.05 deg (3σ)",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "In steady-state observation mode, the pointing control error is at most 0.05 deg (3σ)"
+                }
+              ]
             },
             {
               "id": "detumble_ok",
               "comment": null,
-              "description": "From both post-separation and FDIR re-entry conditions, the satellite completes detumbling and reaches safe mode without external intervention"
+              "description": "From both post-separation and FDIR re-entry conditions, the satellite completes detumbling and reaches safe mode without external intervention",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "From both post-separation and FDIR re-entry conditions, the satellite completes detumbling and reaches safe mode without external intervention"
+                }
+              ]
             },
             {
               "id": "safe_mode_ok",
               "comment": null,
-              "description": "In safe mode, the satellite maintains, without external intervention, a state satisfying all of the following:\n\n- The angle between the solar-array normal and the sun direction stays within 30 deg (positive power balance)\n- Mode transition completes within 10 min of anomaly detection\n- All mission equipment is off and every unit stays within its thermal safety range"
+              "description": "In safe mode, the satellite maintains, without external intervention, a state satisfying all of the following:\n\n- The angle between the solar-array normal and the sun direction stays within 30 deg (positive power balance)\n- Mode transition completes within 10 min of anomaly detection\n- All mission equipment is off and every unit stays within its thermal safety range",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "In safe mode, the satellite maintains, without external intervention, a state satisfying all of the following:\n\n- The angle between the solar-array normal and the sun direction stays within 30 deg (positive power balance)\n- Mode transition completes within 10 min of anomaly detection\n- All mission equipment is off and every unit stays within its thermal safety range"
+                }
+              ]
             },
             {
               "id": "momentum_ok",
               "comment": null,
-              "description": "Throughout the mission, accumulated reaction-wheel momentum never reaches saturation, and interruptions to observation operations stay within the planned unloading schedule"
+              "description": "Throughout the mission, accumulated reaction-wheel momentum never reaches saturation, and interruptions to observation operations stay within the planned unloading schedule",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "Throughout the mission, accumulated reaction-wheel momentum never reaches saturation, and interruptions to observation operations stay within the planned unloading schedule"
+                }
+              ]
             }
           ]
         },
@@ -153,6 +189,12 @@
         "mode": "bind",
         "comment": null,
         "description": "The attitude determination error in steady-state observation mode is at most 0.01 deg (3σ)",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "The attitude determination error in steady-state observation mode is at most 0.01 deg (3σ)"
+          }
+        ],
         "evidence": {
           "kind": "veriq",
           "target": "aocs.verify_attitude_knowledge",
@@ -203,6 +245,12 @@
         "mode": "bind",
         "comment": null,
         "description": "The observation-mode control law achieves a pointing control error of at most 0.05 deg (3σ) in the presence of attitude determination error 0.01 deg (3σ) and disturbance torques",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "The observation-mode control law achieves a pointing control error of at most 0.05 deg (3σ) in the presence of attitude determination error 0.01 deg (3σ) and disturbance torques"
+          }
+        ],
         "evidence": {
           "kind": "veriq",
           "target": "aocs.verify_pointing_control",
@@ -253,6 +301,12 @@
         "mode": "bind",
         "comment": null,
         "description": "Starting from the maximum tip-off rate 10 deg/s, B-dot control damps the body rate to a safe-mode-transition level within 2 orbits",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "Starting from the maximum tip-off rate 10 deg/s, B-dot control damps the body rate to a safe-mode-transition level within 2 orbits"
+          }
+        ],
         "evidence": {
           "kind": "veriq",
           "target": "aocs.verify_detumble",
@@ -309,6 +363,12 @@
         "mode": "structure",
         "comment": null,
         "description": "From both post-separation and FDIR re-entry conditions, the satellite completes detumbling and reaches safe mode without external intervention",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "From both post-separation and FDIR re-entry conditions, the satellite completes detumbling and reaches safe mode without external intervention"
+          }
+        ],
         "evidence": null,
         "children": {
           "comment": null,
@@ -316,17 +376,35 @@
             {
               "id": "detumble_convergence_ok",
               "comment": null,
-              "description": "Starting from the maximum tip-off rate 10 deg/s, B-dot control damps the body rate to a safe-mode-transition level within 2 orbits"
+              "description": "Starting from the maximum tip-off rate 10 deg/s, B-dot control damps the body rate to a safe-mode-transition level within 2 orbits",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "Starting from the maximum tip-off rate 10 deg/s, B-dot control damps the body rate to a safe-mode-transition level within 2 orbits"
+                }
+              ]
             },
             {
               "id": "mtq_authority_ok",
               "comment": null,
-              "description": "The magnetorquer dipole moment provides sufficient control torque for B-dot control across the geomagnetic field strengths of the target orbit (500-600 km altitude)"
+              "description": "The magnetorquer dipole moment provides sufficient control torque for B-dot control across the geomagnetic field strengths of the target orbit (500-600 km altitude)",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "The magnetorquer dipole moment provides sufficient control torque for B-dot control across the geomagnetic field strengths of the target orbit (500-600 km altitude)"
+                }
+              ]
             },
             {
               "id": "rate_sensor_available",
               "comment": null,
-              "description": "The rate information required for detumbling remains available under gyro failure, from redundant sensing including estimation with coarse sun sensors and magnetometers"
+              "description": "The rate information required for detumbling remains available under gyro failure, from redundant sensing including estimation with coarse sun sensors and magnetometers",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "The rate information required for detumbling remains available under gyro failure, from redundant sensing including estimation with coarse sun sensors and magnetometers"
+                }
+              ]
             }
           ]
         },
@@ -371,6 +449,12 @@
         "mode": "fiat",
         "comment": null,
         "description": "The disturbance torque model (gravity gradient, aerodynamic, solar radiation pressure, residual magnetic moment) envelopes the disturbances actually acting in the target orbit (500-600 km altitude)",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "The disturbance torque model (gravity gradient, aerodynamic, solar radiation pressure, residual magnetic moment) envelopes the disturbances actually acting in the target orbit (500-600 km altitude)"
+          }
+        ],
         "evidence": null,
         "children": null,
         "defeaters": null,
@@ -413,6 +497,12 @@
         "mode": "fiat",
         "comment": null,
         "description": "The detection conditions and transition sequence for attitude anomalies (rate exceedance, loss of attitude determination, wheel failure) guarantee safe-mode arrival within 10 min of detection",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "The detection conditions and transition sequence for attitude anomalies (rate exceedance, loss of attitude determination, wheel failure) guarantee safe-mode arrival within 10 min of detection"
+          }
+        ],
         "evidence": null,
         "children": null,
         "defeaters": null,
@@ -462,6 +552,12 @@
         "mode": "fiat",
         "comment": null,
         "description": "The inertia tensor and mass properties used for control design deviate from the real vehicle within the control system's stability margins",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "The inertia tensor and mass properties used for control design deviate from the real vehicle within the control system's stability margins"
+          }
+        ],
         "evidence": null,
         "children": null,
         "defeaters": null,
@@ -515,6 +611,12 @@
         "mode": "structure",
         "comment": null,
         "description": "Throughout the mission, accumulated reaction-wheel momentum never reaches saturation, and interruptions to observation operations stay within the planned unloading schedule",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "Throughout the mission, accumulated reaction-wheel momentum never reaches saturation, and interruptions to observation operations stay within the planned unloading schedule"
+          }
+        ],
         "evidence": null,
         "children": {
           "comment": null,
@@ -522,17 +624,35 @@
             {
               "id": "actuator_authority_ok",
               "comment": null,
-              "description": "Reaction-wheel torque and momentum capacity carry a margin of at least 30 % against sustained worst-case disturbance torque"
+              "description": "Reaction-wheel torque and momentum capacity carry a margin of at least 30 % against sustained worst-case disturbance torque",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "Reaction-wheel torque and momentum capacity carry a margin of at least 30 % against sustained worst-case disturbance torque"
+                }
+              ]
             },
             {
               "id": "unloading_plan_ok",
               "comment": null,
-              "description": "Periodic magnetorquer unloading has an unloading capacity exceeding the disturbance momentum accumulation rate, and is compatible with the observation schedule"
+              "description": "Periodic magnetorquer unloading has an unloading capacity exceeding the disturbance momentum accumulation rate, and is compatible with the observation schedule",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "Periodic magnetorquer unloading has an unloading capacity exceeding the disturbance momentum accumulation rate, and is compatible with the observation schedule"
+                }
+              ]
             },
             {
               "id": "disturbance_model_valid",
               "comment": null,
-              "description": "The disturbance torque model (gravity gradient, aerodynamic, solar radiation pressure, residual magnetic moment) envelopes the disturbances actually acting in the target orbit (500-600 km altitude)"
+              "description": "The disturbance torque model (gravity gradient, aerodynamic, solar radiation pressure, residual magnetic moment) envelopes the disturbances actually acting in the target orbit (500-600 km altitude)",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "The disturbance torque model (gravity gradient, aerodynamic, solar radiation pressure, residual magnetic moment) envelopes the disturbances actually acting in the target orbit (500-600 km altitude)"
+                }
+              ]
             }
           ]
         },
@@ -576,6 +696,12 @@
         "mode": "fiat",
         "comment": null,
         "description": "The magnetorquer dipole moment provides sufficient control torque for B-dot control across the geomagnetic field strengths of the target orbit (500-600 km altitude)",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "The magnetorquer dipole moment provides sufficient control torque for B-dot control across the geomagnetic field strengths of the target orbit (500-600 km altitude)"
+          }
+        ],
         "evidence": null,
         "children": null,
         "defeaters": null,
@@ -633,6 +759,12 @@
         "mode": "structure",
         "comment": null,
         "description": "In steady-state observation mode, the pointing control error is at most 0.05 deg (3σ)",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "In steady-state observation mode, the pointing control error is at most 0.05 deg (3σ)"
+          }
+        ],
         "evidence": null,
         "children": {
           "comment": null,
@@ -640,27 +772,57 @@
             {
               "id": "attitude_knowledge_ok",
               "comment": null,
-              "description": "The attitude determination error in steady-state observation mode is at most 0.01 deg (3σ)"
+              "description": "The attitude determination error in steady-state observation mode is at most 0.01 deg (3σ)",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "The attitude determination error in steady-state observation mode is at most 0.01 deg (3σ)"
+                }
+              ]
             },
             {
               "id": "control_law_ok",
               "comment": null,
-              "description": "The observation-mode control law achieves a pointing control error of at most 0.05 deg (3σ) in the presence of attitude determination error 0.01 deg (3σ) and disturbance torques"
+              "description": "The observation-mode control law achieves a pointing control error of at most 0.05 deg (3σ) in the presence of attitude determination error 0.01 deg (3σ) and disturbance torques",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "The observation-mode control law achieves a pointing control error of at most 0.05 deg (3σ) in the presence of attitude determination error 0.01 deg (3σ) and disturbance torques"
+                }
+              ]
             },
             {
               "id": "actuator_authority_ok",
               "comment": null,
-              "description": "Reaction-wheel torque and momentum capacity carry a margin of at least 30 % against sustained worst-case disturbance torque"
+              "description": "Reaction-wheel torque and momentum capacity carry a margin of at least 30 % against sustained worst-case disturbance torque",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "Reaction-wheel torque and momentum capacity carry a margin of at least 30 % against sustained worst-case disturbance torque"
+                }
+              ]
             },
             {
               "id": "disturbance_model_valid",
               "comment": null,
-              "description": "The disturbance torque model (gravity gradient, aerodynamic, solar radiation pressure, residual magnetic moment) envelopes the disturbances actually acting in the target orbit (500-600 km altitude)"
+              "description": "The disturbance torque model (gravity gradient, aerodynamic, solar radiation pressure, residual magnetic moment) envelopes the disturbances actually acting in the target orbit (500-600 km altitude)",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "The disturbance torque model (gravity gradient, aerodynamic, solar radiation pressure, residual magnetic moment) envelopes the disturbances actually acting in the target orbit (500-600 km altitude)"
+                }
+              ]
             },
             {
               "id": "mass_properties_valid",
               "comment": "still a fiat until the mass-properties test measures the real vehicle",
-              "description": "The inertia tensor and mass properties used for control design deviate from the real vehicle within the control system's stability margins"
+              "description": "The inertia tensor and mass properties used for control design deviate from the real vehicle within the control system's stability margins",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "The inertia tensor and mass properties used for control design deviate from the real vehicle within the control system's stability margins"
+                }
+              ]
             }
           ]
         },
@@ -704,6 +866,12 @@
         "mode": "fiat",
         "comment": null,
         "description": "The rate information required for detumbling remains available under gyro failure, from redundant sensing including estimation with coarse sun sensors and magnetometers",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "The rate information required for detumbling remains available under gyro failure, from redundant sensing including estimation with coarse sun sensors and magnetometers"
+          }
+        ],
         "evidence": null,
         "children": null,
         "defeaters": null,
@@ -752,6 +920,12 @@
         "mode": "structure",
         "comment": null,
         "description": "In safe mode, the satellite maintains, without external intervention, a state satisfying all of the following:\n\n- The angle between the solar-array normal and the sun direction stays within 30 deg (positive power balance)\n- Mode transition completes within 10 min of anomaly detection\n- All mission equipment is off and every unit stays within its thermal safety range",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "In safe mode, the satellite maintains, without external intervention, a state satisfying all of the following:\n\n- The angle between the solar-array normal and the sun direction stays within 30 deg (positive power balance)\n- Mode transition completes within 10 min of anomaly detection\n- All mission equipment is off and every unit stays within its thermal safety range"
+          }
+        ],
         "evidence": null,
         "children": {
           "comment": null,
@@ -759,17 +933,35 @@
             {
               "id": "sun_pointing_stable",
               "comment": null,
-              "description": "Safe-mode sun pointing acquires the sun starting from the residual rates left after detumbling, and thereafter keeps the sun angle within 30 deg"
+              "description": "Safe-mode sun pointing acquires the sun starting from the residual rates left after detumbling, and thereafter keeps the sun angle within 30 deg",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "Safe-mode sun pointing acquires the sun starting from the residual rates left after detumbling, and thereafter keeps the sun angle within 30 deg"
+                }
+              ]
             },
             {
               "id": "fdir_transition_ok",
               "comment": null,
-              "description": "The detection conditions and transition sequence for attitude anomalies (rate exceedance, loss of attitude determination, wheel failure) guarantee safe-mode arrival within 10 min of detection"
+              "description": "The detection conditions and transition sequence for attitude anomalies (rate exceedance, loss of attitude determination, wheel failure) guarantee safe-mode arrival within 10 min of detection",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "The detection conditions and transition sequence for attitude anomalies (rate exceedance, loss of attitude determination, wheel failure) guarantee safe-mode arrival within 10 min of detection"
+                }
+              ]
             },
             {
               "id": "safemode_power_positive",
               "comment": null,
-              "description": "In the safe-mode configuration (all mission equipment off, sun angle within 30 deg), generated power exceeds the configuration's consumption under all orbit conditions including eclipse"
+              "description": "In the safe-mode configuration (all mission equipment off, sun angle within 30 deg), generated power exceeds the configuration's consumption under all orbit conditions including eclipse",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "In the safe-mode configuration (all mission equipment off, sun angle within 30 deg), generated power exceeds the configuration's consumption under all orbit conditions including eclipse"
+                }
+              ]
             }
           ]
         },
@@ -813,6 +1005,12 @@
         "mode": "fiat",
         "comment": "Ideally shared with a power-domain argument; kept local in this\nsingle-domain example (see README on namespaces).",
         "description": "In the safe-mode configuration (all mission equipment off, sun angle within 30 deg), generated power exceeds the configuration's consumption under all orbit conditions including eclipse",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "In the safe-mode configuration (all mission equipment off, sun angle within 30 deg), generated power exceeds the configuration's consumption under all orbit conditions including eclipse"
+          }
+        ],
         "evidence": null,
         "children": null,
         "defeaters": null,
@@ -855,6 +1053,12 @@
         "mode": "bind",
         "comment": null,
         "description": "Safe-mode sun pointing acquires the sun starting from the residual rates left after detumbling, and thereafter keeps the sun angle within 30 deg",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "Safe-mode sun pointing acquires the sun starting from the residual rates left after detumbling, and thereafter keeps the sun angle within 30 deg"
+          }
+        ],
         "evidence": {
           "kind": "veriq",
           "target": "aocs.verify_sun_pointing",
@@ -905,6 +1109,12 @@
         "mode": "fiat",
         "comment": null,
         "description": "Periodic magnetorquer unloading has an unloading capacity exceeding the disturbance momentum accumulation rate, and is compatible with the observation schedule",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "Periodic magnetorquer unloading has an unloading capacity exceeding the disturbance momentum accumulation rate, and is compatible with the observation schedule"
+          }
+        ],
         "evidence": null,
         "children": null,
         "defeaters": null,
@@ -996,6 +1206,7 @@
   "unregistered": [],
   "uncovered": [],
   "failing_holds": [],
+  "items": [],
   "left_out": [],
   "policy_not_formal": null,
   "policy_version": "sha256:824df56b6408c73c77233e45afec536943eaf8f0067865f4b92f01933b48d0b6",

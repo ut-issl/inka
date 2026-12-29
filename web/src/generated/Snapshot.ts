@@ -2,6 +2,7 @@
 import type { Deadlines } from "./Deadlines";
 import type { FailingHold } from "./FailingHold";
 import type { Finding } from "./Finding";
+import type { ItemData } from "./ItemData";
 import type { LeftOutRecord } from "./LeftOutRecord";
 import type { Listing } from "./Listing";
 import type { NodeData } from "./NodeData";
@@ -62,6 +63,13 @@ uncovered: Array<UncoveredPlace>,
  * a review is told of them here.
  */
 failing_holds: Array<FailingHold>,
+/**
+ * Every term, figure and table of the project, in sorted id order,
+ * each with the nodes that refer to it: what the page that lists the
+ * items shows. One that nothing refers to is here too. Empty for a
+ * project that defines none.
+ */
+items: Array<ItemData>,
 /**
  * Every record the filters of the policy leave out, as `inka eval`
  * lists them (`policy-language.md` → Filters): the page shows how

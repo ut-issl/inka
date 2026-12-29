@@ -34,6 +34,9 @@ use crate::source::{Error, Span};
 pub struct RenderedDescription {
     rendered: String,
     references: Vec<String>,
+    /// Where each reference stands in `rendered`, as a range of its bytes:
+    /// one for each entry of `references`, in the same order.
+    places: Vec<std::ops::Range<usize>>,
     span: Span,
 }
 
@@ -52,6 +55,16 @@ impl RenderedDescription {
     #[must_use]
     pub fn references(&self) -> &[String] {
         &self.references
+    }
+
+    /// Where the display name of each reference stands in
+    /// [`rendered`](Self::rendered), as a range of its bytes: one for each
+    /// entry of [`references`](Self::references), in the same order. The
+    /// pass that expands the text notes them, so nothing has to find a
+    /// display name in the text again.
+    #[must_use]
+    pub fn reference_places(&self) -> &[std::ops::Range<usize>] {
+        &self.places
     }
 
     /// Span of the original fence content, for diagnostics about this
@@ -119,6 +132,7 @@ fn expand<'a, S: std::hash::BuildHasher>(
     let raw = &description.raw;
     let mut rendered = String::with_capacity(raw.len());
     let mut references = Vec::new();
+    let mut places = Vec::new();
     let mut errors = Vec::new();
     let mut position = 0;
 
@@ -159,8 +173,10 @@ fn expand<'a, S: std::hash::BuildHasher>(
             },
             (Sigil::Item, Some(item)) => match item(name) {
                 Named::Item { id, name } => {
+                    let start = rendered.len();
                     rendered.push_str(name);
                     references.push(id.to_owned());
+                    places.push(start..rendered.len());
                 }
                 Named::Node => errors.push(Error::new(
                     span,
@@ -183,6 +199,7 @@ fn expand<'a, S: std::hash::BuildHasher>(
         Ok(RenderedDescription {
             rendered,
             references,
+            places,
             span: description.span,
         })
     } else {
@@ -467,6 +484,27 @@ mod tests {
             "Each reaction wheel in Figure 1, see reaction wheel"
         );
         assert_eq!(rendered.references(), ["rw", "aocs::layout", "rw"]);
+    }
+
+    #[test]
+    fn notes_where_the_display_name_of_each_reference_stands() {
+        // Arrange: a value before the references moves them, and a display
+        // name is written as text beside one.
+        let description = description("{$scheme}: reaction wheel, {@rw} in {@aocs::layout}", 0);
+        let values = values(&[("scheme", "sshsig")]);
+
+        // Act
+        let rendered =
+            interpolate_with_items(&description, &values, &item).expect("both are defined");
+
+        // Assert: one place for each reference, in their order, each the
+        // run the expansion wrote and no other run that reads the same.
+        let text = rendered.rendered();
+        let places = rendered.reference_places();
+        assert_eq!(places.len(), rendered.references().len());
+        assert_eq!(places[0], 24..38);
+        assert_eq!(&text[places[0].clone()], "reaction wheel");
+        assert_eq!(&text[places[1].clone()], "Figure 1");
     }
 
     #[test]

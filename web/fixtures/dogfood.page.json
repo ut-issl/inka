@@ -39,6 +39,12 @@
         "mode": "structure",
         "comment": null,
         "description": "A recorded accept expresses a judgement the reviewer took on based solely on the local view, and does not degenerate into formal ritual",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "A recorded accept expresses a judgement the reviewer took on based solely on the local view, and does not degenerate into formal ritual"
+          }
+        ],
         "evidence": null,
         "children": {
           "comment": null,
@@ -46,27 +52,57 @@
             {
               "id": "description_is_contract",
               "comment": null,
-              "description": "In a living argument, descriptions are maintained as contract sentences whose truth can be judged without reading the substructure"
+              "description": "In a living argument, descriptions are maintained as contract sentences whose truth can be judged without reading the substructure",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "In a living argument, descriptions are maintained as contract sentences whose truth can be judged without reading the substructure"
+                }
+              ]
             },
             {
               "id": "labels_cover_reality",
               "comment": null,
-              "description": "The record labels express, without excess or gaps, what a reviewer can record on a local view:\n\n- **accept**: on a pro-side node, agree that the claim follows from its supporters taken together (optionally reserved with a reviewer-side `until:<phase>`)\n- **resolved**: on a con-side node, agree that every ground listed is one the counterclaim cannot do without and every answer listed, once established, answers it\n- **hold**: refuse that agreement, on either side, with a reason comment required; it stays in force until a release names it\n- **abstain**: state no judgement\n- **dismiss**: on a con-side bind whose evidence is not imported, set the counterclaim aside because its evidence cannot be gathered, with a reason\n- **release**: end the hold it names, with a reason; it states no judgement"
+              "description": "The record labels express, without excess or gaps, what a reviewer can record on a local view:\n\n- **accept**: on a pro-side node, agree that the claim follows from its supporters taken together (optionally reserved with a reviewer-side `until:<phase>`)\n- **resolved**: on a con-side node, agree that every ground listed is one the counterclaim cannot do without and every answer listed, once established, answers it\n- **hold**: refuse that agreement, on either side, with a reason comment required; it stays in force until a release names it\n- **abstain**: state no judgement\n- **dismiss**: on a con-side bind whose evidence is not imported, set the counterclaim aside because its evidence cannot be gathered, with a reason\n- **release**: end the hold it names, with a reason; it states no judgement",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "The record labels express, without excess or gaps, what a reviewer can record on a local view:\n\n- **accept**: on a pro-side node, agree that the claim follows from its supporters taken together (optionally reserved with a reviewer-side `until:<phase>`)\n- **resolved**: on a con-side node, agree that every ground listed is one the counterclaim cannot do without and every answer listed, once established, answers it\n- **hold**: refuse that agreement, on either side, with a reason comment required; it stays in force until a release names it\n- **abstain**: state no judgement\n- **dismiss**: on a con-side bind whose evidence is not imported, set the counterclaim aside because its evidence cannot be gathered, with a reason\n- **release**: end the hold it names, with a reason; it states no judgement"
+                }
+              ]
             },
             {
               "id": "policy_is_reviewable",
               "comment": null,
-              "description": "Which targets need how many acceptances from whom is defined by policy text in the repository, and changes to the acceptance criteria go through PR review"
+              "description": "Which targets need how many acceptances from whom is defined by policy text in the repository, and changes to the acceptance criteria go through PR review",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "Which targets need how many acceptances from whom is defined by policy text in the repository, and changes to the acceptance criteria go through PR review"
+                }
+              ]
             },
             {
               "id": "queue_minimizes_friction",
               "comment": null,
-              "description": "A reviewer is presented with only the not-accepted or changed-since-accepted local views the policy demands of them, together with a diff against the local view they last accepted"
+              "description": "A reviewer is presented with only the not-accepted or changed-since-accepted local views the policy demands of them, together with a diff against the local view they last accepted",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "A reviewer is presented with only the not-accepted or changed-since-accepted local views the policy demands of them, together with a diff against the local view they last accepted"
+                }
+              ]
             },
             {
               "id": "browser_review_sound",
               "comment": null,
-              "description": "A decision recorded from the browser is the judgement `inka review` would have recorded: taken on the whole local view, on the content that was on screen, by the reviewer the server was started as"
+              "description": "A decision recorded from the browser is the judgement `inka review` would have recorded: taken on the whole local view, on the content that was on screen, by the reviewer the server was started as",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "A decision recorded from the browser is the judgement `inka review` would have recorded: taken on the whole local view, on the content that was on screen, by the reviewer the server was started as"
+                }
+              ]
             }
           ]
         },
@@ -110,6 +146,12 @@
         "mode": "fiat",
         "comment": "approver_unforgeable is the value-interpolation example; sig_scheme is defined\nin values.toml. Contracts are hashed after interpolation, so changing the value\nprecisely invalidates the acceptances of this node and of the structure that lists it.",
         "description": "Forging the reviewer of a record is detected by verifying the record's signature (SSH signature (sshsig / ed25519))",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "Forging the reviewer of a record is detected by verifying the record's signature (SSH signature (sshsig / ed25519))"
+          }
+        ],
         "evidence": null,
         "children": null,
         "defeaters": null,
@@ -159,6 +201,12 @@
         "mode": "fiat",
         "comment": null,
         "description": "Reviewers follow the norm: when a judgement required reading the subtree, either hold, or demand a revision that promotes what was learned into the supporters' contracts",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "Reviewers follow the norm: when a judgement required reading the subtree, either hold, or demand a revision that promotes what was learned into the supporters' contracts"
+          }
+        ],
         "evidence": null,
         "children": null,
         "defeaters": null,
@@ -201,6 +249,12 @@
         "mode": "fiat",
         "comment": null,
         "description": "Every assumption a verification result relies on is aggregated mechanically through the interfaces and presented to the reviewer of the boundary bind as the total assumption set",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "Every assumption a verification result relies on is aggregated mechanically through the interfaces and presented to the reviewer of the boundary bind as the total assumption set"
+          }
+        ],
         "evidence": null,
         "children": null,
         "defeaters": null,
@@ -250,6 +304,12 @@
         "mode": "fiat",
         "comment": null,
         "description": "The correspondence between a proposition and its verification (validity) is judged by a human within the local view, as the acceptance of a bind",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "The correspondence between a proposition and its verification (validity) is judged by a human within the local view, as the acceptance of a bind"
+          }
+        ],
         "evidence": null,
         "children": null,
         "defeaters": null,
@@ -297,6 +357,12 @@
         "mode": "structure",
         "comment": "Reviewing in the browser (docs/en/design/web-ui.md): `inka serve --as` records\nthe same record `inka review` writes. The four leaves are the conditions the\ndesign puts on that; each is covered by tests today and is to be bound to them.",
         "description": "A decision recorded from the browser is the judgement `inka review` would have recorded: taken on the whole local view, on the content that was on screen, by the reviewer the server was started as",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "A decision recorded from the browser is the judgement `inka review` would have recorded: taken on the whole local view, on the content that was on screen, by the reviewer the server was started as"
+          }
+        ],
         "evidence": null,
         "children": {
           "comment": null,
@@ -304,22 +370,46 @@
             {
               "id": "web_shows_whole_local_view",
               "comment": null,
-              "description": "The Web UI offers a decision only under a target's whole local view, shown without any interaction and with nothing deeper; only the exact spacing of a description is read in its source"
+              "description": "The Web UI offers a decision only under a target's whole local view, shown without any interaction and with nothing deeper; only the exact spacing of a description is read in its source",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "The Web UI offers a decision only under a target's whole local view, shown without any interaction and with nothing deeper; only the exact spacing of a description is read in its source"
+                }
+              ]
             },
             {
               "id": "web_binds_hash_on_screen",
               "comment": null,
-              "description": "A decision made in the browser names the view hash that was displayed, and is recorded only if that is still the target's current hash"
+              "description": "A decision made in the browser names the view hash that was displayed, and is recorded only if that is still the target's current hash",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "A decision made in the browser names the view hash that was displayed, and is recorded only if that is still the target's current hash"
+                }
+              ]
             },
             {
               "id": "web_identity_is_servers",
               "comment": null,
-              "description": "The reviewer of a decision made in the browser is fixed when the server starts; no request can choose or change it"
+              "description": "The reviewer of a decision made in the browser is fixed when the server starts; no request can choose or change it",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "The reviewer of a decision made in the browser is fixed when the server starts; no request can choose or change it"
+                }
+              ]
             },
             {
               "id": "web_only_own_pages_record",
               "comment": null,
-              "description": "A server that records decisions listens on a loopback address only and accepts a decision only from a page it served for that run"
+              "description": "A server that records decisions listens on a loopback address only and accepts a decision only from a page it served for that run",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "A server that records decisions listens on a loopback address only and accepts a decision only from a page it served for that run"
+                }
+              ]
             }
           ]
         },
@@ -366,6 +456,12 @@
         "mode": "structure",
         "comment": null,
         "description": "In a living argument, descriptions are maintained as contract sentences whose truth can be judged without reading the substructure",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "In a living argument, descriptions are maintained as contract sentences whose truth can be judged without reading the substructure"
+          }
+        ],
         "evidence": null,
         "children": {
           "comment": null,
@@ -373,12 +469,24 @@
             {
               "id": "lint_flags_leaky_contracts",
               "comment": null,
-              "description": "The LLM lint flags a node when its claim does not follow from its supporters' contracts, or when wording presupposes knowledge outside the local view"
+              "description": "The LLM lint flags a node when its claim does not follow from its supporters' contracts, or when wording presupposes knowledge outside the local view",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "The LLM lint flags a node when its claim does not follow from its supporters' contracts, or when wording presupposes knowledge outside the local view"
+                }
+              ]
             },
             {
               "id": "approvers_follow_norm",
               "comment": null,
-              "description": "Reviewers follow the norm: when a judgement required reading the subtree, either hold, or demand a revision that promotes what was learned into the supporters' contracts"
+              "description": "Reviewers follow the norm: when a judgement required reading the subtree, either hold, or demand a revision that promotes what was learned into the supporters' contracts",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "Reviewers follow the norm: when a judgement required reading the subtree, either hold, or demand a revision that promotes what was learned into the supporters' contracts"
+                }
+              ]
             }
           ]
         },
@@ -425,6 +533,12 @@
         "mode": "structure",
         "comment": null,
         "description": "For any text edit, the set of acceptances that must be renewed coincides exactly with the range whose interface (local view) the edit changed",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "For any text edit, the set of acceptances that must be renewed coincides exactly with the range whose interface (local view) the edit changed"
+          }
+        ],
         "evidence": null,
         "children": {
           "comment": null,
@@ -432,12 +546,24 @@
             {
               "id": "invalidation_exact",
               "comment": null,
-              "description": "Editing a description invalidates only the node's own acceptances and the acceptances of every node that lists it"
+              "description": "Editing a description invalidates only the node's own acceptances and the acceptances of every node that lists it",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "Editing a description invalidates only the node's own acceptances and the acceptances of every node that lists it"
+                }
+              ]
             },
             {
               "id": "surface_edits_free",
               "comment": null,
-              "description": "Renaming IDs and reordering list entries never invalidate any acceptance"
+              "description": "Renaming IDs and reordering list entries never invalidate any acceptance",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "Renaming IDs and reordering list entries never invalidate any acceptance"
+                }
+              ]
             }
           ]
         },
@@ -481,6 +607,12 @@
         "mode": "fiat",
         "comment": null,
         "description": "eval's input is repository content only; the result for a given commit is identical regardless of execution environment or time",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "eval's input is repository content only; the result for a given commit is identical regardless of execution environment or time"
+          }
+        ],
         "evidence": null,
         "children": null,
         "defeaters": null,
@@ -530,6 +662,12 @@
         "mode": "fiat",
         "comment": null,
         "description": "The repository hosting infrastructure (git history and the CI execution environment) is not controlled by an attacker",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "The repository hosting infrastructure (git history and the CI execution environment) is not controlled by an attacker"
+          }
+        ],
         "evidence": null,
         "children": null,
         "defeaters": null,
@@ -565,6 +703,12 @@
         "mode": "bind",
         "comment": "The first real CI bind (#75): the broad soundness claim above stays a\nfiat, while this narrow slice of it is established through evidence the\nRust adapter emitted from an actual test run and capsula delivered.",
         "description": "The frozen hash v1 golden vectors replay byte-for-byte on the current implementation",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "The frozen hash v1 golden vectors replay byte-for-byte on the current implementation"
+          }
+        ],
         "evidence": {
           "kind": "test",
           "target": "inka-core::golden::every_recorded_vector_still_hashes_to_its_recorded_value",
@@ -612,6 +756,12 @@
         "mode": "fiat",
         "comment": null,
         "description": "A hold stays in force across every change to its node's text until a release names it: an edit asks for acceptances anew and never ends an objection",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "A hold stays in force across every change to its node's text until a release names it: an edit asks for acceptances anew and never ends an objection"
+          }
+        ],
         "evidence": null,
         "children": null,
         "defeaters": null,
@@ -654,6 +804,12 @@
         "mode": "fiat",
         "comment": null,
         "description": "IDs and tags are not part of the contract: what a reviewer judged is the content, not its name",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "IDs and tags are not part of the contract: what a reviewer judged is the content, not its name"
+          }
+        ],
         "evidence": null,
         "children": null,
         "defeaters": null,
@@ -699,6 +855,12 @@
         "mode": "objective",
         "comment": null,
         "description": "A team adopting inka can maintain meaningful acceptances and auditable records over a frequently edited argument, at a cost proportional to the size of each edit",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "A team adopting inka can maintain meaningful acceptances and auditable records over a frequently edited argument, at a cost proportional to the size of each edit"
+          }
+        ],
         "evidence": null,
         "children": {
           "comment": null,
@@ -706,22 +868,46 @@
             {
               "id": "edit_cost_proportional",
               "comment": null,
-              "description": "For any text edit, the set of acceptances that must be renewed coincides exactly with the range whose interface (local view) the edit changed"
+              "description": "For any text edit, the set of acceptances that must be renewed coincides exactly with the range whose interface (local view) the edit changed",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "For any text edit, the set of acceptances that must be renewed coincides exactly with the range whose interface (local view) the edit changed"
+                }
+              ]
             },
             {
               "id": "approvals_meaningful",
               "comment": null,
-              "description": "A recorded accept expresses a judgement the reviewer took on based solely on the local view, and does not degenerate into formal ritual"
+              "description": "A recorded accept expresses a judgement the reviewer took on based solely on the local view, and does not degenerate into formal ritual",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "A recorded accept expresses a judgement the reviewer took on based solely on the local view, and does not degenerate into formal ritual"
+                }
+              ]
             },
             {
               "id": "records_auditable",
               "comment": null,
-              "description": "A third party can mechanically verify, for the records at any commit, who recorded which judgement on what, and under which policy and phase"
+              "description": "A third party can mechanically verify, for the records at any commit, who recorded which judgement on what, and under which policy and phase",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "A third party can mechanically verify, for the records at any commit, who recorded which judgement on what, and under which policy and phase"
+                }
+              ]
             },
             {
               "id": "truth_validity_separated",
               "comment": null,
-              "description": "Whether a mechanically verifiable fact holds is removed from human judgement; humans judge only validity — whether the verification is appropriate evidence for the proposition"
+              "description": "Whether a mechanically verifiable fact holds is removed from human judgement; humans judge only validity — whether the verification is appropriate evidence for the proposition",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "Whether a mechanically verifiable fact holds is removed from human judgement; humans judge only validity — whether the verification is appropriate evidence for the proposition"
+                }
+              ]
             }
           ]
         },
@@ -770,6 +956,12 @@
         "mode": "structure",
         "comment": null,
         "description": "Editing a description invalidates only the node's own acceptances and the acceptances of every node that lists it",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "Editing a description invalidates only the node's own acceptances and the acceptances of every node that lists it"
+          }
+        ],
         "evidence": null,
         "children": {
           "comment": null,
@@ -777,22 +969,46 @@
             {
               "id": "local_view_binding",
               "comment": null,
-              "description": "Every acceptance is bound solely to a hash computed from the target's local view (its own description and those of the nodes it lists directly) and does not depend on anything deeper"
+              "description": "Every acceptance is bound solely to a hash computed from the target's local view (its own description and those of the nodes it lists directly) and does not depend on anything deeper",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "Every acceptance is bound solely to a hash computed from the target's local view (its own description and those of the nodes it lists directly) and does not depend on anything deeper"
+                }
+              ]
             },
             {
               "id": "hold_survives_edits",
               "comment": null,
-              "description": "A hold stays in force across every change to its node's text until a release names it: an edit asks for acceptances anew and never ends an objection"
+              "description": "A hold stays in force across every change to its node's text until a release names it: an edit asks for acceptances anew and never ends an objection",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "A hold stays in force across every change to its node's text until a release names it: an edit asks for acceptances anew and never ends an objection"
+                }
+              ]
             },
             {
               "id": "local_view_hash_sound",
               "comment": null,
-              "description": "The local-view hash corresponds one-to-one with contract content: normalization-equivalent local views yield the same hash, and local views that differ as contracts yield different hashes"
+              "description": "The local-view hash corresponds one-to-one with contract content: normalization-equivalent local views yield the same hash, and local views that differ as contracts yield different hashes",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "The local-view hash corresponds one-to-one with contract content: normalization-equivalent local views yield the same hash, and local views that differ as contracts yield different hashes"
+                }
+              ]
             },
             {
               "id": "hash_vectors_replay",
               "comment": null,
-              "description": "The frozen hash v1 golden vectors replay byte-for-byte on the current implementation"
+              "description": "The frozen hash v1 golden vectors replay byte-for-byte on the current implementation",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "The frozen hash v1 golden vectors replay byte-for-byte on the current implementation"
+                }
+              ]
             }
           ]
         },
@@ -836,6 +1052,12 @@
         "mode": "fiat",
         "comment": "labels_cover_reality is the markdown-description example.\nFence content is hashed near-verbatim: newlines are part of the contract.",
         "description": "The record labels express, without excess or gaps, what a reviewer can record on a local view:\n\n- **accept**: on a pro-side node, agree that the claim follows from its supporters taken together (optionally reserved with a reviewer-side `until:<phase>`)\n- **resolved**: on a con-side node, agree that every ground listed is one the counterclaim cannot do without and every answer listed, once established, answers it\n- **hold**: refuse that agreement, on either side, with a reason comment required; it stays in force until a release names it\n- **abstain**: state no judgement\n- **dismiss**: on a con-side bind whose evidence is not imported, set the counterclaim aside because its evidence cannot be gathered, with a reason\n- **release**: end the hold it names, with a reason; it states no judgement",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "The record labels express, without excess or gaps, what a reviewer can record on a local view:\n\n- **accept**: on a pro-side node, agree that the claim follows from its supporters taken together (optionally reserved with a reviewer-side `until:<phase>`)\n- **resolved**: on a con-side node, agree that every ground listed is one the counterclaim cannot do without and every answer listed, once established, answers it\n- **hold**: refuse that agreement, on either side, with a reason comment required; it stays in force until a release names it\n- **abstain**: state no judgement\n- **dismiss**: on a con-side bind whose evidence is not imported, set the counterclaim aside because its evidence cannot be gathered, with a reason\n- **release**: end the hold it names, with a reason; it states no judgement"
+          }
+        ],
         "evidence": null,
         "children": null,
         "defeaters": null,
@@ -878,6 +1100,12 @@
         "mode": "fiat",
         "comment": null,
         "description": "The LLM lint flags a node when its claim does not follow from its supporters' contracts, or when wording presupposes knowledge outside the local view",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "The LLM lint flags a node when its claim does not follow from its supporters' contracts, or when wording presupposes knowledge outside the local view"
+          }
+        ],
         "evidence": null,
         "children": null,
         "defeaters": null,
@@ -927,6 +1155,12 @@
         "mode": "fiat",
         "comment": null,
         "description": "Every acceptance is bound solely to a hash computed from the target's local view (its own description and those of the nodes it lists directly) and does not depend on anything deeper",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "Every acceptance is bound solely to a hash computed from the target's local view (its own description and those of the nodes it lists directly) and does not depend on anything deeper"
+          }
+        ],
         "evidence": null,
         "children": null,
         "defeaters": null,
@@ -978,6 +1212,12 @@
         "mode": "fiat",
         "comment": null,
         "description": "The local-view hash corresponds one-to-one with contract content: normalization-equivalent local views yield the same hash, and local views that differ as contracts yield different hashes",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "The local-view hash corresponds one-to-one with contract content: normalization-equivalent local views yield the same hash, and local views that differ as contracts yield different hashes"
+          }
+        ],
         "evidence": null,
         "children": null,
         "defeaters": null,
@@ -1027,6 +1267,12 @@
         "mode": "fiat",
         "comment": null,
         "description": "Deleting or rewriting records (including suppressing a hold) is detected by reconciliation against the anchoring",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "Deleting or rewriting records (including suppressing a hold) is detected by reconciliation against the anchoring"
+          }
+        ],
         "evidence": null,
         "children": null,
         "defeaters": null,
@@ -1076,6 +1322,12 @@
         "mode": "fiat",
         "comment": "Bind to policy parser + eval tests.",
         "description": "Which targets need how many acceptances from whom is defined by policy text in the repository, and changes to the acceptance criteria go through PR review",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "Which targets need how many acceptances from whom is defined by policy text in the repository, and changes to the acceptance criteria go through PR review"
+          }
+        ],
         "evidence": null,
         "children": null,
         "defeaters": null,
@@ -1125,6 +1377,12 @@
         "mode": "fiat",
         "comment": "Bind once the review session lands.",
         "description": "A reviewer is presented with only the not-accepted or changed-since-accepted local views the policy demands of them, together with a diff against the local view they last accepted",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "A reviewer is presented with only the not-accepted or changed-since-accepted local views the policy demands of them, together with a diff against the local view they last accepted"
+          }
+        ],
         "evidence": null,
         "children": null,
         "defeaters": null,
@@ -1180,6 +1438,12 @@
         "mode": "structure",
         "comment": null,
         "description": "A third party can mechanically verify, for the records at any commit, who recorded which judgement on what, and under which policy and phase",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "A third party can mechanically verify, for the records at any commit, who recorded which judgement on what, and under which policy and phase"
+          }
+        ],
         "evidence": null,
         "children": {
           "comment": null,
@@ -1187,27 +1451,57 @@
             {
               "id": "target_unswappable",
               "comment": null,
-              "description": "Swapping a record's target (pretending an acceptance covers different content) is detected by checking the view_hash"
+              "description": "Swapping a record's target (pretending an acceptance covers different content) is detected by checking the view_hash",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "Swapping a record's target (pretending an acceptance covers different content) is detected by checking the view_hash"
+                }
+              ]
             },
             {
               "id": "approver_unforgeable",
               "comment": null,
-              "description": "Forging the reviewer of a record is detected by verifying the record's signature (SSH signature (sshsig / ed25519))"
+              "description": "Forging the reviewer of a record is detected by verifying the record's signature (SSH signature (sshsig / ed25519))",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "Forging the reviewer of a record is detected by verifying the record's signature (SSH signature (sshsig / ed25519))"
+                }
+              ]
             },
             {
               "id": "log_tamper_evident",
               "comment": null,
-              "description": "Deleting or rewriting records (including suppressing a hold) is detected by reconciliation against the anchoring"
+              "description": "Deleting or rewriting records (including suppressing a hold) is detected by reconciliation against the anchoring",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "Deleting or rewriting records (including suppressing a hold) is detected by reconciliation against the anchoring"
+                }
+              ]
             },
             {
               "id": "eval_reproducible",
               "comment": null,
-              "description": "eval's input is repository content only; the result for a given commit is identical regardless of execution environment or time"
+              "description": "eval's input is repository content only; the result for a given commit is identical regardless of execution environment or time",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "eval's input is repository content only; the result for a given commit is identical regardless of execution environment or time"
+                }
+              ]
             },
             {
               "id": "git_hosting_intact",
               "comment": null,
-              "description": "The repository hosting infrastructure (git history and the CI execution environment) is not controlled by an attacker"
+              "description": "The repository hosting infrastructure (git history and the CI execution environment) is not controlled by an attacker",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "The repository hosting infrastructure (git history and the CI execution environment) is not controlled by an attacker"
+                }
+              ]
             }
           ]
         },
@@ -1254,6 +1548,12 @@
         "mode": "structure",
         "comment": null,
         "description": "Renaming IDs and reordering list entries never invalidate any acceptance",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "Renaming IDs and reordering list entries never invalidate any acceptance"
+          }
+        ],
         "evidence": null,
         "children": {
           "comment": null,
@@ -1261,12 +1561,24 @@
             {
               "id": "local_view_hash_sound",
               "comment": null,
-              "description": "The local-view hash corresponds one-to-one with contract content: normalization-equivalent local views yield the same hash, and local views that differ as contracts yield different hashes"
+              "description": "The local-view hash corresponds one-to-one with contract content: normalization-equivalent local views yield the same hash, and local views that differ as contracts yield different hashes",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "The local-view hash corresponds one-to-one with contract content: normalization-equivalent local views yield the same hash, and local views that differ as contracts yield different hashes"
+                }
+              ]
             },
             {
               "id": "id_not_in_contract",
               "comment": null,
-              "description": "IDs and tags are not part of the contract: what a reviewer judged is the content, not its name"
+              "description": "IDs and tags are not part of the contract: what a reviewer judged is the content, not its name",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "IDs and tags are not part of the contract: what a reviewer judged is the content, not its name"
+                }
+              ]
             }
           ]
         },
@@ -1312,6 +1624,12 @@
         "mode": "structure",
         "comment": null,
         "description": "Swapping a record's target (pretending an acceptance covers different content) is detected by checking the view_hash",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "Swapping a record's target (pretending an acceptance covers different content) is detected by checking the view_hash"
+          }
+        ],
         "evidence": null,
         "children": {
           "comment": null,
@@ -1319,7 +1637,13 @@
             {
               "id": "local_view_hash_sound",
               "comment": null,
-              "description": "The local-view hash corresponds one-to-one with contract content: normalization-equivalent local views yield the same hash, and local views that differ as contracts yield different hashes"
+              "description": "The local-view hash corresponds one-to-one with contract content: normalization-equivalent local views yield the same hash, and local views that differ as contracts yield different hashes",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "The local-view hash corresponds one-to-one with contract content: normalization-equivalent local views yield the same hash, and local views that differ as contracts yield different hashes"
+                }
+              ]
             }
           ]
         },
@@ -1367,6 +1691,12 @@
         "mode": "structure",
         "comment": null,
         "description": "Whether a mechanically verifiable fact holds is removed from human judgement; humans judge only validity — whether the verification is appropriate evidence for the proposition",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "Whether a mechanically verifiable fact holds is removed from human judgement; humans judge only validity — whether the verification is appropriate evidence for the proposition"
+          }
+        ],
         "evidence": null,
         "children": {
           "comment": null,
@@ -1374,17 +1704,35 @@
             {
               "id": "verification_truth_by_machine",
               "comment": null,
-              "description": "Verification outcomes are decided mechanically by veriq and CI; eval only reconciles the results and demands no human acceptance"
+              "description": "Verification outcomes are decided mechanically by veriq and CI; eval only reconciles the results and demands no human acceptance",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "Verification outcomes are decided mechanically by veriq and CI; eval only reconciles the results and demands no human acceptance"
+                }
+              ]
             },
             {
               "id": "bind_validity_by_human",
               "comment": null,
-              "description": "The correspondence between a proposition and its verification (validity) is judged by a human within the local view, as the acceptance of a bind"
+              "description": "The correspondence between a proposition and its verification (validity) is judged by a human within the local view, as the acceptance of a bind",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "The correspondence between a proposition and its verification (validity) is judged by a human within the local view, as the acceptance of a bind"
+                }
+              ]
             },
             {
               "id": "assumptions_surfaced",
               "comment": null,
-              "description": "Every assumption a verification result relies on is aggregated mechanically through the interfaces and presented to the reviewer of the boundary bind as the total assumption set"
+              "description": "Every assumption a verification result relies on is aggregated mechanically through the interfaces and presented to the reviewer of the boundary bind as the total assumption set",
+              "pieces": [
+                {
+                  "kind": "text",
+                  "text": "Every assumption a verification result relies on is aggregated mechanically through the interfaces and presented to the reviewer of the boundary bind as the total assumption set"
+                }
+              ]
             }
           ]
         },
@@ -1428,6 +1776,12 @@
         "mode": "fiat",
         "comment": null,
         "description": "Verification outcomes are decided mechanically by veriq and CI; eval only reconciles the results and demands no human acceptance",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "Verification outcomes are decided mechanically by veriq and CI; eval only reconciles the results and demands no human acceptance"
+          }
+        ],
         "evidence": null,
         "children": null,
         "defeaters": null,
@@ -1477,6 +1831,12 @@
         "mode": "fiat",
         "comment": "Bind to the decision tests of `inka serve`.",
         "description": "A decision made in the browser names the view hash that was displayed, and is recorded only if that is still the target's current hash",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "A decision made in the browser names the view hash that was displayed, and is recorded only if that is still the target's current hash"
+          }
+        ],
         "evidence": null,
         "children": null,
         "defeaters": null,
@@ -1526,6 +1886,12 @@
         "mode": "fiat",
         "comment": null,
         "description": "The reviewer of a decision made in the browser is fixed when the server starts; no request can choose or change it",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "The reviewer of a decision made in the browser is fixed when the server starts; no request can choose or change it"
+          }
+        ],
         "evidence": null,
         "children": null,
         "defeaters": null,
@@ -1575,6 +1941,12 @@
         "mode": "fiat",
         "comment": null,
         "description": "A server that records decisions listens on a loopback address only and accepts a decision only from a page it served for that run",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "A server that records decisions listens on a loopback address only and accepts a decision only from a page it served for that run"
+          }
+        ],
         "evidence": null,
         "children": null,
         "defeaters": null,
@@ -1624,6 +1996,12 @@
         "mode": "fiat",
         "comment": "Bind to the review-surface browser tests.",
         "description": "The Web UI offers a decision only under a target's whole local view, shown without any interaction and with nothing deeper; only the exact spacing of a description is read in its source",
+        "pieces": [
+          {
+            "kind": "text",
+            "text": "The Web UI offers a decision only under a target's whole local view, shown without any interaction and with nothing deeper; only the exact spacing of a description is read in its source"
+          }
+        ],
         "evidence": null,
         "children": null,
         "defeaters": null,
@@ -1755,6 +2133,7 @@
   "unregistered": [],
   "uncovered": [],
   "failing_holds": [],
+  "items": [],
   "left_out": [],
   "policy_not_formal": null,
   "policy_version": "sha256:bde1864ceab22d65469688cc958ea31a82e03270dc66d9c42c6144bedd286887",

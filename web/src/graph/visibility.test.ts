@@ -177,7 +177,7 @@ describe('visibleEdges', () => {
     root.children.push('doubt')
     root.local.defeaters = {
       comment: null,
-      entries: [{ id: 'doubt', comment: 'raised at the review', description: 'doubt holds' }],
+      entries: [{ id: 'doubt', comment: 'raised at the review', description: 'doubt holds', pieces: null }],
     }
     const argued = viewOf(page).nodes
     const expanded = new Set(['root'])
