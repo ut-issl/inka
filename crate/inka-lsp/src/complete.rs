@@ -85,9 +85,16 @@ pub fn complete(
     let mut map = SourceMap::new();
     let file_id = map.add_file(path.to_path_buf(), text.to_owned());
     let file = map.file(file_id).expect("the file was just added");
+    // A reference that is being edited has the rest of its id, and its
+    // brace, after the cursor: the completion takes the place of all of the
+    // id and leaves the brace.
+    let rest = match context {
+        Context::Reference => rest_of_reference(&text[offset..]),
+        _ => 0,
+    };
     let range = Range::new(
         position::position(file, start),
-        position::position(file, offset),
+        position::position(file, offset + rest),
     );
 
     let candidates = match context {
@@ -112,7 +119,8 @@ pub fn complete(
             path,
             &items(root, path, file, offset, reader),
             offset,
-            !text[offset..].starts_with('}'),
+            &text[start..offset],
+            !text[offset + rest..].starts_with('}'),
         ),
     };
     candidates
@@ -202,6 +210,23 @@ fn argument_tags(root: &Path, reader: &dyn ReadText) -> Vec<String> {
     tags
 }
 
+/// With the cursor inside a `{@id}`, the length of what is left of the id
+/// in `after`, the text from the cursor on: the id characters up to the `}`
+/// that closes the reference. Zero when no brace follows them, since the
+/// words after an unfinished `{@` are the text of the description, which a
+/// completion leaves alone.
+fn rest_of_reference(after: &str) -> usize {
+    let rest = after
+        .bytes()
+        .take_while(|&byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b':'))
+        .count();
+    if after[rest..].starts_with('}') {
+        rest
+    } else {
+        0
+    }
+}
+
 /// One completion before it is placed in the text.
 struct Candidate {
     label: String,
@@ -212,6 +237,9 @@ struct Candidate {
     sort: Option<String>,
     /// What is inserted, when it is not the label.
     insert: Option<String>,
+    /// What the editor holds the typed text against, when it is not the
+    /// label.
+    filter: Option<String>,
 }
 
 impl Candidate {
@@ -223,6 +251,7 @@ impl Candidate {
             documentation: None,
             sort: None,
             insert: None,
+            filter: None,
         }
     }
 
@@ -242,6 +271,7 @@ impl Candidate {
                 })
             }),
             sort_text: self.sort,
+            filter_text: self.filter,
             ..CompletionItem::default()
         }
     }
@@ -364,11 +394,19 @@ fn value_keys(root: &Path, reader: &dyn ReadText, close: bool) -> Vec<Candidate>
 /// full id otherwise. The item whose body holds the cursor is left out,
 /// since a reference to itself is a cycle; `close` adds the `}` that ends
 /// the reference.
+///
+/// `typed` is the id as far as it is written before the cursor, which the
+/// completion replaces. The editor holds it against each candidate, so a
+/// candidate is filtered by its id in the spelling being typed — from the
+/// root after a leading `::`, the full id once a `::` is written, the
+/// offered form otherwise — and `aocs::b` typed in `aocs` still finds
+/// `budget`. What is inserted is the offered form either way.
 fn references(
     root: &Path,
     path: &Path,
     declared: &[DeclaredItem],
     offset: usize,
+    typed: &str,
     close: bool,
 ) -> Vec<Candidate> {
     let here = namespace_of(&root.join("argument"), path);
@@ -402,6 +440,13 @@ fn references(
                 } else {
                     written.clone()
                 }),
+                filter: if typed.starts_with("::") {
+                    Some(format!("::{}", item.id))
+                } else if typed.contains(':') {
+                    Some(item.id.clone())
+                } else {
+                    None
+                },
                 ..Candidate::new(&written, CompletionItemKind::REFERENCE)
             }
         })
@@ -1021,9 +1066,13 @@ fn items(
         let namespace = namespace_of(&argument_dir, &candidate);
         let from = declared.len();
         if candidate == path {
-            let Ok(tokens) = Lexer::new(scratch_file(), &file.text)
+            // The cursor is in a fence. While that fence is not closed,
+            // neither the whole text lexes nor the part before the cursor,
+            // and what stands before the fence still does.
+            let Some(tokens) = Lexer::new(scratch_file(), &file.text)
                 .lex()
-                .or_else(|_| Lexer::new(scratch_file(), &file.text[..offset]).lex())
+                .ok()
+                .or_else(|| lex_before_open_fence(&file.text[..offset]))
             else {
                 continue;
             };
@@ -1047,6 +1096,20 @@ fn items(
         }
     }
     declared
+}
+
+/// The tokens of `text`, or, when it ends inside a fence that is not
+/// closed, the tokens of what stands before that fence.
+fn lex_before_open_fence(text: &str) -> Option<Vec<Token>> {
+    match Lexer::new(scratch_file(), text).lex() {
+        Ok(tokens) => Some(tokens),
+        Err(error) if error.message == UNCLOSED_FENCE => {
+            Lexer::new(scratch_file(), text.get(..error.span?.start)?)
+                .lex()
+                .ok()
+        }
+        Err(_) => None,
+    }
 }
 
 /// The items a token stream declares: `term`, `figure` or `table` between
@@ -1303,6 +1366,11 @@ mod tests {
     #[test]
     fn an_item_takes_its_own_properties_where_one_may_start() {
         assert_eq!(at_end("term rw {"), item_property(ItemWord::Term, &[]));
+        // A tag is a token of its own and needs no space before it.
+        assert_eq!(
+            at_end("term bus#power#critical {"),
+            item_property(ItemWord::Term, &[])
+        );
         assert_eq!(
             at_end("table t #budget {\n  ```\n  x\n  ```\n  na"),
             item_property(ItemWord::Table, &[])
@@ -1353,6 +1421,33 @@ mod tests {
         // Outside a fence nothing is a reference.
         assert_eq!(at_end("// see {@r"), None);
         assert_eq!(at_end("fiat f {\n  // {@"), None);
+    }
+
+    #[test]
+    fn the_rest_of_a_reference_is_its_id_up_to_the_brace_that_closes_it() {
+        assert_eq!(rest_of_reference("w} sits"), 1);
+        assert_eq!(rest_of_reference("::rw}"), 4);
+        assert_eq!(rest_of_reference("} sits"), 0);
+        // No brace: the words after the cursor are text of the description.
+        assert_eq!(rest_of_reference("and so on"), 0);
+        assert_eq!(rest_of_reference("w sits}"), 0);
+        assert_eq!(rest_of_reference(""), 0);
+    }
+
+    #[test]
+    fn the_tokens_before_a_fence_that_is_not_closed_are_still_read() {
+        let before = "term rw {\n  ```\n  A wheel\n  ```\n  name: \"RW\"\n}\n\n";
+        let text = format!("{before}fiat f {{\n  ```\n  See {{@");
+        let tokens = lex_before_open_fence(&text).expect("what precedes the fence lexes");
+        let mut declared = Vec::new();
+
+        item_declarations(&tokens, &mut declared);
+
+        assert_eq!(declared.len(), 1);
+        assert_eq!(declared[0].id, "rw");
+        assert_eq!(declared[0].within, Some((0, before.trim_end().len())));
+        // Another error is no fence to step back from.
+        assert!(lex_before_open_fence("term rw {\n  name: \"R").is_none());
     }
 
     #[test]
