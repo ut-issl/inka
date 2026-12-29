@@ -367,6 +367,18 @@ export function Steps({
     if (!node.situation) return notRecorded(`${target} takes no decision now`)
     const left = stoppingHolds(node).length
     if (left > 0) return notRecorded(`${left === 1 ? '1 hold remains' : `${left} holds remain`} on ${target}`)
+    // The phase the judgement was given until is no longer one a record may
+    // name: it is neither recorded without the `until` the reviewer chose
+    // nor sent to be refused. It is dropped, which is said, and the
+    // judgement is offered again on the phases there are now.
+    if (pending.until !== null && !phasesAhead(snapshot.deadlines).includes(pending.until)) {
+      say(
+        'problem',
+        `no ${name} recorded: it was given until ${pending.until}, which is no longer a phase a record of this project can be given until`,
+      )
+      reset()
+      return
+    }
     const response = await send(
       { id: node.id, hash: pending.hash, side: pending.side },
       {
@@ -551,10 +563,17 @@ function Judging({
   const own = node.own
   const [changing, setChanging] = useState(false)
   // The reviewer's `until`: none unless they name a phase.
-  const [until, setUntil] = useState('')
+  const [chosenUntil, setUntil] = useState('')
   const untilId = useId()
   const untilHintId = useId()
   const reserving = phases.length > 0 && judgements.some(takesUntil)
+  // A phase chosen that a page read since no longer offers is not chosen:
+  // nothing is sent that the reviewer cannot see, and it does not come back
+  // with the phase.
+  const until = reserving && phases.includes(chosenUntil) ? chosenUntil : ''
+  useEffect(() => {
+    if (chosenUntil !== until) setUntil(until)
+  }, [chosenUntil, until])
   // The comment is a draft, kept for this content until a decision on it is recorded.
   const draft = useDraft(project, node.id, hash)
   // A defeater is raised on the pro side and answers on the con side.

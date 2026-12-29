@@ -529,7 +529,10 @@ say: the page carries it for every node a record can be made on.
   carries none. An accept that waits for the holds on the node keeps the phase it was given, and says it:
   `Your accept until M2 is recorded once every hold on the node is released.` What was recorded is said with
   it, `Recorded accept of fiat:leaf until M2.`, and the reviewer's own judgement is shown with it,
-  `your judgement: accept until M2`. The phases offered are the core's to say; the page carries them. A
+  `your judgement: accept until M2`. The phases offered are the core's to say; the page carries them. When
+  the page is read again and no longer offers the phase chosen, the choice goes back to `no until`; an accept
+  or a resolved that was waiting with that phase is not recorded, which is said, and the judgement is offered
+  again. A
   project without phases is offered no such control, and neither is a page computed by a core that knows no
   `until` of a record, which would record the judgement without it.
 - A bind whose evidence is not there takes no Accept and no Mark resolved: until the evidence is there, there

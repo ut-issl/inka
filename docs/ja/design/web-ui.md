@@ -526,6 +526,8 @@ Hold that fails the overall result と呼ぶ。それぞれを、記録した人
   `Your accept until M2 is recorded once every hold on the node is released.` である。記録したことは
   `Recorded accept of fiat:leaf until M2.` と示し、レビューする人自身の判断は
   `your judgement: accept until M2` と表示する。どのフェーズを並べるかはコアが決め、ページがそれを持つ。
+  ページを読み直して、選んだフェーズが並ばなくなったら、選択は `no until` に戻る。そのフェーズを付けて
+  待っていた accept や resolved は記録せず、そのことを示して、判断をもう一度尋ねる。
   フェーズのないプロジェクトには、この入力を出さない。レコードの `until` を知らないコアで計算したページにも
   出さない。そのコアは、`until` なしで判断を記録してしまうからである。
 - 証拠がない bind は、Accept も Mark resolved も受け取らない。証拠が届くまでは、同意する対象がないから

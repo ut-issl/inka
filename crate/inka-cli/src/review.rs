@@ -7350,6 +7350,88 @@ fiat leaf {
     }
 
     #[test]
+    fn the_end_of_the_input_at_the_phase_of_an_until_records_no_decision() {
+        // Arrange
+        let dir = project_with(CLAIM);
+        in_phase(dir.path(), "M0");
+
+        // Act: the input ends right after `u`, before a phase is answered.
+        let transcript = walked("alice", dir.path(), "u\n");
+
+        // Assert: unlike the empty answer, which is none and records the
+        // accept, no answer records nothing, and that is said.
+        assert!(
+            transcript.contains(
+                "until (a number; none when empty) > \nthe input ended; nothing is recorded\n"
+            ),
+            "{transcript}"
+        );
+        assert!(!transcript.contains("recorded accept"), "{transcript}");
+        assert!(
+            transcript.contains("decisions recorded: 0; "),
+            "{transcript}"
+        );
+        assert_eq!(
+            records_of(dir.path(), "alice"),
+            [] as [serde_json::Value; 0]
+        );
+    }
+
+    #[test]
+    fn a_dismissal_is_given_until_a_phase_in_the_walk_and_still_asks_for_its_reason() {
+        // Arrange: the root is argued against by a bind whose evidence is
+        // not imported, in a project with phases.
+        let dir = project_with(
+            "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n    defeaters: contrary\n}\n\n\
+             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
+             bind contrary {\n    ```\n    a test shows the contrary\n    ```\n    test: \"t::contrary\"\n}\n",
+        );
+        in_phase(dir.path(), "M0");
+
+        // Act: the session registers the bind with a hold of alice's own;
+        // she skips the leaf, changes her decision on the bind to a
+        // dismissal until M1, gives no reason at first, then one, and
+        // leaves.
+        let (outcome, transcript, err) = run_session(
+            "alice",
+            dir.path(),
+            b"s\nc\nu\n2\n\nthe evidence cannot be gathered before M1\nq\n",
+            &mut tick,
+        );
+
+        // Assert: the key follows the dismissal; the phase is asked first,
+        // then the reason, which is required; the record is a dismiss that
+        // carries both, and the line that confirms it names the phase.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(
+            transcript.contains(
+                "place [h]old  a[b]stain  d[i]smiss  dismiss [u]ntil a phase  answer [d]efeater  \
+                 [s]kip  [q]uit > until: [0] none  [1] M0  [2] M1\n"
+            ),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("a dismissal must say why"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("recorded dismiss of bind:contrary until M1\n"),
+            "{transcript}"
+        );
+        assert_eq!(
+            labels_of(dir.path(), "alice"),
+            ["hold", "dismiss"],
+            "{transcript}"
+        );
+        let dismissal = &records_of(dir.path(), "alice")[1];
+        assert_eq!(dismissal["until"], "M1", "{dismissal}");
+        assert_eq!(
+            dismissal["comment"], "the evidence cannot be gathered before M1",
+            "{dismissal}"
+        );
+    }
+
+    #[test]
     fn a_phase_the_project_is_past_is_not_offered_for_the_until_of_an_accept() {
         // Arrange: a project of two phases that is in the second.
         let dir = project_with(CLAIM);

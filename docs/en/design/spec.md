@@ -1205,10 +1205,12 @@ record can be written.
     what the reviewer asked for, and going on takes a new record, which, as a
     further record on the target, must say why. The acceptances of other
     reviewers are not touched.
-  - The node is then judged on the acceptances that are left. With none it
-    is blamed as a node nobody has accepted
-    (`no acceptance covers the current content`), and the review offers it
-    again, to its reviewer as to anyone.
+  - The node is then judged on the acceptances that are left, by the rules
+    that judge any node: the record left out adds no blame of its own. With
+    none left the node is blamed as those rules blame it — as a node nobody
+    has accepted, or, when an acceptance of an earlier text is recorded
+    under its name, as one that changed since it was accepted — and the
+    review offers it again, to its reviewer as to anyone.
   - A record whose `until` names a phase the `phases` of the policy does not
     list — after a phase was renamed or removed, or in a project that has no
     phases, where no front end writes one — cannot be shown to be within that
