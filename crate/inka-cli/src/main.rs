@@ -562,3 +562,32 @@ fn run_policy(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_warning_of_the_device_reaches_the_terminal_with_its_controls_as_code_points() {
+        // Arrange: a certificate that cannot sign, for a reason that
+        // carries an escape sequence and an override.
+        let found = device::Found::Unusable("it reads \u{1b}[2J\u{202E}odd".to_owned());
+        let mut err = Vec::new();
+
+        // Act
+        let identity = report_identity(Some("alice"), found, "", Vec::new(), &mut err)
+            .expect("writing to a vec succeeds");
+
+        // Assert: the session goes on unsigned under the name given, as it
+        // does for any such certificate, and the reason is read, not run.
+        let identity = identity.ok().flatten().expect("an identity");
+        assert_eq!(identity.approver, "alice");
+        assert!(identity.device.is_none());
+        assert_eq!(
+            String::from_utf8(err).expect("UTF-8"),
+            "warning: the certificate on this device cannot sign: it reads \
+             <U+001B>[2J<U+202E>odd; records are written unsigned, under --as; `inka auth` gets a \
+             new certificate\n"
+        );
+    }
+}

@@ -1169,14 +1169,17 @@ record can be written.
     `inka review` and the Web UI show its code point instead ``, or, for several,
     `` 2 characters of this line are not drawn as written: U+202E at column 12, U+001B at column 21; … ``. A
     line with more than eight names the first eight and counts the rest. In an evidence file, which is JSON,
-    a character written as a `\u` escape is found as one written as itself, and the warning names the file
-    and the line in words: `` … on line 2 of `evidence.json` … ``. The snippet of a finding prints the
-    stand-in in place of the character.
+    the rule is about the characters inside its strings — a test id, a contract body, a case id — which are
+    the text a front end shows; white space between its values is no such text and is not warned of. A
+    character written as a `\u` escape, a surrogate pair included, is found as one written as itself, and
+    the warning names the file and the line in words: `` … on line 2 of `evidence.json` … ``. The snippet of
+    a finding prints the stand-in in place of the character.
   - A carriage return that ends a line is not warned of: in an argument file and in the policy every
     carriage return is a line break, which normalization turns into a line feed (Hashing), and in a contract
     body CRLF is normalized to a line feed before the interface hash is taken. Any other carriage return in
-    an evidence file is warned of, and drawn: a lone one in a contract body, and every one outside a contract
-    body — in a test id or a case id — where nothing is normalized.
+    a string of an evidence file is warned of, and drawn: a lone one in a contract body, and every one in a
+    string outside a contract body — a test id or a case id — where nothing is normalized. A carriage return
+    outside the strings, as in a file with CRLF line endings, is white space of the JSON.
   - The name of a file is text of the project as well: a warning names an evidence file with the stand-ins
     of its own such characters.
   - The warning changes nothing else: the project loads, every hash is what it was, and `eval` gives the

@@ -105,6 +105,37 @@ impl<'a> Printed<'a> {
     }
 }
 
+/// A source file as the snippets know it: the file it is, by its id, and
+/// the name it is printed under. Two files may be printed under one name —
+/// one whose name carries an escape, and one whose name spells the stand-in
+/// of that escape — and are still two files: a finding in one must not be
+/// shown on the text of the other.
+#[derive(Debug, Clone)]
+struct Named {
+    file_id: FileId,
+    name: String,
+}
+
+impl PartialEq for Named {
+    fn eq(&self, other: &Self) -> bool {
+        self.file_id == other.file_id
+    }
+}
+
+impl Eq for Named {}
+
+impl std::hash::Hash for Named {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.file_id.hash(state);
+    }
+}
+
+impl std::fmt::Display for Named {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.name)
+    }
+}
+
 /// `text` as a terminal may get it: each character that is not drawn as
 /// written as its stand-in, bare. What a command writes to the terminal
 /// outside a finding — an error it words itself, a report without styling —
@@ -143,10 +174,10 @@ pub fn render(
     let ordered = diagnostics.in_source_order();
 
     // Display name and printed text per referenced file, each file once
-    // however many findings are in it. ariadne identifies a file by the
-    // value it also prints as the filename, so the display path doubles as
-    // the cache key.
-    let mut files: BTreeMap<FileId, (String, Printed<'_>)> = BTreeMap::new();
+    // however many findings are in it. ariadne prints the value it
+    // identifies a file by, so that value is the file's id, shown as its
+    // name ([`Named`]).
+    let mut files: BTreeMap<FileId, (Named, Printed<'_>)> = BTreeMap::new();
     for file_id in ordered
         .iter()
         .filter_map(|diagnostic| diagnostic.span().map(|span| span.file_id))
@@ -155,7 +186,10 @@ pub fn render(
             && let Some(file) = source_map.file(file_id)
         {
             vacant.insert((
-                printed(&file.path.display().to_string()).into_owned(),
+                Named {
+                    file_id,
+                    name: printed(&file.path.display().to_string()).into_owned(),
+                },
                 Printed::of(&file.text),
             ));
         }
@@ -344,6 +378,45 @@ mod tests {
                 .any(|character| character != '\n' && stand_in::is_stood_in(character)),
             "{out:?}"
         );
+    }
+
+    #[test]
+    fn two_files_printed_under_one_name_each_show_their_own_text() {
+        // Arrange: a file whose name carries an escape, and one whose name
+        // spells the stand-in of that escape, with a finding in each.
+        let mut map = SourceMap::new();
+        let escape = map.add_file(
+            "a\u{1b}.inka".into(),
+            "fiat with_the_escape {}\n".to_owned(),
+        );
+        let spelled = map.add_file("a<U+001B>.inka".into(), "fiat spelled_out {}\n".to_owned());
+        let at = |file_id, message: &str| {
+            Warning::new(
+                Span {
+                    file_id,
+                    start: 5,
+                    end: 6,
+                },
+                message,
+            )
+        };
+        let diagnostics = Diagnostics {
+            errors: Vec::new(),
+            warnings: vec![at(escape, "in the first"), at(spelled, "in the second")],
+        };
+
+        // Act
+        let mut out = Vec::new();
+        render(&map, &diagnostics, &mut out, false).expect("writing to a vec succeeds");
+        let out = String::from_utf8(out).expect("UTF-8");
+
+        // Assert: both are named alike, and each finding is on its own text.
+        assert_eq!(out.matches("[ a<U+001B>.inka:1:6 ]").count(), 2, "{out}");
+        let (first, second) = out.split_once("Warning: in the second").expect(&out);
+        assert!(first.contains("fiat with_the_escape {}"), "{out}");
+        assert!(!first.contains("spelled_out"), "{out}");
+        assert!(second.contains("fiat spelled_out {}"), "{out}");
+        assert!(!second.contains("with_the_escape"), "{out}");
     }
 
     #[test]

@@ -193,6 +193,43 @@ fn is_contract_body(within: &[Within]) -> bool {
     )
 }
 
+/// The four hexadecimal digits of a `\u` escape, which `characters` is at,
+/// as the unit of UTF-16 they write.
+fn escaped_unit(characters: &mut std::str::CharIndices<'_>) -> Option<u32> {
+    let digits: String = characters.take(4).map(|(_, digit)| digit).collect();
+    u32::from_str_radix(&digits, 16).ok()
+}
+
+/// The character a `\u` escape writes, `characters` being at its digits. A
+/// character outside the basic plane is written as two escapes, a surrogate
+/// pair, and both are read. An escape that writes no character — digits
+/// that are none, half a pair — is in no text the evidence parser accepts;
+/// it is read as the replacement character, so the string goes on.
+fn escaped_character(characters: &mut std::str::CharIndices<'_>) -> char {
+    const REPLACEMENT: char = '\u{FFFD}';
+    let Some(unit) = escaped_unit(characters) else {
+        return REPLACEMENT;
+    };
+    if !(0xD800..0xDC00).contains(&unit) {
+        return char::from_u32(unit).unwrap_or(REPLACEMENT);
+    }
+    // The second half follows at once, as an escape of its own; what
+    // follows is taken only when it is one.
+    let mut ahead = characters.clone();
+    let low = match (ahead.next(), ahead.next()) {
+        (Some((_, '\\')), Some((_, 'u'))) => escaped_unit(&mut ahead),
+        _ => None,
+    };
+    match low {
+        Some(low) if (0xDC00..0xE000).contains(&low) => {
+            *characters = ahead;
+            char::from_u32(0x1_0000 + ((unit - 0xD800) << 10) + (low - 0xDC00))
+                .unwrap_or(REPLACEMENT)
+        }
+        _ => REPLACEMENT,
+    }
+}
+
 /// The characters drawn as a stand-in that the strings of a JSON text hold.
 ///
 /// The text is followed only as far as it takes to know which string is a
@@ -247,16 +284,7 @@ fn json_found(text: &str) -> Vec<Found> {
         let character = match written {
             '"' => None,
             '\\' => match characters.next() {
-                Some((_, 'u')) => {
-                    let digits: String = characters
-                        .by_ref()
-                        .take(4)
-                        .map(|(_, digit)| digit)
-                        .collect();
-                    u32::from_str_radix(&digits, 16)
-                        .ok()
-                        .and_then(char::from_u32)
-                }
+                Some((_, 'u')) => Some(escaped_character(&mut characters)),
                 Some((_, 'b')) => Some('\u{0008}'),
                 Some((_, 'f')) => Some('\u{000C}'),
                 Some((_, 'n')) => Some('\n'),
@@ -629,6 +657,76 @@ mod tests {
                 warnings[0].message
             );
         }
+    }
+
+    #[test]
+    fn a_character_written_as_a_surrogate_pair_does_not_end_the_string_it_is_in() {
+        // Arrange: a body with an emoji written as two escapes, then an
+        // override written as itself and an escape written as one; and the
+        // same body with the emoji written as itself.
+        let escaped = evidence("t", "\\ud83d\\ude00a\u{202e}\\u001b", "c");
+        let literal = evidence("t", "\u{1F600}a\u{202e}\\u001b", "c");
+        // Both are evidence the parser takes, with the same body.
+        let body = |text: &str| {
+            inka_evidence::parse(text).expect("the evidence parses")[0]
+                .body
+                .clone()
+        };
+        assert_eq!(body(&escaped), body(&literal));
+        assert_eq!(body(&escaped), "\u{1F600}a\u{202e}\u{1b}");
+
+        // Act
+        let (escaped, literal) = (
+            json_warnings("e.json", &escaped),
+            json_warnings("e.json", &literal),
+        );
+
+        // Assert: what follows the pair is warned of, as after the emoji.
+        assert_eq!(
+            escaped[0].message,
+            "2 characters of line 1 of `e.json` are not drawn as written: U+202E at column 54, \
+             U+001B at column 55; `inka review` and the Web UI show the code point of each instead"
+        );
+        assert_eq!(
+            literal[0].message,
+            "2 characters of line 1 of `e.json` are not drawn as written: U+202E at column 43, \
+             U+001B at column 44; `inka review` and the Web UI show the code point of each instead"
+        );
+    }
+
+    #[test]
+    fn half_a_surrogate_pair_does_not_end_the_string_either() {
+        // The evidence parser refuses such a text; the scan stays in the
+        // string all the same, whatever follows the half.
+        for half in [
+            "\\ud83d",
+            "\\ud83dx",
+            "\\ud83d\\n",
+            "\\ude00",
+            "\\ud83d\\u0041",
+        ] {
+            let text = evidence("t", &format!("{half}\\u001b"), "c\u{202e}");
+            assert!(inka_evidence::parse(&text).is_err(), "{half}");
+
+            let warnings = json_warnings("e.json", &text);
+
+            assert_eq!(warnings.len(), 1, "{half}");
+            assert!(
+                warnings[0].message.contains("U+001B at column")
+                    && warnings[0].message.contains("U+202E at column"),
+                "{half}: {}",
+                warnings[0].message
+            );
+        }
+    }
+
+    #[test]
+    fn white_space_outside_the_strings_of_an_evidence_file_is_not_warned_of() {
+        // A file with CRLF line endings, and a lone carriage return between
+        // a key and its value.
+        let text = "{\r\n  \"v\": \r1,\r\n  \"tests\": []\r\n}\r\n";
+
+        assert_eq!(json_warnings("e.json", text), vec![]);
     }
 
     #[test]
