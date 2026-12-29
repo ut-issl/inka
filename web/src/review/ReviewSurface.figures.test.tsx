@@ -39,6 +39,10 @@ function Harness({ pages }: { pages: readonly Snapshot[] }) {
   )
   return (
     <HashRouter>
+      {/* The page read again by itself, as when the window comes back. */}
+      <button type="button" onClick={() => setIndex((last) => last + 1)}>
+        read again
+      </button>
       <PageItemsContext.Provider value={items}>
         <FigureGate>
           <Routes>
@@ -234,11 +238,92 @@ describe('a target that refers to a figure', () => {
       // Assert: nothing but the release was sent, the surface says why, and the
       // target stays, with no accept offered until its image is shown.
       await screen.findByText(
-        'no accept recorded: the image of “Figure 1” has changed since the page was read. The accept is dropped: give it again once the image is shown.',
+        'Nothing was recorded: the image of “Figure 1” has changed since the page was read. The accept is dropped: give it again once the image is shown.',
       )
       expect(decisions).toEqual([{ label: 'release', hold: 'sha256:aa', comment: 'it is given' }])
       expect(offered()).not.toContain('Accept')
       expect(screen.queryByText(/was not recorded: the target was left/)).toBeNull()
+    })
+  })
+
+  describe('accepted again with the reason the server asked for', () => {
+    const needsReason = {
+      outcome: 'refused',
+      message: '`iwata` already has a record on `wheels` as it reads now: a further record must say why, a comment is required',
+      comment_required: true,
+    }
+
+    /** Refuses the first decision for want of a reason, records the others, and answers 404 about the image. */
+    function serving() {
+      const decisions: unknown[] = []
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((url: string, init?: RequestInit) => {
+          if (String(url).includes('/api/files/')) {
+            return Promise.resolve(new Response(null, { status: 404, statusText: 'Not Found' }))
+          }
+          decisions.push((JSON.parse(String(init?.body)) as { decision: unknown }).decision)
+          return Promise.resolve(Response.json(decisions.length === 1 ? needsReason : { outcome: 'recorded', records: ['sha256:01'] }))
+        }),
+      )
+      return decisions
+    }
+
+    /** Accepts with the image on screen; the server asks for a reason, and the image shows nothing meanwhile. */
+    async function acceptAndBeAsked(user: ReturnType<typeof userEvent.setup>) {
+      fireEvent.load(screen.getByRole('img', { name: 'Figure 1' }))
+      await user.click(screen.getByRole('button', { name: 'Accept' }))
+      const asked = await screen.findByRole('region', { name: 'A reason is needed' })
+      fireEvent.error(screen.getByRole('img', { name: 'Figure 1' }))
+      await waitFor(() => expect(screen.queryByRole('img')).toBeNull())
+      return asked
+    }
+
+    test('the accept waits for an image that is being fetched, with the reason kept, and is sent once it is shown', async () => {
+      const user = userEvent.setup()
+      const decisions = serving()
+      await show(pageWith('a'), pageWith('a'), pageWith('a'), pageWith('a'))
+      const asked = await acceptAndBeAsked(user)
+      // The page is read again, and the image asked for again.
+      await user.click(screen.getByRole('button', { name: 'read again' }))
+      await screen.findByRole('img', { name: 'Figure 1' })
+
+      await user.type(within(asked).getByLabelText('Comment'), 'checked with sato')
+      await user.click(within(asked).getByRole('button', { name: 'Accept' }))
+
+      // Nothing more is sent, the prompt says what it waits for, and the reason stays.
+      await waitFor(() =>
+        expect(within(asked).getByRole('status')).toHaveTextContent(
+          'The image of “Figure 1” is being fetched: the accept is recorded once it is shown.',
+        ),
+      )
+      expect(decisions).toEqual([{ label: 'accept', comment: null }])
+      expect(within(asked).getByLabelText('Comment')).toHaveValue('checked with sato')
+
+      fireEvent.load(screen.getByRole('img', { name: 'Figure 1' }))
+
+      await screen.findByText('Recorded accept of fiat:wheels.')
+      expect(decisions).toEqual([
+        { label: 'accept', comment: null },
+        { label: 'accept', comment: 'checked with sato' },
+      ])
+    })
+
+    test('the accept is dropped, and that is said, when the image could not be fetched', async () => {
+      const user = userEvent.setup()
+      const decisions = serving()
+      await show(pageWith('a'), pageWith('a'))
+      const asked = await acceptAndBeAsked(user)
+
+      await user.type(within(asked).getByLabelText('Comment'), 'checked with sato')
+      await user.click(within(asked).getByRole('button', { name: 'Accept' }))
+
+      await screen.findByText(
+        'Nothing was recorded: the image of “Figure 1” could not be fetched. The accept is dropped: give it again once the image is shown.',
+      )
+      expect(decisions).toEqual([{ label: 'accept', comment: null }])
+      expect(screen.queryByRole('region', { name: 'A reason is needed' })).toBeNull()
+      expect(offered()).not.toContain('Accept')
     })
   })
 })

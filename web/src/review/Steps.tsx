@@ -15,9 +15,11 @@
  * once the image of each figure of its local view is on screen: while one
  * is being fetched, has changed or could not be fetched, the step says so
  * and offers the other judgements alone (`web-ui.md`, Contract text). The
- * same holds when a judgement that waited for the holds is sent in step 5:
- * it waits for an image that is being fetched, and is dropped, which is
- * said, for one that has changed or could not be fetched.
+ * same holds wherever an accept or a resolved is sent — the judgement that
+ * waited for the holds in step 5, and the same sent again with a reason:
+ * every decision of the steps is sent through one place, which makes an
+ * acceptance wait for an image that is being fetched and refuses it, which
+ * is said, for one that has changed or could not be fetched.
  *
  * The judgement waits in this page until step 5, and is dropped if the
  * reviewer leaves the target before then: the surface says so. What may be
@@ -47,7 +49,7 @@ import {
 import { previewText } from '../model/session'
 import { person, reviewDetail } from '../model/wording'
 import { neutralize } from '../text/neutralize'
-import { useFiguresCheck } from '../components/Figure'
+import { type NotOnScreen, useFiguresCheck } from '../components/Figure'
 import { useDraft } from '../hooks/useDraft'
 import { useNarrow } from '../hooks/useNarrow'
 import { DefeaterForm } from './DefeaterForm'
@@ -104,7 +106,8 @@ export function Steps({
   node,
   id,
   reviewer,
-  record,
+  // Used by `guarded` alone, through which every decision of the steps is sent.
+  record: unguarded,
   reload,
   say,
   next,
@@ -131,7 +134,57 @@ export function Steps({
    * already has a record on the target as it reads now — waiting for one,
    * as `inka review` asks for it.
    */
-  const { asked, send } = useReason(record)
+  /** The node as it reads now, for what is sent after the steps were drawn. */
+  const nodeNow = useRef(node)
+  nodeNow.current = node
+  /** The image an acceptance waits for before it is sent, while it waits. */
+  const [imageAwaited, setImageAwaited] = useState<NotOnScreen | null>(null)
+  /** What goes on once no image of the target is being fetched any more, or the steps are gone. */
+  const onImages = useRef<Array<() => void>>([])
+  const gone = useRef(false)
+  useEffect(() => {
+    if (!figures(nodeNow.current)?.fetching) onImages.current.splice(0).forEach((go) => go())
+  })
+  useEffect(
+    () => () => {
+      gone.current = true
+      onImages.current.splice(0).forEach((go) => go())
+    },
+    [],
+  )
+  /**
+   * Sends a decision, and holds an accept or a resolved to the figures of
+   * the target at the moment it is sent, whoever sends it: the judgement
+   * that waited for the holds, the same judgement sent again with the
+   * reason the server asked for, or any other. No figure is accepted
+   * unseen. While an image is being fetched the acceptance waits, which
+   * is said, and what the reviewer entered stays; once an image has
+   * changed or could not be fetched, nothing is sent, and the answer is a
+   * refusal that says why. Every decision of these steps goes through
+   * here, and one that is no acceptance goes on as it is.
+   */
+  const guarded: typeof unguarded = async (on, decision) => {
+    if (decision.label !== 'accept' && decision.label !== 'resolved') return unguarded(on, decision)
+    for (;;) {
+      // Read as the images are at this moment, not as they were when the steps were last drawn.
+      const unseen = figures(nodeNow.current)
+      if (unseen === null) {
+        setImageAwaited(null)
+        return unguarded(on, decision)
+      }
+      if (!unseen.fetching || gone.current) {
+        setImageAwaited(null)
+        const why = unseen.reason.charAt(0).toLowerCase() + unseen.reason.slice(1)
+        return {
+          outcome: 'refused',
+          message: `${why}. The ${decision.label} is dropped: give it again once the image is shown.`,
+        }
+      }
+      setImageAwaited(unseen)
+      await new Promise<void>((go) => onImages.current.push(go))
+    }
+  }
+  const { asked, send } = useReason(guarded)
   /**
    * Whether this visit of the target is still on screen. A write that
    * finishes after the reviewer has left moves nobody on: the steps it was
@@ -312,7 +365,7 @@ export function Steps({
   }
 
   const release = async (held: HoldData, comment: string) => {
-    const response = await record(null, { label: 'release', hold: held.id, comment })
+    const response = await guarded(null, { label: 'release', hold: held.id, comment })
     if (answered(response, `release of ${held.id} (on ${held.target})`)) {
       setReleasedHere((last) => new Set([...last, held.id]))
       released?.(id)
@@ -354,10 +407,6 @@ export function Steps({
       return
     }
     if (awaiting === snapshot) return
-    // The judgement is kept while an image of the target is still being
-    // fetched — the local view was drawn again, and its images with it —
-    // and goes on once each is on screen, or is known not to be.
-    if (figures(node)?.fetching) return
     setAwaiting(null)
     void acceptNow()
   })
@@ -375,19 +424,9 @@ export function Steps({
     if (!node.situation) return notRecorded(`${target} takes no decision now`)
     const left = stoppingHolds(node).length
     if (left > 0) return notRecorded(`${left === 1 ? '1 hold remains' : `${left} holds remain`} on ${target}`)
-    // No figure is accepted unseen, at the moment the acceptance is sent
-    // as when it was chosen: an image that has changed or could not be
-    // fetched since drops the judgement, which is said, and the target
-    // stays on screen with what its image says.
-    // Read as the images are at this moment, not as they were when the
-    // steps were last drawn.
-    const unseen = figures(node)
-    if (unseen !== null) {
-      const why = unseen.reason.charAt(0).toLowerCase() + unseen.reason.slice(1)
-      say('problem', `no ${name} recorded: ${why}. The ${name} is dropped: give it again once the image is shown.`)
-      reset()
-      return
-    }
+    // Sent through the one place that holds an acceptance to the figures
+    // of the target: it waits for an image that is being fetched, and is
+    // refused, which is said, for one that is not on screen.
     const response = await send(
       { id: node.id, hash: pending.hash, side: pending.side },
       { label: pending.judgement === 'resolved' ? 'resolved' : 'accept', comment: pending.comment },
@@ -456,7 +495,17 @@ export function Steps({
     )
   }
 
-  if (asked) return <ReasonNeeded asked={asked} reviewer={reviewer} />
+  if (asked) {
+    return (
+      <ReasonNeeded
+        asked={asked}
+        reviewer={reviewer}
+        {...(imageAwaited
+          ? { waiting: `${imageAwaited.reason}: the ${asked.name.toLowerCase()} is recorded once it is shown.` }
+          : {})}
+      />
+    )
+  }
 
   // From the last hold to step 5 nothing but the reading is drawn: with a
   // judgement waiting, the reading; without one, nothing, as the walk moves on.
@@ -468,10 +517,10 @@ export function Steps({
         <h3 ref={heading} tabIndex={-1} className="steps__heading">
           Recording the judgement
         </h3>
-        {awaiting !== null && awaiting !== snapshot && unseen?.fetching ? (
+        {imageAwaited ? (
           <p role="status">
             {neutralize(
-              `${unseen.reason}: the ${pending?.judgement === 'resolved' ? 'resolved' : 'accept'} is recorded once it is shown.`,
+              `${imageAwaited.reason}: the ${pending?.judgement === 'resolved' ? 'resolved' : 'accept'} is recorded once it is shown.`,
             )}
           </p>
         ) : (
@@ -702,7 +751,16 @@ export function useReason(record: Record) {
 }
 
 /** The prompt for the reason, which takes the keyboard when it opens. */
-export function ReasonNeeded({ asked, reviewer }: { asked: Asked; reviewer: ReviewerSession }) {
+export function ReasonNeeded({
+  asked,
+  reviewer,
+  waiting,
+}: {
+  asked: Asked
+  reviewer: ReviewerSession
+  /** What the decision, given its reason, waits for before it is sent. */
+  waiting?: string
+}) {
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => {
     heading.current?.focus()
@@ -713,6 +771,7 @@ export function ReasonNeeded({ asked, reviewer }: { asked: Asked; reviewer: Revi
         A reason is needed
       </h3>
       <p role="alert">{neutralize(asked.message)}</p>
+      {waiting === undefined ? null : <p role="status">{neutralize(waiting)}</p>}
       <Choices
         reviewer={reviewer}
         choices={[{ name: asked.name, reason: 'required', act: (comment) => asked.give(comment ?? '') }]}
