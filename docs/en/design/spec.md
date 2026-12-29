@@ -204,7 +204,9 @@ bind actuator_authority_ok {
   reference to anything outside the file. An item that nothing refers to is a
   warning.
   - The errors keep the project from loading, as an undefined `{$var}` does,
-    so every command reports them. The warning is reported by `check` alone.
+    so every command that loads the project reports them. `inka fmt` does
+    not: it reads the syntax only, and neither resolves a reference nor reads
+    the file of a figure. The warning is reported by `check` alone.
   - An SVG is read as XML. One that does not parse, is not UTF-8, has another
     root element than `svg`, or has a document type declaration is refused:
     a declaration can define entities and name a file outside.
