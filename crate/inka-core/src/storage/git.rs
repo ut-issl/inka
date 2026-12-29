@@ -118,6 +118,31 @@ pub(super) fn files_at(
 /// project at `project`: what [`super::ReadText::tree_at`] returns for a
 /// working tree.
 pub(super) fn tree_at(project: &Path, paths: &[&Path], commit: &str) -> Result<Tree, Unread> {
+    tree_within(project, paths, commit, None).map(|(tree, _)| tree)
+}
+
+/// [`tree_at`], with the content of no file longer than `limit` bytes read:
+/// what [`super::ReadText::tree_at_within`] returns for a working tree. The
+/// size of each file is asked of git first, and the content only of those
+/// within the limit.
+pub(super) fn tree_at_within(
+    project: &Path,
+    paths: &[&Path],
+    commit: &str,
+    limit: usize,
+) -> Result<Tree, Unread> {
+    tree_within(project, paths, commit, Some(limit)).map(|(tree, _)| tree)
+}
+
+/// What `commit` holds at or under each of `paths`, with the content of no
+/// file longer than `limit` read when one is given, and how many objects
+/// git was asked the content of.
+fn tree_within(
+    project: &Path,
+    paths: &[&Path],
+    commit: &str,
+    limit: Option<usize>,
+) -> Result<(Tree, usize), Unread> {
     let place = Place::of(project, paths)?;
     // What follows `--end-of-options` is a revision, whatever it starts
     // with.
@@ -137,10 +162,27 @@ pub(super) fn tree_at(project: &Path, paths: &[&Path], commit: &str) -> Result<T
         Unread::Parent => Unread::Earlier,
         other => other,
     })?;
-    let blobs: BTreeSet<&str> = listed.files.values().map(String::as_str).collect();
+    let mut blobs: BTreeSet<&str> = listed.files.values().map(String::as_str).collect();
+    // The objects that are too long to be read: their size is asked, and
+    // their content is not.
+    let mut long: BTreeSet<&str> = BTreeSet::new();
+    if let Some(limit) = limit {
+        for (blob, size) in place.sizes(&blobs)? {
+            // One that is not in the repository is found so below.
+            if size.is_some_and(|size| size > limit) {
+                long.insert(blob);
+            }
+        }
+        blobs.retain(|blob| !long.contains(blob));
+    }
     let contents = place.contents(&blobs)?;
     let mut files = BTreeMap::new();
+    let mut too_long = BTreeSet::new();
     for (path, blob) in &listed.files {
+        if long.contains(blob.as_str()) {
+            too_long.insert(path.clone());
+            continue;
+        }
         // A file that is listed and not in the repository, as in a partial
         // clone, is not one the commit does not hold.
         match contents.get(blob.as_str()) {
@@ -150,11 +192,13 @@ pub(super) fn tree_at(project: &Path, paths: &[&Path], commit: &str) -> Result<T
             _ => return Err(Unread::Earlier),
         }
     }
-    Ok(Tree {
+    let tree = Tree {
         files,
         links: listed.links,
         submodules: listed.submodules,
-    })
+        too_long,
+    };
+    Ok((tree, blobs.len()))
 }
 
 /// The commits after `since` up to `HEAD` that change something at or under
@@ -662,6 +706,44 @@ impl Place {
         self.objects(blobs, "blob")
     }
 
+    /// The size of each of `ids`, asked of git by one command that reads
+    /// the content of none; none for an object that is not in the
+    /// repository.
+    fn sizes<'b>(
+        &self,
+        ids: &BTreeSet<&'b str>,
+    ) -> Result<BTreeMap<&'b str, Option<usize>>, Unread> {
+        if ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let answered = self.batch("--batch-check", ids)?;
+        let answered = String::from_utf8_lossy(&answered);
+        let mut sizes = BTreeMap::new();
+        // `<id> <type> <size>`, or `<id> missing`, one line for each.
+        for (id, line) in ids.iter().zip(answered.lines()) {
+            let described = line
+                .strip_prefix(*id)
+                .and_then(|described| described.strip_prefix(' '))
+                .ok_or(Unread::Parent)?;
+            let size = if described == "missing" {
+                None
+            } else {
+                let size = described
+                    .rsplit(' ')
+                    .next()
+                    .and_then(|size| size.parse().ok())
+                    .ok_or(Unread::Parent)?;
+                Some(size)
+            };
+            sizes.insert(*id, size);
+        }
+        if sizes.len() == ids.len() {
+            Ok(sizes)
+        } else {
+            Err(Unread::Parent)
+        }
+    }
+
     /// The first of `commits` that names a parent the repository does not
     /// have; none when every parent of every one of them is there.
     ///
@@ -1087,5 +1169,52 @@ mod tests {
     fn what_is_not_the_porcelain_of_blame_is_none() {
         assert_eq!(porcelain(b"fatal: no such path\n"), None);
         assert_eq!(porcelain(b"aaaa 1 1 1\nauthor x\n"), None);
+    }
+
+    #[test]
+    fn a_file_longer_than_the_limit_is_named_and_its_content_is_not_asked_of_git() {
+        // Arrange: a commit with an argument file, a small image and a
+        // large one.
+        let root = tempfile::tempdir().expect("a directory");
+        let repo = root.path();
+        git(repo, &["init", "--quiet"]);
+        std::fs::create_dir_all(repo.join("figures")).expect("the directory is made");
+        std::fs::create_dir_all(repo.join("argument")).expect("the directory is made");
+        std::fs::write(repo.join("argument/a.inka"), "fiat a {}\n").expect("the file writes");
+        std::fs::write(repo.join("figures/small.svg"), "<svg/>").expect("the file writes");
+        std::fs::write(repo.join("figures/large.png"), vec![7u8; 4096]).expect("the file writes");
+        git(repo, &["add", "."]);
+        git(repo, &["commit", "--quiet", "-m", "one"]);
+        let paths = [
+            Path::new("figures/small.svg"),
+            Path::new("figures/large.png"),
+        ];
+
+        // Act: within a limit between the two, at the length of the large
+        // one, and without a limit.
+        let (within, read_within) =
+            super::tree_within(repo, &paths, "HEAD", Some(100)).expect("the commit is read");
+        let (at_the_length, read_at_the_length) =
+            super::tree_within(repo, &paths, "HEAD", Some(4096)).expect("the commit is read");
+        let (whole, read_whole) =
+            super::tree_within(repo, &paths, "HEAD", None).expect("the commit is read");
+        let through_the_interface = super::tree_at_within(repo, &paths, "HEAD", 100);
+
+        // Assert: the long file is named, is not among the files, and git
+        // was asked for the content of the small one alone.
+        let small = repo.join("figures/small.svg");
+        let large = repo.join("figures/large.png");
+        assert_eq!(read_within, 1);
+        assert_eq!(within.files.keys().collect::<Vec<_>>(), [&small]);
+        assert_eq!(within.files[&small], b"<svg/>");
+        assert_eq!(within.too_long.iter().collect::<Vec<_>>(), [&large]);
+        // A file of exactly the limit is read.
+        assert_eq!(read_at_the_length, 2);
+        assert!(at_the_length.too_long.is_empty());
+        assert_eq!(at_the_length.files[&large].len(), 4096);
+        // Without a limit, as before.
+        assert_eq!(read_whole, 2);
+        assert!(whole.too_long.is_empty());
+        assert_eq!(through_the_interface, Ok(within));
     }
 }

@@ -970,6 +970,139 @@ fn a_commit_whose_argument_has_a_figure_is_evaluated_with_the_image_of_the_commi
     );
 }
 
+/// A reader of the history `inner` holds that notes what is asked of a
+/// commit: the paths read whole, and the paths read within a limit, with
+/// the limit.
+struct Noting<'a> {
+    inner: &'a InMemory,
+    whole: std::cell::RefCell<Vec<PathBuf>>,
+    within: std::cell::RefCell<Vec<(PathBuf, usize)>>,
+}
+
+impl inka_core::storage::ReadText for Noting<'_> {
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        self.inner.read(path)
+    }
+
+    fn list(&self, dir: &Path) -> std::io::Result<Vec<inka_core::storage::Entry>> {
+        self.inner.list(dir)
+    }
+
+    fn committed(
+        &self,
+        project: &Path,
+        paths: &[&Path],
+    ) -> Result<Committed, inka_core::storage::Unread> {
+        self.inner.committed(project, paths)
+    }
+
+    fn tree_at(
+        &self,
+        project: &Path,
+        paths: &[&Path],
+        commit: &str,
+    ) -> Result<inka_core::storage::Tree, inka_core::storage::Unread> {
+        (self.whole.borrow_mut()).extend(paths.iter().map(|path| path.to_path_buf()));
+        self.inner.tree_at(project, paths, commit)
+    }
+
+    fn tree_at_within(
+        &self,
+        project: &Path,
+        paths: &[&Path],
+        commit: &str,
+        limit: usize,
+    ) -> Result<inka_core::storage::Tree, inka_core::storage::Unread> {
+        (self.within.borrow_mut()).extend(paths.iter().map(|path| (path.to_path_buf(), limit)));
+        // The storage in memory reads the commit whole and sets the long
+        // files apart: what a repository does without reading them is
+        // tested with the reader of git.
+        let mut tree = self.inner.tree_at(project, paths, commit)?;
+        let long: Vec<PathBuf> = (tree.files.iter())
+            .filter(|(_, content)| content.len() > limit)
+            .map(|(path, _)| path.clone())
+            .collect();
+        for path in long {
+            tree.files.remove(&path);
+            tree.too_long.insert(path);
+        }
+        Ok(tree)
+    }
+}
+
+#[test]
+fn a_commit_whose_figure_is_too_large_is_not_checked_and_its_image_is_read_within_the_limit() {
+    // Arrange: the image of the figure of the commit that adds the
+    // acceptance is one byte larger than an image may be.
+    let project = founded();
+    let first = project.policy_version();
+    let limit = inka_core::items::MAX_IMAGE_BYTES;
+    fs::create_dir(project.dir.path().join("figures")).expect("the directory creates");
+    // On the disk the image is one the project loads with, so that the
+    // acceptance can be written; the commit holds the large one.
+    let image = project.dir.path().join("figures/cell.png");
+    fs::write(&image, b"\x89PNG\r\n\x1a\n").expect("the image writes");
+    let argument = ARGUMENT.replace("    the cell\n", "    the cell of {@cell_figure}\n")
+        + "\nfigure cell_figure {\n    ```\n    The cell.\n    ```\n    name: \"Figure 1\"\n    \
+           file: \"figures/cell.png\"\n}\n";
+    fs::write(project.dir.path().join("argument/a.inka"), &argument).expect("the argument writes");
+    let base = Snapshot::of(&commit(&project));
+    write(&project, &advanced(FIRST));
+    accept_current_by_hand(&project, "carol", first);
+    let added = Snapshot::of(&commit(&project)).and_with(&image, &"0".repeat(limit + 1));
+    let storage = InMemory::new();
+    for (path, content) in &added.files {
+        storage.put(path.clone(), content.clone());
+    }
+    storage.set_history(Ok(Committed {
+        id: "ccccccc".to_owned(),
+        full_id: String::new(),
+        head: added.files.clone(),
+        links: added.links.clone(),
+        submodules: BTreeSet::new(),
+        parents: vec![parent("bbbbbbb", &base)],
+    }));
+    let reader = Noting {
+        inner: &storage,
+        whole: std::cell::RefCell::default(),
+        within: std::cell::RefCell::default(),
+    };
+
+    // Act
+    let found: Vec<(String, bool)> = check(project.dir.path(), &reader, Issuers::shipped())
+        .expect("the history is read")
+        .iter()
+        .map(|missing| {
+            (
+                said(&project, &missing.to_string()),
+                missing.what.is_not_checked(),
+            )
+        })
+        .collect();
+
+    // Assert: the step is said not to be checked, for the image that is
+    // too large, as the project on the disk is refused for it.
+    assert_eq!(
+        found,
+        [(
+            "records/carol.jsonl: line 1, which HEAD adds, is an acceptance of the part \
+             `current` of the policy under a version whose rule asks for a clean evaluation \
+             (`eval-clean`), and HEAD cannot be evaluated (what it holds does not load as a \
+             project: the file of the figure is larger than 5 MiB: `figures/cell.png`), so the \
+             acceptance was not checked against the history"
+                .to_owned(),
+            true
+        )]
+    );
+    // The image was asked for within the limit of an image, and never
+    // whole: only the argument was.
+    assert_eq!(
+        *reader.within.borrow(),
+        [(PathBuf::from("figures/cell.png"), limit)]
+    );
+    assert_eq!(*reader.whole.borrow(), [PathBuf::from("argument")]);
+}
+
 #[test]
 fn a_commit_whose_argument_cannot_be_read_is_reported_as_not_checked() {
     // Arrange: the commit that adds the acceptance holds its argument file
