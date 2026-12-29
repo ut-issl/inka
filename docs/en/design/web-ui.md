@@ -279,10 +279,10 @@ The local view is the unit both surfaces present a node in. It is what an accept
   kind, its display name and its id, then the image and the path of the file of a figure, and then its body,
   rendered as a description is: Markdown for a term and a table, the caption for a figure. The renderer is
   CommonMark without the table extension, so the body of a `table` is not drawn as a table: its rows read run
-  together as the text of one paragraph, each still with its `|`, and as written in the source view. `inka review` prints the
-  same items in the same order, each with its body under its heading and, for a figure, the file, its type
-  and its digest under the body, where the page has the image above it (`cli.md`). All of it is on screen, and
-  nothing of it is folded away behind a click: an item is contract content of the node. The items a listed
+  together as the text of one paragraph, each still with its `|`, and as written in the source view.
+  `inka review` prints the same items in the same order, each with its body under its heading and, for a figure, the
+  file, its type and its digest under the body, where the page has the image above it (`cli.md`). All of it is on
+  screen, and nothing of it is folded away behind a click: an item is contract content of the node. The items a listed
   node refers to are not part of this local view and are not shown in it.
 - The description under judgement is visually set apart from the descriptions of the listed nodes around it,
   and the defeaters are set apart from the supporters: which way a listed node points is never left to its
