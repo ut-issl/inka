@@ -113,6 +113,16 @@ fn a_reference_to_another_file_is_found_wherever_it_is_written() {
             "<set attributeName=\"href\" to=\"#a\"/>".to_owned(),
             "animates the reference `href`",
         ),
+        (
+            "<set xmlns:a=\"http://www.w3.org/1999/xlink\" attributeName=\"a:href\" \
+             to=\"https://example.com/a.svg\"/>"
+                .to_owned(),
+            "animates the reference `a:href`",
+        ),
+        (
+            "<animate attributeName=\" XLINK:HREF \" values=\"#a;#b\"/>".to_owned(),
+            "animates the reference `XLINK:HREF`",
+        ),
     ] {
         assert_eq!(of(&inner), [expected], "{inner}");
     }
