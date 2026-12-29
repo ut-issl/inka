@@ -4007,6 +4007,109 @@ fiat leaf {
     }
 
     #[test]
+    fn an_item_added_before_one_that_changed_is_not_taken_for_it() {
+        use inka_core::view::ItemKind::Term;
+        // Arrange: `spare` is new and stands first; `wheel` reads
+        // otherwise; `budget` is as it was.
+        let before = [
+            stored_item(Term, "wheel", "A wheel.", None, None),
+            stored_item(Term, "budget", "The budget.", None, None),
+        ];
+        let now = [
+            stored_item(Term, "spare", "A spare.", None, None),
+            stored_item(Term, "wheel", "A flywheel.", None, None),
+            stored_item(Term, "budget", "The budget.", None, None),
+        ];
+        let changed = inka_core::wire::ItemsChange::between(&before, &[0, 1], &now, &[0, 1, 2])
+            .expect("the tables differ");
+
+        // Act
+        let lines = walk::items_difference(&changed);
+
+        // Assert: the two bodies of `wheel` are compared, and `spare` is new.
+        assert_eq!(
+            lines,
+            [
+                "  term \"wheel\":",
+                "    body:",
+                "    - A wheel.",
+                "    + A flywheel.",
+                "+ term \"spare\"",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_item_removed_before_one_that_changed_is_not_taken_for_it() {
+        use inka_core::view::ItemKind::Term;
+        // Arrange: the mirror: `spare` stood first and is gone.
+        let before = [
+            stored_item(Term, "spare", "A spare.", None, None),
+            stored_item(Term, "wheel", "A wheel.", None, None),
+        ];
+        let now = [stored_item(Term, "wheel", "A flywheel.", None, None)];
+        let changed = inka_core::wire::ItemsChange::between(&before, &[0, 1], &now, &[0])
+            .expect("the tables differ");
+
+        // Act
+        let lines = walk::items_difference(&changed);
+
+        // Assert
+        assert_eq!(
+            lines,
+            [
+                "  term \"wheel\":",
+                "    body:",
+                "    - A wheel.",
+                "    + A flywheel.",
+                "- term \"spare\"",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_item_under_another_name_is_still_found_by_its_place_among_what_is_left() {
+        use inka_core::view::ItemKind::{Table, Term};
+        // Arrange: the term at the second place has another name and
+        // another body; the items around it changed their bodies and kept
+        // their names.
+        let before = [
+            stored_item(Term, "wheel", "A wheel.", None, None),
+            stored_item(Term, "bus", "The bus.", None, None),
+            stored_item(Table, "budget", "| a |", None, None),
+        ];
+        let now = [
+            stored_item(Term, "wheel", "A flywheel.", None, None),
+            stored_item(Term, "power bus", "The power bus.", None, None),
+            stored_item(Table, "budget", "| a | b |", None, None),
+        ];
+        let changed = inka_core::wire::ItemsChange::between(&before, &[0], &now, &[0])
+            .expect("the tables differ");
+
+        // Act
+        let lines = walk::items_difference(&changed);
+
+        // Assert
+        assert_eq!(
+            lines,
+            [
+                "  term \"wheel\":",
+                "    body:",
+                "    - A wheel.",
+                "    + A flywheel.",
+                "  term \"power bus\", named \"bus\" before:",
+                "    body:",
+                "    - The bus.",
+                "    + The power bus.",
+                "  table \"budget\":",
+                "    body:",
+                "    - | a |",
+                "    + | a | b |",
+            ]
+        );
+    }
+
+    #[test]
     fn the_difference_of_the_items_says_when_only_the_references_changed() {
         // Arrange
         let table = [stored_item(

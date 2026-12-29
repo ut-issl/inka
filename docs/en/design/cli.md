@@ -483,10 +483,10 @@ has the `frontend` value `review`.
     and its display name, with each thing of it that changed under it: `body:` and `comment:` line by line
     as the description is, and `image: was sha256:…, is now sha256:…` for a figure whose file changed. The
     stored view holds no id of an item, so an item is found again by what stayed: one of the same kind and
-    display name, or, failing that, the one of the same kind at the same place of the table, which is then
-    shown as `` term "power bus", named "bus" before: ``. An item with neither is one gone under `-` and one
-    new under `+`, each by its kind and display name. When no item changed and the description refers to
-    them at other places, one line says `the references to them changed`.
+    display name; and, among the items that pairing leaves, the one of the same kind at the same place of the
+    table, which is then shown as `` term "power bus", named "bus" before: ``. An item with neither is one gone
+    under `-` and one new under `+`, each by its kind and display name. When no item changed and the
+    description refers to them at other places, one line says `the references to them changed`.
 - The local view of a target ends with the items it reaches, under `items:` — the terms, figures and tables
   its description refers to and those their bodies refer to, each once, in the order the view hash numbers
   them (`spec.md`, Hashing). Each is in a frame that carries its kind, its id and its display name in the top
@@ -1656,7 +1656,9 @@ of the argument, each with the nodes that refer to it. It reads the project and 
   `null` on a term and a table, and on a figure an object with `file`, `media_type` and `digest`
   (`"sha256:<hex>"`, of the bytes of the file); `references`, the ids of the items its body refers to, each
   once, in the order it first names them; `referred_by` and `reached_by`, the ids of the nodes of the two
-  lines above, in id order. An argument without items gives `{"items": []}`.
+  lines above, in id order; `referred_by_items`, the ids of the items whose body refers to it, in id order.
+  The last three are not narrowed with the listing: an item `--kind` or `--tag` leaves out is still named
+  where it refers to one that is listed. An argument without items gives `{"items": []}`.
 
 ## The items in `inka export`
 
