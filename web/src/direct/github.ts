@@ -152,7 +152,7 @@ export async function readBranch(
   previous: BranchRead | null = null,
   signal?: AbortSignal,
 ): Promise<BranchRead> {
-  const api = new Api(opened.owner, opened.repo, request)
+  const api = new Api(opened.owner, opened.repo, request, signal)
   signal?.throwIfAborted()
   const located = await locate(opened, api)
   // A commit does not change: what was read of the tip last time is handed
@@ -279,6 +279,8 @@ class Api {
     private readonly owner: string,
     private readonly repo: string,
     private readonly request: Requesting,
+    /** The reading's signal: once it is aborted, the repository is not asked for after a 404. */
+    private readonly signal?: AbortSignal,
   ) {}
 
   /** The answer to `path` under the repository, as JSON; `what` names it in a refusal. */
@@ -289,7 +291,8 @@ class Api {
     if (response.status !== 404) throw new ReadError(refusal(response, repository, what))
     // GitHub answers 404 both for what is not in a repository and for a
     // repository the request cannot read: the repository itself is asked
-    // for, to say which.
+    // for, to say which. A reading that was aborted asks nothing more.
+    this.signal?.throwIfAborted()
     const whole = await this.ask('')
     if (whole.ok) throw new ReadError(`${what} is not in ${repository}`)
     if (whole.status !== 404) throw new ReadError(refusal(whole, repository, 'the repository'))

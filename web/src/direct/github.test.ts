@@ -312,6 +312,24 @@ describe('a branch read through the API', () => {
     expect(asked.some((url) => url.includes('/git/trees/') || url.includes('/git/blobs/'))).toBe(false)
   })
 
+  test('does not ask for the repository once the reading is aborted', async () => {
+    // Arrange: the reading is aborted while the branch is asked for, and GitHub then answers 404.
+    const asked: string[] = []
+    const control = new AbortController()
+    const request: Requesting = (url) => {
+      asked.push(url)
+      control.abort()
+      return Promise.resolve(new Response('{"message":"Not Found"}', { status: 404 }))
+    }
+
+    // Act
+    const reading = readBranch(openedBy('/other/repo/tree/main') as never, core, request, null, control.signal)
+
+    // Assert: it rejects as aborted, and only the branch was asked for.
+    await expect(reading).rejects.toThrow(control.signal.reason as Error)
+    expect(asked).toEqual([`${GITHUB_API}/repos/other/repo/git/matching-refs/heads/main`])
+  })
+
   test('names a pull request by its number, and a branch apart from the directory', () => {
     const base = { owner: 'base', repo: 'repo', dir: '' }
     expect(projectId({ ...base, branch: 'feature', pull: 7, headRepo: 'forkA/repo' })).toBe(
