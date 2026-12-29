@@ -11,15 +11,18 @@
 //!
 //! What is offered, by position:
 //!
-//! - between blocks: the mode keywords;
+//! - between blocks: the mode keywords, and `term`, `figure` and `table`,
+//!   which open an item there;
 //! - where a property may start: the properties the block's mode allows and
-//!   it does not have yet — `defeaters` among them only in a project whose
-//!   format has it;
+//!   it does not have yet, and inside an item `name` and, for a figure,
+//!   `file`;
 //! - after `supporters:` or `defeaters:`, or a `,` in such a list: the ids of
 //!   other blocks, minus the objective and the ones the block already lists;
 //! - after `until:`: the phases of `phases.order`;
 //! - after `promote:`: the modes the block may promote to;
-//! - inside a description, after `{$`: the value keys.
+//! - inside a description or the body of an item, after `{$`: the value
+//!   keys; after `{@`: the items of the project, each as a reference from
+//!   this file writes its id.
 //!
 //! Anything else — a new block id, a tag, a `test:` string, a comment, plain
 //! description text — answers nothing, so the editor's own word suggestions
@@ -42,7 +45,7 @@ use inka_core::lexer::{Lexer, Token, TokenKind};
 use inka_core::manifest::{Manifest, parse_manifest, require_running_version};
 use inka_core::normalize;
 use inka_core::policy::{self, complete as policy_complete, complete::Slot};
-use inka_core::project::argument_files;
+use inka_core::project::{argument_files, namespace_of};
 use inka_core::source::{FileId, SourceFile, SourceMap};
 use inka_core::storage::ReadText;
 use inka_core::values::load_values;
@@ -50,9 +53,10 @@ use inka_core::values::load_values;
 use crate::position;
 
 /// The characters that open a completion by themselves: the colon ending a
-/// property name, the comma between list entries, and the `$` of `{$`; in a
-/// policy file also the `(` of `role(` and `fresh(`, and the `#` of a tag.
-pub const TRIGGER_CHARACTERS: [&str; 5] = [":", ",", "$", "(", "#"];
+/// property name, the comma between list entries, the `$` of `{$` and the
+/// `@` of `{@`; in a policy file also the `(` of `role(` and `fresh(`, and
+/// the `#` of a tag.
+pub const TRIGGER_CHARACTERS: [&str; 6] = [":", ",", "$", "@", "(", "#"];
 
 /// The lexer's message for a fence the text has not closed — before the
 /// cursor, the sign that the cursor sits inside a description.
@@ -88,7 +92,8 @@ pub fn complete(
 
     let candidates = match context {
         Context::Keyword => keywords(),
-        Context::Property { mode, present } => property_names(mode, &present),
+        Context::Property { mode, present } => property_names(properties(mode), &present),
+        Context::ItemProperty { word, present } => property_names(item_properties(word), &present),
         Context::Entry { own, listed } => entries(
             &inventory(root, path, file, offset, reader),
             own.as_deref(),
@@ -102,6 +107,13 @@ pub fn complete(
         // Close the reference unless the editor already did (VS Code pairs
         // `{` with `}` as it is typed).
         Context::Value => value_keys(root, reader, !text[offset..].starts_with('}')),
+        Context::Reference => references(
+            root,
+            path,
+            &items(root, path, file, offset, reader),
+            offset,
+            !text[offset..].starts_with('}'),
+        ),
     };
     candidates
         .into_iter()
@@ -235,17 +247,26 @@ impl Candidate {
     }
 }
 
+/// The words a block opens with: the four modes of a node, and after them
+/// the three kinds of item.
 fn keywords() -> Vec<Candidate> {
-    ["objective", "structure", "bind", "fiat"]
+    let modes = ["objective", "structure", "bind", "fiat"]
         .into_iter()
-        .map(|keyword| Candidate::new(keyword, CompletionItemKind::KEYWORD))
-        .collect()
+        .map(|keyword| Candidate::new(keyword, CompletionItemKind::KEYWORD));
+    let items = ["term", "figure", "table"]
+        .into_iter()
+        .map(|keyword| Candidate {
+            // `~` sorts after every letter a mode starts with.
+            sort: Some(format!("~{keyword}")),
+            ..Candidate::new(keyword, CompletionItemKind::KEYWORD)
+        });
+    modes.chain(items).collect()
 }
 
-/// The properties `mode` allows that `present` does not rule out, each
-/// inserted with its colon.
-fn property_names(mode: Mode, present: &[String]) -> Vec<Candidate> {
-    properties(mode)
+/// Those of `properties` that `present` does not rule out, each inserted
+/// with its colon.
+fn property_names(properties: &[Property], present: &[String]) -> Vec<Candidate> {
+    properties
         .iter()
         .enumerate()
         .filter(|(_, property)| {
@@ -337,13 +358,69 @@ fn value_keys(root: &Path, reader: &dyn ReadText, close: bool) -> Vec<Candidate>
         .collect()
 }
 
+/// The items a `{@` may be completed with, each as a reference from the
+/// file at `path` writes its id: the last segment for an item of the same
+/// namespace, `::id` for one at the root from inside a namespace, and the
+/// full id otherwise. The item whose body holds the cursor is left out,
+/// since a reference to itself is a cycle; `close` adds the `}` that ends
+/// the reference.
+fn references(
+    root: &Path,
+    path: &Path,
+    declared: &[DeclaredItem],
+    offset: usize,
+    close: bool,
+) -> Vec<Candidate> {
+    let here = namespace_of(&root.join("argument"), path);
+    declared
+        .iter()
+        .filter(|item| {
+            !item
+                .within
+                .is_some_and(|(start, end)| start <= offset && offset <= end)
+        })
+        .map(|item| {
+            let (namespace, last) = item.id.rsplit_once("::").unwrap_or(("", item.id.as_str()));
+            let same = namespace == here;
+            let written = if same {
+                last.to_owned()
+            } else if namespace.is_empty() {
+                format!("::{}", item.id)
+            } else {
+                item.id.clone()
+            };
+            Candidate {
+                detail: Some(match &item.name {
+                    Some(name) => format!("{} \"{name}\"", item.word.keyword()),
+                    None => item.word.keyword().to_owned(),
+                }),
+                documentation: item.body.clone(),
+                // The items of the namespace the cursor is in come first.
+                sort: Some(format!("{}{written}", u8::from(!same))),
+                insert: Some(if close {
+                    format!("{written}}}")
+                } else {
+                    written.clone()
+                }),
+                ..Candidate::new(&written, CompletionItemKind::REFERENCE)
+            }
+        })
+        .collect()
+}
+
 /// What the cursor position takes.
 #[derive(Debug, PartialEq, Eq)]
 enum Context {
-    /// A mode keyword opening a new block.
+    /// A word opening a new block: a mode keyword, or the kind of an item.
     Keyword,
     /// A property name in a block of `mode` that already has `present`.
     Property { mode: Mode, present: Vec<String> },
+    /// A property name in an item opened by `word` that already has
+    /// `present`.
+    ItemProperty {
+        word: ItemWord,
+        present: Vec<String>,
+    },
     /// An entry of a `supporters:` or `defeaters:` list of the block `own`
     /// (when its id was written), which already lists `listed` in either.
     Entry {
@@ -354,8 +431,50 @@ enum Context {
     Phase,
     /// The target after `promote:` in a block of the given mode.
     Promote(Mode),
-    /// A value key after `{$` in a description.
+    /// A value key after `{$` in a description or in the body of an item.
     Value,
+    /// The id of an item after `{@` in a description or in the body of an
+    /// item.
+    Reference,
+}
+
+/// The word an item opens with. It is an identifier to the lexer, and opens
+/// an item only where a block begins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ItemWord {
+    Term,
+    Figure,
+    Table,
+}
+
+impl ItemWord {
+    fn of(kind: &TokenKind) -> Option<Self> {
+        let TokenKind::Ident(name) = kind else {
+            return None;
+        };
+        match name.as_str() {
+            "term" => Some(Self::Term),
+            "figure" => Some(Self::Figure),
+            "table" => Some(Self::Table),
+            _ => None,
+        }
+    }
+
+    fn keyword(self) -> &'static str {
+        match self {
+            Self::Term => "term",
+            Self::Figure => "figure",
+            Self::Table => "table",
+        }
+    }
+}
+
+/// What a block's opening word makes of it: a node in one of the four
+/// modes, or an item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Head {
+    Node(Mode),
+    Item(ItemWord),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -427,9 +546,29 @@ const VERIQ: Property = Property {
     excluded_by: &["test", "veriq"],
 };
 
+const NAME: Property = Property {
+    name: "name",
+    detail: "the display name a {@id} expands to",
+    excluded_by: &["name"],
+};
+const FILE: Property = Property {
+    name: "file",
+    detail: "the image file of this figure, from the project root",
+    excluded_by: &["file"],
+};
+
+/// The properties of an item, in the order they are offered, which is the
+/// order the formatter writes them in: `name` on all three kinds, `file` on
+/// a figure alone.
+fn item_properties(word: ItemWord) -> &'static [Property] {
+    match word {
+        ItemWord::Figure => &[NAME, FILE],
+        ItemWord::Term | ItemWord::Table => &[NAME],
+    }
+}
+
 /// The properties of a mode, in the order they are offered, which is the
-/// order the formatter writes them in. `DEFEATERS` is on every mode; whether
-/// the project's format has it is the caller's to ask.
+/// order the formatter writes them in. `DEFEATERS` is on every mode.
 fn properties(mode: Mode) -> &'static [Property] {
     match mode {
         Mode::Objective => &[SUPPORTERS, DEFEATERS, UNTIL, PROMOTE],
@@ -461,7 +600,9 @@ fn context(prefix: &str) -> Option<(Context, usize)> {
     let tokens = match Lexer::new(scratch_file(), prefix).lex() {
         Ok(tokens) => tokens,
         Err(error) if error.message == UNCLOSED_FENCE => {
-            return value_reference(prefix).map(|start| (Context::Value, start));
+            return value_reference(prefix)
+                .map(|start| (Context::Value, start))
+                .or_else(|| item_reference(prefix).map(|start| (Context::Reference, start)));
         }
         Err(_) => return None,
     };
@@ -515,6 +656,35 @@ fn value_reference(prefix: &str) -> Option<usize> {
     valid.then_some(prefix.len() - path.len())
 }
 
+/// After `{@` and an unfinished id on the cursor's line, the offset where
+/// the id starts.
+///
+/// The whole id is the word being typed, namespaces and all, so `{@aocs::r`
+/// replaces from `aocs` and filters against ids like `aocs::rw`. A `:` still
+/// waiting for its second one is part of it.
+fn item_reference(prefix: &str) -> Option<usize> {
+    let line = &prefix[prefix.rfind('\n').map_or(0, |newline| newline + 1)..];
+    let at = line.rfind("{@")?;
+    let written = &line[at + 2..];
+    let id = match written.strip_suffix("::") {
+        Some(_) => written,
+        None => written.strip_suffix(':').unwrap_or(written),
+    };
+    let count = id.split("::").count();
+    let valid = id.split("::").enumerate().all(|(index, segment)| {
+        segment
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+            && match segment.bytes().next() {
+                Some(first) => first.is_ascii_alphabetic() || first == b'_',
+                // A leading `::` names the root, and only the segment being
+                // typed may still be empty beside it.
+                None => index == 0 || index == count - 1,
+            }
+    });
+    valid.then_some(prefix.len() - written.len())
+}
+
 /// Where the token stream leaves the cursor.
 fn walk(tokens: &[Token]) -> Option<Context> {
     /// Where the walk is.
@@ -522,10 +692,27 @@ fn walk(tokens: &[Token]) -> Option<Context> {
         /// Between blocks; `clean` is false after a token no block starts
         /// with.
         Between { clean: bool },
-        /// In a block header, after the mode keyword (and the id, if any).
-        Header { mode: Mode, id: Option<String> },
+        /// Between blocks, after `term`, `figure` or `table`: the header of
+        /// an item once an id follows.
+        Word(ItemWord),
+        /// In a block header, after the opening word (and the id, if any).
+        Header { head: Head, id: Option<String> },
         /// Inside a block's braces.
         Body(Body),
+    }
+
+    /// What a token between blocks opens.
+    fn between(kind: &TokenKind) -> State {
+        match (Mode::of(kind), ItemWord::of(kind)) {
+            (Some(mode), _) => State::Header {
+                head: Head::Node(mode),
+                id: None,
+            },
+            (None, Some(word)) => State::Word(word),
+            (None, None) => State::Between {
+                clean: matches!(kind, TokenKind::RightBrace),
+            },
+        }
     }
 
     let mut state = State::Between { clean: true };
@@ -535,19 +722,21 @@ fn walk(tokens: &[Token]) -> Option<Context> {
             continue;
         }
         state = match state {
-            State::Between { .. } => match Mode::of(kind) {
-                Some(mode) => State::Header { mode, id: None },
-                None => State::Between {
-                    clean: matches!(kind, TokenKind::RightBrace),
-                },
-            },
-            State::Header { mode, id } => match kind {
-                TokenKind::LeftBrace => State::Body(Body::new(mode, id)),
-                TokenKind::Ident(name) if id.is_none() => State::Header {
-                    mode,
+            State::Between { .. } => between(kind),
+            State::Word(word) => match kind {
+                TokenKind::Ident(name) => State::Header {
+                    head: Head::Item(word),
                     id: Some(name.clone()),
                 },
-                _ => State::Header { mode, id },
+                _ => between(kind),
+            },
+            State::Header { head, id } => match kind {
+                TokenKind::LeftBrace => State::Body(Body::new(head, id)),
+                TokenKind::Ident(name) if id.is_none() => State::Header {
+                    head,
+                    id: Some(name.clone()),
+                },
+                _ => State::Header { head, id },
             },
             State::Body(_) if matches!(kind, TokenKind::RightBrace) => {
                 State::Between { clean: true }
@@ -561,14 +750,14 @@ fn walk(tokens: &[Token]) -> Option<Context> {
 
     match state {
         State::Between { clean: true } => Some(Context::Keyword),
-        State::Between { clean: false } | State::Header { .. } => None,
+        State::Between { clean: false } | State::Word(_) | State::Header { .. } => None,
         State::Body(body) => body.context(),
     }
 }
 
-/// The walk inside one block's braces.
+/// The walk inside the braces of one block or item.
 struct Body {
-    mode: Mode,
+    head: Head,
     id: Option<String>,
     /// The properties written so far.
     present: Vec<String>,
@@ -600,9 +789,9 @@ enum Last {
 }
 
 impl Body {
-    fn new(mode: Mode, id: Option<String>) -> Self {
+    fn new(head: Head, id: Option<String>) -> Self {
         Self {
-            mode,
+            head,
             id,
             present: Vec::new(),
             listed: Vec::new(),
@@ -611,8 +800,10 @@ impl Body {
         }
     }
 
+    /// Whether the property being read is a list of block ids. An item has
+    /// none.
     fn in_list(&self) -> bool {
-        self.property.as_deref().is_some_and(is_list)
+        matches!(self.head, Head::Node(_)) && self.property.as_deref().is_some_and(is_list)
     }
 
     /// Takes one token other than the closing brace.
@@ -650,11 +841,23 @@ impl Body {
     }
 
     fn context(self) -> Option<Context> {
+        let mode = match self.head {
+            Head::Node(mode) => mode,
+            // An item takes its two properties, and each takes a string.
+            Head::Item(word) => {
+                return matches!(self.last, Last::Boundary | Last::Value).then_some(
+                    Context::ItemProperty {
+                        word,
+                        present: self.present,
+                    },
+                );
+            }
+        };
         match self.last {
             // A finished list entry may be followed by a property
             // just as well as by the comma the user has not typed.
             Last::Boundary | Last::Value => Some(Context::Property {
-                mode: self.mode,
+                mode,
                 present: self.present,
             }),
             Last::Comma => Some(Context::Entry {
@@ -667,7 +870,7 @@ impl Body {
                     listed: self.listed,
                 }),
                 "until" => Some(Context::Phase),
-                "promote" => Some(Context::Promote(self.mode)),
+                "promote" => Some(Context::Promote(mode)),
                 _ => None,
             },
             Last::Name(_) | Last::Other => None,
@@ -774,6 +977,134 @@ fn declarations(tokens: &[Token], into: &mut Vec<Declared>) {
             _ => {}
         }
         pending = None;
+    }
+}
+
+/// An item an argument file declares, as far as its tokens tell.
+struct DeclaredItem {
+    word: ItemWord,
+    /// The full id: the id as written, in the namespace of its file.
+    id: String,
+    /// The display name, when the item has its `name:` already.
+    name: Option<String>,
+    /// The item's body, normalized, when it has one.
+    body: Option<String>,
+    /// In the open document, the bytes the item takes, from its opening
+    /// word through its closing brace, or to the end of the text while it
+    /// has none.
+    within: Option<(usize, usize)>,
+}
+
+/// Every item declared under `argument/`, in its subdirectories too, which
+/// are namespaces. Read from tokens, not parsed, as the blocks are
+/// ([`inventory`]): an item still missing its `name:` is a perfectly good
+/// one to refer to. A project of another version offers none.
+fn items(
+    root: &Path,
+    path: &Path,
+    file: &SourceFile,
+    offset: usize,
+    reader: &dyn ReadText,
+) -> Vec<DeclaredItem> {
+    if manifest(root, reader).is_none() {
+        return Vec::new();
+    }
+    let argument_dir = root.join("argument");
+    let mut paths = argument_files(&argument_dir, reader).unwrap_or_default();
+    if !paths.iter().any(|candidate| candidate == path) {
+        paths.push(path.to_path_buf());
+        paths.sort();
+    }
+
+    let mut declared = Vec::new();
+    for candidate in paths {
+        let namespace = namespace_of(&argument_dir, &candidate);
+        let from = declared.len();
+        if candidate == path {
+            let Ok(tokens) = Lexer::new(scratch_file(), &file.text)
+                .lex()
+                .or_else(|_| Lexer::new(scratch_file(), &file.text[..offset]).lex())
+            else {
+                continue;
+            };
+            item_declarations(&tokens, &mut declared);
+        } else {
+            let Ok(text) = reader.read_text(&candidate) else {
+                continue;
+            };
+            let Ok(tokens) = Lexer::new(scratch_file(), &text).lex() else {
+                continue;
+            };
+            item_declarations(&tokens, &mut declared);
+            for item in &mut declared[from..] {
+                item.within = None;
+            }
+        }
+        if !namespace.is_empty() {
+            for item in &mut declared[from..] {
+                item.id = format!("{namespace}::{}", item.id);
+            }
+        }
+    }
+    declared
+}
+
+/// The items a token stream declares: `term`, `figure` or `table` between
+/// blocks and the identifier after it, with the first fence inside its
+/// braces and the string of its `name:`.
+fn item_declarations(tokens: &[Token], into: &mut Vec<DeclaredItem>) {
+    let tokens: Vec<&Token> = tokens
+        .iter()
+        .filter(|token| !matches!(token.value, TokenKind::Comment { .. }))
+        .collect();
+    let mut depth = 0usize;
+    // The item whose braces the walk is in.
+    let mut current: Option<usize> = None;
+    let mut index = 0;
+    while let Some(token) = tokens.get(index) {
+        let next = tokens.get(index + 1).map(|token| &token.value);
+        match &token.value {
+            TokenKind::LeftBrace => depth += 1,
+            TokenKind::RightBrace => {
+                depth = depth.saturating_sub(1);
+                if depth == 0
+                    && let Some(item) = current.take().and_then(|index| into.get_mut(index))
+                {
+                    item.within = item.within.map(|(start, _)| (start, token.span.end));
+                }
+            }
+            kind @ TokenKind::Ident(_) if depth == 0 => {
+                if let (Some(word), Some(TokenKind::Ident(id))) = (ItemWord::of(kind), next) {
+                    current = Some(into.len());
+                    into.push(DeclaredItem {
+                        word,
+                        id: id.clone(),
+                        name: None,
+                        body: None,
+                        within: Some((token.span.start, usize::MAX)),
+                    });
+                    index += 1;
+                }
+            }
+            TokenKind::FenceBlock { raw, .. } if depth == 1 => {
+                if let Some(item) = current.and_then(|index| into.get_mut(index))
+                    && item.body.is_none()
+                {
+                    item.body = Some(normalize::description(raw));
+                }
+            }
+            TokenKind::Ident(property) if depth == 1 && property == "name" => {
+                if let (Some(TokenKind::Colon), Some(TokenKind::StringLiteral(name))) =
+                    (next, tokens.get(index + 2).map(|token| &token.value))
+                    && let Some(item) = current.and_then(|index| into.get_mut(index))
+                    && item.name.is_none()
+                {
+                    item.name = Some(name.clone());
+                }
+            }
+            _ => {}
+        }
+        index += 1;
     }
 }
 
@@ -888,7 +1219,7 @@ mod tests {
         else {
             panic!("a property is expected on the next line");
         };
-        let offered: Vec<String> = property_names(mode, &present)
+        let offered: Vec<String> = property_names(properties(mode), &present)
             .into_iter()
             .map(|candidate| candidate.label)
             .collect();
@@ -950,6 +1281,137 @@ mod tests {
         assert_eq!(at_end("fiat f {\n  ```\n  {$.a"), None);
         assert_eq!(at_end("fiat f {\n  ```\n  {$a..b"), None);
         assert_eq!(at_end("fiat f {\n  ```\n  {$a.1"), None);
+    }
+
+    #[allow(clippy::unnecessary_wraps)] // compared against `at_end`
+    fn item_property(word: ItemWord, present: &[&str]) -> Option<Context> {
+        Some(Context::ItemProperty {
+            word,
+            present: present.iter().map(|name| (*name).to_owned()).collect(),
+        })
+    }
+
+    #[test]
+    fn a_word_of_the_items_is_a_keyword_between_blocks_and_its_header_takes_nothing() {
+        assert_eq!(at_end("ter"), Some(Context::Keyword));
+        assert_eq!(at_end("term"), Some(Context::Keyword));
+        assert_eq!(at_end("term "), None);
+        assert_eq!(at_end("term rw"), None);
+        assert_eq!(at_end("figure f #ta"), None);
+    }
+
+    #[test]
+    fn an_item_takes_its_own_properties_where_one_may_start() {
+        assert_eq!(at_end("term rw {"), item_property(ItemWord::Term, &[]));
+        assert_eq!(
+            at_end("table t #budget {\n  ```\n  x\n  ```\n  na"),
+            item_property(ItemWord::Table, &[])
+        );
+        assert_eq!(
+            at_end("figure f {\n  ```\n  x\n  ```\n  name: \"F\"\n  "),
+            item_property(ItemWord::Figure, &["name"])
+        );
+    }
+
+    #[test]
+    fn the_properties_of_an_item_take_strings_and_no_list_of_blocks() {
+        let head = "term rw {\n  ```\n  x\n  ```\n";
+        assert_eq!(at_end(&format!("{head}  name: ")), None);
+        assert_eq!(at_end(&format!("{head}  name: \"reaction {{@")), None);
+        // A property of a node is no list here, and names no phase.
+        assert_eq!(at_end(&format!("{head}  supporters: ")), None);
+        assert_eq!(at_end(&format!("{head}  supporters: a, ")), None);
+        assert_eq!(at_end(&format!("{head}  until: ")), None);
+    }
+
+    #[test]
+    fn a_block_named_by_a_word_of_the_items_is_a_node() {
+        assert_eq!(at_end("fiat table {"), property(Mode::Fiat, &[]));
+        assert_eq!(
+            at_end(&format!("{HEAD}    supporters: term, ")),
+            child("s", &["term"])
+        );
+        // After a word that opened no item, a mode keyword opens a node.
+        assert_eq!(at_end("term fiat f {"), property(Mode::Fiat, &[]));
+    }
+
+    #[test]
+    fn a_description_and_the_body_of_an_item_take_items_after_the_at_sign() {
+        let (context, start) = context("fiat f {\n  ```\n  each {@r").expect("a context");
+        assert_eq!(context, Context::Reference);
+        assert_eq!(start, "fiat f {\n  ```\n  each {@".len());
+        assert_eq!(at_end("term t {\n  ```\n  {@"), Some(Context::Reference));
+        assert_eq!(at_end("fiat f {\n  ```\n  {@a b"), None);
+        assert_eq!(at_end("fiat f {\n  ```\n  {@1"), None);
+        assert_eq!(at_end("fiat f {\n  ```\n  {@a} b"), None);
+        // Each marker is read where it stands: the last one on the line.
+        assert_eq!(at_end("fiat f {\n  ```\n  {@a {$b"), Some(Context::Value));
+        assert_eq!(
+            at_end("fiat f {\n  ```\n  {$a {@b"),
+            Some(Context::Reference)
+        );
+        // Outside a fence nothing is a reference.
+        assert_eq!(at_end("// see {@r"), None);
+        assert_eq!(at_end("fiat f {\n  // {@"), None);
+    }
+
+    #[test]
+    fn a_qualified_id_is_one_word() {
+        let prefix = "fiat f {\n  ```\n  d {@";
+        for written in ["aocs::r", "aocs::", "aocs:", "::r", "::", "a::b::c"] {
+            let (context, start) = context(&format!("{prefix}{written}")).expect("a context");
+            assert_eq!(context, Context::Reference, "{written}");
+            assert_eq!(start, prefix.len(), "{written}");
+        }
+        for written in ["a::::b", "a:::", "::::", "a::1", ":a"] {
+            assert_eq!(at_end(&format!("{prefix}{written}")), None, "{written}");
+        }
+    }
+
+    #[test]
+    fn the_items_come_from_tokens_even_when_one_is_incomplete() {
+        let text = concat!(
+            "// a note\n",
+            "term rw #hw {\n  ```\n  A wheel\n  ```\n  name: \"reaction wheel\"\n}\n\n",
+            "fiat table {\n  ```\n  a node\n  ```\n}\n\n",
+            "figure half {\n  ```\n  Half written\n  ```\n",
+        );
+        let tokens = Lexer::new(scratch_file(), text).lex().expect("lexes");
+        let mut declared = Vec::new();
+
+        item_declarations(&tokens, &mut declared);
+
+        let found: Vec<_> = declared
+            .iter()
+            .map(|item| {
+                (
+                    item.word,
+                    item.id.as_str(),
+                    item.name.as_deref(),
+                    item.body.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    ItemWord::Term,
+                    "rw",
+                    Some("reaction wheel"),
+                    Some("A wheel")
+                ),
+                (ItemWord::Figure, "half", None, Some("Half written")),
+            ]
+        );
+        // The term ends at its brace; the figure, not closed yet, runs on.
+        let term = text.find("term").expect("the term");
+        let closed = text.find("}\n\nfiat").expect("its brace") + 1;
+        assert_eq!(declared[0].within, Some((term, closed)));
+        assert_eq!(
+            declared[1].within,
+            Some((text.find("figure").expect("the figure"), usize::MAX))
+        );
     }
 
     #[test]

@@ -14,9 +14,23 @@ language server. The server provides:
   with `::`, or one another block of the namespace has, is refused. A rename
   edits the argument files only: an id written in the policy file is changed
   by hand;
+- the same for the items — terms, figures and tables — and the references
+  to them, `{@id}`, in a description or in the body of an item. Hover on a
+  reference shows the kind, the display name and the body of the item, with
+  its values and references expanded, and for a figure its file; on the id
+  of the item's own block it also lists the nodes that use the item, by a
+  reference of their own or through the bodies of the items they refer to.
+  Go to definition jumps from a reference to the block, find references
+  lists every `{@id}` that names the item, and rename changes the block and
+  every reference by the rules above: `{@aocs::rw}` becomes `{@aocs::wheel}`,
+  and a name a node or an item of the namespace has is refused. A `{@id}` in
+  a comment, in a display name or in a value is literal text, and none of
+  this applies to it;
 - semantic tokens — ids read as type names (teal in the default dark theme),
-  and the CommonMark inside fenced descriptions is highlighted the way the
-  current theme styles Markdown;
+  the id of a `{@id}` among them, and the CommonMark inside fenced
+  descriptions and bodies is highlighted the way the current theme styles
+  Markdown. `term`, `figure` and `table` are keywords where they open an
+  item and plain ids anywhere else, which only the server can tell exactly;
 - inlay hints showing, after each `supporters:` or `defeaters:` entry, the
   first contract line of the block it names, with the whole contract as a
   tooltip. VS Code caps the
@@ -37,11 +51,17 @@ language server. The server provides:
   `inka fmt`; a document that does not parse, or whose project's manifest or
   values cannot be loaded, is left as it is. Formatting on save is not turned
   on for you — enable `editor.formatOnSave` under `"[inka]"` if you want it;
-- completion, accepted with Tab or Enter: the mode keywords between blocks,
-  the properties a block's mode still lacks, the ids of other blocks in a
-  `supporters:` or `defeaters:` list, the phases after `until:`, the modes after `promote:`,
-  and the value keys after `{$` in a description. It works from the text
-  around the cursor, so it keeps working while the file does not parse.
+- completion, accepted with Tab or Enter: the mode keywords and `term`,
+  `figure` and `table` between blocks, the properties a block's mode still
+  lacks (`name:` in an item, and `file:` in a figure), the ids of other
+  blocks in a `supporters:` or `defeaters:` list, the phases after `until:`,
+  the modes after `promote:`, and the value keys after `{$` in a description
+  or in the body of an item. After `{@` there, it offers the items of the
+  project, each as a reference from that file writes its id — `rw` in the
+  namespace of the item, `aocs::rw` from elsewhere, `::rw` for an item at
+  the root from inside a namespace — with its kind and display name, and its
+  body as documentation. It works from the text around the cursor, so it
+  keeps working while the file does not parse.
 
 Policy files (`.inkapolicy`, see the
 [policy language](https://github.com/ut-issl/inka/blob/main/docs/en/design/policy-language.md))
@@ -61,7 +81,11 @@ The grammar stays flat on purpose — rich highlighting inside fenced
 descriptions is the server's job via semantic tokens, which supersede these
 scopes once the server provides them. Beyond keywords and ids it only colors
 the phase after `until:` (as a function name: pale yellow in the default dark
-theme) and the mode after `promote:` (like the mode keyword opening a block).
+theme), the mode after `promote:` (like the mode keyword opening a block),
+and the id of a `{@id}` inside a fence (like every other id). It colors
+`term`, `figure` and `table` as keywords where a header follows on the same
+line — an id, any tags and `{` — and `name:` and `file:` like the other
+properties.
 
 ## Install
 

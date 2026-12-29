@@ -628,7 +628,8 @@ fn collect_under(
 
 /// The namespace of an argument file: its directories under `argument/`,
 /// joined by `::`, or empty for a file at the root.
-pub(crate) fn namespace_of(argument_dir: &Path, path: &Path) -> String {
+#[must_use]
+pub fn namespace_of(argument_dir: &Path, path: &Path) -> String {
     let relative = path.strip_prefix(argument_dir).unwrap_or(path);
     relative
         .parent()

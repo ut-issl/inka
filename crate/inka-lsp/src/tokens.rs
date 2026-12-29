@@ -9,6 +9,13 @@
 //! the one color for named nodes, definition and reference alike — with the
 //! `declaration` modifier marking the definition.
 //!
+//! The items — terms, figures and tables — are tokenized whole, since only
+//! the parser knows where one stands: the word that opens it is a `keyword`
+//! (`term`, `figure` and `table` are identifiers anywhere else), `name` and
+//! `file` are `property` tokens, its id is a `type` like that of a node, and
+//! so is the id of every `{@id}` in a description or in a body. A reference
+//! inside a piece of markup is cut out of it, so tokens still never overlap.
+//!
 //! Clients do not take multiline tokens, so every token is split per line
 //! before the protocol's delta encoding.
 
@@ -17,10 +24,11 @@ use lsp_types::{
 };
 use pulldown_cmark::{Event, Options, Parser, Tag};
 
+use inka_core::ast::ItemKind;
 use inka_core::project::Project;
 use inka_core::source::{FileId, SourceFile, Span};
 
-use crate::position;
+use crate::{navigate, position};
 
 /// Legend indices; [`legend`] lists the types in exactly this order.
 const TYPE_TOKEN: u32 = 0;
@@ -29,6 +37,8 @@ const BOLD_TOKEN: u32 = 2;
 const ITALIC_TOKEN: u32 = 3;
 const CODE_TOKEN: u32 = 4;
 const LINK_TOKEN: u32 = 5;
+const KEYWORD_TOKEN: u32 = 6;
+const PROPERTY_TOKEN: u32 = 7;
 
 /// Bit of the `declaration` modifier, set on a definition's id.
 const DECLARATION_BIT: u32 = 1;
@@ -44,12 +54,15 @@ pub fn legend() -> SemanticTokensLegend {
             SemanticTokenType::new("markupItalic"),
             SemanticTokenType::new("markupCode"),
             SemanticTokenType::new("markupLink"),
+            SemanticTokenType::KEYWORD,
+            SemanticTokenType::PROPERTY,
         ],
         token_modifiers: vec![SemanticTokenModifier::DECLARATION],
     }
 }
 
 /// A token before delta encoding: absolute UTF-16 line/column coordinates.
+#[derive(Clone, Copy)]
 struct Absolute {
     line: u32,
     start: u32,
@@ -77,11 +90,97 @@ pub fn full(project: &Project, file: FileId) -> Option<SemanticTokens> {
         }
         description_tokens(&mut found, source, file, common.description.span());
     }
+    for item in &project.items {
+        let keyword = item.kind.keyword();
+        let opening = Span {
+            end: item.span.start + keyword.len(),
+            ..item.span
+        };
+        if source.text.get(opening.start..opening.end) == Some(keyword) {
+            push(&mut found, source, file, opening, KEYWORD_TOKEN, 0);
+        }
+        push(
+            &mut found,
+            source,
+            file,
+            item.id.span,
+            TYPE_TOKEN,
+            DECLARATION_BIT,
+        );
+        let mut properties = vec![("name", item.name.span)];
+        if let ItemKind::Figure(figure) = &item.kind {
+            properties.push(("file", figure.path.span));
+        }
+        for (name, value) in properties {
+            if let Some(span) = property_name(source, file, name, value) {
+                push(&mut found, source, file, span, PROPERTY_TOKEN, 0);
+            }
+        }
+        description_tokens(&mut found, source, file, item.body.span());
+    }
+    // The id of each `{@id}`, cut out of the markup it stands in.
+    let mut references = Vec::new();
+    for reference in navigate::item_references(project) {
+        push(&mut references, source, file, reference.span, TYPE_TOKEN, 0);
+    }
+    let mut found = cut_out(found, &references);
+    found.extend(references);
     found.sort_unstable_by_key(|token| (token.line, token.start));
     Some(SemanticTokens {
         result_id: None,
         data: encode(&found),
     })
+}
+
+/// The span of the property name `name` whose quoted value stands at
+/// `value`: the word before the colon before the string. `None` when the
+/// text between them is anything but spaces, as with a comment there.
+fn property_name(source: &SourceFile, file: FileId, name: &str, value: Span) -> Option<Span> {
+    if value.file_id != file {
+        return None;
+    }
+    let before = source.text.get(..value.start)?.trim_end();
+    let before = before.strip_suffix(':')?.trim_end();
+    before.ends_with(name).then_some(Span {
+        file_id: file,
+        start: before.len() - name.len(),
+        end: before.len(),
+    })
+}
+
+/// `tokens` without the columns `holes` take: a token a hole lies in is
+/// split around it, so that the hole's own token overlaps nothing.
+fn cut_out(tokens: Vec<Absolute>, holes: &[Absolute]) -> Vec<Absolute> {
+    let mut kept = Vec::with_capacity(tokens.len());
+    for token in tokens {
+        let mut inside: Vec<(u32, u32)> = holes
+            .iter()
+            .filter(|hole| hole.line == token.line)
+            .map(|hole| (hole.start, hole.start + hole.length))
+            .filter(|&(start, end)| start < token.start + token.length && end > token.start)
+            .collect();
+        inside.sort_unstable();
+        let mut start = token.start;
+        let end = token.start + token.length;
+        for (hole_start, hole_end) in inside {
+            if hole_start > start {
+                kept.push(Absolute {
+                    start,
+                    length: hole_start - start,
+                    ..token
+                });
+            }
+            start = start.max(hole_end);
+        }
+        if start < end {
+            kept.push(Absolute {
+                start,
+                length: end - start,
+                ..token
+            });
+        }
+    }
+    kept
 }
 
 /// Appends `span` as tokens of `token_type`, one per line it touches.

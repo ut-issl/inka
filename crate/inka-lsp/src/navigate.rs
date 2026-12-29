@@ -1,33 +1,60 @@
 //! Resolving the identifier under a cursor: definition, references, hover
 //! text, and rename validation.
 //!
-//! Everything here walks the loaded blocks directly — at project scale a
-//! linear scan per request is well inside the full-recomputation budget, and
-//! it keeps this module free of any index that could go stale.
+//! Everything here walks the loaded blocks and items directly — at project
+//! scale a linear scan per request is well inside the full-recomputation
+//! budget, and it keeps this module free of any index that could go stale.
+//!
+//! An id is that of a node or of an item (a term, a figure or a table): the
+//! two share one id space, so a name is looked up among both ([`defined`]).
+//! A node is named in a `supporters:` or `defeaters:` list, an item by a
+//! `{@id}` in a description or in the body of an item. The loaded text has
+//! every `{@id}` expanded, so the places they stand at are read again from
+//! the source of each fence ([`item_references`]), by the reader
+//! interpolation itself uses.
 
 use std::fmt::Write as _;
 
-use inka_core::ast::{Block, Deadline, FiatPromoteTarget, ObjectivePromoteTarget, SourceRef};
-use inka_core::interpolate::RenderedDescription;
+use inka_core::ast::{
+    Block, Deadline, FiatPromoteTarget, Item, ItemKind, ObjectivePromoteTarget, SourceRef,
+    namespace_of, qualified,
+};
+use inka_core::interpolate::{self, RenderedDescription};
+use inka_core::items::Items;
 use inka_core::normalize;
 use inka_core::project::Project;
 use inka_core::source::{FileId, Span, Spanned};
 
 /// What an offset in a file points at.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum Symbol<'p> {
     /// The id in a block header.
     Definition(&'p Block<RenderedDescription>),
     /// One name in a `supporters:` or `defeaters:` list.
     Reference(&'p Spanned<String>),
+    /// The id in the header of an item.
+    Item(&'p Item<RenderedDescription>),
+    /// The id of a `{@id}` in a description or in the body of an item.
+    ItemReference(ItemReference),
+}
+
+/// The id of one `{@id}`: the full id it names, read in the namespace of the
+/// block or item whose text it stands in, and the span of the id as written,
+/// between `{@` and `}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemReference {
+    pub id: String,
+    pub span: Span,
 }
 
 impl Symbol<'_> {
-    /// The identifier's text.
+    /// The full id the identifier names.
     pub fn name(&self) -> &str {
         match self {
             Symbol::Definition(block) => &block.common().id.value,
             Symbol::Reference(reference) => &reference.value,
+            Symbol::Item(item) => &item.id.value,
+            Symbol::ItemReference(reference) => &reference.id,
         }
     }
 
@@ -36,6 +63,8 @@ impl Symbol<'_> {
         match self {
             Symbol::Definition(block) => block.common().id.span,
             Symbol::Reference(reference) => reference.span,
+            Symbol::Item(item) => item.id.span,
+            Symbol::ItemReference(reference) => reference.span,
         }
     }
 
@@ -88,19 +117,61 @@ pub fn symbol_at(project: &Project, file: FileId, offset: usize) -> Option<Symbo
             }
         }
     }
-    None
+    if let Some(item) = project
+        .items
+        .iter()
+        .find(|item| covers(item.id.span, file, offset))
+    {
+        return Some(Symbol::Item(item));
+    }
+    item_references(project)
+        .into_iter()
+        .find(|reference| covers(reference.span, file, offset))
+        .map(Symbol::ItemReference)
+}
+
+/// Every `{@id}` of the project, in the descriptions of its blocks and in
+/// the bodies of its items.
+///
+/// Read from the source of each fence: a `{@id}` in a comment, in a display
+/// name or in the value of a `{$var}` is literal text and is not among them.
+pub fn item_references(project: &Project) -> Vec<ItemReference> {
+    let descriptions = project.blocks.iter().map(|block| {
+        let common = block.common();
+        (common.id.value.as_str(), common.description.span())
+    });
+    let bodies = project
+        .items
+        .iter()
+        .map(|item| (item.id.value.as_str(), item.body.span()));
+    let mut found = Vec::new();
+    for (owner, fence) in descriptions.chain(bodies) {
+        let Some(raw) = project
+            .source_map
+            .file(fence.file_id)
+            .and_then(|source| source.text.get(fence.start..fence.end))
+        else {
+            continue;
+        };
+        let namespace = namespace_of(owner);
+        found.extend(
+            interpolate::item_references(raw)
+                .into_iter()
+                .map(|(range, written)| ItemReference {
+                    id: qualified(namespace, written),
+                    span: Span {
+                        file_id: fence.file_id,
+                        start: fence.start + range.start,
+                        end: fence.start + range.end,
+                    },
+                }),
+        );
+    }
+    found
 }
 
 fn covers(span: Span, file: FileId, offset: usize) -> bool {
     span.file_id == file && offset >= span.start && offset <= span.end
-}
-
-/// The block defining `name`, if any. Duplicate ids are a check error, so
-/// taking the first match is as deterministic as the input allows; anything
-/// that *acts* on the definition must use [`definitions`] and handle the
-/// ambiguity instead.
-pub fn definition<'p>(project: &'p Project, name: &str) -> Option<&'p Block<RenderedDescription>> {
-    definitions(project, name).into_iter().next()
 }
 
 /// Every block defining `name`. More than one means the project is broken
@@ -114,8 +185,41 @@ pub fn definitions<'p>(project: &'p Project, name: &str) -> Vec<&'p Block<Render
         .collect()
 }
 
-/// The spans of every `supporters:` or `defeaters:` entry naming `name`,
-/// across all files.
+/// What defines an id: a node of the argument, or an item.
+#[derive(Debug, Clone, Copy)]
+pub enum Defined<'p> {
+    Node(&'p Block<RenderedDescription>),
+    Item(&'p Item<RenderedDescription>),
+}
+
+impl<'p> Defined<'p> {
+    /// The id in the header of the block or of the item.
+    pub fn id(&self) -> &'p Spanned<String> {
+        match self {
+            Defined::Node(block) => &block.common().id,
+            Defined::Item(item) => &item.id,
+        }
+    }
+}
+
+/// Everything defining `name`, the nodes and then the items. A project that
+/// loads has no id an item shares, so more than one is two nodes of one id.
+pub fn defined<'p>(project: &'p Project, name: &str) -> Vec<Defined<'p>> {
+    definitions(project, name)
+        .into_iter()
+        .map(Defined::Node)
+        .chain(
+            project
+                .items
+                .iter()
+                .filter(|item| item.id.value == name)
+                .map(Defined::Item),
+        )
+        .collect()
+}
+
+/// The spans of every place naming `name`, across all files: each
+/// `supporters:` or `defeaters:` entry, and the id of each `{@id}`.
 pub fn references(project: &Project, name: &str) -> Vec<Span> {
     project
         .blocks
@@ -123,6 +227,12 @@ pub fn references(project: &Project, name: &str) -> Vec<Span> {
         .flat_map(Block::references)
         .filter(|entry| entry.id.value == name)
         .map(|entry| entry.id.span)
+        .chain(
+            item_references(project)
+                .into_iter()
+                .filter(|reference| reference.id == name)
+                .map(|reference| reference.span),
+        )
         .collect()
 }
 
@@ -174,6 +284,56 @@ pub fn hover(block: &Block<RenderedDescription>) -> String {
     text
 }
 
+/// Markdown hover text for one item: its kind, id and display name as the
+/// header, the body as it reads after interpolation, and for a figure its
+/// file. With `users`, as on the id of the item's own block, also the nodes
+/// that use it.
+///
+/// A node uses an item when its description reaches it: by a `{@id}` of its
+/// own, or through the bodies of the items it refers to — the nodes whose
+/// contract the item is part of.
+pub fn item_hover(project: &Project, item: &Item<RenderedDescription>, users: bool) -> String {
+    let mut text = format!(
+        "**{}** `{}` — {}\n\n{}",
+        item.kind.keyword(),
+        item.id.value,
+        item.name.value,
+        normalize::description(item.body.rendered()),
+    );
+
+    let mut annotations: Vec<String> = Vec::new();
+    if let ItemKind::Figure(file) = &item.kind {
+        annotations.push(format!("file: \"{}\"", file.path.value));
+    }
+    if users {
+        let items = Items::new(&project.items);
+        let nodes: Vec<String> = project
+            .blocks
+            .iter()
+            .filter(|block| {
+                items
+                    .reached(&block.common().description)
+                    .iter()
+                    .any(|reached| reached.id.value == item.id.value)
+            })
+            .map(|block| format!("`{}`", block.common().id.value))
+            .collect();
+        annotations.push(match nodes.len() {
+            0 => "used by no node".to_owned(),
+            1 => format!("used by 1 node: {}", nodes[0]),
+            count => format!("used by {count} nodes: {}", nodes.join(", ")),
+        });
+    }
+
+    if !annotations.is_empty() {
+        text.push_str("\n\n---\n");
+        for annotation in annotations {
+            write!(text, "\n{annotation}  ").expect("writing to a String");
+        }
+    }
+    text
+}
+
 fn deadline_of(block: &Block<RenderedDescription>) -> Option<&Deadline> {
     match block {
         Block::Objective(objective) => objective.deadline.as_ref().map(|d| &d.deadline),
@@ -205,22 +365,23 @@ fn promote_of(block: &Block<RenderedDescription>) -> Option<&'static str> {
     }
 }
 
-/// Checks that the block `old`, named by its full id, can take `new` as the
-/// last segment of its id in this project. A rename keeps the block in its
-/// namespace: `power::bus` renamed to `rail` is `power::rail`.
+/// Checks that the block or item `old`, named by its full id, can take
+/// `new` as the last segment of its id in this project. A rename keeps it in
+/// its namespace: `power::bus` renamed to `rail` is `power::rail`.
 ///
 /// No reference that resolves changes what it names: a reference is one full
 /// id, with no search through enclosing namespaces, so the only id whose
-/// meaning changes is the new one, and that is free once no block has it.
+/// meaning changes is the new one, and that is free once no block and no
+/// item has it.
 ///
 /// # Errors
 ///
 /// Returns the user-facing reason the rename cannot proceed: `old` has no
 /// definition (a dangling reference is fixed by editing it, not renaming) or
 /// more than one, `new` is not a single valid identifier, or another block
-/// of the namespace already has the name.
+/// or item of the namespace already has the name.
 pub fn validate_rename(project: &Project, old: &str, new: &str) -> Result<(), String> {
-    match definitions(project, old).len() {
+    match defined(project, old).len() {
         0 => {
             return Err(format!(
                 "`{old}` has no definition; fix the reference instead of renaming"
@@ -247,7 +408,7 @@ pub fn validate_rename(project: &Project, old: &str, new: &str) -> Result<(), St
         ));
     }
     let renamed = sibling(old, new);
-    if renamed != old && definition(project, &renamed).is_some() {
+    if renamed != old && !defined(project, &renamed).is_empty() {
         return Err(format!("`{renamed}` is already defined"));
     }
     Ok(())
@@ -269,20 +430,21 @@ fn is_valid_id(name: &str) -> bool {
         && !matches!(name, "objective" | "structure" | "bind" | "fiat")
 }
 
-/// Every span a rename of the block `old`, named by its full id, must
-/// rewrite in the argument files: the definition id and all references, in
-/// no particular order. Each is replaced by the new last segment.
+/// Every span a rename of the block or item `old`, named by its full id,
+/// must rewrite in the argument files: the definition id and all references,
+/// in no particular order. Each is replaced by the new last segment.
 pub fn rename_spans(project: &Project, old: &str) -> Vec<Span> {
     // A reference is rewritten in its last segment only, so what is written
     // before it stays as written: nothing for a reference from the block's
     // own namespace, `power::` for one by the full name, and `::` for one to
-    // a block at the root from inside a namespace.
+    // a block at the root from inside a namespace. A `{@id}` is written as
+    // a list entry is, and is rewritten the same way.
     let mut spans: Vec<Span> = references(project, old)
         .into_iter()
         .map(|span| last_segment_span(span, old))
         .collect();
-    if let Some(block) = definition(project, old) {
-        spans.push(last_segment_span(block.common().id.span, old));
+    if let Some(definition) = defined(project, old).first() {
+        spans.push(last_segment_span(definition.id().span, old));
     }
     spans
 }
@@ -316,6 +478,11 @@ mod tests {
             .result
             .expect("scenario project loads");
         (temp, project)
+    }
+
+    /// The first block defining `name`.
+    fn definition<'p>(project: &'p Project, name: &str) -> Option<&'p Block<RenderedDescription>> {
+        definitions(project, name).into_iter().next()
     }
 
     fn file_of(project: &Project, name: &str) -> FileId {

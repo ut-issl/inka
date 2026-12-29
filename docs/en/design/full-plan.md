@@ -65,7 +65,9 @@ are the parts of #406 still to come.
    (#37); the side as an inlay hint (#406: #435) and a rename
    that rewrites no record line (#406: #422); a rename of a block in a
    namespace, which changes the last segment of its id and rewrites each
-   reference in the form it was written in (#618).
+   reference in the form it was written in (#618); the items and the
+   references to them, `{@id}`, in completion, hover, goto/references,
+   rename and semantic tokens (#883).
 5. **Signatures and integrity.** A record signed over its canonical bytes by
    a key on the device, carrying the certificate of that key, and verified
    offline (`spec.md`, Identity); removed or changed record lines detected;
