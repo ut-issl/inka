@@ -8,6 +8,7 @@ mod eval;
 mod export;
 mod fmt;
 mod init;
+mod items;
 mod load;
 mod online;
 mod place;
@@ -45,24 +46,16 @@ fn run(cli: Cli) -> io::Result<Outcome> {
     // ecosystem's reading of the convention.
     let no_color = std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty());
     let color_choice = cli.color;
+    let color = color_choice.resolve(no_color, io::stderr().is_terminal());
     match cli.command {
         Command::Init { path, name, phases } => {
-            let color = color_choice.resolve(no_color, io::stderr().is_terminal());
             run_init(&path, &init::Options { name, phases }, color)
         }
         Command::Auth(args) => run_auth(args),
         Command::Check {
             path,
             single_points,
-        } => {
-            let color = color_choice.resolve(no_color, io::stderr().is_terminal());
-            // ariadne emits a report as many small writes and stderr is
-            // unbuffered, so batch them and flush once at the end.
-            let mut err = io::BufWriter::new(io::stderr().lock());
-            let outcome = check::run(&path, single_points, &mut err, color)?;
-            err.flush()?;
-            Ok(outcome)
-        }
+        } => run_check(&path, single_points, color),
         Command::Serve {
             path,
             host,
@@ -70,7 +63,6 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             assets,
             approver,
         } => {
-            let color = color_choice.resolve(no_color, io::stderr().is_terminal());
             let options = serve::Options {
                 host,
                 port,
@@ -88,7 +80,6 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             signed_by,
             online,
         } => {
-            let color = color_choice.resolve(no_color, io::stderr().is_terminal());
             let shown = eval::Shape {
                 json,
                 tags: &tags,
@@ -114,7 +105,6 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             online,
             decision,
         } => {
-            let color = color_choice.resolve(no_color, io::stderr().is_terminal());
             let action = review_action(decision, list, all, sign_holds);
             let action = policy_action(action, policy, replaces, all, online);
             let identity = match review_identity(approver.as_deref(), &action)? {
@@ -135,16 +125,42 @@ fn run(cli: Cli) -> io::Result<Outcome> {
                 review_screen(color_choice, no_color),
             )
         }
-        Command::Fmt { path, check } => {
-            let color = color_choice.resolve(no_color, io::stderr().is_terminal());
-            run_fmt(&path, check, color)
-        }
+        Command::Fmt { path, check } => run_fmt(&path, check, color),
         Command::Policy { command } => run_policy(command, color_choice, no_color),
-        Command::Export { path } => {
-            let color = color_choice.resolve(no_color, io::stderr().is_terminal());
-            run_export(&path, color)
-        }
+        Command::Items {
+            path,
+            kinds,
+            tags,
+            json,
+        } => run_items(&path, json, &kinds, &tags, color),
+        Command::Export { path } => run_export(&path, color),
     }
+}
+
+/// Runs `inka check`. ariadne emits a report as many small writes and
+/// stderr is unbuffered, so they are batched and flushed once at the end.
+fn run_check(path: &std::path::Path, single_points: bool, color: bool) -> io::Result<Outcome> {
+    let mut err = io::BufWriter::new(io::stderr().lock());
+    let outcome = check::run(path, single_points, &mut err, color)?;
+    err.flush()?;
+    Ok(outcome)
+}
+
+/// Runs `inka items`, with both streams buffered and flushed once at the end.
+fn run_items(
+    path: &std::path::Path,
+    json: bool,
+    kinds: &[inka_core::view::ItemKind],
+    tags: &[String],
+    color: bool,
+) -> io::Result<Outcome> {
+    let shape = items::Shape { json, kinds, tags };
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    let mut err = io::BufWriter::new(io::stderr().lock());
+    let outcome = items::run(path, &shape, &mut out, &mut err, color)?;
+    err.flush()?;
+    out.flush()?;
+    Ok(outcome)
 }
 
 /// Runs `inka export`, with both streams buffered and flushed once at the end.
