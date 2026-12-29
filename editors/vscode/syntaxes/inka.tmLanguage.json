@@ -43,7 +43,7 @@
     },
     {
       "comment": "The header of an item. `term`, `figure` and `table` are identifiers that open an item only where a block begins, so the word is a keyword only before an id, any tags and the `{` of the block, as the parser tells an item from a reference or a phase of that name.",
-      "match": "(?<![A-Za-z0-9_:-])(term|figure|table)\\s+([A-Za-z_][A-Za-z0-9_-]*)(?=(?:\\s+#[A-Za-z0-9_-]+)*\\s*\\{)",
+      "match": "(?<![A-Za-z0-9_:-])(term|figure|table)\\s+([A-Za-z_][A-Za-z0-9_-]*)(?=(?:\\s*#[A-Za-z0-9_-]+)*\\s*\\{)",
       "captures": {
         "1": {
           "name": "keyword.control.item.inka"

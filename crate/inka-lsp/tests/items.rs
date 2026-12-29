@@ -829,6 +829,162 @@ fn a_reference_from_a_namespace_is_offered_the_bare_id_there_and_the_root_with_i
     client.shutdown();
 }
 
+/// The text edit of the candidate labelled `label`.
+fn edit_of<'a>(items: &'a [CompletionItem], label: &str) -> &'a lsp_types::TextEdit {
+    let item = items
+        .iter()
+        .find(|item| item.label == label)
+        .unwrap_or_else(|| panic!("`{label}` is offered"));
+    let Some(CompletionTextEdit::Edit(edit)) = &item.text_edit else {
+        panic!("expected a text edit, got {:?}", item.text_edit);
+    };
+    edit
+}
+
+#[test]
+fn completing_inside_a_reference_replaces_the_whole_id_and_keeps_its_brace() {
+    // Arrange: the cursor inside the id of `{@rw}` and at its end, in the
+    // namespace of the term.
+    let temp = project();
+    let client = Client::start();
+    let wheels = uri(temp.path(), "aocs/wheels.inka");
+    client.open(&wheels, WHEELS);
+    let id = spot("aocs/wheels.inka", "Four {@rw", "rw");
+    let middle = Position::new(id.start.line, id.start.character + 1);
+
+    // Act
+    let inside_id = complete(&client, 2, &wheels, middle);
+    let at_end = complete(&client, 3, &wheels, id.end);
+
+    // Assert: `{@r|w}` and `{@rw|}` both become `{@rw}`, not `{@rw}w}`.
+    for (asked, items) in [("inside", &inside_id), ("at the end", &at_end)] {
+        let edit = edit_of(items, "rw");
+        assert_eq!(edit.range, id, "{asked}");
+        assert_eq!(edit.new_text, "rw", "{asked}");
+    }
+
+    client.shutdown();
+}
+
+#[test]
+fn completing_inside_a_qualified_reference_replaces_its_namespaces_too() {
+    // Arrange: the cursor before the last letter of `{@aocs::rw}`, at the
+    // root.
+    let temp = project();
+    let client = Client::start();
+    let root = uri(temp.path(), "a.inka");
+    client.open(&root, ROOT);
+    let id = spot("a.inka", "Each {@aocs::rw", "aocs::rw");
+    let at = Position::new(id.end.line, id.end.character - 1);
+
+    // Act
+    let items = complete(&client, 2, &root, at);
+
+    // Assert
+    let edit = edit_of(&items, "aocs::rw");
+    assert_eq!(edit.range, id);
+    assert_eq!(edit.new_text, "aocs::rw");
+
+    client.shutdown();
+}
+
+#[test]
+fn completing_a_reference_that_has_no_brace_leaves_the_text_after_the_cursor() {
+    // Arrange: `{@r` typed in front of words of the description.
+    let temp = project();
+    let client = Client::start();
+    let wheels = uri(temp.path(), "aocs/wheels.inka");
+    let text = WHEELS.replace("Four {@rw} units", "Four {@rw} units {@rand so on");
+    client.open(&wheels, &text);
+    let at = after(&text, "units {@r");
+
+    // Act
+    let items = complete(&client, 2, &wheels, at);
+
+    // Assert: the edit ends at the cursor and closes the reference.
+    let edit = edit_of(&items, "rw");
+    assert_eq!(edit.range, Range::new(after(&text, "units {@"), at));
+    assert_eq!(edit.new_text, "rw}");
+
+    client.shutdown();
+}
+
+#[test]
+fn an_item_is_found_by_its_id_in_the_spelling_that_is_being_typed() {
+    // Arrange: in `aocs`, the table `aocs::budget` being named by its bare
+    // id, by its full id and from the root.
+    let temp = project();
+    let client = Client::start();
+    let wheels = uri(temp.path(), "aocs/wheels.inka");
+
+    for (index, typed) in ["b", "aocs::b", "::aocs::b"].into_iter().enumerate() {
+        let text = WHEELS.replace(
+            "Four {@rw} units",
+            &format!("Four {{@rw}} units of {{@{typed}}}"),
+        );
+        if index == 0 {
+            client.open(&wheels, &text);
+        } else {
+            client.change(&wheels, i32::try_from(index).expect("three") + 1, &text);
+        }
+
+        // Act
+        let at = after(&text, &format!("of {{@{typed}"));
+        let items = complete(
+            &client,
+            i32::try_from(index).expect("three") + 2,
+            &wheels,
+            at,
+        );
+
+        // Assert: `budget` is offered, the editor filters it by a text the
+        // typed id is a prefix of, and what is inserted is the bare id over
+        // all that was typed.
+        let budget = items
+            .iter()
+            .find(|item| item.label == "budget")
+            .unwrap_or_else(|| panic!("{typed}: `budget` is offered"));
+        let filter = budget.filter_text.as_deref().unwrap_or(&budget.label);
+        assert!(filter.starts_with(typed), "{typed}: filtered by `{filter}`");
+        let edit = edit_of(&items, "budget");
+        assert_eq!(edit.range, Range::new(after(&text, "of {@"), at), "{typed}");
+        assert_eq!(edit.new_text, "budget", "{typed}");
+        // An item of the root is found the same way.
+        let figure = items
+            .iter()
+            .find(|item| item.label == "::layout")
+            .unwrap_or_else(|| panic!("{typed}: `::layout` is offered"));
+        let expected = match typed {
+            "b" => None,
+            "aocs::b" => Some("layout"),
+            _ => Some("::layout"),
+        };
+        assert_eq!(figure.filter_text.as_deref(), expected, "{typed}");
+    }
+
+    client.shutdown();
+}
+
+#[test]
+fn the_items_of_the_file_are_offered_while_a_new_fence_is_not_closed() {
+    // Arrange: after the complete blocks of the file, a description that
+    // ends in `{@`, its fence still open.
+    let temp = project();
+    let client = Client::start();
+    let wheels = uri(temp.path(), "aocs/wheels.inka");
+    let text = format!("{WHEELS}\nfiat next {{\n  ```\n  See {{@");
+    client.open(&wheels, &text);
+
+    // Act
+    let items = complete(&client, 2, &wheels, position_at(&text, text.len()));
+
+    // Assert: the term and the table declared above in this very file.
+    assert_eq!(in_order(&items), ["budget", "rw", "::layout"]);
+    assert_eq!(edit_of(&items, "rw").new_text, "rw}");
+
+    client.shutdown();
+}
+
 #[test]
 fn the_body_of_an_item_offers_the_other_items() {
     // Arrange: a reference being typed in the body of the term.

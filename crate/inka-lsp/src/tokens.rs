@@ -150,19 +150,28 @@ fn property_name(source: &SourceFile, file: FileId, name: &str, value: Span) -> 
 
 /// `tokens` without the columns `holes` take: a token a hole lies in is
 /// split around it, so that the hole's own token overlaps nothing.
+///
+/// The holes are sorted once and each token looks up its first one, so the
+/// work grows with the tokens and the holes they hold, not with their
+/// product: a description may carry thousands of references.
 fn cut_out(tokens: Vec<Absolute>, holes: &[Absolute]) -> Vec<Absolute> {
+    // The holes do not overlap one another, so in the order of their starts
+    // their ends are in order too.
+    let mut holes: Vec<(u32, u32, u32)> = holes
+        .iter()
+        .map(|hole| (hole.line, hole.start, hole.start + hole.length))
+        .collect();
+    holes.sort_unstable();
     let mut kept = Vec::with_capacity(tokens.len());
     for token in tokens {
-        let mut inside: Vec<(u32, u32)> = holes
-            .iter()
-            .filter(|hole| hole.line == token.line)
-            .map(|hole| (hole.start, hole.start + hole.length))
-            .filter(|&(start, end)| start < token.start + token.length && end > token.start)
-            .collect();
-        inside.sort_unstable();
         let mut start = token.start;
         let end = token.start + token.length;
-        for (hole_start, hole_end) in inside {
+        let first =
+            holes.partition_point(|&(line, _, hole_end)| (line, hole_end) <= (token.line, start));
+        for &(_, hole_start, hole_end) in holes[first..]
+            .iter()
+            .take_while(|&&(line, hole_start, _)| line == token.line && hole_start < end)
+        {
             if hole_start > start {
                 kept.push(Absolute {
                     start,
@@ -460,6 +469,69 @@ mod tests {
         // Assert
         assert_eq!(dedented, "  spaced\n\ttabbed");
         assert_eq!(map_back(&lines, 0, 2), [(0, 2)]);
+    }
+
+    fn markup(line: u32, start: u32, length: u32) -> Absolute {
+        Absolute {
+            line,
+            start,
+            length,
+            token_type: BOLD_TOKEN,
+            modifiers: 0,
+        }
+    }
+
+    fn columns(tokens: &[Absolute]) -> Vec<(u32, u32, u32)> {
+        tokens
+            .iter()
+            .map(|token| (token.line, token.start, token.length))
+            .collect()
+    }
+
+    #[test]
+    fn a_hole_splits_the_token_it_lies_in_and_no_other() {
+        // Arrange: a token with two holes, one with a hole at its end, one
+        // on another line, and holes given out of order.
+        let tokens = vec![markup(0, 0, 10), markup(0, 20, 5), markup(1, 2, 4)];
+        let holes = [
+            markup(0, 22, 3),
+            markup(0, 6, 2),
+            markup(0, 2, 2),
+            markup(2, 2, 4),
+        ];
+
+        // Act
+        let kept = cut_out(tokens, &holes);
+
+        // Assert
+        assert_eq!(
+            columns(&kept),
+            [(0, 0, 2), (0, 4, 2), (0, 8, 2), (0, 20, 2), (1, 2, 4)]
+        );
+    }
+
+    #[test]
+    fn cutting_many_references_out_of_many_spans_of_markup_takes_time_in_their_number() {
+        // Arrange: 200,000 spans of markup on one line, each ten columns
+        // with a hole of two in it. Looking at every hole for every token
+        // is 4 × 10^10 steps, minutes of work; looking each one up is done
+        // at once.
+        let count: u32 = 200_000;
+        let tokens: Vec<Absolute> = (0..count).map(|index| markup(0, index * 10, 8)).collect();
+        let holes: Vec<Absolute> = (0..count)
+            .map(|index| markup(0, index * 10 + 3, 2))
+            .collect();
+
+        // Act
+        let started = std::time::Instant::now();
+        let kept = cut_out(tokens, &holes);
+        let taken = started.elapsed();
+
+        // Assert: each span is cut in two, well inside a bound no machine
+        // meets by the product.
+        assert_eq!(kept.len(), 2 * count as usize);
+        assert_eq!(columns(&kept[..2]), [(0, 0, 3), (0, 5, 3)]);
+        assert!(taken < std::time::Duration::from_secs(10), "took {taken:?}");
     }
 
     #[test]
