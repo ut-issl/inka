@@ -72,6 +72,10 @@ export function ItemsSurface({ snapshot, nodes }: Props) {
       className="items"
       aria-labelledby="items-heading"
       onClick={(event) => {
+        // Only a plain click is followed here: one with a modifier, or of
+        // another button, is the browser's, which opens the link elsewhere
+        // and leaves this page as it is (`ItemReference`).
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
         const link = event.target instanceof Element ? event.target.closest('a') : null
         if (link !== null && link.getAttribute('href') === window.location.hash) setFollowed((count) => count + 1)
       }}

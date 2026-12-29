@@ -174,6 +174,31 @@ describe('ItemsSurface', () => {
     await waitFor(() => expect(figure).toHaveFocus())
   })
 
+  test('a click with a modifier on a reference to the item the address names leaves the page as it is', async () => {
+    const user = userEvent.setup()
+    renderAt('/items/layout')
+    await user.click(screen.getByRole('button', { name: 'Terms (1)' }))
+    const term = screen.getByRole('article', { name: 'term reaction wheel' })
+    // The browser opens the link elsewhere; here it is kept from leaving the test.
+    const kept = (event: MouseEvent) => event.preventDefault()
+    document.addEventListener('click', kept)
+
+    for (const modifier of ['Control', 'Meta', 'Shift', 'Alt']) {
+      await user.keyboard(`{${modifier}>}`)
+      await user.click(within(term).getByRole('link', { name: 'Figure 1' }))
+      await user.keyboard(`{/${modifier}}`)
+    }
+    document.removeEventListener('click', kept)
+
+    // The list stays narrowed, and the keyboard stays where it was.
+    expect(shownItems()).toEqual(['term reaction wheel'])
+    expect(screen.getByRole('button', { name: 'Terms (1)' })).toHaveAttribute('aria-pressed', 'true')
+
+    // A plain click on the same reference still goes to the item.
+    await user.click(within(term).getByRole('link', { name: 'Figure 1' }))
+    await waitFor(() => expect(screen.getByRole('article', { name: 'figure Figure 1' })).toHaveFocus())
+  })
+
   test('says that the argument has no item of an address that names none', () => {
     renderAt('/items/gone')
 

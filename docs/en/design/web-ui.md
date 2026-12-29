@@ -416,9 +416,12 @@ The local view is the unit both surfaces present a node in. It is what an accept
     Accept or Mark resolved and says which image it waits for; a hold and an abstain are still offered. For
     an image that has changed or could not be fetched it offers Reload, which reads the project again.
     An accept or a resolved that waited for the holds on the node (step 5 of
-    [The order of one target](#the-order-of-one-target)) is held to the same when it is sent: it waits for
-    an image that is being fetched, and is recorded once the image is on screen; for an image that has
-    changed or could not be fetched it is dropped, the page says so, and the target stays on screen.
+    [The order of one target](#the-order-of-one-target)) is held to the same when it is sent, and so is one
+    sent again with the reason the server asked for: it waits for an image that is being fetched, with what
+    the reviewer entered kept, and is recorded once the image is on screen; for an image that has changed
+    or could not be fetched it is dropped, the page says so, and the target stays on screen. Every decision
+    of a target is sent through one place that holds an acceptance to this, so no way of sending one is
+    without it.
   - An image on screen stays when the page is read again and the figure still has the same file path, the
     same media type and the same digest; when any of the three changed, the image is fetched afresh. One
     that is not on screen is asked for again each time the page is read again.

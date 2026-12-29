@@ -146,10 +146,20 @@ pub(crate) fn places(text: &str, marks: &[Range<usize>]) -> Vec<Option<Range<usi
 /// its last one.
 fn compose<'a>(text: &'a str, marks: &[Range<usize>]) -> (Cow<'a, str>, Vec<Option<Range<usize>>>) {
     if unicode_normalization::is_nfc(text) {
-        return (
-            Cow::Borrowed(text),
-            marks.iter().cloned().map(Some).collect(),
-        );
+        // Nothing is composed, and the rule is the same: an end stands
+        // where a run starts. Whether a mark has a place must not turn on
+        // whether some other part of the text happens to need composing.
+        let stands = |offset: usize| {
+            text[offset..]
+                .chars()
+                .next()
+                .is_none_or(|character| offset == 0 || starts_a_run(character))
+        };
+        let marks = marks
+            .iter()
+            .map(|mark| (stands(mark.start) && stands(mark.end)).then(|| mark.clone()))
+            .collect();
+        return (Cow::Borrowed(text), marks);
     }
     // The ends of the marks, in the order of the text: each is met once
     // as the runs go by.
@@ -445,6 +455,20 @@ mod tests {
     }
 
     #[test]
+    fn a_mark_a_combining_mark_follows_stands_nowhere_in_a_text_that_needs_no_composing() {
+        // Arrange: the same mark, with nothing else in the text to compose:
+        // the text is in its composed form as it is written.
+        let written = "the [wheex]\u{0301} and the [wheel]";
+        assert!(unicode_normalization::is_nfc(&marked(written).0));
+
+        // Act
+        let found = at_the_marks(written);
+
+        // Assert: as beside text that is composed.
+        assert_eq!(found, [None, Some("wheel".to_owned())]);
+    }
+
+    #[test]
     fn many_marks_in_a_text_that_is_composed_are_found_in_one_pass() {
         // Arrange: 20,000 lines, each a character to compose and a marked
         // word. Composing the text again for each end of a mark, or
@@ -592,6 +616,38 @@ mod tests {
                         let alone: String = text[mark.clone()].nfc().collect();
                         prop_assert_eq!(&whole[place], alone.as_str());
                     }
+                }
+            }
+
+            #[test]
+            fn whether_a_mark_has_a_place_does_not_turn_on_text_elsewhere(
+                text in text(),
+                cuts in proptest::collection::vec(0usize..40, 0..4),
+            ) {
+                // Arrange: marks between characters of the text, and the
+                // same text followed by a word that needs composing.
+                let mut offsets: Vec<usize> = cuts
+                    .into_iter()
+                    .map(|cut| {
+                        let cut = cut.min(text.len());
+                        (cut..=text.len()).find(|&at| text.is_char_boundary(at)).unwrap_or(text.len())
+                    })
+                    .collect();
+                offsets.sort_unstable();
+                let marks: Vec<_> = offsets.as_chunks::<2>().0.iter().map(|pair| pair[0]..pair[1]).collect();
+                let longer = format!("{text} de\u{0301}bris");
+
+                // Act
+                let (alone, found) = compose(&text, &marks);
+                let (beside, found_beside) = compose(&longer, &marks);
+
+                // Assert: the same marks have a place, and hold the same.
+                prop_assert_eq!(found.len(), found_beside.len());
+                for (place, place_beside) in found.into_iter().zip(found_beside) {
+                    prop_assert_eq!(
+                        place.map(|place| alone[place].to_owned()),
+                        place_beside.map(|place| beside[place].to_owned())
+                    );
                 }
             }
 
