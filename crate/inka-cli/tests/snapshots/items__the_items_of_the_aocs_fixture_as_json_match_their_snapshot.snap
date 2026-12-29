@@ -18,7 +18,8 @@ expression: "aocs_items(&[\"--json\"])"
       "referred_by": [
         "unloading_plan_ok"
       ],
-      "reached_by": []
+      "reached_by": [],
+      "referred_by_items": []
     },
     {
       "kind": "term",
@@ -34,7 +35,10 @@ expression: "aocs_items(&[\"--json\"])"
       "referred_by": [
         "actuator_authority_ok"
       ],
-      "reached_by": []
+      "reached_by": [],
+      "referred_by_items": [
+        "wheel_layout"
+      ]
     },
     {
       "kind": "figure",
@@ -56,7 +60,8 @@ expression: "aocs_items(&[\"--json\"])"
       "referred_by": [
         "actuator_authority_ok"
       ],
-      "reached_by": []
+      "reached_by": [],
+      "referred_by_items": []
     }
   ]
 }
