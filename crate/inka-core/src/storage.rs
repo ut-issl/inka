@@ -261,6 +261,40 @@ pub trait ReadText {
         let _ = (project, paths, commit);
         Err(Unread::NotKept)
     }
+
+    /// [`ReadText::tree_at`], with the content of no file longer than
+    /// `limit` bytes read: such a file is named in [`Tree::too_long`] and
+    /// is not among [`Tree::files`]. A caller that takes files of at most
+    /// `limit` bytes — the image of a figure — reads a commit so, and a
+    /// commit that holds a huge file is told to hold one without the file
+    /// being held in memory.
+    ///
+    /// The default reads the commit whole and sets the long files apart,
+    /// which is right for a storage that holds its history in memory; one
+    /// that reads a repository asks for the size of a file before its
+    /// content.
+    ///
+    /// # Errors
+    ///
+    /// As [`ReadText::tree_at`].
+    fn tree_at_within(
+        &self,
+        project: &Path,
+        paths: &[&Path],
+        commit: &str,
+        limit: usize,
+    ) -> Result<Tree, Unread> {
+        let mut tree = self.tree_at(project, paths, commit)?;
+        let long: Vec<PathBuf> = (tree.files.iter())
+            .filter(|(_, content)| content.len() > limit)
+            .map(|(path, _)| path.clone())
+            .collect();
+        for path in long {
+            tree.files.remove(&path);
+            tree.too_long.insert(path);
+        }
+        Ok(tree)
+    }
 }
 
 /// What one commit holds at the paths asked for ([`ReadText::tree_at`]).
@@ -275,6 +309,10 @@ pub struct Tree {
     /// The paths the commit holds as submodules, as
     /// [`Committed::submodules`].
     pub submodules: BTreeSet<PathBuf>,
+    /// The files whose content was not read because it is longer than the
+    /// limit the commit was read within ([`ReadText::tree_at_within`]);
+    /// empty for a commit read without one.
+    pub too_long: BTreeSet<PathBuf>,
 }
 
 /// One line of a file as `HEAD` holds it, with the commit that added it
@@ -689,6 +727,16 @@ impl<S: Storage> ReadText for Pinned<'_, S> {
 
     fn tree_at(&self, project: &Path, paths: &[&Path], commit: &str) -> Result<Tree, Unread> {
         self.storage.tree_at(project, paths, commit)
+    }
+
+    fn tree_at_within(
+        &self,
+        project: &Path,
+        paths: &[&Path],
+        commit: &str,
+        limit: usize,
+    ) -> Result<Tree, Unread> {
+        self.storage.tree_at_within(project, paths, commit, limit)
     }
 }
 
@@ -1488,6 +1536,16 @@ impl ReadText for DiskText {
     fn tree_at(&self, project: &Path, paths: &[&Path], commit: &str) -> Result<Tree, Unread> {
         git::tree_at(project, paths, commit)
     }
+
+    fn tree_at_within(
+        &self,
+        project: &Path,
+        paths: &[&Path],
+        commit: &str,
+        limit: usize,
+    ) -> Result<Tree, Unread> {
+        git::tree_at_within(project, paths, commit, limit)
+    }
 }
 
 /// The name of the lock file a [`WorkingTree`] keeps in its root.
@@ -1731,6 +1789,16 @@ impl ReadText for WorkingTree {
 
     fn tree_at(&self, project: &Path, paths: &[&Path], commit: &str) -> Result<Tree, Unread> {
         git::tree_at(project, paths, commit)
+    }
+
+    fn tree_at_within(
+        &self,
+        project: &Path,
+        paths: &[&Path],
+        commit: &str,
+        limit: usize,
+    ) -> Result<Tree, Unread> {
+        git::tree_at_within(project, paths, commit, limit)
     }
 }
 
@@ -3042,6 +3110,7 @@ impl ReadText for InMemory {
                     files: committed.head,
                     links: committed.links,
                     submodules: committed.submodules,
+                    too_long: BTreeSet::new(),
                 });
             }
             if let Some(parent) =
@@ -3051,6 +3120,7 @@ impl ReadText for InMemory {
                     files: parent.files,
                     links: parent.links,
                     submodules: parent.submodules,
+                    too_long: BTreeSet::new(),
                 });
             }
         }

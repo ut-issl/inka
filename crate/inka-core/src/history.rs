@@ -1713,7 +1713,10 @@ fn versions_of(
     issuers: &Issuers,
 ) -> Vec<(PathBuf, What)> {
     let parents: Vec<State> = committed.parents.iter().map(State::of_parent).collect();
-    let tree = |paths: &[&Path]| reader.tree_at(project_dir, paths, &committed.full_id);
+    let tree = |paths: &[&Path], limit: Option<usize>| match limit {
+        Some(limit) => reader.tree_at_within(project_dir, paths, &committed.full_id, limit),
+        None => reader.tree_at(project_dir, paths, &committed.full_id),
+    };
     versions_held(project_dir, State::of(committed), &parents, issuers, &tree)
 }
 
@@ -1779,8 +1782,9 @@ fn versions_held(
 
 /// A reading of more of the commit of a step than every step is read for:
 /// what it holds at the paths given, paths inside the project
-/// ([`ReadText::tree_at`]).
-type ReadTree<'a> = dyn Fn(&[&Path]) -> Result<Tree, Unread> + 'a;
+/// ([`ReadText::tree_at`]), and, with a limit, with the content of no file
+/// longer than it read ([`ReadText::tree_at_within`]).
+type ReadTree<'a> = dyn Fn(&[&Path], Option<usize>) -> Result<Tree, Unread> + 'a;
 
 /// The part `current` of a policy, as a record names it.
 const CURRENT: &str = "current";
@@ -1948,7 +1952,7 @@ fn evaluated_of(
         paths.push(inside);
     }
     let asked: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
-    let read = tree(&asked).map_err(|reason| {
+    let read = tree(&asked, None).map_err(|reason| {
         format!(
             "its argument, its values or its evidence cannot be read from the history: {reason}"
         )
@@ -1973,10 +1977,20 @@ fn evaluated_of(
     let mut read = read;
     if !images.is_empty() {
         let asked: Vec<&Path> = images.iter().map(PathBuf::as_path).collect();
-        let more = tree(&asked).map_err(|reason| {
+        // No more of an image is read than a figure may hold: a commit may
+        // name any file of the repository as one.
+        let limit = crate::items::MAX_IMAGE_BYTES;
+        let more = tree(&asked, Some(limit)).map_err(|reason| {
             format!("the images of its figures cannot be read from the history: {reason}")
         })?;
         read.files.extend(more.files);
+        // A file that is longer was not read. The loader is handed one byte
+        // more than an image may have in its place, and no byte of the
+        // file: it says that the file is too large, as it does of the file
+        // on the disk, and looks at nothing else of it.
+        for path in more.too_long {
+            read.files.insert(path, vec![0; limit + 1]);
+        }
         read.links.extend(more.links);
         read.submodules.extend(more.submodules);
     }
