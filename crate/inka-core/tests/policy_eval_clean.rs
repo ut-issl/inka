@@ -1014,19 +1014,7 @@ impl inka_core::storage::ReadText for Noting<'_> {
         limit: usize,
     ) -> Result<inka_core::storage::Tree, inka_core::storage::Unread> {
         (self.within.borrow_mut()).extend(paths.iter().map(|path| (path.to_path_buf(), limit)));
-        // The storage in memory reads the commit whole and sets the long
-        // files apart: what a repository does without reading them is
-        // tested with the reader of git.
-        let mut tree = self.inner.tree_at(project, paths, commit)?;
-        let long: Vec<PathBuf> = (tree.files.iter())
-            .filter(|(_, content)| content.len() > limit)
-            .map(|(path, _)| path.clone())
-            .collect();
-        for path in long {
-            tree.files.remove(&path);
-            tree.too_long.insert(path);
-        }
-        Ok(tree)
+        self.inner.tree_at_within(project, paths, commit, limit)
     }
 }
 
@@ -1101,6 +1089,92 @@ fn a_commit_whose_figure_is_too_large_is_not_checked_and_its_image_is_read_withi
         [(PathBuf::from("figures/cell.png"), limit)]
     );
     assert_eq!(*reader.whole.borrow(), [PathBuf::from("argument")]);
+}
+
+#[test]
+fn a_commit_whose_figure_names_a_directory_is_not_checked_and_nothing_under_it_is_given() {
+    // Arrange: in the commit that adds the acceptance, the path the figure
+    // names is a directory, with a small file and one larger than an image
+    // may be under it.
+    let project = founded();
+    let first = project.policy_version();
+    let limit = inka_core::items::MAX_IMAGE_BYTES;
+    fs::create_dir(project.dir.path().join("figures")).expect("the directory creates");
+    let image = project.dir.path().join("figures/cell.png");
+    fs::write(&image, b"\x89PNG\r\n\x1a\n").expect("the image writes");
+    let argument = ARGUMENT.replace("    the cell\n", "    the cell of {@cell_figure}\n")
+        + "\nfigure cell_figure {\n    ```\n    The cell.\n    ```\n    name: \"Figure 1\"\n    \
+           file: \"figures/cell.png\"\n}\n";
+    fs::write(project.dir.path().join("argument/a.inka"), &argument).expect("the argument writes");
+    let base = Snapshot::of(&commit(&project));
+    write(&project, &advanced(FIRST));
+    accept_current_by_hand(&project, "carol", first);
+    let added = Snapshot::of(&commit(&project))
+        .and_without(&image)
+        .and_with(&image.join("small.png"), "small")
+        .and_with(&image.join("deeper/large.png"), &"0".repeat(limit + 1));
+    let storage = InMemory::new();
+    for (path, content) in &added.files {
+        storage.put(path.clone(), content.clone());
+    }
+    storage.set_history(Ok(Committed {
+        id: "ccccccc".to_owned(),
+        full_id: String::new(),
+        head: added.files.clone(),
+        links: added.links.clone(),
+        submodules: BTreeSet::new(),
+        parents: vec![parent("bbbbbbb", &base)],
+    }));
+    let reader = Noting {
+        inner: &storage,
+        whole: std::cell::RefCell::default(),
+        within: std::cell::RefCell::default(),
+    };
+
+    // Act
+    let found: Vec<(String, bool)> = check(project.dir.path(), &reader, Issuers::shipped())
+        .expect("the history is read")
+        .iter()
+        .map(|missing| {
+            (
+                said(&project, &missing.to_string()),
+                missing.what.is_not_checked(),
+            )
+        })
+        .collect();
+    let read = inka_core::storage::ReadText::tree_at_within(
+        &storage,
+        project.dir.path(),
+        &[Path::new("figures/cell.png")],
+        "ccccccc",
+        limit,
+    )
+    .expect("the commit is read");
+
+    // Assert: the step is not checked, for a figure whose file is a
+    // directory, as the project on the disk is refused for it.
+    assert_eq!(
+        found,
+        [(
+            "records/carol.jsonl: line 1, which HEAD adds, is an acceptance of the part \
+             `current` of the policy under a version whose rule asks for a clean evaluation \
+             (`eval-clean`), and HEAD cannot be evaluated (what it holds does not load as a \
+             project: the file of the figure cannot be read: `figures/cell.png`: Is a \
+             directory), so the acceptance was not checked against the history"
+                .to_owned(),
+            true
+        )]
+    );
+    // The path was asked for as one file within the limit, and what the
+    // reading gives of it is that it is a directory: no file under it, and
+    // none named as too long.
+    assert_eq!(
+        *reader.within.borrow(),
+        [(PathBuf::from("figures/cell.png"), limit)]
+    );
+    assert_eq!(*reader.whole.borrow(), [PathBuf::from("argument")]);
+    assert_eq!(read.directories.iter().collect::<Vec<_>>(), [&image]);
+    assert!(read.files.is_empty() && read.too_long.is_empty());
 }
 
 #[test]

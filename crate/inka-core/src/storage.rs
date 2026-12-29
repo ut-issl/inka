@@ -262,17 +262,27 @@ pub trait ReadText {
         Err(Unread::NotKept)
     }
 
-    /// [`ReadText::tree_at`], with the content of no file longer than
-    /// `limit` bytes read: such a file is named in [`Tree::too_long`] and
-    /// is not among [`Tree::files`]. A caller that takes files of at most
-    /// `limit` bytes — the image of a figure — reads a commit so, and a
-    /// commit that holds a huge file is told to hold one without the file
-    /// being held in memory.
+    /// What the commit `commit` holds at each of `paths` in `project`, each
+    /// path taken as one file, with the content of no file longer than
+    /// `limit` bytes read. A caller that takes single files of at most
+    /// `limit` bytes — the image of a figure — reads a commit so: a commit
+    /// that holds a huge file, or a directory, at such a path is told to,
+    /// without the file or anything under the directory being held in
+    /// memory.
     ///
-    /// The default reads the commit whole and sets the long files apart,
-    /// which is right for a storage that holds its history in memory; one
-    /// that reads a repository asks for the size of a file before its
-    /// content.
+    /// - A file within the limit is among [`Tree::files`], as
+    ///   [`ReadText::tree_at`] gives it.
+    /// - A longer one is named in [`Tree::too_long`], and is not among the
+    ///   files.
+    /// - A path the commit holds as a directory is named in
+    ///   [`Tree::directories`], and nothing under it is given or read.
+    /// - A path the commit holds nothing at is in none of them.
+    ///
+    /// The default reads the commit as [`ReadText::tree_at`] does and sets
+    /// apart what is long or under a directory, which is right for a
+    /// storage that holds its history in memory; one that reads a
+    /// repository asks what is at each path, and for the size of a file,
+    /// before any content.
     ///
     /// # Errors
     ///
@@ -285,6 +295,25 @@ pub trait ReadText {
         limit: usize,
     ) -> Result<Tree, Unread> {
         let mut tree = self.tree_at(project, paths, commit)?;
+        let asked: BTreeSet<PathBuf> = paths.iter().map(|path| project.join(path)).collect();
+        // What lies under a path that was asked for makes it a directory.
+        let under = |held: &Path| {
+            asked
+                .iter()
+                .find(|path| held != *path && held.starts_with(path))
+        };
+        let mut directories: BTreeSet<PathBuf> = BTreeSet::new();
+        directories.extend(tree.files.keys().filter_map(|path| under(path)).cloned());
+        directories.extend(tree.links.iter().filter_map(|path| under(path)).cloned());
+        directories.extend(
+            tree.submodules
+                .iter()
+                .filter_map(|path| under(path))
+                .cloned(),
+        );
+        tree.files.retain(|path, _| asked.contains(path));
+        tree.links.retain(|path| asked.contains(path));
+        tree.submodules.retain(|path| asked.contains(path));
         let long: Vec<PathBuf> = (tree.files.iter())
             .filter(|(_, content)| content.len() > limit)
             .map(|(path, _)| path.clone())
@@ -293,6 +322,7 @@ pub trait ReadText {
             tree.files.remove(&path);
             tree.too_long.insert(path);
         }
+        tree.directories = directories;
         Ok(tree)
     }
 }
@@ -313,6 +343,11 @@ pub struct Tree {
     /// limit the commit was read within ([`ReadText::tree_at_within`]);
     /// empty for a commit read without one.
     pub too_long: BTreeSet<PathBuf>,
+    /// The paths asked for as single files that the commit holds as
+    /// directories, of which nothing was read
+    /// ([`ReadText::tree_at_within`]); empty for a commit read without a
+    /// limit, where a directory is given as the files under it.
+    pub directories: BTreeSet<PathBuf>,
 }
 
 /// One line of a file as `HEAD` holds it, with the commit that added it
@@ -2940,11 +2975,22 @@ impl InMemory {
 }
 
 impl ReadText for Files {
+    /// The file at `path`. A path that files lie under is a directory, and
+    /// is refused as the disk refuses one.
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        self.0
-            .get(path)
-            .cloned()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such file"))
+        if let Some(content) = self.0.get(path) {
+            return Ok(content.clone());
+        }
+        let from = (std::ops::Bound::Included(path), std::ops::Bound::Unbounded);
+        let directory = (self.0.range::<Path, _>(from))
+            .next()
+            .is_some_and(|(held, _)| held.starts_with(path));
+        Err(if directory {
+            // The words `read_regular` refuses a directory with.
+            io::Error::new(io::ErrorKind::IsADirectory, "Is a directory")
+        } else {
+            io::Error::new(io::ErrorKind::NotFound, "no such file")
+        })
     }
 
     fn list(&self, dir: &Path) -> io::Result<Vec<Entry>> {
@@ -3111,6 +3157,7 @@ impl ReadText for InMemory {
                     links: committed.links,
                     submodules: committed.submodules,
                     too_long: BTreeSet::new(),
+                    directories: BTreeSet::new(),
                 });
             }
             if let Some(parent) =
@@ -3121,6 +3168,7 @@ impl ReadText for InMemory {
                     links: parent.links,
                     submodules: parent.submodules,
                     too_long: BTreeSet::new(),
+                    directories: BTreeSet::new(),
                 });
             }
         }
