@@ -405,6 +405,7 @@ export function Steps({
           onWrite={(written) => raise(written, from)}
           onCancel={() => setWriting(null)}
           resolve={(text) => previewText(reviewer, snapshot, text, node.namespace)}
+          reading={snapshot}
           {...(node.view_hash === null
             ? {
                 // The node takes no record as the project reads now: the
