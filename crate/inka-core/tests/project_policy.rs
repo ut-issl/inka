@@ -196,6 +196,44 @@ fn check_says_that_a_stored_view_without_tags_is_not_a_stored_view() {
 }
 
 #[test]
+fn check_says_that_a_stored_view_without_the_keys_of_the_items_is_not_a_stored_view() {
+    for key in ["items", "references"] {
+        // Arrange: a stored view, and the same view without the key, under
+        // the name of a hash.
+        let mut project = project_with(&[root_with("leaf"), fiat("leaf", "the leaf")], None);
+        let written = project.accept("alice", "leaf");
+        let views = project.store().join(inka_core::records::VIEWS_DIR);
+        let stored = inka_core::records::load_view(&project.store(), written.view_hash())
+            .expect("the view reads")
+            .expect("the view is stored");
+        let mut without = serde_json::to_value(&stored).expect("the view serializes");
+        without
+            .as_object_mut()
+            .expect("an object")
+            .remove(key)
+            .expect("a stored view has the key");
+        let name = format!("{}.json", "5".repeat(64));
+        fs::write(views.join(&name), without.to_string()).expect("the view writes");
+
+        // Act
+        let found = inka_core::records::check(project.dir.path());
+
+        // Assert: that file alone.
+        let messages: Vec<&str> = (found.errors.iter())
+            .map(|error| error.message.as_str())
+            .collect();
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(messages[0].contains(&name), "{messages:?}");
+        assert!(
+            messages[0].contains(&format!(
+                "is not a stored local view: missing field `{key}`"
+            )),
+            "{messages:?}"
+        );
+    }
+}
+
+#[test]
 fn the_errors_of_the_phases_of_a_policy_are_shown_in_the_policy() {
     // Arrange: `current` names no phase, and `test` is listed twice.
     let policy = "phases { design, test, test }\ncurrent flight\n";

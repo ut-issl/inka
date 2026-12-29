@@ -1,0 +1,21 @@
+# The description of `fiat-same-name-first.toml`, with its two references
+# naming the two terms the other way round: the first names the term of the
+# spare and the second the term of the flight unit. The description is the
+# same text, the table holds the same two entries in the other order, and
+# the hash is another one.
+kind = "fiat"
+description = "the wheel and the wheel are of one build standard"
+normalized = "the wheel and the wheel are of one build standard"
+tags = []
+references = [0, 1]
+view_hash = "sha256:bdd67dfce7a891328652ca00ffca043ad5ebc4cb39f735082e298b955281d250"
+
+[[items]]
+kind = "term"
+name = "the wheel"
+body = "The reaction wheel kept as a spare."
+
+[[items]]
+kind = "term"
+name = "the wheel"
+body = "The reaction wheel of the flight unit."

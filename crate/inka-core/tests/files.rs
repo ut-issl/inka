@@ -1814,3 +1814,185 @@ fn the_check_of_one_step_holds_when_the_tip_keeps_what_its_parent_holds() {
     // Assert
     assert!(missing.is_empty(), "{missing:?}");
 }
+
+// --- Figures ---------------------------------------------------------------
+
+const FIGURE_SVG: &str =
+    "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"1\" height=\"1\"/></svg>";
+
+/// A project whose `leaf` refers to a figure and, through it, to a term of
+/// the namespace `aocs`.
+fn project_with_a_figure() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let put = |path: &str, content: &str| {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("the directory is made");
+        fs::write(path, content).expect("the file is written");
+    };
+    put(
+        "inka.toml",
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n",
+    );
+    put(
+        "argument/a.inka",
+        "objective root {\n```\nThe claim\n```\nsupporters: leaf\n}\n\n\
+         fiat leaf {\n```\nAs in {@layout}\n```\n}\n\n\
+         figure layout {\n```\nOf each {@aocs::rw}.\n```\nname: \"Figure 1\"\n\
+         file: \"figures/../figures/layout.svg\"\n}\n\n\
+         figure gone {\n```\nNot there.\n```\nname: \"Figure 2\"\nfile: \"figures/gone.png\"\n}\n\n\
+         figure outside {\n```\nOutside.\n```\nname: \"Figure 3\"\nfile: \"../out.png\"\n}\n",
+    );
+    put(
+        "argument/aocs/terms.inka",
+        "term rw {\n```\nA flywheel.\n```\nname: \"reaction wheel\"\n}\n",
+    );
+    put("figures/layout.svg", FIGURE_SVG);
+    put("figures/unused.svg", FIGURE_SVG);
+    dir
+}
+
+#[test]
+fn the_image_files_of_the_figures_are_named_from_the_argument_files() {
+    // Arrange
+    let dir = project_with_a_figure();
+
+    // Act: whether a file is there is not looked at; a path that leads
+    // outside the project is left out.
+    let named = files::figure_files(&files_of(dir.path()));
+
+    // Assert
+    assert_eq!(named, ["figures/gone.png", "figures/layout.svg"]);
+}
+
+#[test]
+fn the_snapshot_hands_over_the_image_of_every_figure_and_no_other_image() {
+    // Arrange
+    let dir = project_with_a_figure();
+
+    // Act
+    let snapshot =
+        files::snapshot(&WorkingTree::new(dir.path()), dir.path()).expect("the project reads");
+
+    // Assert: the image that is there, under the name it resolves to.
+    let paths: Vec<&str> = snapshot.keys().map(String::as_str).collect();
+    assert_eq!(
+        paths,
+        [
+            "argument/a.inka",
+            "argument/aocs/terms.inka",
+            "figures/layout.svg",
+            "inka.toml",
+        ]
+    );
+    assert_eq!(snapshot["figures/layout.svg"], FIGURE_SVG.as_bytes());
+}
+
+#[test]
+fn a_project_with_a_figure_is_presented_from_its_snapshot_as_on_the_disk() {
+    // Arrange: the figures whose files are not there are taken out, so
+    // that the project loads.
+    let dir = project_with_a_figure();
+    let path = dir.path().join("argument/a.inka");
+    let text = fs::read_to_string(&path).expect("the argument reads");
+    let cut = text.find("figure gone").expect("the figure is there");
+    fs::write(&path, &text[..cut]).expect("the argument is written");
+
+    // Act
+    let snapshot =
+        files::snapshot(&WorkingTree::new(dir.path()), dir.path()).expect("the project reads");
+    let of_files = files::page(&snapshot, None, Issuers::shipped(), &QueueChoice::default())
+        .expect("paths inside the project");
+    let on_disk = wire::page_chosen(
+        dir.path(),
+        None,
+        Issuers::shipped(),
+        &QueueChoice::default(),
+    );
+
+    // Assert: the same page, and on it the figure with the digest of its
+    // image and the term its caption reaches.
+    let page = json_of(&of_files);
+    assert_eq!(page, json_of(&on_disk));
+    assert_eq!(page["kind"], "argument", "{page}");
+    let leaf = page["nodes"]
+        .as_array()
+        .expect("the nodes")
+        .iter()
+        .find(|node| node["id"] == "leaf")
+        .expect("the node is on the page");
+    assert_eq!(leaf["local"]["description"], "As in Figure 1");
+    assert_eq!(leaf["local"]["references"], json!([0]));
+    let items = leaf["local"]["items"].as_array().expect("the items");
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert_eq!(items[0]["id"], "layout");
+    assert_eq!(items[0]["figure"]["path"], "figures/layout.svg");
+    assert_eq!(items[0]["figure"]["media_type"], "image/svg+xml");
+    assert_eq!(items[1]["id"], "aocs::rw");
+    assert_eq!(items[1]["figure"], Value::Null);
+}
+
+#[test]
+fn a_figure_whose_image_was_not_handed_over_is_said_to_be_missing() {
+    // Arrange
+    let dir = project_with_a_figure();
+
+    // Act: the snapshot leaves out the image that is not there.
+    let snapshot =
+        files::snapshot(&WorkingTree::new(dir.path()), dir.path()).expect("the project reads");
+    let page = json_of(
+        &files::page(&snapshot, None, Issuers::shipped(), &QueueChoice::default())
+            .expect("paths inside the project"),
+    );
+
+    // Assert
+    assert_eq!(page["kind"], "rejected", "{page}");
+    let messages: Vec<&str> = page["findings"]
+        .as_array()
+        .expect("the findings")
+        .iter()
+        .filter_map(|finding| finding["message"].as_str())
+        .collect();
+    assert!(
+        messages.contains(&"the file of the figure is missing: `figures/gone.png`"),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn a_preview_puts_in_the_display_names_of_the_items_as_the_block_would_read() {
+    // Arrange
+    let dir = project_with_a_figure();
+    let files = files_of(dir.path());
+    let preview = |text: &str, namespace: Option<&str>| {
+        let request = wire::PreviewRequest {
+            text: text.to_owned(),
+            namespace: namespace.map(str::to_owned),
+        };
+        let of_files = files::preview(&files, &request).expect("paths inside the project");
+        assert_eq!(of_files, wire::preview(dir.path(), &request));
+        serde_json::to_value(&of_files).expect("a preview is JSON")
+    };
+
+    // Act: at the root, and as a block of the namespace `aocs` reads it.
+    let at_the_root = preview("  see {@layout} and each {@aocs::rw}\n", None);
+    let in_aocs = preview("each {@rw} of {@::layout}", Some("aocs"));
+    let undefined = preview("a {@rw} of {$no_value} on {@root}", None);
+
+    // Assert
+    assert_eq!(
+        at_the_root,
+        json!({"outcome": "rendered", "text": "see Figure 1 and each reaction wheel"})
+    );
+    assert_eq!(
+        in_aocs,
+        json!({"outcome": "rendered", "text": "each reaction wheel of Figure 1"})
+    );
+    assert_eq!(
+        undefined,
+        json!({"outcome": "undefined", "messages": [
+            "undefined item `rw`",
+            "undefined variable `no_value`",
+            "`root` is a node, not an item: `{@id}` refers to a term, a figure or a table",
+        ]})
+    );
+}

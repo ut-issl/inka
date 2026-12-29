@@ -394,7 +394,7 @@ export function Steps({
           deadlines={snapshot.deadlines}
           onWrite={(written) => raise(written, from)}
           onCancel={() => setWriting(null)}
-          resolve={(text) => previewText(reviewer, snapshot, text)}
+          resolve={(text) => previewText(reviewer, snapshot, text, node.namespace)}
           {...(node.view_hash === null
             ? {
                 // The node takes no record as the project reads now: the

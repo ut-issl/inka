@@ -24,7 +24,9 @@
 //!   under [`certificate`], whose line is in `certificate`;
 //! - `<fixture>/page-chosen.json`: the page of `e2e` with the queue as
 //!   [`CHOICE`] arranges it, the choice being in `choice.json`;
-//! - `<fixture>/preview.json`: [`PREVIEW`] as a new block would read;
+//! - `<fixture>/preview.json`: the text of `preview.txt` ([`PREVIEW`]) as a
+//!   new block of the namespace in `preview-namespace` would read;
+//! - `<fixture>/figure-files.json`: the image files its figures name;
 //! - `<fixture>/decide-signed/…`: the decision of `accepted`, made by the
 //!   session under [`certificate`], whose records carry the key id and the
 //!   certificate and `-` for `sig`.
@@ -58,7 +60,8 @@
 //!
 //! Besides the fixtures of the repository, [`NEW_DEFEATER`] is written
 //! under `<out>/files/` and computed as the others: `holds` with a
-//! defeater no record registers, so that a start places a hold.
+//! defeater no record registers, so that a start places a hold. So is
+//! [`ITEMS`], a project whose nodes refer to a term, a figure and a table.
 //!
 //! The Wasm build is handed the same files and the same requests, and must
 //! answer the same bytes. Nothing is checked in: both sides are computed
@@ -89,6 +92,69 @@ const WITH_A_POLICY: &str = "web/e2e/fixtures/policy";
 /// The fixture made here: `holds` with a defeater no record registers,
 /// written under `<out>/files/` by this name.
 const NEW_DEFEATER: &str = "holds-new-defeater";
+
+/// The other fixture made here: a project whose nodes refer to a term, a
+/// figure and a table, written under `<out>/files/` by this name, so that
+/// the item table of a local view, the digest of an image and a decision on
+/// a node that reaches items are compared too.
+const ITEMS: &str = "items";
+
+/// The argument of [`ITEMS`].
+const ITEMS_ARGUMENT: &str = "\
+objective root {
+    ```
+    The satellite points
+    ```
+    supporters: wheels, budget_ok
+}
+
+fiat wheels {
+    ```
+    Each {@rw} is mounted as in {@aocs::layout}, and each {@rw} keeps its margin
+    ```
+}
+
+fiat budget_ok {
+    ```
+    The {@budget} closes
+    ```
+}
+
+// As the supplier names it.
+term rw #aocs {
+    ```
+    A flywheel, see {@aocs::layout}.
+    ```
+    name: \"reaction wheel\"
+}
+
+table budget {
+    ```
+    | wheel | margin |
+    | ----- | ------ |
+    | 1     | 30 %   |
+    ```
+    name: \"momentum budget\"
+}
+";
+
+/// The argument file of [`ITEMS`] in the namespace `aocs`.
+const ITEMS_FIGURE: &str = "\
+figure layout {
+    ```
+    The pyramid layout of the four wheels, sized by the {@::budget}.
+    ```
+    name: \"Figure 1\"
+    file: \"figures/layout.svg\"
+}
+";
+
+/// The image of the figure of [`ITEMS`].
+const ITEMS_IMAGE: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 4 4\"><path d=\"M0 4L2 0L4 4Z\"/></svg>\n";
+
+/// The text of `preview.json` of [`ITEMS`], written in the namespace
+/// `aocs`.
+const ITEMS_PREVIEW: &str = "The {@layout} leaves no room for a {@::rw} and a {@no_such_item}";
 
 /// The time every decision is recorded at.
 const TIMESTAMP: &str = "2026-12-15T09:00:00Z";
@@ -292,6 +358,33 @@ fn new_defeater(out: &Path) -> String {
     }
 }
 
+/// Writes [`ITEMS`] under `out`, and returns its path as [`new_defeater`]
+/// does.
+fn items(out: &Path) -> String {
+    let dir = out.join("files").join(ITEMS);
+    for (path, content) in [
+        (
+            "inka.toml",
+            "[project]\nname = \"items\"\n\n[values]\nfiles = []\n",
+        ),
+        ("argument/main.inka", ITEMS_ARGUMENT),
+        ("argument/aocs/figures.inka", ITEMS_FIGURE),
+        ("figures/layout.svg", ITEMS_IMAGE),
+    ] {
+        write(&dir.join(path), content.as_bytes());
+    }
+    let repository = fs::canonicalize(repository()).expect("the repository");
+    let dir = fs::canonicalize(&dir).expect("written");
+    match dir.strip_prefix(&repository) {
+        Ok(relative) => relative
+            .components()
+            .map(|part| part.as_os_str().to_str().expect("a UTF-8 name"))
+            .collect::<Vec<_>>()
+            .join("/"),
+        Err(_) => dir.to_str().expect("a UTF-8 path").to_owned(),
+    }
+}
+
 /// Writes the certificates under which a drafted record must not be
 /// completed: one by a key of no issuer, and one by the test issuer key that
 /// expired an hour before the decisions (2026-12-15T08:00:00Z).
@@ -398,16 +491,53 @@ fn line(record: &impl serde::Serialize) -> String {
     serde_json::to_string(record).expect("a record serializes")
 }
 
+/// Writes the preview of the fixture `name` and the image files its
+/// figures name, under `dir`.
+fn previews(files: &Files, name: &str, dir: &Path) {
+    // The project with items previews a text that refers to them, as
+    // a block of the namespace `aocs` reads it.
+    let (previewed, namespace) = if name == ITEMS {
+        (ITEMS_PREVIEW, Some("aocs".to_owned()))
+    } else {
+        (PREVIEW, None)
+    };
+    let preview = files::preview(
+        files,
+        &inka_core::wire::PreviewRequest {
+            text: previewed.to_owned(),
+            namespace: namespace.clone(),
+        },
+    )
+    .expect("paths inside the project");
+    write(
+        &dir.join("preview.json"),
+        serde_json::to_string(&preview)
+            .expect("a preview serializes")
+            .as_bytes(),
+    );
+    write(&dir.join("preview.txt"), previewed.as_bytes());
+    write(
+        &dir.join("preview-namespace"),
+        namespace.unwrap_or_default().as_bytes(),
+    );
+    write(
+        &dir.join("figure-files.json"),
+        serde_json::to_string(&files::figure_files(files))
+            .expect("a list serializes")
+            .as_bytes(),
+    );
+}
+
 fn main() {
     let out = PathBuf::from(std::env::args().nth(1).expect("the directory to write to"));
-    let made = new_defeater(&out);
+    let made = [new_defeater(&out), items(&out)];
     refused_certificates(&out);
     signed_records(&out);
     part_decision(&out);
     let fixtures = FIXTURES
         .iter()
         .map(|fixture| (*fixture).to_owned())
-        .chain([made]);
+        .chain(made);
     for fixture in fixtures {
         let files = files_of(&repository().join(&fixture));
         let name = Path::new(&fixture)
@@ -450,20 +580,7 @@ fn main() {
         }
         write(&dir.join("certificate"), certificate().as_bytes());
         write(&dir.join("choice.json"), CHOICE.as_bytes());
-        let preview = files::preview(
-            &files,
-            &inka_core::wire::PreviewRequest {
-                text: PREVIEW.to_owned(),
-            },
-        )
-        .expect("paths inside the project");
-        write(
-            &dir.join("preview.json"),
-            serde_json::to_string(&preview)
-                .expect("a preview serializes")
-                .as_bytes(),
-        );
-        write(&dir.join("preview.txt"), PREVIEW.as_bytes());
+        previews(&files, name, &dir);
         let page: Value = serde_json::from_slice(
             &fs::read(dir.join("page-e2e.json")).expect("the page was written"),
         )

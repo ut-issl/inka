@@ -85,6 +85,16 @@ pub struct Image {
     pub bytes: Arc<[u8]>,
 }
 
+impl Image {
+    /// The SHA-256 of the bytes of the file: what the view hash of a node
+    /// that reaches the figure holds of the image.
+    #[must_use]
+    pub fn digest(&self) -> [u8; 32] {
+        use sha2::Digest as _;
+        sha2::Sha256::digest(&self.bytes).into()
+    }
+}
+
 /// Reads the image a figure of the project at `project_dir` names as
 /// `written`, a path relative to the project root.
 ///
@@ -164,6 +174,21 @@ pub(super) fn load(
         kind,
         bytes: bytes.into(),
     })
+}
+
+/// The path of the file a figure names as `written`, from the project root:
+/// with `/` between its names and without `.` or `..`. For a path that
+/// [`load`] took; empty for one it refuses as outside the project.
+#[must_use]
+pub fn project_path(written: &str) -> String {
+    inside(Path::new(written))
+        .map(|path| {
+            path.components()
+                .map(|name| name.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/")
+        })
+        .unwrap_or_default()
 }
 
 /// `written` with its `.` and `..` resolved by name, when it is a relative

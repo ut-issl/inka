@@ -160,6 +160,8 @@ export function snapshot(specs: readonly Spec[]): Snapshot {
                 : null,
             }
           : null,
+        items: [],
+        references: [],
       },
     }
   })

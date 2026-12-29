@@ -274,6 +274,7 @@ mod tests {
                             "pending the mass test".to_owned(),
                         )]),
                     },
+                    references: Vec::new(),
                 },
                 ViewNode {
                     id: "verified".to_owned(),
@@ -291,6 +292,7 @@ mod tests {
                     defeaters: Vec::new(),
                     side: None,
                     comments: NodeComments::default(),
+                    references: Vec::new(),
                 },
                 ViewNode {
                     id: "assumed".to_owned(),
@@ -308,6 +310,7 @@ mod tests {
                     defeaters: Vec::new(),
                     side: None,
                     comments: NodeComments::default(),
+                    references: Vec::new(),
                 },
             ],
             edges: vec![
@@ -324,6 +327,7 @@ mod tests {
             ],
             roots: vec!["root".to_owned()],
             declared_at: std::collections::BTreeMap::new(),
+            items: Vec::new(),
         }
     }
 

@@ -53,6 +53,8 @@ function stored(description: string): StoredView {
     defeaters: [],
     interface_hash: null,
     tags: [],
+    items: [],
+    references: [],
   }
 }
 
@@ -1463,6 +1465,14 @@ describe('the review of a project', () => {
       supporters: { removed: [{ description: 'old', comment: null }], added: [] },
       defeaters: { removed: [], added: [{ kind: 'fiat', id: 'extra', description: 'more', comment: 'why' }] },
       interface_hash: null,
+      items: {
+        before: [{ kind: 'term', name: 'wheel', body: 'as it was', comment: null, image_hash: null, references: [] }],
+        before_references: [0],
+        now: [{ kind: 'term', name: 'wheel', body: 'as it is', comment: null, image_hash: null, references: [] }],
+        now_references: [0],
+        removed: [{ kind: 'term', name: 'wheel', body: 'as it was', comment: null, image_hash: null, references: [] }],
+        added: [{ kind: 'term', name: 'wheel', body: 'as it is', comment: null, image_hash: null, references: [] }],
+      },
     }
     renderAt('/review/leaf', page)
 
@@ -1472,6 +1482,7 @@ describe('the review of a project', () => {
     expect(changed).toHaveTextContent('too long to compare line by line: 3 lines before, 4 now')
     expect(changed).toHaveTextContent('- "old"')
     expect(changed).toHaveTextContent('+ fiat:extra "more" (comment: why)')
+    expect(changed).toHaveTextContent('items:- term "wheel"+ term "wheel"')
     const view = screen.getByRole('article')
     expect(view.compareDocumentPosition(changed) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
@@ -1495,6 +1506,14 @@ describe('the review of a project', () => {
       supporters: { removed: [{ description: payload, comment: payload }], added: [] },
       defeaters: { removed: [], added: [] },
       interface_hash: null,
+      items: {
+        before: [],
+        before_references: [],
+        now: [],
+        now_references: [],
+        removed: [{ kind: 'term', name: payload, body: payload, comment: null, image_hash: null, references: [] }],
+        added: [{ kind: 'term', name: payload, body: payload, comment: null, image_hash: null, references: [] }],
+      },
     }
     renderAt('/review/leaf', page, false)
 

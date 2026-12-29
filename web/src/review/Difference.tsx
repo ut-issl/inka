@@ -12,6 +12,7 @@
 import type { ReactNode } from 'react'
 
 import type { Deadline } from '../generated/Deadline'
+import type { ItemsChange } from '../generated/ItemsChange'
 import type { LineDifference } from '../generated/LineDifference'
 import type { ListChange } from '../generated/ListChange'
 import type { ViewDifference } from '../generated/ViewDifference'
@@ -45,7 +46,37 @@ export function Difference({ changed }: { changed: ViewDifference }) {
           </p>
         </Item>
       ) : null}
+      {changed.items ? <Items changed={changed.items} /> : null}
     </section>
+  )
+}
+
+/**
+ * The items the node reaches that are gone and those that are new or read
+ * differently, each by its kind and its display name; when none is either,
+ * the places of the references changed. How an item reads now is in the
+ * local view.
+ */
+function Items({ changed }: { changed: ItemsChange }) {
+  return (
+    <Item label="items:">
+      {changed.removed.length === 0 && changed.added.length === 0 ? (
+        <p>the references to them changed</p>
+      ) : (
+        <ul className="difference__entries">
+          {changed.removed.map((item, index) => (
+            <li key={`removed-${index}`} className="difference__line--removed">
+              {`- ${item.kind} "${neutralize(item.name)}"`}
+            </li>
+          ))}
+          {changed.added.map((item, index) => (
+            <li key={`added-${index}`} className="difference__line--added">
+              {`+ ${item.kind} "${neutralize(item.name)}"`}
+            </li>
+          ))}
+        </ul>
+      )}
+    </Item>
   )
 }
 

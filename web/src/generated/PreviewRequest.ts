@@ -6,6 +6,12 @@
  */
 export type PreviewRequest = {
 /**
- * The text as typed, `{$name}` and all.
+ * The text as typed, `{$name}`, `{@id}` and all.
  */
-text: string, };
+text: string,
+/**
+ * The namespace the new block is written in — that of the node it is
+ * written on (`power::eps`), which an `{@id}` without `::` is read in.
+ * Left out, it is the root.
+ */
+namespace?: string, };

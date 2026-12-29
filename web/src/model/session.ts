@@ -68,9 +68,15 @@ export async function recordAboutHold(
 
 /**
  * How `written`, the text of a defeater being written, would read as a block
- * of the project: its values put in by the core. Never throws: what could
+ * of `namespace`, that of the node it is written on: its values and the
+ * display names of its items put in by the core. Never throws: what could
  * not be computed is a `failed` preview.
  */
-export async function previewText(_reviewer: ReviewerSession, shown: Snapshot, written: string): Promise<Preview> {
-  return preview(written, shown)
+export async function previewText(
+  _reviewer: ReviewerSession,
+  shown: Snapshot,
+  written: string,
+  namespace: string,
+): Promise<Preview> {
+  return preview(written, shown, namespace)
 }

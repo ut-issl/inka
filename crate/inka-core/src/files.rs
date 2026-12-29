@@ -399,6 +399,8 @@ fn written_since(
 /// - every `*.inka` under `argument/`;
 /// - the values files and the evidence files the manifest names, when they
 ///   are inside the project;
+/// - the image of every figure the argument files define
+///   ([`figure_files`]), which the core checks and hashes;
 /// - every `*.jsonl` directly in the store of records and every `*.json` in
 ///   its `views/`;
 /// - in a project, every `*.inkapolicy` directly in the
@@ -455,6 +457,18 @@ pub fn snapshot(reader: &dyn ReadText, project_dir: &Path) -> Result<Files, Snap
         )
     };
     walk(&project_dir.join("argument"), "inka", true, &mut files)?;
+    // The images of the figures: the core reads each to check it and to
+    // hash the nodes that reach it. One that is not there is left out, and
+    // the page says so, as it does of the project on the disk.
+    for image in figure_files(&files) {
+        take(
+            reader,
+            &bounds,
+            project_dir,
+            &project_dir.join(&image),
+            &mut files,
+        )?;
+    }
     let store = crate::records::store_dir(project_dir);
     walk(&store, "jsonl", false, &mut files)?;
     walk(
@@ -481,6 +495,45 @@ pub fn snapshot(reader: &dyn ReadText, project_dir: &Path) -> Result<Files, Snap
         }
     }
     Ok(files)
+}
+
+/// The image files the figures of the project made of `files` name, by
+/// their path relative to the project, written with `/`, sorted, each once:
+/// the `file:` of every `figure` of every `*.inka` under `argument/`,
+/// resolved by name. A page that reads a project file by file fetches them
+/// once it has the argument files ([`wanted`] tells those from a listing),
+/// so that the core can check each image and hash the nodes that reach it.
+///
+/// A path that leads outside the project is left out, and so are the
+/// figures of an argument file that is not UTF-8 or does not lex: loading
+/// the project says what is wrong with them. Whether a file is there is not
+/// looked at.
+#[must_use]
+pub fn figure_files(files: &Files) -> Vec<String> {
+    let mut source_map = crate::source::SourceMap::new();
+    let mut paths = std::collections::BTreeSet::new();
+    for (path, bytes) in files {
+        let argument = path.starts_with("argument/")
+            && Path::new(path)
+                .extension()
+                .is_some_and(|extension| extension == "inka");
+        let Some(text) = argument.then(|| std::str::from_utf8(bytes).ok()).flatten() else {
+            continue;
+        };
+        let file_id = source_map.add_file(PathBuf::from(path), String::new());
+        let Ok(tokens) = crate::lexer::Lexer::new(file_id, text).lex() else {
+            continue;
+        };
+        for item in crate::parser::parse(file_id, &tokens).items {
+            if let crate::ast::ItemKind::Figure(file) = &item.kind {
+                let image = crate::items::project_path(&file.path.value);
+                if !image.is_empty() {
+                    paths.insert(image);
+                }
+            }
+        }
+    }
+    paths.into_iter().collect()
 }
 
 /// The manifest `bytes` is, when it reads.

@@ -194,6 +194,18 @@ export async function readBranch(
     )
     for (const [path, bytes] of read) files.set(path, bytes)
   }
+  // The images of the figures, which the argument files name: the core
+  // checks each and hashes the nodes that reach it. One the tree does not
+  // have is left out, and the page says that it is missing.
+  const images = core.figureFiles(files).filter((path) => byPath.has(path) && !files.has(path))
+  for (let start = 0; start < images.length; start += AT_ONCE) {
+    signal?.throwIfAborted()
+    const batch = images.slice(start, start + AT_ONCE)
+    const read = await Promise.all(
+      batch.map(async (path) => [path, await api.blob(byPath.get(path)!.sha)] as const),
+    )
+    for (const [path, bytes] of read) files.set(path, bytes)
+  }
   const { branch } = located
   const project = projectId(branch)
   return { project, files, state: tip.commit, branch, tip }

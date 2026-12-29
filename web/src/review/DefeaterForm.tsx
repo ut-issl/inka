@@ -2,10 +2,11 @@
  * The form a defeater is written in from a review: Raise defeater, Answer
  * defeater and Turn into defeater, as `inka review` asks for one — the id of
  * the new block, its text, and the phase of its `until:` — with a preview of
- * the text as the local view will render it. A text with `{$` in it may name
- * values: the core puts them in, as it will in the block, and says of a name
- * the project does not define what `inka check` says; any other text is
- * previewed here as it is.
+ * the text as the local view will render it. A text with `{$` or `{@` in it
+ * may name values or refer to items: the core puts in the values and the
+ * display names, as it will in the block, and says of a name the project does
+ * not define what `inka check` says; any other text is previewed here as it
+ * is.
  *
  * The block is a `fiat`; nothing else about it is asked. The phases offered
  * are the ones the page carries: from the current one on, whose names an
@@ -64,10 +65,10 @@ export function DefeaterForm({
   const named = id.trim()
   const text = description.trim()
 
-  // A text that may name values is read by the core once typing rests; until
-  // the first answer it is previewed as it is, and then as the last answer
-  // has it.
-  const mayNameValues = resolve !== undefined && text.includes('{$')
+  // A text that may name values or refer to items is read by the core once
+  // typing rests; until the first answer it is previewed as it is, and then
+  // as the last answer has it.
+  const mayNameValues = resolve !== undefined && (text.includes('{$') || text.includes('{@'))
   const [read, setRead] = useState<Preview | null>(null)
   const resolveNow = useRef(resolve)
   resolveNow.current = resolve

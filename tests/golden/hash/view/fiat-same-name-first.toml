@@ -1,0 +1,22 @@
+# Two terms with the same display name, so the description reads the same
+# whichever of them a reference names. Here the first reference names the
+# term of the flight unit and the second the term of the spare. The vector
+# `fiat-same-name-swapped.toml` has the two the other way round, with the
+# same description, and another hash: which item stands at which place is
+# part of the hash.
+kind = "fiat"
+description = "the wheel and the wheel are of one build standard"
+normalized = "the wheel and the wheel are of one build standard"
+tags = []
+references = [0, 1]
+view_hash = "sha256:8257b46e87a4ff31edffc812340af21a6dfa48573837cd4c621ef9c917bc78f8"
+
+[[items]]
+kind = "term"
+name = "the wheel"
+body = "The reaction wheel of the flight unit."
+
+[[items]]
+kind = "term"
+name = "the wheel"
+body = "The reaction wheel kept as a spare."

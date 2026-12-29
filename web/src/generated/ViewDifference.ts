@@ -2,6 +2,7 @@
 import type { CommentChange } from "./CommentChange";
 import type { DeadlineChange } from "./DeadlineChange";
 import type { HashChange } from "./HashChange";
+import type { ItemsChange } from "./ItemsChange";
 import type { ListChange } from "./ListChange";
 import type { TextChange } from "./TextChange";
 
@@ -36,4 +37,9 @@ defeaters: ListChange,
 /**
  * A bind's evidence interface hash.
  */
-interface_hash: HashChange | null, };
+interface_hash: HashChange | null,
+/**
+ * The items the node reaches and the places its description refers to
+ * them at.
+ */
+items: ItemsChange | null, };

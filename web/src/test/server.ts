@@ -174,12 +174,17 @@ export async function convertNames(
   }
 }
 
-export async function previewText(reviewer: ReviewerSession, _shown: Snapshot, written: string): Promise<Preview> {
+export async function previewText(
+  reviewer: ReviewerSession,
+  _shown: Snapshot,
+  written: string,
+  namespace: string,
+): Promise<Preview> {
   try {
     const response = await fetch(PREVIEW_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Inka-Session': reviewer.token },
-      body: JSON.stringify({ text: written }),
+      body: JSON.stringify(namespace === '' ? { text: written } : { text: written, namespace }),
     })
     return (await response.json()) as Preview
   } catch (error) {

@@ -19,12 +19,12 @@ mod svg;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
-use crate::ast::{Block, Item, ItemKind, namespace_of, qualified};
+use crate::ast::{Block, Description, Item, ItemKind, namespace_of, qualified};
 use crate::interpolate::{Named, RenderedDescription, interpolate_with_items};
 use crate::source::{Error, Span, Warning};
 use crate::storage::ReadText;
 
-pub use image::{Image, ImageType, MAX_IMAGE_BYTES};
+pub use image::{Image, ImageType, MAX_IMAGE_BYTES, project_path};
 
 /// The items of a project by their full id, and the walk that finds the
 /// items a description reaches.
@@ -65,23 +65,42 @@ impl<'p> Items<'p> {
         &self,
         description: &'p RenderedDescription,
     ) -> Vec<&'p Item<RenderedDescription>> {
-        let mut met: HashSet<&str> = HashSet::new();
-        let mut order = Vec::new();
-        let mut walk = vec![description.references().iter()];
-        while let Some(references) = walk.last_mut() {
-            let Some(id) = references.next() else {
-                walk.pop();
-                continue;
-            };
-            if let Some(item) = self.get(id)
-                && met.insert(item.id.value.as_str())
-            {
-                order.push(item);
-                walk.push(item.body.references().iter());
-            }
-        }
-        order
+        walk(description.references(), |id| {
+            self.get(id).map(|item| (item, item.body.references()))
+        })
     }
+}
+
+/// The walk that numbers the items a description reaches: from `references`,
+/// the ids its text refers to in order, each item followed, depth first, by
+/// the references of its own body, an item already met being passed over.
+/// `item` answers an id with the item and the references of its body; an id
+/// it does not know is passed over.
+///
+/// The one walk of the project's items ([`Items::reached`]) and of the
+/// items of a view ([`crate::view::ArgumentView::reached`]), so the two
+/// number alike.
+pub fn walk<'a, T>(
+    references: &'a [String],
+    item: impl Fn(&str) -> Option<(&'a T, &'a [String])>,
+) -> Vec<&'a T> {
+    let mut met: HashSet<&str> = HashSet::new();
+    let mut order = Vec::new();
+    let mut pending = vec![references.iter()];
+    while let Some(references) = pending.last_mut() {
+        let Some(id) = references.next() else {
+            pending.pop();
+            continue;
+        };
+        if !met.contains(id.as_str())
+            && let Some((found, inner)) = item(id)
+        {
+            met.insert(id);
+            order.push(found);
+            pending.push(inner.iter());
+        }
+    }
+    order
 }
 
 /// Renders every description and every item body: each `{$var}` becomes its
@@ -103,28 +122,9 @@ pub(crate) fn render(
     let mut errors = duplicate_ids(&blocks, &items);
 
     let (descriptions, bodies) = {
-        // What each id names. The first definition of an id is the one a
-        // reference means, as it is for the graph; a second one is an error
-        // already.
-        let mut named: HashMap<&str, Named<'_>> = HashMap::new();
-        for (_, id, item) in definitions(&blocks, &items) {
-            named.entry(id).or_insert(match item {
-                Some(item) => Named::Item {
-                    id,
-                    name: &item.name.value,
-                },
-                None => Named::Node,
-            });
-        }
-        let render_in = |id: &str, description| {
-            let namespace = namespace_of(id);
-            interpolate_with_items(description, values, &|reference| {
-                named
-                    .get(qualified(namespace, reference).as_str())
-                    .copied()
-                    .unwrap_or(Named::Nothing)
-            })
-        };
+        let named = names(&blocks, &items);
+        let render_in =
+            |id: &str, description| render_text(description, namespace_of(id), values, &named);
         let descriptions: Vec<_> = blocks
             .iter()
             .map(|block| {
@@ -154,6 +154,40 @@ pub(crate) fn render(
         }
     }
     (rendered_blocks, rendered_items, errors)
+}
+
+/// What each id of `blocks` and `items` names: an item, with its display
+/// name, or a node. The first definition of an id is the one a reference
+/// means, as it is for the graph; a second one is an error of its own.
+pub(crate) fn names<'a>(blocks: &'a [Block], items: &'a [Item]) -> HashMap<&'a str, Named<'a>> {
+    let mut named: HashMap<&str, Named<'_>> = HashMap::new();
+    for (_, id, item) in definitions(blocks, items) {
+        named.entry(id).or_insert(match item {
+            Some(item) => Named::Item {
+                id,
+                name: &item.name.value,
+            },
+            None => Named::Node,
+        });
+    }
+    named
+}
+
+/// Renders `description`, a text of a block or an item in `namespace`:
+/// each `{$var}` becomes its value and each `{@id}` the display name of the
+/// item `named` has for it, the id read in the namespace as a list entry is.
+pub(crate) fn render_text(
+    description: &Description,
+    namespace: &str,
+    values: &HashMap<String, String>,
+    named: &HashMap<&str, Named<'_>>,
+) -> Result<RenderedDescription, Vec<Error>> {
+    interpolate_with_items(description, values, &|reference| {
+        named
+            .get(qualified(namespace, reference).as_str())
+            .copied()
+            .unwrap_or(Named::Nothing)
+    })
 }
 
 /// Every definition of an id, of a block or of an item, in the order of the

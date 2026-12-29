@@ -27,7 +27,7 @@ use crate::argument::{Argument, Rejected, load_argument_with};
 use crate::counting::Reviewing;
 use crate::eval::{BlameReason, Evaluation, LeftOutRecord};
 use crate::graph::Side;
-use crate::hash::{StoredEntry, StoredView, ViewHash};
+use crate::hash::{StoredEntry, StoredItem, StoredView, ViewHash};
 use crate::identity::{Device, Issuers};
 use crate::judge::Judge;
 use crate::lines::LineDifference;
@@ -402,6 +402,69 @@ pub struct ViewDifference {
     pub defeaters: ListChange,
     /// A bind's evidence interface hash.
     pub interface_hash: Option<HashChange>,
+    /// The items the node reaches and the places its description refers to
+    /// them at.
+    pub items: Option<ItemsChange>,
+}
+
+/// The item table of a node and the positions its description refers to,
+/// as they were and as they are: what the view hash holds of the terms, the
+/// figures and the tables the node reaches. An item is its kind, its display
+/// name, its body, its comment and, for a figure, the digest of its image;
+/// its id is not kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ItemsChange {
+    pub before: Vec<StoredItem>,
+    pub before_references: Vec<u32>,
+    pub now: Vec<StoredItem>,
+    pub now_references: Vec<u32>,
+    /// The items that are no longer in the table as they were: an item
+    /// being what the hash holds of it but the positions its body refers
+    /// to, counted as often as it is there.
+    pub removed: Vec<StoredItem>,
+    /// The items that are new or read differently. With `removed` empty
+    /// too, only the places of the references changed.
+    pub added: Vec<StoredItem>,
+}
+
+impl ItemsChange {
+    /// What differs between the table `before` with the positions
+    /// `before_references` and the table `now` with `now_references`;
+    /// `None` when nothing does.
+    #[must_use]
+    pub fn between(
+        before: &[StoredItem],
+        before_references: &[u32],
+        now: &[StoredItem],
+        now_references: &[u32],
+    ) -> Option<Self> {
+        if before == now && before_references == now_references {
+            return None;
+        }
+        let same = |a: &StoredItem, b: &StoredItem| {
+            (a.kind, &a.name, &a.body, &a.comment, &a.image_hash)
+                == (b.kind, &b.name, &b.body, &b.comment, &b.image_hash)
+        };
+        let mut removed: Vec<StoredItem> = before.to_vec();
+        let mut added = Vec::new();
+        for item in now {
+            match removed.iter().position(|old| same(old, item)) {
+                Some(found) => {
+                    removed.remove(found);
+                }
+                None => added.push(item.clone()),
+            }
+        }
+        Some(Self {
+            before: before.to_vec(),
+            before_references: before_references.to_vec(),
+            now: now.to_vec(),
+            now_references: now_references.to_vec(),
+            removed,
+            added,
+        })
+    }
 }
 
 /// A text as it was and as it is.
@@ -788,8 +851,14 @@ pub enum DecisionData {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PreviewRequest {
-    /// The text as typed, `{$name}` and all.
+    /// The text as typed, `{$name}`, `{@id}` and all.
     pub text: String,
+    /// The namespace the new block is written in — that of the node it is
+    /// written on (`power::eps`), which an `{@id}` without `::` is read in.
+    /// Left out, it is the root.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub namespace: Option<String>,
 }
 
 /// A text written for a new block, as the block would read: what the form
@@ -798,11 +867,12 @@ pub struct PreviewRequest {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum Preview {
-    /// The text with every `{$name}` replaced by the value of the project,
-    /// in the form a local view shows.
+    /// The text with every `{$name}` replaced by the value of the project
+    /// and every `{@id}` by the display name of its item, in the form a
+    /// local view shows.
     Rendered { text: String },
-    /// The text names values the project does not define, each said as
-    /// `inka check` says it.
+    /// The text names values or items the project does not define, each
+    /// said as `inka check` says it.
     Undefined { messages: Vec<String> },
     /// The project's values could not be read, and why.
     Failed { message: String },
@@ -810,7 +880,8 @@ pub enum Preview {
 
 /// `request`'s text as a block of the project at `project_dir` would read
 /// (see [`crate::project::render_text`]). Reads the manifest and the values
-/// files, and writes nothing.
+/// files, and the argument files for a text that refers to an item, and
+/// writes nothing.
 #[must_use]
 pub fn preview(project_dir: &Path, request: &PreviewRequest) -> Preview {
     preview_with(&DiskText, project_dir, request)
@@ -823,7 +894,8 @@ pub fn preview_with(
     project_dir: &Path,
     request: &PreviewRequest,
 ) -> Preview {
-    match crate::project::render_text(project_dir, reader, &request.text) {
+    let namespace = request.namespace.as_deref().unwrap_or("");
+    match crate::project::render_text(project_dir, reader, &request.text, namespace) {
         Ok(text) => Preview::Rendered { text },
         Err(crate::project::RenderTextError::Undefined(messages)) => {
             Preview::Undefined { messages }

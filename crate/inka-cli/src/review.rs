@@ -2128,6 +2128,7 @@ fiat leaf {
                 properties: BTreeMap::from([(Property::Veriq, "the shipped check".to_owned())]),
                 ..NodeComments::default()
             },
+            references: Vec::new(),
         };
         let item = QueueItem {
             id: node.id.clone(),
@@ -2141,6 +2142,7 @@ fiat leaf {
             edges: Vec::new(),
             roots: Vec::new(),
             declared_at: std::collections::BTreeMap::new(),
+            items: Vec::new(),
         };
         let mut out = Vec::new();
 
@@ -2174,6 +2176,7 @@ fiat leaf {
             defeaters: Vec::new(),
             side: None,
             comments: NodeComments::default(),
+            references: Vec::new(),
         };
         let mut claim = node("claim", Mode::Structure, "power holds");
         claim.children = vec!["leaf".to_owned()];
@@ -2192,6 +2195,7 @@ fiat leaf {
             edges: Vec::new(),
             roots: Vec::new(),
             declared_at: std::collections::BTreeMap::new(),
+            items: Vec::new(),
         }
     }
 
@@ -2312,6 +2316,7 @@ fiat leaf {
             defeaters: Vec::new(),
             side: None,
             comments: NodeComments::default(),
+            references: Vec::new(),
         };
         let item = QueueItem {
             id: node.id.clone(),
@@ -2325,6 +2330,7 @@ fiat leaf {
             edges: Vec::new(),
             roots: Vec::new(),
             declared_at: std::collections::BTreeMap::new(),
+            items: Vec::new(),
         };
         let narrow = Screen {
             color: false,
@@ -3780,6 +3786,43 @@ fiat leaf {
         let written = records_of(dir.path(), "alice");
         assert_eq!(written[1]["label"], "accept");
         assert_eq!(written[1]["comment"], "I have read it now");
+    }
+
+    #[test]
+    fn a_target_whose_items_changed_since_it_was_accepted_is_shown_with_the_items() {
+        // Arrange: alice accepts the leaf, which refers to a term; the body
+        // of the term then changes, and nothing of the leaf.
+        let argument = |body: &str| {
+            format!(
+                "objective root {{\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}}\n\n\
+                 fiat leaf {{\n    ```\n    each {{@rw}} keeps its margin\n    ```\n}}\n\n\
+                 term rw {{\n    ```\n    {body}\n    ```\n    name: \"reaction wheel\"\n}}\n"
+            )
+        };
+        let dir = project_with(&argument("A flywheel."));
+        walked("alice", dir.path(), "a\nq\n");
+        fs::write(
+            dir.path().join("argument/arg.inka"),
+            argument("A wheel that stores angular momentum."),
+        )
+        .expect("the argument writes");
+
+        // Act
+        let alice = walked("alice", dir.path(), "q\n");
+
+        // Assert: the leaf is to be accepted again, and the difference says
+        // that it is the item that changed.
+        assert!(
+            alice.contains("fiat:leaf ── pro ── changed since accepted ─"),
+            "{alice}"
+        );
+        assert!(
+            alice.contains(
+                "  changed since you accepted it:\n  items:\n  - term \"reaction wheel\"\n  \
+                 + term \"reaction wheel\"\n\n"
+            ),
+            "{alice}"
+        );
     }
 
     #[test]

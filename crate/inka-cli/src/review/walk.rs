@@ -2113,6 +2113,21 @@ fn difference(changed: &ViewDifference) -> Vec<String> {
             named(&hash.now)
         ));
     }
+    if let Some(items) = &changed.items {
+        // What the hash holds of an item is shown as far as a line goes:
+        // its kind and its display name. How an item reads now is in the
+        // local view above.
+        lines.push("items:".to_owned());
+        for item in &items.removed {
+            lines.push(format!("- {} \"{}\"", item.kind.name(), item.name));
+        }
+        for item in &items.added {
+            lines.push(format!("+ {} \"{}\"", item.kind.name(), item.name));
+        }
+        if items.removed.is_empty() && items.added.is_empty() {
+            lines.push("the references to them changed".to_owned());
+        }
+    }
     lines
 }
 

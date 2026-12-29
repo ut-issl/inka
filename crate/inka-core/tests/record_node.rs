@@ -1409,7 +1409,9 @@ fn a_stored_view_has_the_shape_the_documents_give() {
     }
   ],
   "interface_hash": null,
-  "tags": []
+  "tags": [],
+  "items": [],
+  "references": []
 }
 "#
     );

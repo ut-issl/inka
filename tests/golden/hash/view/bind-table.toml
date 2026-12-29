@@ -1,0 +1,18 @@
+# A bind whose description refers to a table. The items stand between the
+# tags and the comments, before the interface hash. The body of the table is
+# Markdown, hashed as text: its inner line break is content.
+kind = "bind"
+description = "the momentum budget closes with the margins of the momentum budget table"
+normalized = "the momentum budget closes with the margins of the momentum budget table"
+tags = []
+interface_hash = "sha256:9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f04040404040404040404040404040404"
+references = [0]
+view_hash = "sha256:cc5ff57885dfb2031d764f0399fd66df89b02947e0c758ff2250321bdefd25e0"
+
+[comments]
+test = "the budget of the flight unit"
+
+[[items]]
+kind = "table"
+name = "the momentum budget table"
+body = "| wheel | margin |\n| ----- | ------ |\n| 1     | 30 %   |"

@@ -1,0 +1,22 @@
+# A structure whose description refers to a figure. The entry of the figure
+# holds the SHA-256 of the bytes of its file, as a field of its 32 raw
+# bytes: `image` is the text of the file, and `image_hash` its digest. The
+# figure has no comment, so that field is empty. The supporter entry is the
+# listed node's description and nothing of the items that description may
+# refer to.
+kind = "structure"
+description = "the wheels are laid out as in Figure 1"
+normalized = "the wheels are laid out as in Figure 1"
+tags = ["aocs"]
+references = [0]
+view_hash = "sha256:4c40f018a45c20d253400c9950ad0763d80c6895f6414eb385305fa0767a8b9a"
+
+[[items]]
+kind = "figure"
+name = "Figure 1"
+body = "The pyramid layout of the four wheels."
+image = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 4 4\"><path d=\"M0 4L2 0L4 4Z\"/></svg>\n"
+image_hash = "sha256:59c0d84df592a5dfcbf44dc8abae3869eb709521085d73f832441ac5f9d9f7f2"
+
+[[supporters]]
+description = "each reaction wheel keeps its margin"

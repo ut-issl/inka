@@ -23,6 +23,7 @@ test("the native build wrote every fixture", () => {
     "holds",
     "holds-new-defeater",
     "hostile",
+    "items",
     "review-loop",
   ]);
 });
@@ -54,9 +55,14 @@ describe.each(fixtures)("%s", (fixture) => {
   });
 
   test("the preview of a text is the native one, byte for byte", () => {
-    expect(core.preview(files, text(join(dir, "preview.txt")))).toBe(
-      text(join(dir, "preview.json")),
-    );
+    const namespace = text(join(dir, "preview-namespace"));
+    expect(
+      core.preview(files, text(join(dir, "preview.txt")), namespace === "" ? undefined : namespace),
+    ).toBe(text(join(dir, "preview.json")));
+  });
+
+  test("the image files of the figures are the native ones", () => {
+    expect(JSON.stringify(core.figureFiles(files))).toBe(text(join(dir, "figure-files.json")));
   });
 
   for (const start of ["start-e2e", "start-signed"]) {

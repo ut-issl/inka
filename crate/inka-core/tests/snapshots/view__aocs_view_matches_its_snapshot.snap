@@ -1,5 +1,6 @@
 ---
 source: crate/inka-core/tests/view.rs
+assertion_line: 107
 expression: "view_of(\"aocs\")"
 ---
 ArgumentView {
@@ -30,6 +31,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "aocs_ok",
@@ -55,6 +57,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "attitude_knowledge_ok",
@@ -80,6 +83,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "control_law_ok",
@@ -105,6 +109,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "detumble_convergence_ok",
@@ -130,6 +135,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "detumble_ok",
@@ -156,6 +162,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "disturbance_model_valid",
@@ -176,6 +183,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "fdir_transition_ok",
@@ -203,6 +211,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "mass_properties_valid",
@@ -232,6 +241,7 @@ ArgumentView {
                 },
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "momentum_ok",
@@ -256,6 +266,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "mtq_authority_ok",
@@ -283,6 +294,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "pointing_ok",
@@ -313,6 +325,7 @@ ArgumentView {
                     "mass_properties_valid": "still a fiat until the mass-properties test measures the real vehicle",
                 },
             },
+            references: [],
         },
         ViewNode {
             id: "rate_sensor_available",
@@ -333,6 +346,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "safe_mode_ok",
@@ -359,6 +373,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "safemode_power_positive",
@@ -381,6 +396,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "sun_pointing_stable",
@@ -406,6 +422,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "unloading_plan_ok",
@@ -433,6 +450,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
     ],
     edges: [
@@ -549,4 +567,5 @@ ArgumentView {
         "sun_pointing_stable": 1637,
         "unloading_plan_ok": 361,
     },
+    items: [],
 }

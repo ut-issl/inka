@@ -186,8 +186,9 @@ pub fn page(
     serde_json::to_string(&page).map_err(|failure| error(&failure.to_string()))
 }
 
-/// A text written for a new block in the project made of `files`, as the
-/// block would read: the JSON text of the preview `inka serve` sends.
+/// A text written for a new block in the project made of `files`, in
+/// `namespace` (that of the node it is written on; the root when left out),
+/// as the block would read: the JSON text of the preview `inka serve` sends.
 ///
 /// # Errors
 ///
@@ -195,12 +196,13 @@ pub fn page(
 /// `Uint8Array`s, and an `Error` when a path does not name a file inside
 /// the project.
 #[wasm_bindgen]
-pub fn preview(files: &FilesJs, text: &str) -> Result<String, JsValue> {
+pub fn preview(files: &FilesJs, text: &str, namespace: Option<String>) -> Result<String, JsValue> {
     let files = files_of(files)?;
     let preview = files::preview(
         &files,
         &PreviewRequest {
             text: text.to_owned(),
+            namespace,
         },
     )
     .map_err(|outside| error(&outside.to_string()))?;
@@ -648,6 +650,21 @@ pub fn replay_policy(text: &str) -> Result<(), JsValue> {
 )]
 pub fn wanted_files(manifest: Option<Vec<u8>>, paths: Vec<String>) -> Result<Vec<String>, JsError> {
     files::wanted(manifest.as_deref(), &paths).map_err(|error| JsError::new(&error.to_string()))
+}
+
+/// The image files the figures of the project made of `files` name, by
+/// their path relative to the project, written with `/`: what a page that
+/// reads a project file by file fetches once it has the argument files, so
+/// that the core can check each image and hash the nodes that reach it.
+/// `inka serve` hands them over with the other files.
+///
+/// # Errors
+///
+/// Throws a `TypeError` when `files` is not a `Map` of paths to
+/// `Uint8Array`s.
+#[wasm_bindgen(js_name = figureFiles)]
+pub fn figure_files(files: &FilesJs) -> Result<Vec<String>, JsValue> {
+    Ok(files::figure_files(&files_of(files)?))
 }
 
 /// The record lines and stored views the parent commits of the commit a

@@ -504,6 +504,16 @@ version of inka: a hash that a record names keeps its meaning.
   - `items` in the layout below is the table, written as a list of entries,
     followed by that list of positions. Ids and tags of items are not in it,
     so renaming an item changes no hash.
+  - In bytes: the table is a u64-LE count of its entries and then the
+    entries, each its first five fields followed by the list of the positions
+    of its body; a list of positions carries its count, and each position is
+    a field of its eight bytes. A node that refers to no item has the two
+    counts 0, so its hash is what it was before items were read. The comments
+    on `name:` and `file:` are not hashed. The vectors
+    `tests/golden/hash/view/fiat-term.toml`, `structure-figure.toml`,
+    `bind-table.toml`, `objective-item-through-item.toml`,
+    `fiat-item-twice.toml`, `fiat-same-name-first.toml` and
+    `fiat-same-name-swapped.toml` fix this form.
 - Comment canonical form: one `anchor:text` string per anchor of the node that
   carries a comment, sorted bytewise, where the anchor is `block` or the
   property name (`supporters` / `defeaters` / `test` / `veriq` / `until` /
@@ -680,8 +690,18 @@ Whenever the record is changed, this version is incremented.
   are under the key `tags`, in their canonical form: the names without `#`,
   sorted bytewise. The key is there on every stored view, as `[]` when the node
   has no tags: a file without it is not a stored view, and `inka check`
-  reports it by its file. The keys of the item table and positions sit
-  beside it.
+  reports it by its file. The item table is under the key `items` and the
+  positions the description refers to under `references`, a list of numbers.
+  An entry of the table has the keys `kind` (`term`, `figure` or `table`),
+  `name`, `body`, `comment` (`null` when there is none), `image_hash` (the
+  digest of a figure's file as `"sha256:<hex>"`, `null` on a term or a table)
+  and `references`, the positions its body refers to. The table is in the
+  order of the walk and holds nothing the walk does not reach: a file whose
+  table is otherwise is not a stored view. Both keys are there on every
+  stored view, as `[]` when the node refers to no item, and a file without
+  them is not a stored view either. A view stored by an inka that did not
+  read items has neither key and is not read: the release that reads items
+  breaks compatibility.
   The directory is add-only, and eval does not read it. The stored text
   contains values after interpolation; removing them from the argument does
   not remove them from the store.

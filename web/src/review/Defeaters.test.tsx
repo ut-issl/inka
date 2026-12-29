@@ -272,7 +272,7 @@ describe('a defeater written from the review', () => {
     expect(preview).not.toHaveTextContent('{$mass}')
     const [url, init] = fetcher.mock.calls.at(-1) as [string, RequestInit]
     expect(url).toBe('./api/preview')
-    expect(JSON.parse(init.body as string)).toEqual({ text: 'The mass is **{$mass}**.' })
+    expect(JSON.parse(init.body as string)).toEqual({ text: 'The mass is **{$mass}**.', namespace: 'root' })
   })
 
   test('says of a name the project does not define what the core says, in the preview', async () => {

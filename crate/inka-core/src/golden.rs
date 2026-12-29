@@ -14,12 +14,14 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use crate::hash::{ChildContract, InterfaceHash, LocalView};
+use sha2::{Digest as _, Sha256};
+
+use crate::hash::{ChildContract, ImageHash, InterfaceHash, ItemContract, LocalView};
 use crate::normalize;
 use crate::policy::{self, canonical};
 use crate::record::Recorded;
 use crate::source::SourceMap;
-use crate::view::{Deadline, EvidenceKind, Mode, NodeComments, Property};
+use crate::view::{Deadline, EvidenceKind, ItemKind, Mode, NodeComments, Property};
 
 /// A vector of `tests/golden/hash/view/`: the
 /// inputs of a local view, the normal form of its description, and its hash.
@@ -42,7 +44,74 @@ struct HashVector {
     annotations: Annotations,
     #[serde(default)]
     comments: Comments,
+    /// The item table of the node, in the order of the walk; a vector of a
+    /// node that refers to no item has no `[[items]]`.
+    #[serde(default)]
+    items: Vec<ItemEntry>,
+    /// The positions in the table the description refers to, in their
+    /// order.
+    #[serde(default)]
+    references: Vec<usize>,
     view_hash: String,
+}
+
+/// One entry of the item table of a vector.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ItemEntry {
+    kind: String,
+    /// The display name, as written, and the body, after interpolation.
+    name: String,
+    body: String,
+    comment: Option<String>,
+    /// The text of a figure's file, whose bytes `image_hash` is the SHA-256
+    /// of; both on a figure and neither on a term or a table.
+    image: Option<String>,
+    image_hash: Option<String>,
+    #[serde(default)]
+    references: Vec<usize>,
+}
+
+/// The item table a vector describes, as the hash reads it.
+fn item_contracts(items: &[ItemEntry]) -> Result<Vec<ItemContract<'_>>, String> {
+    items
+        .iter()
+        .map(|item| {
+            let kind = match item.kind.as_str() {
+                "term" => ItemKind::Term,
+                "figure" => ItemKind::Figure,
+                "table" => ItemKind::Table,
+                other => return Err(format!("`{other}` is not a kind of item")),
+            };
+            let image = match (&item.image, &item.image_hash) {
+                (None, None) => None,
+                (Some(image), Some(recorded)) => {
+                    let digest: [u8; 32] = Sha256::digest(image.as_bytes()).into();
+                    let hash = ImageHash::from_bytes(digest);
+                    if hash.to_string() != *recorded {
+                        return Err(format!(
+                            "the image of `{}` hashes to `{hash}`, not to the recorded `{recorded}`",
+                            item.name
+                        ));
+                    }
+                    Some(hash)
+                }
+                _ => {
+                    return Err(
+                        "an item vector records an image and its hash, or neither".to_owned()
+                    );
+                }
+            };
+            Ok(ItemContract {
+                kind,
+                name: &item.name,
+                body: &item.body,
+                comment: item.comment.as_deref().unwrap_or(""),
+                image,
+                references: item.references.clone(),
+            })
+        })
+        .collect()
 }
 
 #[derive(Debug, Deserialize)]
@@ -199,7 +268,9 @@ pub fn replay_view_hash(text: &str) -> Result<(), String> {
     let deadline = vector.annotations.deadline()?;
     let comments = vector.comments.node_comments();
     let local = local_view(&vector, deadline.as_ref(), &comments)?
-        .with_tags(vector.tags.iter().map(String::as_str));
+        .with_tags(vector.tags.iter().map(String::as_str))
+        .with_items(item_contracts(&vector.items)?, vector.references.clone())
+        .map_err(|error| error.to_string())?;
     check_hash(&vector, &local)
 }
 

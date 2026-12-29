@@ -1146,6 +1146,7 @@ mod tests {
             defeaters: Vec::new(),
             side: Some(Side::Pro),
             comments: NodeComments::default(),
+            references: Vec::new(),
         }
     }
 
@@ -1176,6 +1177,7 @@ mod tests {
             edges,
             roots,
             declared_at: std::collections::BTreeMap::new(),
+            items: Vec::new(),
         }
     }
 

@@ -9,7 +9,9 @@
 //! hashing. [`LocalContent`] is the same content arranged for reading, plus
 //! what a reader needs that the hash takes in another form or leaves out on
 //! purpose: the ids, the evidence reference and, for a test whose evidence is
-//! imported, the contract body the interface hash is taken of.
+//! imported, the contract body the interface hash is taken of. The items the
+//! node reaches are here as the hash numbers them, each with its id and, for
+//! a figure, where its image is.
 //!
 //! Every surface that shows a target — `inka review` in a terminal, the Web
 //! UI — renders this one structure, so they cannot disagree about what a
@@ -20,7 +22,7 @@
 use serde::Serialize;
 
 use crate::evidence::EvidenceSet;
-use crate::view::{ArgumentView, EvidenceKind, Mode, Property, ViewNode};
+use crate::view::{ArgumentView, EvidenceKind, ItemKind, Mode, Property, ViewNode};
 
 /// One node's local view, as content to present.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -40,6 +42,49 @@ pub struct LocalContent {
     /// the form of `children`.
     pub defeaters: Option<ChildrenContent>,
     pub deadline: Option<DeadlineContent>,
+    /// The table of the items the node reaches — those its description
+    /// refers to and, through their bodies, every item further on — each
+    /// once, in the order the view hash numbers them. Empty when the
+    /// description refers to no item.
+    pub items: Vec<ItemContent>,
+    /// The positions in `items` the description refers to, one for each
+    /// reference in the order they are written.
+    pub references: Vec<u32>,
+}
+
+/// One term, figure or table a node reaches, as its local view shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ItemContent {
+    /// The id of the item, which a front end links to. The view hash does
+    /// not cover it.
+    pub id: String,
+    pub kind: ItemKind,
+    /// The display name: what a reference to the item reads as.
+    pub name: String,
+    /// The body, with its values and references already replaced.
+    pub body: String,
+    /// The comment on the item itself.
+    pub comment: Option<String>,
+    /// Present on a figure: its image.
+    pub figure: Option<FigureContent>,
+    /// The positions in the table the body refers to, one for each
+    /// reference in the order they are written.
+    pub references: Vec<u32>,
+}
+
+/// The image of a figure, as a local view names it: a front end fetches the
+/// file by the path and shows it only while its bytes have the digest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct FigureContent {
+    /// The path of the file from the project root, written with `/`.
+    pub path: String,
+    /// The media type of the image, such as `image/svg+xml`.
+    pub media_type: String,
+    /// The SHA-256 of the bytes of the file, as `sha256:<hex>`: what the
+    /// view hash holds of the image.
+    pub digest: String,
 }
 
 /// A bind's evidence reference with the comment on its property, and the
@@ -166,6 +211,31 @@ impl LocalContent {
             }),
         });
 
+        let reached = view.reached(&node.references);
+        let positions = |references: &[String]| -> Vec<u32> {
+            references
+                .iter()
+                .filter_map(|id| reached.iter().position(|item| item.id == *id))
+                .filter_map(|position| u32::try_from(position).ok())
+                .collect()
+        };
+        let items = reached
+            .iter()
+            .map(|item| ItemContent {
+                id: item.id.clone(),
+                kind: item.kind,
+                name: item.name.clone(),
+                body: item.body.clone(),
+                comment: item.comment.clone(),
+                figure: item.figure.as_ref().map(|figure| FigureContent {
+                    path: figure.path.clone(),
+                    media_type: figure.media_type.clone(),
+                    digest: figure.digest.to_string(),
+                }),
+                references: positions(&item.references),
+            })
+            .collect();
+
         Self {
             id: node.id.clone(),
             mode: node.mode,
@@ -175,6 +245,8 @@ impl LocalContent {
             children,
             defeaters,
             deadline,
+            items,
+            references: positions(&node.references),
         }
     }
 }
@@ -202,6 +274,7 @@ mod tests {
             defeaters: Vec::new(),
             side: None,
             comments: NodeComments::default(),
+            references: Vec::new(),
         }
     }
 
@@ -221,6 +294,7 @@ mod tests {
             edges,
             roots: Vec::new(),
             declared_at: std::collections::BTreeMap::new(),
+            items: Vec::new(),
         }
     }
 

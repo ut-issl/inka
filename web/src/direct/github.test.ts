@@ -9,6 +9,7 @@ import { beforeAll, describe, expect, test, vi } from 'vitest'
 import * as wasm from '../../../crate/inka-core-wasm/pkg-test/inka_core_wasm.js'
 import aocsPage from '../../fixtures/aocs.page.json'
 import dogfoodPage from '../../fixtures/dogfood.page.json'
+import type { LocalContent } from '../generated/LocalContent'
 import type { Core } from '../model/core'
 import { ReadError } from '../model/project'
 import { BranchSource, type Checked } from './branchSource'
@@ -167,6 +168,42 @@ describe('a branch read through the API', () => {
     expect([...read.files.keys()]).toEqual(core.wantedFiles(fixture(name).get('inka.toml'), [...fixture(name).keys()]))
     expect(read.files.has('README.md')).toBe(false)
     expect(read.state).toBe('tip')
+  })
+
+  test('fetches the image of every figure the argument names, and no other file', async () => {
+    // Arrange: a project whose node refers to a figure, with an image no
+    // figure names beside it.
+    const text = (content: string) => new TextEncoder().encode(content)
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>'
+    const files = new Map<string, Uint8Array>([
+      ['inka.toml', text('[project]\nname = "t"\n\n[values]\nfiles = []\n')],
+      [
+        'argument/a.inka',
+        text(
+          'objective root {\n```\nThe claim\n```\nsupporters: leaf\n}\n\n' +
+            'fiat leaf {\n```\nAs in {@layout}\n```\n}\n\n' +
+            'figure layout {\n```\nThe layout.\n```\nname: "Figure 1"\nfile: "figures/layout.svg"\n}\n',
+        ),
+      ],
+      ['figures/layout.svg', text(svg)],
+      ['figures/other.svg', text(svg)],
+    ])
+    const { request } = github(files)
+
+    // Act
+    const read = await readBranch(openedBy('/owner/repo/tree/main') as never, core, request)
+    const page = JSON.parse(core.page(read.files)) as { kind: string; nodes: { id: string; local: LocalContent }[] }
+
+    // Assert: the project presents, with the figure in the local view of
+    // the node that refers to it.
+    expect([...read.files.keys()].sort()).toEqual(['argument/a.inka', 'figures/layout.svg', 'inka.toml'])
+    expect(page.kind).toBe('argument')
+    const leaf = page.nodes.find((node) => node.id === 'leaf')
+    expect(leaf?.local.description).toBe('As in Figure 1')
+    expect(leaf?.local.items.map((item) => [item.id, item.kind, item.figure?.path])).toEqual([
+      ['layout', 'figure', 'figures/layout.svg'],
+    ])
+    expect(leaf?.local.references).toEqual([0])
   })
 
   test('tells a branch whose name holds `/` from the project directory after it', async () => {

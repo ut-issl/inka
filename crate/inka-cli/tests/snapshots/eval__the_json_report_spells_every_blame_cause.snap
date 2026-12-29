@@ -1,5 +1,6 @@
 ---
 source: crate/inka-cli/tests/eval.rs
+assertion_line: 195
 expression: stdout
 ---
 {
@@ -191,7 +192,9 @@ expression: stdout
         "supporters": [],
         "defeaters": [],
         "interface_hash": null,
-        "tags": []
+        "tags": [],
+        "items": [],
+        "references": []
       }
     }
   ]
