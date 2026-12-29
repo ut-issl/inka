@@ -1702,6 +1702,65 @@ mod tests {
         );
     }
 
+    /// A term of a hand-built view, whose body refers to `references`.
+    fn term(id: &str, references: &[&str]) -> crate::view::ViewItem {
+        crate::view::ViewItem {
+            id: id.to_owned(),
+            kind: ItemKind::Term,
+            name: format!("the {id}"),
+            body: "its body".to_owned(),
+            comment: None,
+            tags: Vec::new(),
+            figure: None,
+            references: references.iter().map(|id| (*id).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn reports_an_item_a_description_refers_to_that_the_view_does_not_hold() {
+        // Arrange: a hand-built view; one projected from a loaded project
+        // cannot contain this. The description refers to an item that is
+        // held and to one that is not.
+        let mut view = view();
+        view.items = vec![term("held", &[])];
+        view.nodes[1].references = vec!["held".to_owned(), "absent".to_owned()];
+        let root = view.node("root").expect("the fixture defines root");
+
+        // Act
+        let error = LocalView::of_node(&view, root, None).expect_err("the item is not held");
+
+        // Assert: the node is named as what refers to it.
+        assert_eq!(
+            error,
+            LocalViewError::UndefinedItem {
+                from: "root".to_owned(),
+                item: "absent".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn reports_an_item_the_body_of_an_item_refers_to_that_the_view_does_not_hold() {
+        // Arrange: the description refers to an item the view holds, whose
+        // body refers to one it does not.
+        let mut view = view();
+        view.items = vec![term("held", &["absent"])];
+        view.nodes[1].references = vec!["held".to_owned()];
+        let root = view.node("root").expect("the fixture defines root");
+
+        // Act
+        let error = LocalView::of_node(&view, root, None).expect_err("the item is not held");
+
+        // Assert: the item whose body refers to it is named, not the node.
+        assert_eq!(
+            error,
+            LocalViewError::UndefinedItem {
+                from: "held".to_owned(),
+                item: "absent".to_owned(),
+            }
+        );
+    }
+
     #[test]
     fn ignores_an_interface_hash_offered_to_a_non_bind_node() {
         // Arrange
