@@ -1151,6 +1151,33 @@ record can be written.
   as in `0.1.2`. The Web UI opened directly in a browser loads the core of that version; a local inka of
   another version computes nothing and fails, naming both versions. A project that names none is computed
   by whichever inka reads it. `inka init` writes the version of the inka that ran it.
+- Characters no front end draws as written. A control character other than a tab or a line feed (U+0000 to
+  U+0008, U+000B to U+001F, U+007F to U+009F) could act on the terminal that prints it, and a bidirectional
+  embedding, override or isolate control (U+202A to U+202E, U+2066 to U+2069) shows text in an order other
+  than the one that was hashed. No front end sends one to the screen, and none drops one either: the hashes
+  keep these characters, so two texts that differ only in them need different acceptances and must read
+  differently.
+  - Each is drawn as a stand-in: its code point in uppercase hexadecimal, of four digits at least, as in
+    `<U+202E>`, set apart from the text around it — in reverse video in a terminal, in an element with a
+    colour and a frame of its own in the Web UI (`cli.md`, Foundation; `web-ui.md`, Contract text).
+  - The characters are listed once, in the core (`crate/inka-core/src/stand_in.rs`). `inka review` splits a
+    text with that list, and the list the Web UI splits with is generated from it
+    (`web/src/generated/standIns.ts`); `cargo test -p inka-core` fails when the two differ.
+  - `check` warns of each such character in an argument file, in the policy and in an imported evidence
+    file. There is one warning for each line that carries any, at the first of them, and it names each with
+    its column, counted in characters from 1: `` U+202E at column 12 on this line is not drawn as written:
+    `inka review` and the Web UI show its code point instead ``, or, for several,
+    `` 2 characters of this line are not drawn as written: U+202E at column 12, U+001B at column 21; … ``. A
+    line with more than eight names the first eight and counts the rest. In an evidence file, which is JSON,
+    a character written as a `\u` escape is found as one written as itself, and the warning names the file
+    and the line in words: `` … on line 2 of `evidence.json` … ``. The snippet of a finding prints the
+    stand-in in place of the character.
+  - A carriage return that ends a line is not warned of: in an argument file and in the policy every
+    carriage return is a line break, which normalization turns into a line feed (Hashing), and in a contract
+    body CRLF is normalized to a line feed before the interface hash is taken. A lone carriage return in an
+    evidence file is warned of, and drawn.
+  - The warning changes nothing else: the project loads, every hash is what it was, and `eval` gives the
+    verdict it gave.
 
 ## Evaluation semantics
 

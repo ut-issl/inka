@@ -14,7 +14,8 @@ import type { StoredEntry } from '../generated/StoredEntry'
 import type { StoredView } from '../generated/StoredView'
 import { Description } from '../components/Description'
 import { EVIDENCE_NOT_THERE, holdLine, holdNotes } from '../model/review'
-import { neutralize } from '../text/neutralize'
+import { shownText } from '../text/shown'
+import { plain } from '../text/standIn'
 
 /** Who placed `hold`, on what and why, and the text it was placed on. */
 export function HoldCard({
@@ -28,13 +29,13 @@ export function HoldCard({
   whole?: boolean
 }) {
   return (
-    <section className="hold" aria-label={heading ?? `Hold ${neutralize(hold.id)}`}>
+    <section className="hold" aria-label={heading ?? `Hold ${plain(hold.id)}`}>
       {heading ? <h3 className="hold__name">{heading}</h3> : null}
-      <p className="hold__id">{neutralize(hold.id)}</p>
-      <p className="hold__line">{neutralize(holdLine(hold))}</p>
+      <p className="hold__id">{shownText(hold.id)}</p>
+      <p className="hold__line">{shownText(holdLine(hold))}</p>
       {holdNotes(hold).map((note) => (
         <p key={note} className="hold__note">
-          {neutralize(note)}
+          {shownText(note)}
         </p>
       ))}
       <HoldText hold={hold} whole={whole} />
@@ -74,7 +75,7 @@ export function StoredText({ view }: { view: StoredView }) {
       {view.deadline ? (
         <>
           <Comment text={comment('until')} />
-          <p className="stored__property">until: {neutralize(view.deadline.until)}</p>
+          <p className="stored__property">until: {shownText(view.deadline.until)}</p>
           {view.deadline.promote ? (
             <>
               <Comment text={comment('promote')} />
@@ -87,15 +88,15 @@ export function StoredText({ view }: { view: StoredView }) {
         .filter(([anchor]) => !PLACED.includes(anchor))
         .map(([anchor, text]) => (
           <div key={anchor}>
-            <p className="stored__property">comment on {neutralize(anchor)}:</p>
+            <p className="stored__property">comment on {shownText(anchor)}:</p>
             <Comment text={text} />
           </div>
         ))}
-      {view.interface_hash ? <p className="stored__property">interface hash: {neutralize(view.interface_hash)}</p> : null}
+      {view.interface_hash ? <p className="stored__property">interface hash: {shownText(view.interface_hash)}</p> : null}
       {/* A bind whose evidence was not there: the reference its text was hashed with. */}
       {view.evidence ? (
         <p className="stored__property">
-          {view.evidence.kind}: &quot;{neutralize(view.evidence.reference)}&quot; ({EVIDENCE_NOT_THERE.toLowerCase()})
+          {view.evidence.kind}: &quot;{shownText(view.evidence.reference)}&quot; ({EVIDENCE_NOT_THERE.toLowerCase()})
         </p>
       ) : null}
     </div>
@@ -128,13 +129,11 @@ function Comment({ text }: { text: string | null }) {
   if (text === null) return null
   return (
     <p className="stored__comment">
-      {neutralize(text)
-        .split('\n')
-        .map((line, index) => (
-          <span key={index} className="stored__comment-line">
-            {line === '' ? '//' : `// ${line}`}
-          </span>
-        ))}
+      {text.split('\n').map((line, index) => (
+        <span key={index} className="stored__comment-line">
+          {line === '' ? '//' : <>// {shownText(line)}</>}
+        </span>
+      ))}
     </p>
   )
 }

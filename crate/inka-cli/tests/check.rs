@@ -983,3 +983,156 @@ fn explicit_color_overrides_no_color_env() {
         .failure()
         .stderr(predicate::str::contains(ANSI_ESCAPE));
 }
+
+/// A project whose argument carries an escape and a right-to-left override
+/// on one line, and whose imported evidence carries an override written as
+/// itself and an escape written `\u001b`.
+fn project_with_controls() -> tempfile::TempDir {
+    let dir = tempfile::TempDir::new().expect("create a temp dir");
+    std::fs::write(
+        dir.path().join("inka.toml"),
+        "[project]\nname = \"demo\"\n\n[values]\nfiles = []\n\n\
+         [evidence]\nfiles = [\"evidence.json\"]\n",
+    )
+    .expect("write inka.toml");
+    std::fs::create_dir(dir.path().join("argument")).expect("create argument/");
+    std::fs::write(
+        dir.path().join("argument/main.inka"),
+        "objective root {\n    ```\n    the root claim\n    ```\n    supporters: tested\n}\n\n\
+         bind tested {\n    ```\n    日本語 pay\u{202E}gpj.exe \u{1b}[2J now\n    ```\n    \
+         test: \"t::holds\"\n}\n",
+    )
+    .expect("write the argument");
+    std::fs::write(
+        dir.path().join("evidence.json"),
+        "{\"v\": 1, \"tests\": [\n  {\"id\": \"t::holds\", \"body\": \"a\u{202E}b\\u001bc\", \
+         \"executions\": [{\"case\": \"default\", \"outcome\": \"pass\"}]}\n]}\n",
+    )
+    .expect("write the evidence");
+    dir
+}
+
+#[test]
+fn a_character_no_surface_draws_as_written_is_a_warning_with_its_file_and_position() {
+    // Arrange
+    let dir = project_with_controls();
+
+    // Act: a warning does not fail the check.
+    let assert = inka()
+        .current_dir(dir.path())
+        .args(["--color", "never", "check", "."])
+        .assert()
+        .success();
+    let stderr = String::from_utf8(assert.get_output().stderr.clone())
+        .expect("diagnostic output should be valid UTF-8");
+
+    // Assert: one warning for the line of the argument, at its first such
+    // character — the twelfth of the tenth line — naming each with its
+    // column.
+    assert!(
+        stderr.contains(
+            "Warning: 2 characters of this line are not drawn as written: U+202E at column 12, \
+             U+001B at column 21; `inka review` and the Web UI show the code point of each \
+             instead\n"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(&common::with_native_separators(
+            "./argument/main.inka:10:12"
+        )),
+        "{stderr}"
+    );
+    // And one for the line of the evidence, by its path, line and column.
+    assert!(
+        stderr.contains(&format!(
+            "warning: 2 characters of line 2 of `{}` are not drawn as written: U+202E at column \
+             32, U+001B at column 34; `inka review` and the Web UI show the code point of each \
+             instead\n",
+            common::with_native_separators("./evidence.json")
+        )),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn the_snippet_of_a_finding_prints_such_a_character_as_its_code_point() {
+    // Arrange
+    let dir = project_with_controls();
+
+    // Act
+    let assert = inka()
+        .current_dir(dir.path())
+        .args(["--color", "never", "check", "."])
+        .assert()
+        .success();
+    let stderr = String::from_utf8(assert.get_output().stderr.clone())
+        .expect("diagnostic output should be valid UTF-8");
+
+    // Assert: the line as the terminal may show it, the override underlined
+    // where its stand-in is, and no control of the file on the terminal.
+    assert!(
+        stderr.contains("日本語 pay<U+202E>gpj.exe <U+001B>[2J now\n"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr
+            .chars()
+            .any(|character| character.is_control() && character != '\n'),
+        "{stderr:?}"
+    );
+    assert!(!stderr.contains('\u{202E}'), "{stderr:?}");
+}
+
+#[test]
+fn such_a_character_changes_no_verdict_and_is_said_by_the_check_alone() {
+    // Arrange
+    let dir = project_with_controls();
+
+    // Act & Assert: the evaluation runs to its verdict and warns of nothing.
+    inka()
+        .current_dir(dir.path())
+        .args(["--color", "never", "eval", "."])
+        .assert()
+        .stdout(predicate::str::contains("not drawn as written").not())
+        .stderr(predicate::str::contains("not drawn as written").not());
+}
+
+#[test]
+fn the_policy_is_warned_of_such_a_character_as_an_argument_file_is() {
+    // Arrange: a policy with an override in a comment of its first line.
+    let dir = tempfile::TempDir::new().expect("create a temp dir");
+    std::fs::write(
+        dir.path().join("inka.toml"),
+        "[project]\nname = \"demo\"\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("write inka.toml");
+    std::fs::write(
+        dir.path().join("project.inkapolicy"),
+        "// who \u{202E}decides\nrole chief { dave }\n\naccept * {\n    require: role(chief)\n}\n\n\
+         accept policy {\n    require: role(chief)\n}\n",
+    )
+    .expect("write the policy");
+    std::fs::create_dir(dir.path().join("argument")).expect("create argument/");
+    std::fs::write(
+        dir.path().join("argument/main.inka"),
+        two_blocks("supporters"),
+    )
+    .expect("write the argument");
+
+    // Act & Assert
+    inka()
+        .current_dir(dir.path())
+        .args(["--color", "never", "check", "."])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "Warning: U+202E at column 8 on this line is not drawn as written: `inka review` and \
+             the Web UI show its code point instead\n",
+        ))
+        .stderr(predicate::str::contains(common::with_native_separators(
+            "./project.inkapolicy:1:8",
+        )))
+        .stderr(predicate::str::contains("// who <U+202E>decides\n"));
+}

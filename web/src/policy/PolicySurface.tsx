@@ -61,7 +61,8 @@ import {
 import { OutcomeLine, useOutcome } from '../review/deciding'
 import { Lines } from '../review/Difference'
 import { Choices } from '../review/Steps'
-import { neutralize } from '../text/neutralize'
+import { shownText } from '../text/shown'
+import { plain } from '../text/standIn'
 
 interface Props {
   /** The page on screen: the policy is reviewed on the project it was computed from. */
@@ -135,7 +136,7 @@ export function PolicySurface({ snapshot, reviewer = null, onReload }: Props) {
       <section className="policy" aria-label="Policy review">
         <h2 className="policy__title">Policy</h2>
         <p className="policy__note" role="alert">
-          {neutralize(read.page.message)}
+          {shownText(read.page.message)}
         </p>
       </section>
     )
@@ -208,7 +209,7 @@ export function PolicySurface({ snapshot, reviewer = null, onReload }: Props) {
         <p className="policy__note">This page records nothing: every part is shown, and no operation is offered.</p>
       ) : data.records_nothing !== null ? (
         <p className="policy__note" role="status" aria-label="This session records nothing on a part">
-          {neutralize(data.records_nothing)}
+          {shownText(data.records_nothing)}
         </p>
       ) : null}
       <Replaced
@@ -376,7 +377,7 @@ function Accounts({
                     )
                   }
                 />{' '}
-                <span className="reference">{neutralize(role)}</span>
+                <span className="reference">{shownText(role)}</span>
               </label>
             ))}
           </fieldset>
@@ -404,21 +405,21 @@ function Accounts({
               const { before, marked, after } = consideredParts(member)
               return (
                 <li key={index} className="policy__line">
-                  {neutralize(before)}
+                  {shownText(before)}
                   {marked === null ? null : <strong>{marked}</strong>}
-                  {neutralize(after)}
+                  {shownText(after)}
                 </li>
               )
             })}
           </ul>
           {conversionSummary(report).map((line, index) => (
             <p key={index} className="policy__line">
-              {neutralize(line)}
+              {shownText(line)}
             </p>
           ))}
           {disagrees === null ? null : (
             <p className="policy__line" role="alert">
-              {neutralize(disagrees)}
+              {shownText(disagrees)}
             </p>
           )}
         </div>
@@ -474,17 +475,17 @@ function Replaced({
   onState: (choice: Choice) => void
 }) {
   if (proposal.formal) {
-    return <p className="policy__line">{neutralize(policyAccepted(proposal.version))}</p>
+    return <p className="policy__line">{shownText(policyAccepted(proposal.version))}</p>
   }
   // With nothing to review against, the choice is asked for at once.
   const undecided = review === null
   const proposed = proposal.proposed
   return (
     <section className="policy__replaced" aria-label="The version replaced">
-      {review !== null ? <p className="policy__line">{neutralize(replacesLine(review, proposal))}</p> : null}
+      {review !== null ? <p className="policy__line">{shownText(replacesLine(review, proposal))}</p> : null}
       {refused !== null ? (
         <p className="policy__note" role="alert">
-          {neutralize(refused)}
+          {shownText(refused)}
         </p>
       ) : null}
       {undecided && refused === null ? (
@@ -561,7 +562,7 @@ function Chooser({
             checked={chosen === candidate}
             onChange={() => setChosen(candidate)}
           />{' '}
-          {neutralize(replacedWords({ kind: 'version', version: candidate }, proposal))}
+          {shownText(replacedWords({ kind: 'version', version: candidate }, proposal))}
         </label>
       ))}
       <label className="policy__choice">
@@ -648,23 +649,23 @@ function Part({
   return (
     <section className="policy__part" aria-labelledby={headingId}>
       <h3 id={headingId} className="policy__heading">
-        <span className="policy__place">{place}</span> <span className="reference">{neutralize(part.part)}</span>{' '}
+        <span className="policy__place">{place}</span> <span className="reference">{shownText(part.part)}</span>{' '}
         <span className="policy__state">{partHeader(part)}</span>
       </h3>
-      {part.missing !== null ? <p className="policy__line">{neutralize(missingPart(part.missing))}</p> : null}
+      {part.missing !== null ? <p className="policy__line">{shownText(missingPart(part.missing))}</p> : null}
       {part.own !== null ? <p className="policy__line">your last judgement on it: {part.own}</p> : null}
       <Lines difference={part.difference} />
       {members.length > 0 ? (
         <ul className="policy__members" aria-label="Who each account is">
           {members.map((member, index) => (
             <li key={index} className="policy__line">
-              <span className="reference">{neutralize(memberAccount(member))}</span>:{' '}
+              <span className="reference">{shownText(memberAccount(member))}</span>:{' '}
               {member.verdict === 'mismatch' ? (
                 <>
                   <strong>{MISMATCH}</strong>:{' '}
                 </>
               ) : null}
-              {neutralize(memberSaid(member))}
+              {shownText(memberSaid(member))}
             </li>
           ))}
         </ul>
@@ -674,7 +675,7 @@ function Part({
       ))}
       {reviewer === null ? null : (
         <>
-          {needed ? <p role="alert">{neutralize(reason)}</p> : null}
+          {needed ? <p role="alert">{shownText(reason)}</p> : null}
           <Choices
             key={recorded}
             reviewer={reviewer}
@@ -701,7 +702,7 @@ function Part({
  * description, and what was asked of it before and what is asked after.
  */
 function Effect({ effect }: { effect: RuleEffect }) {
-  const line = neutralize(effectLine(effect))
+  const line = shownText(effectLine(effect))
   // With no node whose requirement changes there is nothing to open.
   if (effect.changed.length === 0) return <p className="policy__line">{line}</p>
   return (
@@ -710,10 +711,10 @@ function Effect({ effect }: { effect: RuleEffect }) {
       <ul className="policy__nodes">
         {effect.changed.map((node) => (
           <li key={node.id} className="policy__node">
-            <p className="policy__line">{neutralize(effectNode(node))}</p>
+            <p className="policy__line">{shownText(effectNode(node))}</p>
             {[...askedLines('before', node.before), ...askedLines('after', node.after)].map((asked, index) => (
               <p key={index} className="policy__asked">
-                {neutralize(asked)}
+                {shownText(asked)}
               </p>
             ))}
           </li>
@@ -739,13 +740,13 @@ function Hold({
   const { reason, recorded, after } = useReasonNeeded()
   const needed = reason !== null
   return (
-    <div className="hold" role="group" aria-label={`Hold on ${neutralize(hold.part)}`}>
-      <p className="hold__line">{neutralize(partHold(hold))}</p>
-      <p className="hold__id">hold {neutralize(hold.id)}</p>
+    <div className="hold" role="group" aria-label={`Hold on ${plain(hold.part)}`}>
+      <p className="hold__line">{shownText(partHold(hold))}</p>
+      <p className="hold__id">hold {shownText(hold.id)}</p>
       {abstained ? <p className="policy__note">You have abstained on it.</p> : null}
       {reviewer === null ? null : (
         <>
-          {needed ? <p role="alert">{neutralize(reason)}</p> : null}
+          {needed ? <p role="alert">{shownText(reason)}</p> : null}
           <Choices
             key={recorded}
             reviewer={reviewer}

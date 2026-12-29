@@ -48,4 +48,30 @@ describe('StoredText', () => {
     expect(within(screen.getByRole('list', { name: 'supporters' })).getByText('a ground')).toBeInTheDocument()
     expect(within(screen.getByRole('list', { name: 'defeaters' })).getByText('a doubt')).toBeInTheDocument()
   })
+
+  test('draws every character that is not drawn as written as its code point, in every text of a stored view', () => {
+    const { container } = render(
+      <StoredText
+        view={{
+          kind: 'bind',
+          description: 'the claim ‮as it was',
+          deadline: { until: 'M‬1', promote: null },
+          comments: { block: 'on the ⁦block', test: 'on the ‭test' },
+          supporters: [{ description: 'a ⁧ground', comment: 'why ⁩this one' }],
+          defeaters: [],
+          interface_hash: 'sha256:abc',
+          tags: [],
+        }}
+      />,
+    )
+
+    expect(container).toHaveTextContent('// on the <U+2066>block')
+    expect(container).toHaveTextContent('the claim <U+202E>as it was')
+    expect(container).toHaveTextContent('// why <U+2069>this one')
+    expect(container).toHaveTextContent('a <U+2067>ground')
+    expect(container).toHaveTextContent('until: M<U+202C>1')
+    expect(container).toHaveTextContent('// on the <U+202D>test')
+    expect(container.textContent).not.toMatch(/[‪-‮⁦-⁩]/)
+    expect(screen.getAllByRole('img')).toHaveLength(6)
+  })
 })
