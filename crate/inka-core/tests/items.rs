@@ -518,6 +518,18 @@ fn a_figure_whose_caption_does_not_render_is_still_checked_for_its_file() {
 }
 
 #[test]
+fn a_figure_whose_file_is_a_directory_is_an_error() {
+    // Act: a file lies under the path the figure names.
+    let errors = figure_errors("f.png", &[("f.png/inner.png", PNG)]);
+
+    // Assert
+    assert_eq!(
+        errors,
+        ["the file of the figure cannot be read: `f.png`: Is a directory"]
+    );
+}
+
+#[test]
 fn a_figure_whose_file_lies_outside_the_project_is_an_error() {
     for file in ["../f.png", "figures/../../f.png", "/etc/f.png"] {
         // Act
