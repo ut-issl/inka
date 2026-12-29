@@ -845,9 +845,13 @@ with GitHub.
   and is to be named without `..`, as for a checkout. The tip is the state of the reading. Once the page drops a
   reading, it asks GitHub nothing more for it. What the page remembers of a project is kept per pull request, or
   per branch and directory. A tip read once is not fetched again: each later reading asks for
-  the branch, and reads the files again only when it has moved. A branch or repository the account cannot read,
-  or that is not there, a directory without `inka.toml`, a tree too large for GitHub to list at once, and GitHub's
-  limit on requests are each said as such, in place of the page.
+  the branch, and reads the files again only when it has moved. A repository that cannot be read, a branch or
+  pull request that is not in the repository, a directory without `inka.toml`, a tree too large for GitHub to list
+  at once, and GitHub's limit on requests are each said as such, in place of the page. GitHub answers alike for a
+  repository that is not there and for one the request cannot read, so the page says both, with what makes a
+  private repository readable: to a visitor, a login; to someone logged in, an account that can read it and the
+  review app installed on it. When GitHub answers that something is not found, the page asks for the repository
+  itself, to say which of the two is missing.
 - **The core of the version the project names.** A project that names a version of inka in `[project] inka-version`
   is computed with the core of that version, as that inka computes it (`spec.md`, The version). Every release
   attaches its core built as Wasm, `inka-core-<version>.tar.gz`, and the deploy of the application puts the core of

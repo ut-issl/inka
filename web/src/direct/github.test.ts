@@ -4,7 +4,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 
-import { beforeAll, describe, expect, test } from 'vitest'
+import { beforeAll, describe, expect, test, vi } from 'vitest'
 
 import * as wasm from '../../../crate/inka-core-wasm/pkg-test/inka_core_wasm.js'
 import aocsPage from '../../fixtures/aocs.page.json'
@@ -12,7 +12,16 @@ import dogfoodPage from '../../fixtures/dogfood.page.json'
 import type { Core } from '../model/core'
 import { ReadError } from '../model/project'
 import { BranchSource, type Checked } from './branchSource'
-import { branchId, checkHistory, GITHUB_API, openedBy, projectId, readBranch, type Requesting } from './github'
+import {
+  anonymous,
+  branchId,
+  checkHistory,
+  GITHUB_API,
+  openedBy,
+  projectId,
+  readBranch,
+  type Requesting,
+} from './github'
 
 function repositoryRoot(): string {
   let dir = process.cwd()
@@ -103,6 +112,7 @@ function github(
       if (bytes === undefined) return Promise.resolve(answer({ message: 'Not Found' }, 404))
       return Promise.resolve(answer({ content: Buffer.from(bytes).toString('base64'), encoding: 'base64' }))
     }
+    if (url === base) return Promise.resolve(answer({ full_name: 'owner/repo' }))
     if (url === `${base}/pulls/7`) {
       return Promise.resolve(answer({ head: { sha: 'tip', ref: branch, repo: { full_name: 'fork/repo' } } }))
     }
@@ -183,14 +193,53 @@ describe('a branch read through the API', () => {
     expect(read.tip.commit).toBe('tip')
   })
 
-  test('says a branch that is not there, or cannot be read, is so', async () => {
+  test('says a branch that is not in a repository it read is not there', async () => {
     const { request } = github(fixture('aocs'))
-    await expect(readBranch(openedBy('/owner/repo/tree/gone') as never, core, request)).rejects.toThrow(
-      /no branch `gone`.*cannot read it/,
+    const reading = readBranch(openedBy('/owner/repo/tree/gone') as never, core, request)
+    await expect(reading).rejects.toThrow(ReadError)
+    await expect(reading).rejects.toThrow(/^there is no branch `gone` in owner\/repo$/)
+  })
+
+  test('says a pull request that is not in a repository it read is not there', async () => {
+    const { request } = github(fixture('aocs'))
+    await expect(readBranch(openedBy('/owner/repo/pull/8') as never, core, request)).rejects.toThrow(
+      /^pull request #8 is not in owner\/repo$/,
     )
-    await expect(readBranch(openedBy('/other/repo/tree/main') as never, core, request)).rejects.toThrow(ReadError)
-    await expect(readBranch(openedBy('/other/repo/tree/main') as never, core, request)).rejects.toThrow(
-      /cannot be read: it is not there, or this account cannot read it/,
+  })
+
+  test('says a repository someone logged in cannot read is so, and names the account and the app', async () => {
+    const { request } = github(fixture('aocs'))
+    const reading = readBranch(openedBy('/other/repo/tree/main') as never, core, request)
+    await expect(reading).rejects.toThrow(ReadError)
+    await expect(reading).rejects.toThrow(
+      /^other\/repo cannot be read by this login: it is not there, this account cannot read it, or inka's review app is not installed on it/,
+    )
+  })
+
+  test('says a repository a visitor cannot read is so, and names the login', async () => {
+    const fetching = vi.fn((_url: string) => Promise.resolve(new Response('{"message":"Not Found"}', { status: 404 })))
+    vi.stubGlobal('fetch', fetching)
+    try {
+      const reading = readBranch(openedBy('/other/repo/tree/main/project') as never, core, anonymous)
+      await expect(reading).rejects.toThrow(
+        /^other\/repo cannot be read without a login: it is private, or it is not there\. Log in/,
+      )
+      expect(fetching.mock.calls.map(([url]) => url)).toEqual([
+        `${GITHUB_API}/repos/other/repo/git/matching-refs/heads/main`,
+        `${GITHUB_API}/repos/other/repo`,
+      ])
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  test('says the limit on requests is reached when the repository cannot be asked for either', async () => {
+    const limited = () =>
+      Promise.resolve(new Response('{}', { status: 403, headers: { 'x-ratelimit-remaining': '0' } }))
+    const request: Requesting = (url) =>
+      url.endsWith('/repos/owner/repo') ? limited() : Promise.resolve(new Response('{}', { status: 404 }))
+    await expect(readBranch(openedBy('/owner/repo/tree/main') as never, core, request)).rejects.toThrow(
+      /GitHub's limit on requests is reached; the repository can be read again later/,
     )
   })
 

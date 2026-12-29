@@ -96,7 +96,7 @@ test('a branch opened directly is shown as `inka serve` shows a checkout, read f
   expect(asked.some((request) => request.url().startsWith(`${GITHUB}/repos/owner/repo/git/blobs/`))).toBe(true)
 })
 
-test('a branch that cannot be read is said to be so', async ({ page }) => {
+test('a repository that cannot be read is said to be so', async ({ page }) => {
   await page.route('**/app-config.json', (route) =>
     route.fulfill({ json: { issuer: ISSUER, github_client_id: '', origin: 'https://app.inka-project.org' } }),
   )
@@ -105,7 +105,9 @@ test('a branch that cannot be read is said to be so', async ({ page }) => {
 
   await page.goto('/owner/private/tree/main')
 
-  await expect(page.getByRole('alert')).toContainText('cannot be read: it is not there, or this account cannot read it')
+  await expect(page.getByRole('alert')).toContainText(
+    'owner/private cannot be read without a login: it is private, or it is not there',
+  )
 })
 
 test('a line a parent commit holds and the branch lacks is reported, as `inka eval` reports it', async ({ page }) => {

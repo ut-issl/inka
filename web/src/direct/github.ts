@@ -62,7 +62,11 @@ export function openedBy(pathname: string): Opened | null {
  */
 export type Requesting = (url: string, init?: RequestInit) => Promise<Response>
 
-/** A request of GitHub's API without a token: what a visitor can read, a public repository. */
+/**
+ * A request of GitHub's API without a token: what a visitor can read, a
+ * public repository. A reading made with it is known to be a visitor's, and
+ * a repository it cannot read is said so ({@link unreadable}).
+ */
 export const anonymous: Requesting = (url, init) => fetch(url, { ...init, headers: HEADERS })
 
 /** The headers every request of GitHub's API carries. */
@@ -136,10 +140,10 @@ const AT_ONCE = 8
  * at the commit it read: only the branch is asked for then. Once `signal`
  * is aborted, nothing more is asked of GitHub and the reading rejects.
  *
- * @throws {ReadError} saying what could not be read: a repository or branch
- * that is not there or that this account cannot read, a project directory
- * without `inka.toml`, a tree too large to list, or GitHub's limit on
- * requests.
+ * @throws {ReadError} saying what could not be read: a repository that is not
+ * there or that this account cannot read, a branch or pull request that is
+ * not in the repository, a project directory without `inka.toml`, a tree too
+ * large to list, or GitHub's limit on requests.
  */
 export async function readBranch(
   opened: Opened,
@@ -261,7 +265,7 @@ async function locate(opened: Opened, api: Api): Promise<{ commit: string; branc
     .filter(({ name }) => opened.rest === name || opened.rest.startsWith(`${name}/`))
     .sort((a, b) => b.name.length - a.name.length)[0]
   if (found === undefined) {
-    throw new ReadError(`there is no branch \`${opened.rest}\` in ${owner}/${repo}, or this account cannot read it`)
+    throw new ReadError(`there is no branch \`${opened.rest}\` in ${owner}/${repo}`)
   }
   return {
     commit: found.sha,
@@ -279,15 +283,26 @@ class Api {
 
   /** The answer to `path` under the repository, as JSON; `what` names it in a refusal. */
   async json<T>(path: string, what: string): Promise<T> {
-    const url = `${GITHUB_API}/repos/${this.owner}/${this.repo}${path}`
-    let response: Response
+    const response = await this.ask(path)
+    if (response.ok) return (await response.json()) as T
+    const repository = `${this.owner}/${this.repo}`
+    if (response.status !== 404) throw new ReadError(refusal(response, repository, what))
+    // GitHub answers 404 both for what is not in a repository and for a
+    // repository the request cannot read: the repository itself is asked
+    // for, to say which.
+    const whole = await this.ask('')
+    if (whole.ok) throw new ReadError(`${what} is not in ${repository}`)
+    if (whole.status !== 404) throw new ReadError(refusal(whole, repository, 'the repository'))
+    throw new ReadError(unreadable(repository, this.request === anonymous))
+  }
+
+  /** GitHub's answer to `path` under the repository. */
+  private async ask(path: string): Promise<Response> {
     try {
-      response = await this.request(url)
+      return await this.request(`${GITHUB_API}/repos/${this.owner}/${this.repo}${path}`)
     } catch (error) {
       throw new ReadError(`GitHub could not be reached: ${error instanceof Error ? error.message : String(error)}`)
     }
-    if (!response.ok) throw new ReadError(refusal(response, `${this.owner}/${this.repo}`, what))
-    return (await response.json()) as T
   }
 
   /** The commit `sha` with its parents and its whole tree. */
@@ -323,11 +338,25 @@ class Api {
   }
 }
 
-/** What a refused request of GitHub's API says, by its status. */
-export function refusal(response: Response, repository: string, what: string): string {
-  if (response.status === 404) {
-    return `${what} in ${repository} cannot be read: it is not there, or this account cannot read it. A private repository is read after a login, once inka's review app is installed on it`
+/**
+ * What is said of a repository GitHub answers 404 for: it is not there, or
+ * the request cannot read it, and GitHub does not say which. A visitor is
+ * told of the login; someone logged in, whose token is the review app's and
+ * reads only where the app is installed, of the account and the app.
+ */
+export function unreadable(repository: string, visitor: boolean): string {
+  if (visitor) {
+    return `${repository} cannot be read without a login: it is private, or it is not there. Log in to read a private repository`
   }
+  return `${repository} cannot be read by this login: it is not there, this account cannot read it, or inka's review app is not installed on it. A private repository is read once its owner has installed the app on it`
+}
+
+/**
+ * What a refused request of GitHub's API says, by its status; a 404 is
+ * said by {@link Api.json}, which tells what is missing from a repository
+ * that cannot be read.
+ */
+export function refusal(response: Response, repository: string, what: string): string {
   if (response.status === 401) return `GitHub refused the login while reading ${what}; log in again`
   if (response.status === 403 || response.status === 429) {
     const left = response.headers.get('x-ratelimit-remaining')
