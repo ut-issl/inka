@@ -31,6 +31,12 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
     `<U+000A>`: it would otherwise break the line where the layout has none. Text shown over several lines —
     a description, a comment above a property, a contract body — ends its lines at line feeds.
   - A message written to standard error is not styled, and its stand-ins are bare.
+  - The same holds outside `inka review`, for what any command prints of the project. Every finding — an
+    error, a warning, with or without a snippet — is printed in one place, which draws the stand-ins in its
+    message, in the name of its file and in its snippet; the header of a snippet still gives the line and the
+    column the finding has in the file as it is written. The report `inka eval` prints, which has no styling,
+    is drawn the same way as a whole. So a file name or an id that carries an escape sequence is read in
+    `inka check`, `inka eval` and `inka review` alike, and is not run.
 - A decision that is refused writes nothing, prints `error:` and the reason on standard error, and exits
   with 1. Arguments that cannot be told apart at all — a node with no flag of a decision, two decisions at
   once — are a usage error, which exits with 2 before the project is read.

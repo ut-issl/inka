@@ -8,15 +8,20 @@
 //! a plain `severity: message` line. Byte offsets are selected so the output
 //! matches the byte-offset spans the core produces.
 //!
-//! A snippet is text out of a source file, and a terminal must not get the
-//! control characters and the bidirectional controls such a file may carry
-//! (`inka_core::stand_in`): each is printed as its stand-in, as in
-//! `<U+202E>`, and the span of a finding is moved to where its text then
-//! is. `inka check` warns of every such character, so a snippet that names
-//! one shows it.
+//! What is printed here comes from the project, and a terminal must not
+//! get the control characters and the bidirectional controls a project may
+//! carry (`inka_core::stand_in`): in the text of its files, in the name of a
+//! file, and in a message that quotes either. This is the one place the
+//! findings of every command reach the terminal, so each such character is
+//! made its stand-in here, as in `<U+202E>`: in the message, in the name of
+//! the file, and in the snippet, where the label of a finding is moved to
+//! where its text then is. The header keeps the position the finding has in
+//! the file as it is written. `inka check` warns of every such character, so
+//! a snippet that names one shows it.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::io::Write;
 
 use ariadne::{Config, IndexType, Label, Report, ReportKind, sources};
@@ -26,6 +31,8 @@ use inka_core::stand_in::{self, Run};
 /// The text of a source file as a snippet prints it, and where each byte of
 /// the file is in it.
 struct Printed<'a> {
+    /// The text as the file has it.
+    written: &'a str,
     text: Cow<'a, str>,
     /// For each stand-in, the offset its character has in the file, and how
     /// many bytes longer the printed text is up to and including it.
@@ -39,6 +46,7 @@ impl<'a> Printed<'a> {
         let stood_in = |character: char| stand_in::is_stood_in(character) && character != '\r';
         if !text.contains(stood_in) {
             return Self {
+                written: text,
                 text: Cow::Borrowed(text),
                 longer: Vec::new(),
             };
@@ -64,6 +72,7 @@ impl<'a> Printed<'a> {
             }
         }
         Self {
+            written: text,
             text: Cow::Owned(printed),
             longer,
         }
@@ -76,6 +85,44 @@ impl<'a> Printed<'a> {
         let before = self.longer.partition_point(|&(start, _)| start < offset);
         offset + before.checked_sub(1).map_or(0, |last| self.longer[last].1)
     }
+
+    /// The place in the printed text that has the line and the column the
+    /// byte at `offset` has in the file as written: what the header of a
+    /// finding names. A stand-in is longer than its character, so on a line
+    /// that has one this is to the left of where the byte is printed.
+    fn header(&self, offset: usize) -> usize {
+        let line = self.written[..offset]
+            .rfind(['\n', '\r'])
+            .map_or(0, |end| end + 1);
+        let column = self.written[line..offset].chars().count();
+        let printed_line = self.at(line);
+        let rest = &self.text[printed_line..];
+        printed_line
+            + rest
+                .char_indices()
+                .nth(column)
+                .map_or(rest.len(), |(at, _)| at)
+    }
+}
+
+/// `text` as a terminal may get it: each character that is not drawn as
+/// written as its stand-in, bare. What a command writes to the terminal
+/// outside a finding — an error it words itself, a report without styling —
+/// goes through this, and a text that has been through it is unchanged by
+/// it.
+pub fn printed(text: &str) -> Cow<'_, str> {
+    if !text.contains(stand_in::is_stood_in) {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(
+        stand_in::runs(text)
+            .into_iter()
+            .map(|run| match run {
+                Run::Text(written) => Cow::Borrowed(written),
+                Run::StandIn(character) => Cow::Owned(stand_in::stand_in(character)),
+            })
+            .collect(),
+    )
 }
 
 /// Writes every finding in `diagnostics` to `out` in source order, resolving
@@ -95,21 +142,24 @@ pub fn render(
 ) -> std::io::Result<()> {
     let ordered = diagnostics.in_source_order();
 
-    // Display name and borrowed text per referenced file, in one pass.
-    // ariadne identifies a file by the value it also prints as the filename,
-    // so the display path doubles as the cache key.
-    let files: BTreeMap<FileId, (String, Printed<'_>)> = ordered
+    // Display name and printed text per referenced file, each file once
+    // however many findings are in it. ariadne identifies a file by the
+    // value it also prints as the filename, so the display path doubles as
+    // the cache key.
+    let mut files: BTreeMap<FileId, (String, Printed<'_>)> = BTreeMap::new();
+    for file_id in ordered
         .iter()
         .filter_map(|diagnostic| diagnostic.span().map(|span| span.file_id))
-        .filter_map(|file_id| {
-            source_map.file(file_id).map(|file| {
-                (
-                    file_id,
-                    (file.path.display().to_string(), Printed::of(&file.text)),
-                )
-            })
-        })
-        .collect();
+    {
+        if let Entry::Vacant(vacant) = files.entry(file_id)
+            && let Some(file) = source_map.file(file_id)
+        {
+            vacant.insert((
+                printed(&file.path.display().to_string()).into_owned(),
+                Printed::of(&file.text),
+            ));
+        }
+    }
     let mut cache = sources(
         files
             .values()
@@ -117,26 +167,33 @@ pub fn render(
     );
 
     for diagnostic in ordered {
+        let message = printed(diagnostic.message());
         match diagnostic.span().and_then(|span| {
-            files
-                .get(&span.file_id)
-                .map(|(name, printed)| (name.clone(), printed.at(span.start)..printed.at(span.end)))
+            files.get(&span.file_id).map(|(name, printed)| {
+                (
+                    name.clone(),
+                    printed.header(span.start),
+                    printed.at(span.start)..printed.at(span.end),
+                )
+            })
         }) {
-            Some((name, range)) => {
-                Report::build(kind(diagnostic), (name.clone(), range.clone()))
+            Some((name, header, range)) => {
+                // The header names where the finding is in the file as
+                // written; the label is where its text is printed.
+                Report::build(kind(diagnostic), (name.clone(), header..header))
                     .with_config(
                         Config::default()
                             .with_color(color)
                             .with_index_type(IndexType::Byte),
                     )
-                    .with_message(diagnostic.message())
-                    .with_label(Label::new((name, range)).with_message(diagnostic.message()))
+                    .with_message(&message)
+                    .with_label(Label::new((name, range)).with_message(&message))
                     .finish()
                     .write(&mut cache, &mut *out)?;
             }
             // Unanchored, or a span whose file is absent from the map: fall
             // back to a bare line rather than dropping the finding.
-            None => writeln!(out, "{diagnostic}")?,
+            None => writeln!(out, "{}", printed(&diagnostic.to_string()))?,
         }
     }
     Ok(())
@@ -154,6 +211,7 @@ fn kind(diagnostic: DiagnosticRef<'_>) -> ReportKind<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use inka_core::source::{Error, Span, Warning};
 
     #[test]
     fn a_file_without_such_a_character_is_printed_as_it_is() {
@@ -191,5 +249,109 @@ mod tests {
 
         assert_eq!(printed.text, "a\r\nb<U+0007>\r\n");
         assert_eq!(&printed.text[printed.at(5)..], "\r\n");
+    }
+
+    /// What `render` prints, without colour, for `diagnostics` on one file.
+    fn rendered(path: &str, text: &str, found: impl Fn(FileId) -> Diagnostics) -> String {
+        let mut map = SourceMap::new();
+        let file_id = map.add_file(path.into(), text.to_owned());
+        let mut out = Vec::new();
+        render(&map, &found(file_id), &mut out, false).expect("writing to a vec succeeds");
+        String::from_utf8(out).expect("UTF-8")
+    }
+
+    #[test]
+    fn the_header_names_the_column_of_the_file_as_written_and_the_label_is_under_the_text() {
+        // Arrange: an error at the `@`, the twenty-first character, after
+        // an override whose stand-in is seven characters longer.
+        let text = "fiat x { test: \"a\u{202e}\" @ }\n";
+        let at = text.find('@').expect("the text has one");
+
+        // Act
+        let out = rendered("a.inka", text, |file_id| Diagnostics {
+            errors: vec![Error::new(
+                Span {
+                    file_id,
+                    start: at,
+                    end: at + 1,
+                },
+                "unexpected `@`",
+            )],
+            warnings: Vec::new(),
+        });
+
+        // Assert: the header counts as the file does, and the mark is under
+        // the `@` of the printed line, seven columns further.
+        assert!(out.contains("[ a.inka:1:21 ]"), "{out}");
+        let lines: Vec<&str> = out.lines().collect();
+        let snippet = lines
+            .iter()
+            .position(|line| line.contains("fiat x { test: \"a<U+202E>\" @ }"))
+            .expect(&out);
+        let column = |line: &str, mark: char| {
+            line.chars()
+                .position(|character| character == mark)
+                .expect(&out)
+        };
+        assert_eq!(column(lines[snippet + 1], '┬'), column(lines[snippet], '@'));
+    }
+
+    #[test]
+    fn a_finding_before_any_stand_in_of_its_line_has_the_same_header_as_ever() {
+        let text = "one\ntwo \u{7}\u{1b} three\n";
+
+        let out = rendered("a.inka", text, |file_id| Diagnostics {
+            errors: Vec::new(),
+            warnings: vec![Warning::new(
+                Span {
+                    file_id,
+                    start: 8,
+                    end: 9,
+                },
+                "here",
+            )],
+        });
+
+        assert!(out.contains("[ a.inka:2:5 ]"), "{out}");
+        assert!(out.contains("two <U+0007><U+001B> three"), "{out}");
+    }
+
+    #[test]
+    fn a_message_and_the_name_of_a_file_reach_the_terminal_with_stand_ins() {
+        // Arrange: an anchored finding in a file whose name carries an
+        // escape, and an unanchored one that quotes an override.
+        let out = rendered("a\u{1b}[2J.inka", "fiat x {}\n", |file_id| Diagnostics {
+            errors: vec![Error::unanchored("cannot read `ev\u{202e}.json`")],
+            warnings: vec![Warning::new(
+                Span {
+                    file_id,
+                    start: 5,
+                    end: 6,
+                },
+                "`x\u{1b}[31m` is odd",
+            )],
+        });
+
+        // Assert
+        assert!(out.contains("[ a<U+001B>[2J.inka:1:6 ]"), "{out:?}");
+        assert!(out.contains("Warning: `x<U+001B>[31m` is odd"), "{out:?}");
+        assert!(
+            out.contains("error: cannot read `ev<U+202E>.json`\n"),
+            "{out:?}"
+        );
+        assert!(
+            !out.chars()
+                .any(|character| character != '\n' && stand_in::is_stood_in(character)),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn a_text_that_has_been_printed_is_unchanged_by_printing_it_again() {
+        let once = printed("a\u{1b}b\u{202e}\r\n").into_owned();
+
+        assert_eq!(once, "a<U+001B>b<U+202E><U+000D>\n");
+        assert_eq!(printed(&once), once);
+        assert!(matches!(printed("as written\n\t"), Cow::Borrowed(_)));
     }
 }

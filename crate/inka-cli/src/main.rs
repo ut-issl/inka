@@ -26,6 +26,7 @@ use inka_core::record::node::same_name;
 
 use crate::check::Outcome;
 use crate::cli::{Cli, Command, PolicyCommand};
+use crate::render::printed;
 
 fn main() -> ExitCode {
     match run(Cli::parse()) {
@@ -227,7 +228,7 @@ fn run_auth(args: cli::AuthArgs) -> io::Result<Outcome> {
     let endpoints = match auth::Endpoints::of_this_build() {
         Ok(endpoints) => endpoints,
         Err(message) => {
-            writeln!(err, "error: {message}")?;
+            writeln!(err, "error: {}", printed(&message))?;
             return Ok(Outcome::Failed);
         }
     };
@@ -300,12 +301,12 @@ fn report_identity(
 ) -> io::Result<Result<Option<device::Identity>, Outcome>> {
     let identity = device::identity(given, found, without_as, &mut warnings);
     for warning in warnings {
-        writeln!(err, "{warning}")?;
+        writeln!(err, "{}", printed(&warning))?;
     }
     match identity {
         Ok(identity) => Ok(Ok(identity)),
         Err(message) => {
-            writeln!(err, "error: {message}")?;
+            writeln!(err, "error: {}", printed(&message))?;
             Ok(Err(Outcome::Failed))
         }
     }
@@ -438,7 +439,7 @@ fn signing_identity(
         Ok(Some(identity)) => Ok(Ok(identity)),
         Ok(None) => unreachable!("a valid certificate gives a reviewer"),
         Err(message) => {
-            writeln!(err, "error: {message}")?;
+            writeln!(err, "error: {}", printed(&message))?;
             Ok(Err(Outcome::Failed))
         }
     }

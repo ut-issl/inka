@@ -448,15 +448,37 @@ describe('LocalView', () => {
   })
 
   test('shows two local views that differ only in such a character differently', () => {
-    const html = (override: string) => {
+    // What a reader gets of a view: its text, and its stand-ins as they are
+    // drawn. The whole markup is no measure: two renders of one view differ
+    // in the ids React gives their controls.
+    const read = (override: string) => {
       const view = render(<LocalView node={bindWithControls(override)} />)
-      const shown = view.container.innerHTML
+      const text = view.container.textContent
+      const standIns = [...view.container.querySelectorAll('.stand-in')].map((standIn) => standIn.outerHTML)
       view.unmount()
-      return shown
+      return { text, standIns }
     }
 
-    expect(html('‮')).not.toBe(html(''))
-    expect(html('‮')).not.toBe(html('‭'))
+    expect(read('‮')).toEqual(read('‮'))
+    expect(read('‮').text).not.toBe(read('').text)
+    expect(read('‮').standIns).not.toEqual(read('').standIns)
+    expect(read('‮').text).not.toBe(read('‭').text)
+    expect(read('‮').standIns).not.toEqual(read('‭').standIns)
+  })
+
+  test('shows a character reference in the source of a description as it is written', async () => {
+    const user = userEvent.setup()
+    const shown = snapshot([node('shown', { description: 'abc&#x202E;def' })]).nodes[0]!
+    const { container } = render(<LocalView node={shown} />)
+    // Rendered, the reference is the character it names, drawn as its stand-in.
+    expect(container.querySelector('.description .md')).toHaveTextContent('abc<U+202E>def')
+    expect(container.querySelectorAll('.description .stand-in')).toHaveLength(1)
+
+    await user.click(screen.getByRole('button', { name: 'Source' }))
+
+    // The source is the text that was hashed: seven plain characters.
+    expect(container.querySelector('pre.description__source')?.textContent).toBe('abc&#x202E;def')
+    expect(container.querySelector('.description .stand-in')).toBeNull()
   })
 
   test('names a child whose id carries such a character by its code point, in the name of its status too', () => {

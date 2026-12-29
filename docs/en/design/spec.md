@@ -1174,8 +1174,11 @@ record can be written.
     stand-in in place of the character.
   - A carriage return that ends a line is not warned of: in an argument file and in the policy every
     carriage return is a line break, which normalization turns into a line feed (Hashing), and in a contract
-    body CRLF is normalized to a line feed before the interface hash is taken. A lone carriage return in an
-    evidence file is warned of, and drawn.
+    body CRLF is normalized to a line feed before the interface hash is taken. Any other carriage return in
+    an evidence file is warned of, and drawn: a lone one in a contract body, and every one outside a contract
+    body — in a test id or a case id — where nothing is normalized.
+  - The name of a file is text of the project as well: a warning names an evidence file with the stand-ins
+    of its own such characters.
   - The warning changes nothing else: the project loads, every hash is what it was, and `eval` gives the
     verdict it gave.
 

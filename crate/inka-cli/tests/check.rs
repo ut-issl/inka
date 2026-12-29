@@ -1089,13 +1089,104 @@ fn such_a_character_changes_no_verdict_and_is_said_by_the_check_alone() {
     // Arrange
     let dir = project_with_controls();
 
-    // Act & Assert: the evaluation runs to its verdict and warns of nothing.
-    inka()
+    // Act: the evaluation runs to its verdict.
+    let assert = inka()
         .current_dir(dir.path())
         .args(["--color", "never", "eval", "."])
+        .assert();
+    let output = assert.get_output();
+    let stdout = String::from_utf8(output.stdout.clone()).expect("the report is UTF-8");
+    let stderr = String::from_utf8(output.stderr.clone()).expect("the messages are UTF-8");
+
+    // Assert: the project was evaluated, not refused — both nodes are
+    // counted and blamed for what they lack, which is no acceptance, and
+    // the exit status is that of an argument that is not established.
+    assert_eq!(
+        stdout,
+        "established 0/2\nblame:\n  \
+         objective:root: no acceptance covers the current content\n  \
+         bind:tested: no acceptance covers the current content\n",
+        "{stderr}"
+    );
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    // And the evaluation says nothing of the characters.
+    assert!(!stdout.contains("not drawn as written"), "{stdout}");
+    assert!(!stderr.contains("not drawn as written"), "{stderr}");
+    assert!(!stderr.contains("error"), "{stderr}");
+}
+
+/// The project of [`project_with_controls`] with its evidence in a file
+/// whose name carries an escape sequence, as the manifest may name one.
+fn project_with_a_hostile_evidence_name() -> tempfile::TempDir {
+    let dir = project_with_controls();
+    std::fs::write(
+        dir.path().join("inka.toml"),
+        "[project]\nname = \"demo\"\n\n[values]\nfiles = []\n\n\
+         [evidence]\nfiles = [\"ev\\u001B[2J.json\"]\n",
+    )
+    .expect("write inka.toml");
+    std::fs::rename(
+        dir.path().join("evidence.json"),
+        dir.path().join("ev\u{1b}[2J.json"),
+    )
+    .expect("rename the evidence");
+    dir
+}
+
+#[test]
+fn the_name_of_an_evidence_file_reaches_the_terminal_with_its_escape_as_a_code_point() {
+    // Arrange
+    let dir = project_with_a_hostile_evidence_name();
+
+    // Act: the warning of the evidence names the file.
+    let assert = inka()
+        .current_dir(dir.path())
+        .args(["--color", "never", "check", "."])
         .assert()
-        .stdout(predicate::str::contains("not drawn as written").not())
-        .stderr(predicate::str::contains("not drawn as written").not());
+        .success();
+    let stderr = String::from_utf8(assert.get_output().stderr.clone())
+        .expect("diagnostic output should be valid UTF-8");
+
+    // Assert: by its stand-in, and the escape is not sent.
+    assert!(
+        stderr.contains(&format!(
+            "of line 2 of `{}` are not drawn as written",
+            common::with_native_separators("./ev<U+001B>[2J.json")
+        )),
+        "{stderr:?}"
+    );
+    assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
+}
+
+#[test]
+fn an_error_that_names_a_file_of_the_project_sends_no_escape_of_its_name() {
+    // Arrange: the evidence the manifest names is not there.
+    let dir = project_with_a_hostile_evidence_name();
+    std::fs::remove_file(dir.path().join("ev\u{1b}[2J.json")).expect("remove the evidence");
+
+    // Act & Assert: `check`, `eval` and `review --list` each refuse the
+    // project, naming the file by its stand-in.
+    for arguments in [
+        vec!["check", "."],
+        vec!["eval", "."],
+        vec!["review", "--list", "--as", "alice"],
+    ] {
+        let assert = inka()
+            .current_dir(dir.path())
+            .args(["--color", "never"])
+            .args(&arguments)
+            .assert()
+            .failure();
+        let output = assert.get_output();
+        let stderr = String::from_utf8(output.stderr.clone()).expect("UTF-8");
+        let stdout = String::from_utf8(output.stdout.clone()).expect("UTF-8");
+        assert!(
+            stderr.contains("ev<U+001B>[2J.json"),
+            "{arguments:?}: {stderr:?}"
+        );
+        assert!(!stderr.contains('\u{1b}'), "{arguments:?}: {stderr:?}");
+        assert!(!stdout.contains('\u{1b}'), "{arguments:?}: {stdout:?}");
+    }
 }
 
 #[test]
@@ -1135,4 +1226,28 @@ fn the_policy_is_warned_of_such_a_character_as_an_argument_file_is() {
             "./project.inkapolicy:1:8",
         )))
         .stderr(predicate::str::contains("// who <U+202E>decides\n"));
+}
+
+#[test]
+fn the_report_of_an_evaluation_draws_such_a_character_of_a_record_as_its_code_point() {
+    // Arrange: a hold whose comment carries a right-to-left override.
+    let dir = project_with_controls();
+    inka()
+        .current_dir(dir.path())
+        .args(["review", "tested", "--hold", "--as", "alice", "--comment"])
+        .arg("why \u{202E}not")
+        .assert()
+        .success();
+
+    // Act
+    let assert = inka()
+        .current_dir(dir.path())
+        .args(["--color", "never", "eval", "."])
+        .assert();
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).expect("UTF-8");
+
+    // Assert: the comment is in the report, with the stand-in and without
+    // the character.
+    assert!(stdout.contains(": why <U+202E>not"), "{stdout:?}");
+    assert!(!stdout.contains('\u{202E}'), "{stdout:?}");
 }

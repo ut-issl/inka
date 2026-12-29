@@ -1512,10 +1512,56 @@ fn wrap(text: &str, width: usize, screen: Screen) -> Vec<String> {
     let clean: Vec<String> = lines(text)
         .map(|line| screen.shown(line).replace('\t', "    "))
         .collect();
-    textwrap::wrap(&clean.join("\n"), width.max(MIN_TEXT_WIDTH))
+    let mut wrapped: Vec<String> = textwrap::wrap(&clean.join("\n"), width.max(MIN_TEXT_WIDTH))
         .into_iter()
         .map(std::borrow::Cow::into_owned)
-        .collect()
+        .collect();
+    if screen.color {
+        keep_reverse_within_lines(&mut wrapped);
+    }
+    wrapped
+}
+
+/// Reverse video on and off, as [`Screen::stand_in`] writes them.
+const REVERSE_ON: &str = "\u{1b}[7m";
+const REVERSE_OFF: &str = "\u{1b}[27m";
+
+/// Ends, on each line of `lines`, the reverse video a stand-in the wrap
+/// broke left on, and takes it up again on the next line: a frame is drawn
+/// around each line, and its border must not be in the style of a stand-in,
+/// nor may the rest of the stand-in lose it.
+///
+/// Every such sequence in the lines is one a stand-in was given: an escape
+/// of the text itself was made a stand-in before.
+fn keep_reverse_within_lines(lines: &mut [String]) {
+    let mut reversed = false;
+    for line in lines {
+        let on = line.rfind(REVERSE_ON);
+        let off = line.rfind(REVERSE_OFF);
+        let left_on = match (on, off) {
+            (Some(on), Some(off)) => on > off,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => reversed,
+        };
+        // A sequence the break left alone at an end of a line styles
+        // nothing there: it is taken away, not paired.
+        if reversed {
+            if line.starts_with(REVERSE_OFF) {
+                line.replace_range(..REVERSE_OFF.len(), "");
+            } else {
+                line.insert_str(0, REVERSE_ON);
+            }
+        }
+        if left_on {
+            if line.ends_with(REVERSE_ON) {
+                line.truncate(line.len() - REVERSE_ON.len());
+            } else {
+                line.push_str(REVERSE_OFF);
+            }
+        }
+        reversed = left_on;
+    }
 }
 
 /// A status as `inka eval` and the web UI spell it.
@@ -2900,6 +2946,57 @@ fiat leaf {
                 screen.shown("accept\u{202D}")
             );
             assert_ne!(screen.shown("a\u{1b}b"), screen.shown("ab"));
+        }
+    }
+
+    #[test]
+    fn a_stand_in_the_wrap_breaks_keeps_its_reverse_video_on_each_line_and_off_the_frame() {
+        // Arrange: twenty columns end where the stand-in begins, inside it
+        // at each of its characters, and where it ends.
+        for before in 12..=20 {
+            let text = format!("{}\u{202E}{}", "x".repeat(before), "y".repeat(15));
+
+            // Act
+            let wrapped = wrap(&text, 20, STYLED);
+            let framed = frame(&wrapped, None, &[], Frame::Child, STYLED);
+
+            // Assert: the text is wrapped as it is without styling.
+            let plain = wrap(&text, 20, PLAIN);
+            let stripped: Vec<String> = wrapped
+                .iter()
+                .map(|line| console::strip_ansi_codes(line).into_owned())
+                .collect();
+            assert_eq!(stripped, plain);
+            assert_eq!(
+                plain.concat(),
+                format!("{}<U+202E>{}", "x".repeat(before), "y".repeat(15))
+            );
+            // Every character of the stand-in is in reverse video and
+            // nothing else is: on each line, framed or not, what is
+            // reversed is a piece of the stand-in that ends on that line,
+            // and the pieces make it whole.
+            for lines in [&wrapped, &framed] {
+                let mut reversed = String::new();
+                for line in lines {
+                    let mut rest = line.as_str();
+                    while let Some(on) = rest.find(REVERSE_ON) {
+                        assert!(!rest[..on].contains(REVERSE_OFF), "{line:?}");
+                        let after = &rest[on + REVERSE_ON.len()..];
+                        let off = after
+                            .find(REVERSE_OFF)
+                            .unwrap_or_else(|| panic!("reverse video ends on its line: {line:?}"));
+                        assert!(off > 0, "{line:?}");
+                        assert!(!after[..off].contains('\u{1b}'), "{line:?}");
+                        reversed.push_str(&after[..off]);
+                        rest = &after[off + REVERSE_OFF.len()..];
+                    }
+                    assert!(!rest.contains(REVERSE_OFF), "{line:?}");
+                }
+                assert_eq!(reversed, "<U+202E>", "{lines:?}");
+            }
+            // The frame is as wide as without styling.
+            let widths: Vec<usize> = framed.iter().map(|line| measure_text_width(line)).collect();
+            assert!(widths.iter().all(|width| *width == widths[0]), "{framed:?}");
         }
     }
 

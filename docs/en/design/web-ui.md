@@ -374,9 +374,12 @@ The local view is the unit both surfaces present a node in. It is what an accept
     hold and of a defeater, the difference since an acceptance, a card of the graph, a preview.
   - In a rendered description the characters are taken out before the text is parsed as CommonMark and put
     back as stand-ins after, so none is folded as white space, replaced or read as a line ending by the
-    parser, and one written as a character reference (`&#x202E;`) is drawn the same. The source of the
-    description shows the same stand-ins at the same places. A link whose destination holds such a character
-    is not a link: the destination is shown, with the stand-in, and is not followed.
+    parser. The source of the description shows the same stand-in at the same place for each such character
+    the description holds. A character reference is another matter: `&#x202E;` in a description is eight
+    plain characters of the text that is hashed. The rendering reads it as CommonMark does, as the character
+    it names, and draws that as its stand-in; the source shows the reference as it is written, and decodes
+    nothing. A link whose destination holds such a character is not a link: the destination is shown, with
+    the stand-in, and is not followed.
   - Where no element can be — the accessible name of a region — the stand-in is the bare text `<U+202E>`.
   - A contract body ends a line at CRLF as at a line feed, as its interface hash does; any other carriage
     return is drawn as `<U+000D>`.

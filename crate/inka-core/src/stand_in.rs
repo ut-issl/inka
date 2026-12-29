@@ -144,13 +144,23 @@ pub fn warnings(file_id: FileId, text: &str) -> Vec<Warning> {
 /// written as itself or as a `\u` escape, naming each with its column.
 ///
 /// The file is JSON, so a control character is in it only as an escape; the
-/// escapes are read here as the parser reads them. A carriage return
-/// directly before a line feed is not warned of: it is the line ending the
-/// contract body is normalized from. The file has no place in the source
-/// map — one line of it may hold every test — so the warning carries its
-/// position in words.
+/// escapes are read here as the parser reads them. In a contract body — the
+/// `body` of a test — a carriage return directly before a line feed is not
+/// warned of: it is the line ending the body is normalized from before its
+/// hash is taken. Anywhere else — a test id, a case id — it stays a
+/// character of the text, and is warned of. The file has no place in the
+/// source map — one line of it may hold every test — so the warning carries
+/// its position in words, and the path with its own such characters as
+/// their stand-ins: the name of a file is text of the project too.
 #[must_use]
 pub fn json_warnings(path: &str, text: &str) -> Vec<Warning> {
+    let path: String = runs(path)
+        .into_iter()
+        .map(|run| match run {
+            Run::Text(written) => written.to_owned(),
+            Run::StandIn(character) => stand_in(character),
+        })
+        .collect();
     by_line(text, json_found(text).into_iter())
         .into_iter()
         .map(|line| {
@@ -163,16 +173,80 @@ pub fn json_warnings(path: &str, text: &str) -> Vec<Warning> {
         .collect()
 }
 
+/// Where a JSON text is being read: inside an object, with the key whose
+/// value is being read, or inside an array.
+enum Within {
+    Object { key: String, value: bool },
+    Array,
+}
+
+/// Whether the string being read is the contract body of a test: the value
+/// of `body` in an object of the array `tests` of the document.
+fn is_contract_body(within: &[Within]) -> bool {
+    matches!(
+        within,
+        [
+            Within::Object { key: tests, value: true },
+            Within::Array,
+            Within::Object { key: body, value: true },
+        ] if tests == "tests" && body == "body"
+    )
+}
+
 /// The characters drawn as a stand-in that the strings of a JSON text hold.
+///
+/// The text is followed only as far as it takes to know which string is a
+/// contract body; a text that is not JSON has been refused before.
 fn json_found(text: &str) -> Vec<Found> {
     let mut found = Vec::new();
-    // The character the escape before this one gave, when it was a carriage
-    // return: `\r\n` is a line ending, however each half is written.
+    let mut within: Vec<Within> = Vec::new();
+    // The string being read, if one is: whether it is a key, and whether
+    // it is a contract body.
+    let mut string: Option<(bool, bool)> = None;
+    // A carriage return of a contract body, until what follows it is known:
+    // before a line feed it is a line ending, however each is written.
     let mut pending_return: Option<Found> = None;
-    let mut characters = text.char_indices().peekable();
+    let mut characters = text.char_indices();
     while let Some((offset, written)) = characters.next() {
-        let character = if written == '\\' {
-            match characters.next() {
+        let Some((is_key, is_body)) = string else {
+            match written {
+                '{' => within.push(Within::Object {
+                    key: String::new(),
+                    value: false,
+                }),
+                '[' => within.push(Within::Array),
+                '}' | ']' => {
+                    within.pop();
+                }
+                ':' => {
+                    if let Some(Within::Object { value, .. }) = within.last_mut() {
+                        *value = true;
+                    }
+                }
+                ',' => {
+                    if let Some(Within::Object { value, .. }) = within.last_mut() {
+                        *value = false;
+                    }
+                }
+                '"' => {
+                    let is_key = match within.last_mut() {
+                        Some(Within::Object { key, value: false }) => {
+                            key.clear();
+                            true
+                        }
+                        _ => false,
+                    };
+                    string = Some((is_key, !is_key && is_contract_body(&within)));
+                }
+                // White space, and the literals and numbers, which hold
+                // no such character.
+                _ => {}
+            }
+            continue;
+        };
+        let character = match written {
+            '"' => None,
+            '\\' => match characters.next() {
                 Some((_, 'u')) => {
                     let digits: String = characters
                         .by_ref()
@@ -187,29 +261,30 @@ fn json_found(text: &str) -> Vec<Found> {
                 Some((_, 'f')) => Some('\u{000C}'),
                 Some((_, 'n')) => Some('\n'),
                 Some((_, 'r')) => Some('\r'),
-                _ => None,
-            }
-        } else if written == '\r' {
-            // Outside a string a carriage return is white space, and inside
-            // one the file would not have parsed.
-            None
-        } else {
-            Some(written)
+                Some((_, 't')) => Some('\t'),
+                // A quote, a solidus, a backslash: itself.
+                Some((_, escaped)) => Some(escaped),
+                None => None,
+            },
+            written => Some(written),
         };
         if let Some(carriage_return) = pending_return.take()
             && character != Some('\n')
         {
             found.push(carriage_return);
         }
-        match character {
-            Some('\r') => {
-                pending_return = Some(Found {
-                    offset,
-                    character: '\r',
-                });
-            }
-            Some(character) if is_stood_in(character) => found.push(Found { offset, character }),
-            _ => {}
+        let Some(character) = character else {
+            string = None;
+            continue;
+        };
+        if is_key && let Some(Within::Object { key, .. }) = within.last_mut() {
+            key.push(character);
+        }
+        let here = Found { offset, character };
+        if character == '\r' && is_body {
+            pending_return = Some(here);
+        } else if is_stood_in(character) {
+            found.push(here);
         }
     }
     found.extend(pending_return);
@@ -270,12 +345,17 @@ fn by_line(text: &str, found: impl Iterator<Item = Found>) -> Vec<Line<'_>> {
     let mut lines: Vec<Line<'_>> = Vec::new();
     let mut number = 1;
     let mut start = 0;
+    // How far the text has been searched for line feeds: each byte once,
+    // however many characters a line without one carries.
+    let mut searched = 0;
     for found in found {
         // Lines end at a line feed here, as they do in the source map.
-        while let Some(next) = text[start..found.offset].find('\n') {
-            start += next + 1;
+        while let Some(next) = text[searched..found.offset].find('\n') {
+            searched += next + 1;
+            start = searched;
             number += 1;
         }
+        searched = found.offset;
         match lines.last_mut() {
             Some(line) if line.number == number => line.found.push(found),
             _ => lines.push(Line {
@@ -500,18 +580,92 @@ mod tests {
         assert_eq!(json_warnings("e.json", r#"{"body": "\\u202e"}"#), vec![]);
     }
 
+    /// An evidence file of one test, with `id`, `body` and `case` as JSON
+    /// writes them.
+    fn evidence(id: &str, body: &str, case: &str) -> String {
+        format!(
+            r#"{{"v": 1, "tests": [{{"id": "{id}", "body": "{body}", "executions": [{{"case": "{case}", "outcome": "pass"}}]}}]}}"#
+        )
+    }
+
     #[test]
     fn the_line_ending_of_a_contract_body_is_not_warned_of_and_a_lone_return_is() {
         assert_eq!(
-            json_warnings("e.json", "{\"body\": \"a\\r\\nb\"}\r\n"),
+            json_warnings("e.json", &evidence("t", r"a\r\nb\u000d\u000ac", "c")),
             vec![]
         );
-        let lone = json_warnings("e.json", r#"{"body": "a\rb"}"#);
+        let lone = json_warnings("e.json", &evidence("t", r"a\rb", "c"));
         assert_eq!(lone.len(), 1);
         assert!(
             lone[0]
                 .message
-                .starts_with("U+000D at column 12 on line 1 of `e.json`")
+                .starts_with("U+000D at column 42 on line 1 of `e.json`"),
+            "{}",
+            lone[0].message
         );
+        let last = json_warnings("e.json", &evidence("t", r"a\r", "c"));
+        assert_eq!(last.len(), 1);
+    }
+
+    #[test]
+    fn a_carriage_return_before_a_line_feed_is_warned_of_outside_a_contract_body() {
+        // Arrange & Act: only a contract body is normalized; a case id and
+        // a test id keep their carriage return.
+        let case = json_warnings("e.json", &evidence("t", "b", r"a\r\nb"));
+        let id = json_warnings("e.json", &evidence(r"t\r\n", "b", "c"));
+        // A `body` that is not the body of a test is not one either.
+        let elsewhere = json_warnings("e.json", r#"{"v": 1, "body": "a\r\nb", "tests": []}"#);
+        let nested = json_warnings(
+            "e.json",
+            r#"{"v": 1, "tests": [{"id": "t", "meta": {"body": "a\r\nb"}}]}"#,
+        );
+
+        // Assert
+        for warnings in [&case, &id, &elsewhere, &nested] {
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(
+                warnings[0].message.starts_with("U+000D at column"),
+                "{}",
+                warnings[0].message
+            );
+        }
+    }
+
+    #[test]
+    fn a_key_written_with_escapes_is_the_key_it_spells() {
+        let text = r#"{"v": 1, "tests": [{"body": "a\r\nb"}]}"#;
+
+        assert_eq!(json_warnings("e.json", text), vec![]);
+    }
+
+    #[test]
+    fn the_path_of_an_evidence_file_is_named_with_its_own_stand_ins() {
+        let warnings = json_warnings("ev\u{1b}[2J\u{202e}.json", r#"{"id": "a\u0007"}"#);
+
+        assert_eq!(
+            warnings[0].message,
+            "U+0007 at column 10 on line 1 of `ev<U+001B>[2J<U+202E>.json` is not drawn as \
+             written: `inka review` and the Web UI show its code point instead"
+        );
+    }
+
+    #[test]
+    fn a_line_with_many_characters_is_searched_for_its_line_feeds_once() {
+        // Arrange: two lines, the second without a line feed and with many.
+        let text = format!("first\u{7}\n{}", "\u{1b}".repeat(5_000));
+
+        // Act
+        let lines = by_line(
+            &text,
+            text.char_indices()
+                .filter(|&(_, character)| is_stood_in(character))
+                .map(|(offset, character)| Found { offset, character }),
+        );
+
+        // Assert
+        assert_eq!(lines.len(), 2);
+        assert_eq!((lines[0].number, lines[0].start), (1, 0));
+        assert_eq!((lines[1].number, lines[1].start), (2, 7));
+        assert_eq!(lines[1].found.len(), 5_000);
     }
 }
