@@ -68,7 +68,8 @@ export function Card({ data }: NodeProps<CardNode>) {
       </p>
       {unreachable ? <p className="card__unreachable">unreachable from any objective</p> : null}
       <div className="card__description">
-        <Markdown text={node.local.description} />
+        {/* A reference to an item is its display name on a card: the local view of the node links it. */}
+        <Markdown text={node.local.description} pieces={node.local.pieces} references="names" />
       </div>
       {hasChildren ? (
         <button

@@ -373,14 +373,18 @@ The local view is the unit both surfaces present a node in. It is what an accept
   - Only the places that carry the notation are links. The display name is shown as the text it is: Markdown
     and HTML in a display name are not interpreted. Inside the text of a Markdown link a reference is the
     display name and no link of its own, and so it is in a destination, in a title, in the alternative text
-    of an image and in raw HTML shown as text. A reference whose display name the normalization joined with
-    a combining mark written after it has no place of its own in the hashed text, and is text.
+    of an image and in raw HTML shown as text. A reference with a combining mark written right
+    after it — or any character that may join the one before it when the text is composed — has no place of
+    its own in the hashed text, whether or not the two compose, and is text.
   - The link leads to the item where it is shown in full: on the local view being read when the item is among
     its items, and otherwise on the page of the items, at `#/items/<id>`. A reference in the description of
     a listed node leads to that page unless the node being read reaches the item too.
   - The preview opens on hovering the link and on reaching it with the keyboard. It shows the kind, the
     display name, the id, the comment and the body of the item, and for a figure where its image is shown;
-    it holds no link, no control and no image, and nothing is readable only through it.
+    it holds no link, no control and no image, and nothing is readable only through it. In it a reference
+    is its display name as text, and a Markdown link is its text, its title and its destination, none of
+    them followed. The preview of a node and a card of the graph draw a reference as its display name as
+    text too: the local view of the node is where it is a link.
   - The page of the items is in the bar at the top when the argument defines an item. It lists every item in
     id order, also one that nothing refers to, each in full as a local view shows it, with its tags. Under
     each it names the nodes whose description refers to the item and, apart from them, the nodes that reach
@@ -407,8 +411,13 @@ The local view is the unit both surfaces present a node in. It is what an accept
   - While an image of the target's local view is not on screen, the step of the judgement does not offer
     Accept or Mark resolved and says which image it waits for; a hold and an abstain are still offered. For
     an image that has changed or could not be fetched it offers Reload, which reads the project again.
-  - An image on screen stays when the page is read again and the figure still has its digest. One that is not
-    on screen is asked for again each time the page is read again.
+    An accept or a resolved that waited for the holds on the node (step 5 of
+    [The order of one target](#the-order-of-one-target)) is held to the same when it is sent: it waits for
+    an image that is being fetched, and is recorded once the image is on screen; for an image that has
+    changed or could not be fetched it is dropped, the page says so, and the target stays on screen.
+  - An image on screen stays when the page is read again and the figure still has the same file path, the
+    same media type and the same digest; when any of the three changed, the image is fetched afresh. One
+    that is not on screen is asked for again each time the page is read again.
 - The description's source — the interpolated, normalized text the hash is computed from — is one control away
   from its rendering. Rendering is for reading: every word of the description is on screen in it, but Markdown
   folds whitespace and line breaks, and those are contract content too. The source is where they are inspected,

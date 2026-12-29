@@ -82,9 +82,9 @@ pub fn description(text: &str) -> String {
 /// composed, so a mark is followed through both: what is taken away inside
 /// it shortens it, and what is left of it is where it stands. `None` is the
 /// answer for a mark nothing is left of, and for one that the composition
-/// joined with the text beside it — a combining mark written right after
-/// the run composes with its last character, and the run then ends inside
-/// a character.
+/// may join with the text beside it — a combining mark written right
+/// after the run belongs with its last character, and the run then ends
+/// inside a character.
 ///
 /// Every range answered lies on character boundaries of the canonical
 /// form, and the ranges of marks given in order and apart are in order and
@@ -105,23 +105,21 @@ pub(crate) fn places(text: &str, marks: &[Range<usize>]) -> Vec<Option<Range<usi
         length += piece.len();
     }
     // The start of a mark moves forward over what is taken away, and its
-    // end backward: what is left is between the two.
+    // end backward: what is left is between the two. The kept pieces are
+    // in the order of the text, so the piece an offset falls to is found
+    // by halving, not by reading the pieces from one end for each mark.
     let start_of = |offset: usize| {
-        kept.iter()
-            .zip(&starts)
-            .find(|(piece, _)| offset < piece.end)
-            .map_or(length, |(piece, start)| {
-                start + offset.max(piece.start) - piece.start
-            })
+        let index = kept.partition_point(|piece| piece.end <= offset);
+        kept.get(index).map_or(length, |piece| {
+            starts[index] + offset.max(piece.start) - piece.start
+        })
     };
     let end_of = |offset: usize| {
-        kept.iter()
-            .zip(&starts)
-            .rev()
-            .find(|(piece, _)| offset > piece.start)
-            .map_or(0, |(piece, start)| {
-                start + offset.min(piece.end) - piece.start
-            })
+        let after = kept.partition_point(|piece| piece.start < offset);
+        after.checked_sub(1).map_or(0, |index| {
+            let piece = &kept[index];
+            starts[index] + offset.min(piece.end) - piece.start
+        })
     };
     marks
         .into_iter()
@@ -135,6 +133,17 @@ pub(crate) fn places(text: &str, marks: &[Range<usize>]) -> Vec<Option<Range<usi
 
 /// `text` composed (NFC), and where each of `marks` stands in it: `None`
 /// for a mark an end of which is no boundary of the composed text.
+///
+/// The text is composed once, run by run. A run starts at a character
+/// that nothing before it can change: a starter that never combines with
+/// what precedes it ([`starts_a_run`]). Composing the runs apart and
+/// joining them is composing the text, so where a run starts in the text
+/// is where it starts in the composed text, and an end of a mark that is
+/// the start of a run — or an end of the text — is found there. An end
+/// anywhere else is inside a run: before a combining mark, or another
+/// character that may join what is before it. Such a mark has no place,
+/// whether or not the two do compose: the character after it belongs with
+/// its last one.
 fn compose<'a>(text: &'a str, marks: &[Range<usize>]) -> (Cow<'a, str>, Vec<Option<Range<usize>>>) {
     if unicode_normalization::is_nfc(text) {
         return (
@@ -142,21 +151,65 @@ fn compose<'a>(text: &'a str, marks: &[Range<usize>]) -> (Cow<'a, str>, Vec<Opti
             marks.iter().cloned().map(Some).collect(),
         );
     }
-    let composed: String = text.nfc().collect();
-    // An offset of the text is a boundary of the composed text when
-    // composing what is before it and what is after it apart gives the
-    // composed text: nothing was composed or reordered across it.
-    let boundary = |offset: usize| {
-        let before: String = text[..offset].nfc().collect();
-        let stands = composed.starts_with(&before)
-            && text[offset..].nfc().eq(composed[before.len()..].chars());
-        stands.then_some(before.len())
+    // The ends of the marks, in the order of the text: each is met once
+    // as the runs go by.
+    let mut ends: Vec<usize> = marks
+        .iter()
+        .flat_map(|mark| [mark.start, mark.end])
+        .collect();
+    ends.sort_unstable();
+    ends.dedup();
+    let mut found: Vec<Option<usize>> = Vec::with_capacity(ends.len());
+
+    let mut composed = String::with_capacity(text.len());
+    let mut run = 0;
+    let starts = text
+        .char_indices()
+        .filter(|&(offset, character)| offset > 0 && starts_a_run(character))
+        .map(|(offset, _)| offset)
+        .chain([text.len()]);
+    // The start of the text is the start of a run.
+    if ends.first() == Some(&0) {
+        found.push(Some(0));
+    }
+    for start in starts {
+        let piece = &text[run..start];
+        if piece.is_ascii() {
+            composed.push_str(piece);
+        } else {
+            composed.extend(piece.nfc());
+        }
+        run = start;
+        // The ends passed over lie inside the run; the one here stands.
+        while let Some(&end) = ends.get(found.len()) {
+            match end.cmp(&start) {
+                std::cmp::Ordering::Less => found.push(None),
+                std::cmp::Ordering::Equal => found.push(Some(composed.len())),
+                std::cmp::Ordering::Greater => break,
+            }
+        }
+    }
+    let place = |offset: usize| {
+        let index = ends.binary_search(&offset).ok()?;
+        found.get(index).copied().flatten()
     };
     let marks = marks
         .iter()
-        .map(|mark| Some(boundary(mark.start)?..boundary(mark.end)?))
+        .map(|mark| Some(place(mark.start)?..place(mark.end)?))
         .collect();
     (Cow::Owned(composed), marks)
+}
+
+/// Whether nothing before `character` can change it or be changed by it
+/// when a text is composed: it is a starter, and it is not one of the
+/// characters that combine with a character before them or are replaced
+/// by others. Composing a text is then composing what is before the
+/// character and what starts at it, apart.
+fn starts_a_run(character: char) -> bool {
+    use unicode_normalization::{IsNormalized, char::canonical_combining_class, is_nfc_quick};
+    character.is_ascii()
+        || (canonical_combining_class(character) == 0
+            && is_nfc_quick(std::iter::once(character)) == IsNormalized::Yes)
 }
 
 /// The pieces of `composed`, a text already composed, that its canonical
@@ -382,6 +435,77 @@ mod tests {
     }
 
     #[test]
+    fn a_mark_a_combining_mark_follows_stands_nowhere_whether_or_not_the_two_compose() {
+        // Arrange: `x` and an acute accent compose to no character, and the
+        // accent still belongs with the `x`.
+        let found = at_the_marks("the [wheex]\u{0301} and de\u{0301}bris by the [wheel]");
+
+        // Assert
+        assert_eq!(found, [None, Some("wheel".to_owned())]);
+    }
+
+    #[test]
+    fn many_marks_in_a_text_that_is_composed_are_found_in_one_pass() {
+        // Arrange: 20,000 lines, each a character to compose and a marked
+        // word. Composing the text again for each end of a mark, or
+        // reading the lines from one end for each, is some 10^10 steps and
+        // takes minutes; one pass takes a moment.
+        const COUNT: usize = 20_000;
+        let line = "de\u{0301}bris ";
+        let mut text = String::new();
+        let mut marks = Vec::with_capacity(COUNT);
+        for _ in 0..COUNT {
+            text.push_str(line);
+            marks.push(text.len()..text.len() + "wheel".len());
+            text.push_str("wheel\n");
+        }
+        let started = std::time::Instant::now();
+
+        // Act
+        let found = places(&text, &marks);
+
+        // Assert
+        let normalized = description(&text);
+        assert_eq!(found.len(), COUNT);
+        assert!(found.iter().all(|place| {
+            place
+                .as_ref()
+                .is_some_and(|place| &normalized[place.clone()] == "wheel")
+        }));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn many_marks_in_a_text_already_composed_are_found_without_reading_every_line_for_each() {
+        // Arrange: 200,000 lines of one marked word each: reading the
+        // lines from one end for each mark is some 10^10 steps.
+        const COUNT: usize = 200_000;
+        let mut text = String::new();
+        let mut marks = Vec::with_capacity(COUNT);
+        for _ in 0..COUNT {
+            marks.push(text.len()..text.len() + "wheel".len());
+            text.push_str("wheel\n");
+        }
+        let started = std::time::Instant::now();
+
+        // Act
+        let found = places(&text, &marks);
+
+        // Assert
+        assert_eq!(found.len(), COUNT);
+        assert_eq!(found[COUNT - 1], Some((COUNT - 1) * 6..(COUNT - 1) * 6 + 5));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
     fn white_space_a_mark_ends_a_line_with_is_not_in_it() {
         // Arrange: the end of a line is trimmed, inside a mark as outside.
         let found = at_the_marks("  see [wheel  ]\n[  and] on\n  [   ]\n  end");
@@ -402,12 +526,13 @@ mod tests {
     mod properties {
         use proptest::prelude::*;
 
-        use super::super::{description, kept, places};
+        use super::super::{compose, description, kept, places, starts_a_run};
         use unicode_normalization::UnicodeNormalization as _;
 
         /// Text of the characters the canonical form treats apart: spaces,
         /// tabs, each line ending, a character that composes and its parts,
-        /// and one of several bytes.
+        /// one of several bytes, and characters that are reordered, composed
+        /// or replaced when a text is composed.
         fn text() -> impl Strategy<Value = String> {
             proptest::collection::vec(
                 prop_oneof![
@@ -420,6 +545,18 @@ mod tests {
                     Just('\u{0301}'),
                     Just('\u{00e9}'),
                     Just('日'),
+                    // A mark below, which is put before the accent.
+                    Just('\u{0323}'),
+                    // Jamo that compose to a syllable, and a syllable.
+                    Just('\u{1100}'),
+                    Just('\u{1161}'),
+                    Just('\u{11a8}'),
+                    Just('\u{ac00}'),
+                    // Starters that are replaced: by a letter, and by two
+                    // marks that are no starters.
+                    Just('\u{212b}'),
+                    Just('\u{0f73}'),
+                    Just('\u{0f71}'),
                 ],
                 0..12,
             )
@@ -427,6 +564,37 @@ mod tests {
         }
 
         proptest! {
+            #[test]
+            fn composing_a_text_run_by_run_is_composing_it(
+                text in text(),
+                cuts in proptest::collection::vec(0usize..40, 0..4),
+            ) {
+                // Arrange: marks between characters of the text, in order.
+                let mut offsets: Vec<usize> = cuts
+                    .into_iter()
+                    .map(|cut| {
+                        let cut = cut.min(text.len());
+                        (cut..=text.len()).find(|&at| text.is_char_boundary(at)).unwrap_or(text.len())
+                    })
+                    .collect();
+                offsets.sort_unstable();
+                let marks: Vec<_> = offsets.as_chunks::<2>().0.iter().map(|pair| pair[0]..pair[1]).collect();
+
+                // Act
+                let (composed, found) = compose(&text, &marks);
+
+                // Assert: the composed text, and each mark that has a place
+                // holds what its text composes to by itself.
+                let whole: String = text.nfc().collect();
+                prop_assert_eq!(composed.as_ref(), whole.as_str());
+                for (mark, place) in marks.iter().zip(found) {
+                    if let Some(place) = place {
+                        let alone: String = text[mark.clone()].nfc().collect();
+                        prop_assert_eq!(&whole[place], alone.as_str());
+                    }
+                }
+            }
+
             #[test]
             fn the_kept_pieces_joined_are_the_canonical_form(text in text()) {
                 let composed: String = text.nfc().collect();
@@ -460,7 +628,7 @@ mod tests {
                 let found = places(&whole, &marks);
 
                 // Assert: each word is at its place, in order and apart;
-                // one has none only when an accent after it composes with it.
+                // one has none only when what follows may join it.
                 let mut end = 0;
                 for (index, place) in found.iter().enumerate() {
                     let word = &parts[index].1;
@@ -470,8 +638,8 @@ mod tests {
                         prop_assert_eq!(&normalized[place.clone()], word.as_str());
                         end = place.end;
                     } else {
-                        let accent_follows = after.starts_with('\u{0301}');
-                        prop_assert!(accent_follows);
+                        let joins = after.chars().next().is_some_and(|next| !starts_a_run(next));
+                        prop_assert!(joins);
                     }
                 }
             }

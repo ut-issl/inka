@@ -22,7 +22,7 @@ export function Description({ text, pieces }: { text: string; pieces?: readonly 
   return (
     <div className="description">
       <div id={id} className="description__body">
-        {source ? <pre className="description__source">{neutralize(text)}</pre> : <Markdown text={text} pieces={pieces ?? undefined} />}
+        {source ? <pre className="description__source">{neutralize(text)}</pre> : <Markdown text={text} pieces={pieces} />}
       </div>
       <button
         type="button"
