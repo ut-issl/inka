@@ -7,6 +7,8 @@
  * up by its id.
  */
 
+import type { ItemContent } from '../generated/ItemContent'
+import type { ItemData } from '../generated/ItemData'
 import type { NodeData } from '../generated/NodeData'
 import type { Snapshot } from '../generated/Snapshot'
 
@@ -36,3 +38,19 @@ export function nodeOf(view: ArgumentView, id: string): ArgumentNode {
   if (!node) throw new ViewError(`unknown node \`${id}\``)
   return node
 }
+
+/**
+ * Every term, figure and table of the page `snapshot`. A page computed by an
+ * earlier core, which a project can name as the version it is computed
+ * with, has no such list: it is read as a page without items.
+ */
+export function itemsOf(snapshot: { items?: readonly ItemData[] }): readonly ItemData[] {
+  return snapshot.items ?? NO_ITEMS
+}
+
+/** The items a local view shows, none for one an earlier core computed without them. */
+export function itemsOn(local: { items?: readonly ItemContent[] }): readonly ItemContent[] {
+  return local.items ?? NO_ITEMS
+}
+
+const NO_ITEMS: readonly never[] = []

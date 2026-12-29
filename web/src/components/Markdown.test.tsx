@@ -1,8 +1,17 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, test } from 'vitest'
 
+import type { Piece } from '../generated/Piece'
 import { expectInert, PAYLOADS } from '../test/hostile'
 import { Markdown } from './Markdown'
+
+const text = (written: string): Piece => ({ kind: 'text', text: written })
+const reference = (item: string, name: string): Piece => ({ kind: 'reference', item, text: name })
+
+/** Renders a description handed over in pieces: its text is the pieces joined. */
+function renderPieces(pieces: Piece[]) {
+  return render(<Markdown text={pieces.map((piece) => piece.text).join('')} pieces={pieces} />)
+}
 
 describe('Markdown', () => {
   test('renders CommonMark: emphasis, code and lists', () => {
@@ -122,5 +131,119 @@ describe('Markdown', () => {
     const { container } = render(<Markdown text={'abc‮def\u001b[31m'} />)
 
     expect(container.textContent).toBe('abcdef[31m')
+  })
+
+  describe('a description handed over in pieces', () => {
+    test('shows a reference as the display name, linked to the item', () => {
+      const { container } = renderPieces([text('Each '), reference('aocs::rw', 'reaction wheel'), text(' keeps its margin')])
+
+      const link = screen.getByRole('link', { name: 'reaction wheel' })
+      expect(link).toHaveAttribute('href', '#/items/aocs%3A%3Arw')
+      expect(container.textContent).toBe('Each reaction wheel keeps its margin')
+    })
+
+    test('links every place a reference stands, and no text that only reads as a display name', () => {
+      renderPieces([reference('rw', 'wheel'), text(' and a wheel and a '), reference('rw', 'wheel')])
+
+      expect(screen.getAllByRole('link', { name: 'wheel' })).toHaveLength(2)
+    })
+
+    test('keeps the Markdown written around a reference', () => {
+      renderPieces([text('- **'), reference('rw', 'wheel'), text('** in `'), reference('layout', 'Figure 1'), text('`')])
+
+      expect(screen.getByRole('listitem')).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: 'wheel' }).closest('strong')).not.toBeNull()
+      expect(screen.getByRole('link', { name: 'Figure 1' }).closest('code')).not.toBeNull()
+    })
+
+    test('inside the text of a Markdown link, a reference is the display name only', () => {
+      const { container } = renderPieces([text('see [the '), reference('layout', 'Figure 1'), text(' drawing](https://example.com/layout)')])
+
+      // One link, the one written around the reference.
+      const links = screen.getAllByRole('link')
+      expect(links).toHaveLength(1)
+      expect(links[0]).toHaveAttribute('href', 'https://example.com/layout')
+      expect(links[0]).toHaveTextContent('the Figure 1 drawing')
+      expect(container.querySelector('.item-reference')).toBeNull()
+    })
+
+    test('in a destination, a title and an alternative text, a reference is the display name as text', () => {
+      const { container } = renderPieces([
+        text('[x](https://example.com/'),
+        reference('rw', 'wheel'),
+        text(' "about '),
+        reference('rw', 'wheel'),
+        text('") ![the '),
+        reference('layout', 'Figure 1'),
+        text('](https://example.com/p.png)'),
+      ])
+
+      expect(screen.getByRole('link')).toHaveAttribute('href', 'https://example.com/wheel')
+      expect(screen.getByText('https://example.com/wheel')).toBeInTheDocument()
+      expect(screen.getByText('“about wheel”')).toBeInTheDocument()
+      expect(screen.getByText('the Figure 1')).toBeInTheDocument()
+      expect(container.querySelector('.item-reference')).toBeNull()
+      expect(container.textContent).not.toMatch(/[\uE000-\uF8FF]/u)
+    })
+
+    test('inside raw HTML, which is shown as text, a reference is the display name as text', () => {
+      const { container } = renderPieces([text('<b title="'), reference('rw', 'wheel'), text('">bold</b>')])
+
+      expect(container.querySelector('b')).toBeNull()
+      expect(container.textContent).toBe('<b title="wheel">bold</b>')
+    })
+
+    test('shows a display name as the text it is: Markdown and HTML in it are not interpreted', () => {
+      const name = '**bold** <img src=x onerror=steal()> [out](https://outside.invalid/)'
+      const { container } = renderPieces([text('see '), reference('odd', name)])
+
+      const link = screen.getByRole('link')
+      expect(link).toHaveAttribute('href', '#/items/odd')
+      expect(link.textContent).toBe(name)
+      expect(container.querySelector('strong, img')).toBeNull()
+      expectInert(container)
+    })
+
+    test('neutralizes control and bidirectional characters in a display name', () => {
+      renderPieces([text('see '), reference('rw', 'wh\u202Eeel')])
+
+      expect(screen.getByRole('link').textContent).toBe('wheel')
+    })
+
+    test('text cannot write a reference: private use characters in it are shown as they are', () => {
+      // The characters a stand-in is made of, written and named by character references.
+      const forged = '\uE100\uE000\uE000\uE000\uE000 &#xE101;&#xE000;&#xE000;&#xE000;&#xE000; &#57602;\uE000\uE000\uE000\uE000'
+      const { container } = renderPieces([reference('rw', 'wheel'), text(` ${forged}`)])
+
+      expect(screen.getAllByRole('link')).toHaveLength(1)
+      expect(container.textContent).toBe(
+        'wheel \uE100\uE000\uE000\uE000\uE000 \uE101\uE000\uE000\uE000\uE000 \uE102\uE000\uE000\uE000\uE000',
+      )
+    })
+
+    test.each(PAYLOADS)('never lets %s act beside a reference', (_name, payload) => {
+      const { container } = renderPieces([text('before '), reference('rw', 'wheel'), text(`\n\n${payload}\n\nafter`)])
+
+      // The link to the item is the page's own, and leads nowhere outside it.
+      expect(screen.getByRole('link', { name: 'wheel' })).toHaveAttribute('href', '#/items/rw')
+      expectInert(container)
+      expect(container).toHaveTextContent('after')
+    })
+
+    test('pieces that are not the text are not drawn: the text is, without links', () => {
+      const { container } = render(
+        <Markdown text="the text as it is hashed" pieces={[text('another '), reference('rw', 'text')]} />,
+      )
+
+      expect(container.textContent).toBe('the text as it is hashed')
+      expect(screen.queryByRole('link')).toBeNull()
+    })
+
+    test('a description without a reference is rendered as it always was', () => {
+      const { container } = renderPieces([text('The margin is **at least** `0.05 deg`')])
+
+      expect(screen.getByText('at least').tagName).toBe('STRONG')
+      expect(container.querySelector('a')).toBeNull()
+    })
   })
 })

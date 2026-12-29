@@ -291,6 +291,14 @@ a.reference:hover {
   font-size: 11px;
 }
 
+.preview__comment {
+  margin: 0 0 4px;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
 .queue__summary {
   margin: 2px 4px 10px;
   font-weight: 600;
@@ -671,6 +679,172 @@ a.reference:hover {
 .local__missing {
   margin: 0;
   color: var(--muted);
+}
+
+/* ---- Terms, figures and tables ---------------------------------------------- */
+
+/* A reference to an item: its display name, marked as a link among the text. */
+.item-reference {
+  color: var(--id);
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+
+.item-reference:hover,
+.item-reference:focus-visible {
+  text-decoration: underline;
+}
+
+.local__items,
+.items__list {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 10px;
+}
+
+.local__items {
+  padding-left: 14px;
+  border-left: 2px solid var(--line);
+}
+
+.item {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  background: var(--surface);
+}
+
+/* The item a reference led to. */
+.item:focus {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.item__heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+
+.item__kind {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.item__name {
+  overflow-wrap: anywhere;
+}
+
+.item__id {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.item__file {
+  margin: 4px 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+/* The image of a figure, whole: never wider than its card. */
+.figure__image {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  background: #ffffff;
+}
+
+.figure__state {
+  margin: 4px 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.figure--fetching .figure__state {
+  color: var(--muted);
+}
+
+.figure--changed .figure__state,
+.figure--failed .figure__state {
+  color: var(--state-held);
+}
+
+/* Where an item is used: not contract content, and set apart from it. */
+.item__uses {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+  font-size: 13px;
+}
+
+.item__tags,
+.item__unused {
+  margin: 0 0 4px;
+  color: var(--muted);
+}
+
+.item__nodes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin: 2px 0;
+}
+
+.item__nodes ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.items {
+  overflow: auto;
+  padding: 16px 24px 32px;
+}
+
+.items__heading {
+  margin: 0 0 10px;
+  font-size: 18px;
+}
+
+.items__kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.items__kinds .button[aria-pressed='true'] {
+  background: var(--surface-soft);
+  font-weight: 600;
+  border-color: var(--ink);
+}
+
+.items__list {
+  max-width: 880px;
+}
+
+.steps__unseen {
+  color: var(--state-held);
+}
+
+.steps__unseen p {
+  margin: 0 0 4px;
+}
+
+.stored__item {
+  margin: 4px 0;
 }
 
 /* ---- Descriptions -------------------------------------------------------- */

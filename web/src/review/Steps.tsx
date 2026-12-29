@@ -11,6 +11,11 @@
  *    the node — the page is read again first — and otherwise nothing is
  *    recorded, which is said.
  *
+ * A target that refers to a figure is offered an accept or a resolved only
+ * once the image of each figure of its local view is on screen: while one
+ * is being fetched, has changed or could not be fetched, the step says so
+ * and offers the other judgements alone (`web-ui.md`, Contract text).
+ *
  * The judgement waits in this page until step 5, and is dropped if the
  * reviewer leaves the target before then: the surface says so. What may be
  * recorded is the server's to decide; a refusal is shown as it comes.
@@ -39,6 +44,7 @@ import {
 import { previewText } from '../model/session'
 import { person, reviewDetail } from '../model/wording'
 import { neutralize } from '../text/neutralize'
+import { useFiguresNotShown } from '../components/Figure'
 import { useDraft } from '../hooks/useDraft'
 import { useNarrow } from '../hooks/useNarrow'
 import { DefeaterForm } from './DefeaterForm'
@@ -106,6 +112,8 @@ export function Steps({
   focusFirst = true,
 }: StepsProps) {
   const narrow = useNarrow()
+  // No figure is accepted unseen: why the target cannot be accepted now, if a figure of it is not on screen.
+  const unseen = useFiguresNotShown(node)
   const [step, setStep] = useState<Step>('judge')
   const [pending, setPending] = useState<Pending | null>(null)
   /** The holds gone through on this visit. */
@@ -250,6 +258,8 @@ export function Steps({
   const judge = async (judgement: Judgement, comment: string | null) => {
     if (!node || node.view_hash === null || !node.side) return
     const on = { id: node.id, hash: node.view_hash, side: node.side }
+    // Not offered while a figure is not on screen, and not taken either.
+    if (isAcceptance(judgement) && unseen !== null) return
     if (isAcceptance(judgement)) {
       setPending({ judgement, comment, hash: on.hash, side: on.side })
       toHolds()
@@ -487,6 +497,8 @@ export function Steps({
       onWrite={() => setWriting({ from: null, hash: node.view_hash })}
       heading={heading}
       remaining={remainingHolds(node)}
+      unseen={unseen}
+      onReload={reload}
     />
   )
 }
@@ -504,6 +516,8 @@ function Judging({
   onWrite,
   heading,
   remaining,
+  unseen,
+  onReload,
 }: {
   node: NodeData
   /** The view hash of the local view on screen, which the comment's draft is kept under. */
@@ -518,6 +532,10 @@ function Judging({
   onWrite: () => void
   heading: RefObject<HTMLHeadingElement | null>
   remaining: string | null
+  /** Why no acceptance is offered: a figure of the local view is not on screen. */
+  unseen: { readonly reason: string; readonly fetching: boolean } | null
+  /** Asks for the page again, which asks for the images again. */
+  onReload: () => void
 }) {
   const own = node.own
   const [changing, setChanging] = useState(false)
@@ -544,6 +562,22 @@ function Judging({
           {remaining ? ` ${neutralize(remaining)}` : ''}
         </p>
       ) : null}
+      {unseen ? (
+        <div className="steps__note steps__unseen" role="status" aria-label="A figure is not shown">
+          <p>
+            {neutralize(
+              unseen.fetching
+                ? `${unseen.reason}: the target can be accepted once it is shown.`
+                : `${unseen.reason}: the target cannot be accepted until the page is reloaded.`,
+            )}
+          </p>
+          {unseen.fetching ? null : (
+            <button type="button" className="button" onClick={onReload}>
+              Reload
+            </button>
+          )}
+        </div>
+      ) : null}
       {own && !changing ? (
         <div className="decision__actions decision__actions--step">
           <button type="button" className="button" onClick={() => setChanging(true)}>
@@ -562,12 +596,15 @@ function Judging({
       ) : (
         <Choices
           reviewer={reviewer}
-          choices={judgements.map((judgement) => ({
-            name: judgementName(judgement),
-            // Changing a decision always says why.
-            reason: own || needsReason(judgement) ? 'required' : 'optional',
-            act: (comment) => onJudge(judgement, comment),
-          }))}
+          choices={judgements
+            // An acceptance is not offered of a figure that is not on screen.
+            .filter((judgement) => unseen === null || !isAcceptance(judgement))
+            .map((judgement) => ({
+              name: judgementName(judgement),
+              // Changing a decision always says why.
+              reason: own || needsReason(judgement) ? 'required' : 'optional',
+              act: (comment) => onJudge(judgement, comment),
+            }))}
           hint={
             own
               ? 'A change of a decision must say why.'

@@ -8,16 +8,21 @@
 
 import { useId, useState } from 'react'
 
+import type { Piece } from '../generated/Piece'
 import { neutralize } from '../text/neutralize'
 import { Markdown } from './Markdown'
 
-export function Description({ text }: { text: string }) {
+/**
+ * `pieces`, when given, are `text` cut where its references to items stand:
+ * the rendering links them. The source is `text`, as it is hashed.
+ */
+export function Description({ text, pieces }: { text: string; pieces?: readonly Piece[] | null | undefined }) {
   const [source, setSource] = useState(false)
   const id = useId()
   return (
     <div className="description">
       <div id={id} className="description__body">
-        {source ? <pre className="description__source">{neutralize(text)}</pre> : <Markdown text={text} />}
+        {source ? <pre className="description__source">{neutralize(text)}</pre> : <Markdown text={text} pieces={pieces ?? undefined} />}
       </div>
       <button
         type="button"

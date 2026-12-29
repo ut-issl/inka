@@ -1,0 +1,39 @@
+objective root {
+    ```
+    The satellite keeps its pointing
+    ```
+    supporters:
+        wheels,
+        budget_ok
+}
+
+fiat wheels {
+    ```
+    Each {@rw} is mounted as in {@aocs::layout}, and a spare {@rw} is carried.
+    See [the drawing of {@aocs::layout}](https://outside.invalid/layout).
+    ```
+}
+
+fiat budget_ok {
+    ```
+    The {@budget} closes
+    ```
+}
+
+// As the supplier names it.
+term rw #aocs {
+    ```
+    A flywheel whose speed is changed to exchange angular momentum with the
+    body, mounted as in {@aocs::layout}.
+    ```
+    name: "reaction wheel"
+}
+
+table budget {
+    ```
+    | wheel | margin |
+    | ----- | ------ |
+    | 1     | 30 %   |
+    ```
+    name: "momentum budget"
+}

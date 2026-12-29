@@ -8,7 +8,17 @@
  *   and its destination;
  * - a link shows where it leads, beside its text — the destination as it was
  *   written, even one that is not safe to follow, which is then not a link;
- * - the title of a link or an image is shown as text, not left to a tooltip.
+ * - the title of a link or an image is shown as text, not left to a tooltip;
+ * - a reference to an item is its display name, as text: Markdown in a
+ *   display name is not interpreted, so every character of it is shown.
+ *
+ * A description that is handed over in pieces (`Piece`) has its references
+ * drawn as links to their items ({@link ItemReference}). The pieces joined
+ * are the text; a reference goes through the parser as a stand-in that text
+ * cannot write (`text/references.ts`) and is put back here, as an element
+ * where it stands by itself and as its display name alone inside the text
+ * of a Markdown link, in a destination and wherever else text is shown as
+ * text: the link written around it wins.
  *
  * This is the one function through which text from the argument becomes
  * markup. Everything else — a comment, an id, an evidence target, the comment
@@ -22,13 +32,18 @@
  * a character reference such as `&#x202E;` has become the character it names.
  */
 
+import { useMemo } from 'react'
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown'
 
+import type { Piece } from '../generated/Piece'
 import { neutralize } from '../text/neutralize'
+import { mark, type Marked } from '../text/references'
+import { ItemReference } from './ItemReference'
 
 /** A node of the tree the description is parsed into, as far as this file reads it. */
 interface TreeNode {
   type: string
+  tagName?: string
   value?: unknown
   properties?: Record<string, unknown>
   children?: TreeNode[]
@@ -86,14 +101,75 @@ const components: Components = {
   },
 }
 
+/** The element a reference to an item is in the parsed tree. Text cannot write one: raw HTML is not parsed. */
+const REFERENCE = 'inka-item-reference'
+
+/**
+ * Puts the references of a description back where their stand-ins are in
+ * the parsed tree: an element of its own in running text, and the display
+ * name alone inside a link, in an attribute, and in anything else that
+ * holds text.
+ */
+function placeReferences(marked: Marked) {
+  const plain = (value: unknown): unknown =>
+    typeof value === 'string' ? marked.plain(value) : Array.isArray(value) ? value.map(plain) : value
+  const visit = (node: TreeNode, linked: boolean): void => {
+    for (const [name, value] of Object.entries(node.properties ?? {})) {
+      ;(node.properties as Record<string, unknown>)[name] = plain(value)
+    }
+    if (node.children === undefined) {
+      node.value = plain(node.value)
+      return
+    }
+    const inLink = linked || (node.type === 'element' && node.tagName === 'a')
+    node.children = node.children.flatMap((child): TreeNode[] => {
+      if (child.type !== 'text' || typeof child.value !== 'string' || inLink) {
+        visit(child, inLink)
+        return [child]
+      }
+      return marked.split(child.value).map((part) =>
+        typeof part === 'string'
+          ? { type: 'text', value: part }
+          : {
+              type: 'element',
+              tagName: REFERENCE,
+              properties: { item: part.item },
+              children: [{ type: 'text', value: part.text }],
+            },
+      )
+    })
+  }
+  return () => (tree: TreeNode) => visit(tree, false)
+}
+
+/** How a reference is drawn: the link to its item, around its display name. */
+const withReferences = {
+  ...components,
+  [REFERENCE]: ({ item, children }: { item?: unknown; children?: unknown }) => (
+    <ItemReference item={typeof item === 'string' ? item : ''}>{children as never}</ItemReference>
+  ),
+} as Components
+
 /** Destinations reach the renderers as written; each decides what is safe. */
 const asWritten = (url: string): string => url
 
-export function Markdown({ text }: { text: string }) {
+export function Markdown({ text, pieces }: { text: string; pieces?: readonly Piece[] | undefined }) {
+  // The pieces are drawn only when they are the text: what is on screen is
+  // then the text with links, and never another text.
+  const marked = useMemo(() => {
+    if (pieces === undefined || !pieces.some((piece) => piece.kind === 'reference')) return null
+    if (pieces.map((piece) => piece.text).join('') !== text) return null
+    return mark(pieces, neutralize)
+  }, [text, pieces])
+  const plugins = useMemo(() => (marked === null ? [neutralizeParsed] : [neutralizeParsed, placeReferences(marked)]), [marked])
   return (
     <div className="md">
-      <ReactMarkdown components={components} rehypePlugins={[neutralizeParsed]} urlTransform={asWritten}>
-        {neutralize(text)}
+      <ReactMarkdown
+        components={marked === null ? components : withReferences}
+        rehypePlugins={plugins}
+        urlTransform={asWritten}
+      >
+        {marked === null ? neutralize(text) : marked.source}
       </ReactMarkdown>
     </div>
   )

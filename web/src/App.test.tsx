@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
@@ -104,6 +104,64 @@ describe('App', () => {
     expect(page).toHaveTextContent('no part of the policy has changed')
     expect(window.location.hash).toBe('#/policy')
     expect(screen.queryByRole('navigation', { name: 'Review queue' })).toBeNull()
+    window.location.hash = ''
+  })
+
+  test('names the page of the items only for an argument that defines one, and opens it on a route of its own', async () => {
+    // Arrange: first an argument without an item, then one with a term a node refers to.
+    const without = snapshot([node('a', { mode: 'objective', root: true }), node('b'), edge('a', 'b')])
+    const term = {
+      id: 'rw',
+      kind: 'term' as const,
+      name: 'reaction wheel',
+      tags: [],
+      body: 'A flywheel.',
+      pieces: [{ kind: 'text' as const, text: 'A flywheel.' }],
+      comment: null,
+      figure: null,
+      referred_by: ['b'],
+      reached_by: [],
+    }
+    const serving = (page: object) => vi.fn(() => Promise.resolve(Response.json({ kind: 'argument', ...page })))
+    vi.stubGlobal('fetch', serving(without))
+    const user = userEvent.setup()
+    const first = render(<App />)
+    await waitFor(() => expect(screen.getByRole('navigation', { name: 'Review queue' })).toBeInTheDocument())
+    expect(screen.queryByRole('link', { name: 'Items' })).toBeNull()
+    first.unmount()
+
+    // Act
+    vi.stubGlobal('fetch', serving({ ...without, items: [term] }))
+    render(<App />)
+    await user.click(await screen.findByRole('link', { name: 'Items' }))
+
+    // Assert
+    const item = await screen.findByRole('article', { name: 'term reaction wheel' })
+    expect(item).toHaveTextContent('A flywheel.')
+    expect(window.location.hash).toBe('#/items')
+    await user.click(within(item).getByRole('link', { name: 'b' }))
+    await waitFor(() => expect(window.location.hash).toBe('#/review/b'))
+    window.location.hash = ''
+  })
+
+  test('shows a page of an earlier core, which lists no items and cuts no text into pieces', async () => {
+    // Arrange: a page as a core before the terms, figures and tables gives it.
+    const { items: _, ...earlier } = snapshot([node('a', { mode: 'objective', root: true }), node('b'), edge('a', 'b')])
+    for (const each of earlier.nodes) {
+      const local = each.local as Partial<typeof each.local>
+      delete local.items
+      delete local.pieces
+    }
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ kind: 'argument', ...earlier })))
+    window.history.replaceState(null, '', '#/review/a')
+
+    // Act
+    render(<App />)
+
+    // Assert
+    await waitFor(() => expect(screen.getByRole('navigation', { name: 'Review queue' })).toBeInTheDocument())
+    expect(screen.queryByRole('link', { name: 'Items' })).toBeNull()
+    expect(screen.getByRole('region', { name: 'Contract content' })).toHaveTextContent('a description')
     window.location.hash = ''
   })
 
