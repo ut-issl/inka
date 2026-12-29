@@ -37,6 +37,10 @@ pub(crate) enum Anchor {
     Source,
     Until,
     Promote,
+    /// The `name:` property of an item.
+    Name,
+    /// The `file:` property of a figure.
+    File,
 }
 
 /// The tokens one anchor covers, as inclusive token indices.
@@ -160,6 +164,8 @@ pub(crate) struct CommentSlots {
     pub source: Vec<Spanned<String>>,
     pub until: Vec<Spanned<String>>,
     pub promote: Vec<Spanned<String>>,
+    pub name: Vec<Spanned<String>>,
+    pub file: Vec<Spanned<String>>,
 }
 
 impl CommentSlots {
@@ -173,6 +179,8 @@ impl CommentSlots {
             Anchor::Source => &mut self.source,
             Anchor::Until => &mut self.until,
             Anchor::Promote => &mut self.promote,
+            Anchor::Name => &mut self.name,
+            Anchor::File => &mut self.file,
         }
     }
 

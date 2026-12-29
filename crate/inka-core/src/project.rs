@@ -1,5 +1,5 @@
 //! Project loading: `inka.toml`, the `argument/` convention, and `{$var}`
-//! expansion, combined into one loaded project — and, over the same files and
+//! and `{@id}` expansion, combined into one loaded project — and, over the same files and
 //! values, formatting every argument file.
 //!
 //! The argument is read by convention — every `*.inka` directly under
@@ -12,13 +12,14 @@
 //! registration order: graph construction sorts blocks by ID, so file layout
 //! and declaration order never change an output.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::ast::{Block, Description};
+use crate::ast::{Block, Description, Item};
 use crate::evidence::{EvidenceError, EvidenceSet, load_files};
 use crate::format::format_source;
 use crate::interpolate::{RenderedDescription, interpolate};
+use crate::items::{self, Image};
 use crate::lexer::Lexer;
 use crate::manifest::{
     Manifest, ManifestError, PolicySection, VersionMismatch, parse_manifest,
@@ -42,6 +43,15 @@ pub struct Project {
     pub source_map: SourceMap,
     /// Blocks in file order; consumers must not rely on this order.
     pub blocks: Vec<Block<RenderedDescription>>,
+    /// The terms, figures and tables in file order, which descriptions refer
+    /// to with `{@id}`; consumers must not rely on this order. They are no
+    /// nodes: nothing that walks [`Project::blocks`] meets one.
+    /// [`crate::items::Items`] finds one by its id, and the items a
+    /// description reaches.
+    pub items: Vec<Item<RenderedDescription>>,
+    /// The image of every figure, by the full id of the figure: read and
+    /// checked when the project loaded, so a figure always has one.
+    pub images: BTreeMap<String, Image>,
     /// Every test the manifest's `[evidence]` files provide; empty when the
     /// manifest imports none. Loaded here so that a missing or malformed
     /// evidence file is an input error for every command, not only `eval`.
@@ -123,14 +133,15 @@ pub enum LoadError {
 /// `inka.toml`).
 ///
 /// Loading is staged: manifest, then values, then syntax over every argument
-/// file, then interpolation over every description. Each stage reports all of
+/// file, then interpolation over every description and every item body,
+/// with the images of the figures. Each stage reports all of
 /// its findings before the next runs, so one broken file does not hide
 /// problems in another.
 ///
 /// The `result` is a [`LoadError`] when `inka.toml` is missing or invalid,
 /// values files fail to load or collide, `argument/` is missing or contains
-/// a subdirectory, a file cannot be read, or any file has lexer, parser, or
-/// interpolation errors.
+/// a subdirectory, a file cannot be read, any file has lexer, parser, or
+/// interpolation errors, or an item or the image of a figure is refused.
 #[must_use]
 pub fn load_project(project_dir: &Path) -> LoadOutcome {
     load_project_with(project_dir, &DiskText)
@@ -287,6 +298,7 @@ fn load(project_dir: &Path, reader: &dyn ReadText) -> Result<Project, LoadError>
 
     let mut source_map = SourceMap::new();
     let mut blocks = Vec::new();
+    let mut parsed_items = Vec::new();
     let mut errors = Vec::new();
     let mut source_warnings = Vec::new();
     // The policy first: its phases are the project's, which the argument's
@@ -313,7 +325,11 @@ fn load(project_dir: &Path, reader: &dyn ReadText) -> Result<Project, LoadError>
         for block in &mut parsed.blocks {
             block.qualify(&namespace);
         }
+        for item in &mut parsed.items {
+            item.qualify(&namespace);
+        }
         blocks.extend(parsed.blocks);
+        parsed_items.extend(parsed.items);
         errors.extend(parsed.errors);
         source_warnings.extend(parsed.warnings);
     }
@@ -321,18 +337,22 @@ fn load(project_dir: &Path, reader: &dyn ReadText) -> Result<Project, LoadError>
         return Err(LoadError::Invalid { source_map, errors });
     }
 
-    let (blocks, interpolation_errors) = interpolate_blocks(blocks, &values);
-    if !interpolation_errors.is_empty() {
-        return Err(LoadError::Invalid {
-            source_map,
-            errors: interpolation_errors,
-        });
+    // One stage for everything the text of the blocks and the items names:
+    // the values, the items, and the images of the figures.
+    let (blocks, items, mut errors) = items::render(blocks, parsed_items, &values);
+    errors.extend(items::cycles(&items));
+    let (images, image_errors) = items::load_images(project_dir, reader, &items);
+    errors.extend(image_errors);
+    if !errors.is_empty() {
+        return Err(LoadError::Invalid { source_map, errors });
     }
 
     Ok(Project {
         manifest,
         source_map,
         blocks,
+        items,
+        images,
         evidence,
         source_warnings,
         policy,
@@ -616,6 +636,7 @@ fn lex_and_parse(source_map: &mut SourceMap, path: PathBuf, text: String) -> Par
         Ok(tokens) => parse(file_id, &tokens),
         Err(lex_error) => Parse {
             blocks: Vec::new(),
+            items: Vec::new(),
             comment: None,
             errors: vec![lex_error],
             warnings: Vec::new(),
@@ -641,23 +662,6 @@ fn is_directory(path: &Path, reader: &dyn ReadText) -> bool {
                     .any(|entry| entry.path == path && entry.kind == EntryKind::Directory)
             })
         })
-}
-
-/// Renders every description, collecting undefined-variable diagnostics
-/// across all blocks instead of stopping at the first one.
-fn interpolate_blocks(
-    blocks: Vec<Block>,
-    values: &HashMap<String, String>,
-) -> (Vec<Block<RenderedDescription>>, Vec<Error>) {
-    let mut rendered = Vec::with_capacity(blocks.len());
-    let mut errors = Vec::new();
-    for block in blocks {
-        match interpolate(&block.common().description, values) {
-            Ok(description) => rendered.push(block.with_description(description)),
-            Err(block_errors) => errors.extend(block_errors),
-        }
-    }
-    (rendered, errors)
 }
 
 /// Formats errors as `path:line:column: error: message` lines (1-based), the

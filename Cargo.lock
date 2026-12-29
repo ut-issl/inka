@@ -1203,6 +1203,7 @@ dependencies = [
  "p256",
  "petgraph",
  "proptest",
+ "roxmltree",
  "serde",
  "serde_json",
  "sha2",

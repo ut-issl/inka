@@ -22,6 +22,9 @@ test-issuer = ["ssh-key/encryption"]
 inka-evidence.workspace = true
 jiff.workspace = true
 petgraph.workspace = true
+# Reads an SVG that a figure names, to refuse one that could run script or
+# reach outside the file.
+roxmltree.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

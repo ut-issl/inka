@@ -666,3 +666,33 @@ fn a_stored_version_of_the_policy_with_crlf_is_reported_by_check_and_repaired_by
         .success()
         .stderr(predicate::str::contains("error").not());
 }
+
+#[test]
+fn fmt_lays_out_a_term_a_figure_and_a_table() {
+    // Arrange: a figure's file is not read to format it.
+    let dir = project(&[(
+        "items.inka",
+        "term rw #aocs { // A wheel.\n```\nA flywheel, see {@layout}.\n```\nname: \"reaction wheel\" }\n\
+         figure layout {\nfile: \"figures/none.svg\"\nname: \"Figure 1\"\n```\nThe layout.\n```\n}\n\
+         table budget {\n```\n| a |\n```\nname: \"Budget\"\n}\n",
+    )]);
+
+    // Act
+    inka().current_dir(dir.path()).arg("fmt").assert().success();
+
+    // Assert
+    assert_eq!(
+        read(&dir, "items.inka"),
+        "// A wheel.\nterm rw #aocs {\n    ```\n    A flywheel, see {@layout}.\n    ```\n    \
+         name: \"reaction wheel\"\n}\n\n\
+         figure layout {\n    ```\n    The layout.\n    ```\n    name: \"Figure 1\"\n    \
+         file: \"figures/none.svg\"\n}\n\n\
+         table budget {\n    ```\n    | a |\n    ```\n    name: \"Budget\"\n}\n"
+    );
+    inka()
+        .current_dir(dir.path())
+        .args(["fmt", "--check"])
+        .assert()
+        .success()
+        .stdout("");
+}
