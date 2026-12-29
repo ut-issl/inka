@@ -71,6 +71,9 @@ export function ItemReference({ item: id, children }: { item: string; children?:
       className="item-reference"
       href={`#${itemPath(id)}`}
       onClick={(event) => {
+        // Only a plain click is taken: one with a modifier, or of another
+        // button, opens the link as the browser opens any link.
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
         // An item shown in full on this view is gone to where it is, and
         // the address stays the target's.
         const shown = here === undefined ? null : document.getElementById(here.anchor)
@@ -126,8 +129,8 @@ export function ItemPreview({ item }: { item: ItemShown }) {
       </p>
       <p className="preview__namespace">{neutralize(item.id)}</p>
       {item.comment === null ? null : <p className="preview__comment">{neutralize(`// ${item.comment}`)}</p>}
-      {/* The body as text: a preview holds no link and no preview of its own. */}
-      <Markdown text={item.body} />
+      {/* A preview holds no link and no preview of its own: a reference is its display name, and a link its text. */}
+      <Markdown text={item.body} pieces={item.pieces} references="names" anchors={false} />
       {item.figure ? (
         <p className="preview__namespace">{neutralize(`image: ${item.figure.path}, shown with the item`)}</p>
       ) : null}

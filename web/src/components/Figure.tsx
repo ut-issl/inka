@@ -11,7 +11,7 @@
  * asks for the image again.
  */
 
-import { createContext, type ReactNode, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { createContext, type ReactNode, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import type { FigureContent } from '../generated/FigureContent'
 import type { NodeData } from '../generated/NodeData'
@@ -34,53 +34,61 @@ interface Reported {
   readonly state: State['kind']
 }
 
+/** Why a target cannot be accepted for a figure that is not on screen, and whether only because it is still being fetched. */
+export interface NotOnScreen {
+  readonly reason: string
+  readonly fetching: boolean
+}
+
+/**
+ * The images on screen, as each last reported itself. They are kept in a
+ * table that is written the moment an image reports, before anything
+ * that runs after the screen was drawn reads it: a judgement sent from
+ * such a place reads what is on screen now, and not what was when the
+ * steps were last drawn.
+ */
 interface Gate {
+  readonly reported: Map<string, Reported>
   readonly report: (instance: string, reported: Reported) => void
   readonly forget: (instance: string) => void
 }
 
 const GateContext = createContext<Gate | null>(null)
-const ReportedContext = createContext<ReadonlyMap<string, Reported>>(new Map())
+/** Counts the reports, so that what reads the table is drawn again when it changes. */
+const ReportsContext = createContext(0)
 
 /**
  * Keeps the state of every image of a figure drawn inside it, so that the
  * steps of a target know whether its figures are on screen.
  */
 export function FigureGate({ children }: { children: ReactNode }) {
-  const [reported, setReported] = useState<ReadonlyMap<string, Reported>>(new Map())
-  const gate = useMemo<Gate>(
-    () => ({
-      report: (instance, next) =>
-        setReported((last) => {
-          const before = last.get(instance)
-          if (before?.item === next.item && before.key === next.key && before.state === next.state) return last
-          return new Map(last).set(instance, next)
-        }),
-      forget: (instance) =>
-        setReported((last) => {
-          if (!last.has(instance)) return last
-          const rest = new Map(last)
-          rest.delete(instance)
-          return rest
-        }),
-    }),
-    [],
-  )
+  const [reports, setReports] = useState(0)
+  const gate = useMemo<Gate>(() => {
+    const reported = new Map<string, Reported>()
+    return {
+      reported,
+      report: (instance, next) => {
+        const before = reported.get(instance)
+        if (before?.item === next.item && before.key === next.key && before.state === next.state) return
+        reported.set(instance, next)
+        setReports((count) => count + 1)
+      },
+      forget: (instance) => {
+        if (reported.delete(instance)) setReports((count) => count + 1)
+      },
+    }
+  }, [])
   return (
     <GateContext.Provider value={gate}>
-      <ReportedContext.Provider value={reported}>{children}</ReportedContext.Provider>
+      <ReportsContext.Provider value={reports}>{children}</ReportsContext.Provider>
     </GateContext.Provider>
   )
 }
 
-/**
- * Why `node` cannot be accepted for a figure of its local view that is not
- * on screen, and `null` when each is: the first one whose image has changed
- * or could not be fetched, or else the first still being fetched. An image
- * nothing reports is not on screen.
- */
-export function useFiguresNotShown(node: NodeData | undefined): { readonly reason: string; readonly fetching: boolean } | null {
-  const reported = useContext(ReportedContext)
+const NOTHING_REPORTED: ReadonlyMap<string, Reported> = new Map()
+
+/** Why `node` cannot be accepted for a figure of its local view, by what `reported` says is on screen. */
+function notOnScreen(node: NodeData | undefined, reported: ReadonlyMap<string, Reported>): NotOnScreen | null {
   let fetching: string | null = null
   for (const item of node === undefined ? [] : itemsOn(node.local)) {
     if (item.figure === null) continue
@@ -100,6 +108,28 @@ export function useFiguresNotShown(node: NodeData | undefined): { readonly reaso
 }
 
 /**
+ * Why `node` cannot be accepted for a figure of its local view that is not
+ * on screen, and `null` when each is: the first one whose image has changed
+ * or could not be fetched, or else the first still being fetched. An image
+ * nothing reports is not on screen.
+ */
+export function useFiguresNotShown(node: NodeData | undefined): NotOnScreen | null {
+  return useFiguresCheck()(node)
+}
+
+/**
+ * Answers as {@link useFiguresNotShown} does, at the moment it is asked:
+ * for what sends a judgement after the screen was drawn, which must read
+ * the images as they are then.
+ */
+export function useFiguresCheck(): (node: NodeData | undefined) => NotOnScreen | null {
+  const gate = useContext(GateContext)
+  // Drawn again on every report.
+  useContext(ReportsContext)
+  return (node) => notOnScreen(node, gate?.reported ?? NOTHING_REPORTED)
+}
+
+/**
  * The image of `figure`, the figure `item` named `name`, or what the page
  * says in its place.
  */
@@ -108,30 +138,51 @@ export function FigureImage({ item, name, figure }: { item: string; name: string
   const gate = useContext(GateContext)
   const instance = useId()
   const key = keyOf(figure)
-  const [state, setState] = useState<State>({ kind: 'fetching' })
-  const [address, setAddress] = useState<{ readonly url: string; readonly served: boolean } | null>(null)
   // A page read again asks again for an image that is not on screen; one
-  // that is on screen is the image of the digest, and stays.
-  const [attempt, setAttempt] = useState(0)
+  // that is on screen is the image of the digest, and stays. The asking
+  // begins with the page: where the new page is drawn, the image of the
+  // one before is no longer what is known.
   const shown = useRef<string | null>(null)
-  const lastPage = useRef(page)
+  const read = useRef({ page, attempt: 0 })
+  if (read.current.page !== page) {
+    read.current = { page, attempt: shown.current === key ? read.current.attempt : read.current.attempt + 1 }
+  }
+  const attempt = read.current.attempt
+  /**
+   * One asking for one image: what is known of the image belongs to the
+   * asking it was learnt in, and says nothing of another image or of the
+   * same image asked for again.
+   */
+  const asking = `${key}\n${attempt}`
+  const [known, setKnown] = useState<{
+    readonly asking: string
+    readonly state: State
+    readonly address: { readonly url: string; readonly served: boolean } | null
+  } | null>(null)
+  // Until something is known of this asking, the image is being fetched:
+  // what an earlier one showed is not what this one shows.
+  const state: State = known?.asking === asking ? known.state : { kind: 'fetching' }
+  const address = known?.asking === asking ? known.address : null
+  /** The asking under way, which an answer has to be of to be taken; none once it is over. */
+  const underWay = useRef<string | null>(null)
   const latest = useRef({ page, figure })
   latest.current = { page, figure }
-  useEffect(() => {
-    if (lastPage.current === page) return
-    lastPage.current = page
-    if (shown.current !== key) setAttempt((count) => count + 1)
-  }, [page, key])
+
+  /** Takes what was learnt in `asked`, unless another asking has begun since or this one is over. */
+  const learn = (asked: string, next: State, at: { readonly url: string; readonly served: boolean } | null) => {
+    if (underWay.current !== asked) return
+    shown.current = next.kind === 'shown' ? key : null
+    setKnown({ asking: asked, state: next, address: at })
+  }
 
   useEffect(() => {
     let live = true
     let release = () => {}
+    underWay.current = asking
     shown.current = null
-    setState({ kind: 'fetching' })
-    setAddress(null)
     void figureAddress(latest.current.page, latest.current.figure).then((found) => {
       if (found.kind !== 'address') {
-        if (live) setState(found)
+        if (live) learn(asking, found, null)
         return
       }
       if (!live) {
@@ -139,18 +190,22 @@ export function FigureImage({ item, name, figure }: { item: string; name: string
         return
       }
       release = found.release
-      setAddress({ url: found.url, served: found.served })
+      learn(asking, { kind: 'fetching' }, { url: found.url, served: found.served })
     })
     return () => {
+      // What is still to be answered of this asking is answered to nobody.
       live = false
+      if (underWay.current === asking) underWay.current = null
       release()
     }
-  }, [key, attempt])
+    // One asking: the key and the attempt.
+  }, [asking])
 
-  useEffect(() => {
+  // Reported before anything that runs after the screen is drawn.
+  useLayoutEffect(() => {
     gate?.report(instance, { item, key, state: state.kind })
   }, [gate, instance, item, key, state.kind])
-  useEffect(() => () => gate?.forget(instance), [gate, instance])
+  useLayoutEffect(() => () => gate?.forget(instance), [gate, instance])
 
   const said =
     state.kind === 'fetching'
@@ -164,23 +219,19 @@ export function FigureImage({ item, name, figure }: { item: string; name: string
     <div className={`figure figure--${state.kind}`}>
       {address !== null && (state.kind === 'fetching' || state.kind === 'shown') ? (
         <img
-          key={`${key} ${attempt}`}
+          key={asking}
           className="figure__image"
           src={address.url}
           alt={neutralize(name)}
-          onLoad={() => {
-            shown.current = key
-            setState({ kind: 'shown' })
-          }}
+          onLoad={() => learn(asking, { kind: 'shown' }, address)}
           onError={() => {
-            const url = address.url
             if (!address.served) {
-              setState({ kind: 'failed', reason: 'the browser could not show the file as an image' })
+              learn(asking, { kind: 'failed', reason: 'the browser could not show the file as an image' }, null)
               return
             }
-            void whyNotShown(url).then((why) => {
-              if (keyOf(latest.current.figure) === key) setState(why)
-            })
+            // The answer is of this asking: one that comes after the image
+            // was asked for again, or was let go of, is not taken.
+            void whyNotShown(address.url).then((why) => learn(asking, why, null))
           }}
         />
       ) : null}

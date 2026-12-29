@@ -9,7 +9,8 @@
  * parser as one thing to link, wherever the author wrote it — inside
  * emphasis, a list, the text of a link — so it goes in as a stand-in the
  * parser reads as a plain word: a character of the private use area, then
- * the number of the piece in four more such characters.
+ * the number of the reference in four more such characters. References that
+ * read the same and name the same item share one stand-in.
  *
  * Text from the argument cannot write a stand-in. The first character is
  * one the text cannot make the parser produce, chosen for the text at hand:
@@ -121,26 +122,43 @@ function numberOf(written: string): number {
  * `pieces` as one text to parse, `clean` applied to the text of each.
  *
  * `null` when the references cannot be given stand-ins — there are more
- * pieces than a stand-in numbers, or every candidate character is in the
- * text: the caller then parses the text as it is, without links.
+ * distinct references than a stand-in numbers, or every candidate character
+ * is in the text: the caller then parses the text as it is, without links.
  */
 export function mark(pieces: readonly Piece[], clean: (text: string) => string): Marked | null {
-  if (pieces.length > 16 ** DIGITS) return null
   // The text is cleaned before the character is chosen: what cleaning
   // drops could otherwise stand inside a character reference and hide it.
+  // Whatever else is done to the text before it is parsed belongs in
+  // `clean`, for the same reason: the character is chosen for the text as
+  // the parser gets it.
   const cleaned = pieces.map((piece) => clean(piece.text))
+  // One stand-in for each reference that reads the same and names the
+  // same item, wherever it stands: two places that are one text in the
+  // description are one text for the parser, which matches the label of
+  // a link to its definition by their text.
+  const distinct: Array<Extract<Piece, { kind: 'reference' }>> = []
+  const numbers = new Map<string, number>()
+  const numberAt = pieces.map((piece, index) => {
+    if (piece.kind !== 'reference') return -1
+    const key = `${piece.item}\n${cleaned[index]!}`
+    let number = numbers.get(key)
+    if (number === undefined) {
+      number = distinct.length
+      numbers.set(key, number)
+      distinct.push({ ...piece, text: cleaned[index]! })
+    }
+    return number
+  })
+  if (distinct.length > 16 ** DIGITS) return null
   const first = unused(cleaned)
   if (first === null) return null
   const source = pieces
-    .map((piece, index) => (piece.kind === 'text' ? cleaned[index]! : first + numbered(index)))
+    .map((piece, index) => (piece.kind === 'text' ? cleaned[index]! : first + numbered(numberAt[index]!)))
     .join('')
   const standIn = () => new RegExp(`${first}([\\uE000-\\uE00F]{${DIGITS}})`, 'gu')
   // U+E000 to U+E00F percent-encoded: `%EE%80%80` to `%EE%80%8F`.
   const encodedStandIn = () => new RegExp(`${encodeURIComponent(first)}((?:%EE%80%8[0-9A-F]){${DIGITS}})`, 'g')
-  const referenceAt = (written: string) => {
-    const piece = pieces[numberOf(written)]
-    return piece?.kind === 'reference' ? { ...piece, text: cleaned[numberOf(written)]! } : undefined
-  }
+  const referenceAt = (written: string) => distinct[numberOf(written)]
   return {
     source,
     split(text) {
@@ -148,7 +166,7 @@ export function mark(pieces: readonly Piece[], clean: (text: string) => string):
       let at = 0
       for (const found of text.matchAll(standIn())) {
         const reference = referenceAt(found[1]!)
-        // Only a stand-in written here names a reference piece.
+        // Only a stand-in written here names a reference.
         if (reference === undefined) continue
         if (found.index > at) parts.push(text.slice(at, found.index))
         parts.push(reference)
