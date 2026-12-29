@@ -201,18 +201,22 @@ enum Sigil {
 
 /// The first `{$` at or after `from`, or, with `items`, the first of `{$`
 /// and `{@`: its offset and which it is.
+///
+/// One scan forward over the `{` of the text: what it passes is not looked
+/// at again, so a text with many markers of one kind and none of the other
+/// is read once, not once for each marker.
 fn next_marker(raw: &str, from: usize, items: bool) -> Option<(usize, Sigil)> {
-    let value = raw[from..]
-        .find("{$")
-        .map(|found| (from + found, Sigil::Value));
-    let item = items
-        .then(|| raw[from..].find("{@"))
-        .flatten()
-        .map(|found| (from + found, Sigil::Item));
-    match (value, item) {
-        (Some(value), Some(item)) => Some(if value.0 < item.0 { value } else { item }),
-        (value, item) => value.or(item),
+    let bytes = raw.as_bytes();
+    let mut at = from;
+    while let Some(found) = raw[at..].find('{') {
+        let open = at + found;
+        match bytes.get(open + 1) {
+            Some(b'$') => return Some((open, Sigil::Value)),
+            Some(b'@') if items => return Some((open, Sigil::Item)),
+            _ => at = open + 1,
+        }
     }
+    None
 }
 
 /// Whether `path` is one or more `.`-joined names, the grammar inside `{$...}`.
@@ -591,5 +595,49 @@ mod tests {
         // Assert
         assert_eq!(rendered.rendered(), "{@rw} uses sshsig");
         assert_eq!(rendered.references(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_next_marker_is_the_first_of_either_kind_from_where_the_scan_stands() {
+        // Arrange
+        let raw = "a { b {x} {@i} {$v} {@j}";
+
+        // Act & Assert: with items, each marker in turn; without, a `{@`
+        // is passed over as any other `{`.
+        assert_eq!(next_marker(raw, 0, true), Some((10, Sigil::Item)));
+        assert_eq!(next_marker(raw, 11, true), Some((15, Sigil::Value)));
+        assert_eq!(next_marker(raw, 16, true), Some((20, Sigil::Item)));
+        assert_eq!(next_marker(raw, 21, true), None);
+        assert_eq!(next_marker(raw, 0, false), Some((15, Sigil::Value)));
+        assert_eq!(next_marker(raw, 16, false), None);
+        assert_eq!(next_marker("ends with {", 0, true), None);
+    }
+
+    #[test]
+    fn a_text_of_many_references_of_one_kind_is_read_in_one_pass() {
+        // Arrange: 200,000 values and no reference to an item, then the
+        // same number of references and no value. Looking for the other
+        // marker through the rest of the text at each one would read some
+        // 10^11 bytes for each; one pass reads a megabyte.
+        const COUNT: usize = 200_000;
+        let of_values = description(&"{$v} ".repeat(COUNT), 0);
+        let of_items = description(&"{@rw} ".repeat(COUNT), 0);
+        let values = values(&[("v", "x")]);
+        let started = std::time::Instant::now();
+
+        // Act
+        let with_values =
+            interpolate_with_items(&of_values, &values, &item).expect("the value is defined");
+        let with_items =
+            interpolate_with_items(&of_items, &values, &item).expect("the item is defined");
+
+        // Assert
+        assert_eq!(with_values.rendered().len(), COUNT * 2);
+        assert_eq!(with_items.references().len(), COUNT);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "took {:?}",
+            started.elapsed()
+        );
     }
 }
