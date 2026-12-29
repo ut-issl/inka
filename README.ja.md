@@ -67,7 +67,9 @@ inka export tests/fixtures/aocs > aocs.elements.json
 各ノードは id・discharge モード・namespace・展開済みの description・タグ・objective の根かどうか・
 証拠ターゲット・期限・付随するコメントを持ちます。各辺は `supporters:` か `defeaters:` のリストの項目 1 つで，
 そのリストを持つブロックから項目が指すブロックへ向かい，その項目に付いたコメントを持ちます。defeater への辺は
-`"kind": "defeater"` を持ちます。出力は決定的なので，実行ごとの差分がきれいに取れます。
+`"kind": "defeater"` を持ちます。論証の用語・図・表は `item` を持つ要素として，それらへの参照は
+`"kind": "reference"` の辺として，そのあとに続きます。`inka items` は，それらを，参照するノードとともに
+一覧します。出力は決定的なので，実行ごとの差分がきれいに取れます。
 読み込めない論証や，グラフにエラーがある論証は何も書き出しません。登録されていない defeater のように
 `check` だけが見るものでは止まりません。
 
