@@ -497,6 +497,27 @@ fn a_figure_whose_file_is_missing_is_an_error_at_the_file() {
 }
 
 #[test]
+fn a_figure_whose_caption_does_not_render_is_still_checked_for_its_file() {
+    // Arrange: the caption names a value the project does not define, and
+    // the file is not there.
+    let text = rooted("See {@f}").replace("{@f}", "the figure")
+        + "\nfigure f {\n```\nOf {$no_such_value}\n```\nname: \"F\"\nfile: \"none.png\"\n}\n";
+    let dir = argument(&text);
+
+    // Act
+    let errors = load_errors(dir.path());
+
+    // Assert: both are said.
+    assert_eq!(
+        errors,
+        [
+            "a.inka:16:4: undefined variable `no_such_value`",
+            "a.inka:19:7: the file of the figure is missing: `none.png`",
+        ]
+    );
+}
+
+#[test]
 fn a_figure_whose_file_lies_outside_the_project_is_an_error() {
     for file in ["../f.png", "figures/../../f.png", "/etc/f.png"] {
         // Act
@@ -628,8 +649,64 @@ fn a_figure_larger_than_five_mebibytes_is_an_error_and_one_of_that_size_is_not()
     assert!(accepted, "a file of exactly 5 MiB is taken");
     assert_eq!(
         errors,
-        ["the file of the figure is larger than 5 MiB: `f.png` is 5242881 bytes"]
+        ["the file of the figure is larger than 5 MiB: `f.png`"]
     );
+}
+
+/// A reader of the disk that notes the most it was asked for of the file
+/// of a figure, and refuses to read one whole.
+struct Bounded {
+    asked: std::cell::Cell<usize>,
+}
+
+impl inka_core::storage::ReadText for Bounded {
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        assert!(
+            path.extension().is_none_or(|extension| extension != "png"),
+            "the file of a figure is not read whole: {}",
+            path.display()
+        );
+        inka_core::storage::DiskText.read(path)
+    }
+
+    fn read_up_to(&self, path: &Path, limit: usize) -> std::io::Result<Vec<u8>> {
+        self.asked.set(limit);
+        inka_core::storage::DiskText.read_up_to(path, limit)
+    }
+
+    fn list(&self, dir: &Path) -> std::io::Result<Vec<inka_core::storage::Entry>> {
+        inka_core::storage::DiskText.list(dir)
+    }
+}
+
+#[test]
+fn no_more_of_the_file_of_a_figure_is_read_than_tells_that_it_is_too_large() {
+    // Arrange: a file of three times the limit.
+    let mut large = PNG.to_vec();
+    large.resize(3 * MAX_IMAGE_BYTES, 0);
+    let text = rooted("See {@f}") + &figure("f", "f.png");
+    let dir = project(&[("argument/a.inka", text.as_bytes()), ("f.png", &large)]);
+    let reader = Bounded {
+        asked: std::cell::Cell::new(0),
+    };
+
+    // Act
+    let result = inka_core::project::load_project_with(dir.path(), &reader).result;
+    let read = inka_core::storage::ReadText::read_up_to(
+        &inka_core::storage::DiskText,
+        &dir.path().join("f.png"),
+        MAX_IMAGE_BYTES + 1,
+    )
+    .expect("the file reads");
+
+    // Assert: one byte past the limit is asked for, and no more is read.
+    assert!(
+        matches!(&result, Err(LoadError::Invalid { errors, .. })
+            if errors[0].message == "the file of the figure is larger than 5 MiB: `f.png`"),
+        "{result:?}"
+    );
+    assert_eq!(reader.asked.get(), MAX_IMAGE_BYTES + 1);
+    assert_eq!(read.len(), MAX_IMAGE_BYTES + 1);
 }
 
 #[test]

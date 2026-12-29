@@ -921,6 +921,56 @@ fn a_commit_that_evaluates_clean_passes_whoever_wrote_the_acceptance() {
 }
 
 #[test]
+fn a_commit_whose_argument_has_a_figure_is_evaluated_with_the_image_of_the_commit() {
+    // Arrange: the argument refers to a figure whose image is outside
+    // `argument/`. The nodes are accepted in the commit that advances the
+    // phase, with an acceptance of the chief written by hand.
+    let mut project = founded();
+    let first = project.policy_version();
+    fs::create_dir(project.dir.path().join("figures")).expect("the directory creates");
+    let image = project.dir.path().join("figures/cell.svg");
+    fs::write(
+        &image,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"1\" height=\"1\"/></svg>",
+    )
+    .expect("the image writes");
+    let argument = ARGUMENT.replace("    the cell\n", "    the cell of {@cell_figure}\n")
+        + "\nfigure cell_figure {\n    ```\n    The cell.\n    ```\n    name: \"Figure 1\"\n    \
+           file: \"figures/cell.svg\"\n}\n";
+    assert_ne!(argument.matches("{@cell_figure}").count(), 0);
+    project.write(&[argument]);
+    let base = Snapshot::of(&commit(&project));
+    project.accept("alice", "cell");
+    project.accept("alice", "root");
+    write(&project, &advanced(FIRST));
+    accept_current_by_hand(&project, "carol", first);
+    let added = Snapshot::of(&commit(&project));
+    let without = added.clone().and_without(&image);
+
+    // Act
+    let by_eval = one_step(&project, &added, &base);
+    let since = over(&project, &base, &[("bbbbbbb", &added)]);
+    let of_none = one_step(&project, &without, &base);
+
+    // Assert: the commit evaluates clean with its image; without it, the
+    // step is said not to be checked, for the file that is missing.
+    assert_eq!(by_eval, []);
+    assert_eq!(since, []);
+    assert_eq!(
+        of_none,
+        [(
+            "records/carol.jsonl: line 1, which HEAD adds, is an acceptance of the part \
+             `current` of the policy under a version whose rule asks for a clean evaluation \
+             (`eval-clean`), and HEAD cannot be evaluated (what it holds does not load as a \
+             project: the file of the figure is missing: `figures/cell.svg`), so the acceptance \
+             was not checked against the history"
+                .to_owned(),
+            true
+        )]
+    );
+}
+
+#[test]
 fn a_commit_whose_argument_cannot_be_read_is_reported_as_not_checked() {
     // Arrange: the commit that adds the acceptance holds its argument file
     // as a symbolic link; another holds no argument at all.

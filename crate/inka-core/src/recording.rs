@@ -215,6 +215,16 @@ impl crate::storage::ReadText for With<'_> {
         }
     }
 
+    fn read_up_to(&self, path: &Path, limit: usize) -> std::io::Result<Vec<u8>> {
+        if path == self.path {
+            let mut content = self.text.as_bytes().to_vec();
+            content.truncate(limit);
+            Ok(content)
+        } else {
+            self.inner.read_up_to(path, limit)
+        }
+    }
+
     fn list(&self, dir: &Path) -> std::io::Result<Vec<crate::storage::Entry>> {
         self.inner.list(dir)
     }

@@ -24,7 +24,7 @@ use crate::interpolate::{Named, RenderedDescription, interpolate_with_items};
 use crate::source::{Error, Span, Warning};
 use crate::storage::ReadText;
 
-pub use image::{Image, ImageType, MAX_IMAGE_BYTES};
+pub use image::{Image, ImageType, MAX_IMAGE_BYTES, project_path};
 
 /// The items of a project by their full id, and the walk that finds the
 /// items a description reaches.
@@ -317,6 +317,41 @@ pub(crate) fn load_images<D>(
         }
     }
     (images, errors)
+}
+
+/// The image files the figures of the argument files `sources` name, each
+/// source being the bytes of one `*.inka` file: by their path from the
+/// project root, written with `/`, sorted, each once — the `file:` of every
+/// `figure`, resolved by name.
+///
+/// This is what a caller that hands the core a project file by file reads
+/// beside the argument files — from a commit of the history, from a listing
+/// of a branch — so that the core can check each image. A path that leads
+/// outside the project is left out, and so are the figures of a source that
+/// is not UTF-8 or does not lex: loading the project says what is wrong
+/// with them. Whether a file is there is not looked at.
+#[must_use]
+pub fn figure_files<'a>(sources: impl IntoIterator<Item = &'a [u8]>) -> Vec<String> {
+    let mut source_map = crate::source::SourceMap::new();
+    let file_id = source_map.add_file(std::path::PathBuf::new(), String::new());
+    let mut paths = std::collections::BTreeSet::new();
+    for text in sources {
+        let Ok(text) = std::str::from_utf8(text) else {
+            continue;
+        };
+        let Ok(tokens) = crate::lexer::Lexer::new(file_id, text).lex() else {
+            continue;
+        };
+        for item in crate::parser::parse(file_id, &tokens).items {
+            if let ItemKind::Figure(file) = &item.kind {
+                let image = project_path(&file.path.value);
+                if !image.is_empty() {
+                    paths.insert(image);
+                }
+            }
+        }
+    }
+    paths.into_iter().collect()
 }
 
 /// A warning for each item nothing refers to: no description of a node and

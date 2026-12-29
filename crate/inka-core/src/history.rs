@@ -1905,7 +1905,8 @@ fn file_of(project_dir: &Path, head: State) -> Option<canonical::Canonical> {
 /// records, verified under `issuers`. The manifest, the policy file and
 /// the records are those the step was read with; the directory of the
 /// argument and the values and evidence files the manifest names are read
-/// by `tree`, from the same commit.
+/// by `tree`, from the same commit, and then the images the figures of
+/// that argument name.
 ///
 /// An error, in the words a step is said not to be checked with, when
 /// something of it cannot be read from the commit: a reading that fails,
@@ -1952,6 +1953,33 @@ fn evaluated_of(
             "its argument, its values or its evidence cannot be read from the history: {reason}"
         )
     })?;
+    // The images of the figures, which only the argument files name: the
+    // core checks each when the project loads. One the commit does not
+    // hold is said by the loader, as a file that is missing.
+    let argument_dir = project_dir.join(ARGUMENT_DIR);
+    let images: Vec<PathBuf> = crate::items::figure_files(
+        (read.files.iter())
+            .filter(|(path, _)| {
+                path.starts_with(&argument_dir)
+                    && path
+                        .extension()
+                        .is_some_and(|extension| extension == "inka")
+            })
+            .map(|(_, content)| content.as_slice()),
+    )
+    .into_iter()
+    .map(PathBuf::from)
+    .collect();
+    let mut read = read;
+    if !images.is_empty() {
+        let asked: Vec<&Path> = images.iter().map(PathBuf::as_path).collect();
+        let more = tree(&asked).map_err(|reason| {
+            format!("the images of its figures cannot be read from the history: {reason}")
+        })?;
+        read.files.extend(more.files);
+        read.links.extend(more.links);
+        read.submodules.extend(more.submodules);
+    }
     if let Some(path) = read.links.iter().chain(&read.submodules).next() {
         let path = path.strip_prefix(project_dir).unwrap_or(path);
         return Err(format!(

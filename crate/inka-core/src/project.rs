@@ -339,9 +339,12 @@ fn load(project_dir: &Path, reader: &dyn ReadText) -> Result<Project, LoadError>
 
     // One stage for everything the text of the blocks and the items names:
     // the values, the items, and the images of the figures.
+    // The image of a figure is read whether or not its caption renders, so
+    // that what is wrong with the file is said beside what is wrong with
+    // the text.
+    let (images, image_errors) = items::load_images(project_dir, reader, &parsed_items);
     let (blocks, items, mut errors) = items::render(blocks, parsed_items, &values);
     errors.extend(items::cycles(&items));
-    let (images, image_errors) = items::load_images(project_dir, reader, &items);
     errors.extend(image_errors);
     if !errors.is_empty() {
         return Err(LoadError::Invalid { source_map, errors });
