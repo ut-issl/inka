@@ -24,7 +24,7 @@ use crate::interpolate::{Named, RenderedDescription, interpolate_with_items};
 use crate::source::{Error, Span, Warning};
 use crate::storage::ReadText;
 
-pub use image::{Image, ImageType, MAX_IMAGE_BYTES, project_path};
+pub use image::{Image, ImageType, MAX_IMAGE_BYTES, project_path, shown_as};
 
 /// The items of a project by their full id, and the walk that finds the
 /// items a description reaches.

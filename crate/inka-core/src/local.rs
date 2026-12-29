@@ -19,10 +19,148 @@
 //! the evidence reference with the contract body, the supporters, the defeaters, the deadline, each
 //! property under the comment attached to it.
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 
 use crate::evidence::EvidenceSet;
+use crate::interpolate::RenderedDescription;
+use crate::normalize;
+use crate::project::Project;
 use crate::view::{ArgumentView, EvidenceKind, ItemKind, Mode, Property, ViewNode};
+
+/// One piece of a description or of the body of an item: a run of its text,
+/// or the display name a reference to an item expanded to.
+///
+/// The pieces of a text, joined in order, are the text byte for byte — the
+/// canonical form the view hash is computed from. They add nothing to it:
+/// they say where in it the references stand, which the text alone does not,
+/// since a display name is text like any other once it is expanded. A front
+/// end draws a reference piece as a link to the item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Piece {
+    /// A run of the text that is no reference.
+    Text { text: String },
+    /// The display name of an item, where a `{@id}` was written.
+    Reference {
+        /// The full id of the item.
+        item: String,
+        /// The display name as the text holds it there.
+        text: String,
+    },
+}
+
+impl Piece {
+    /// The text of the piece.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Text { text } | Self::Reference { text, .. } => text,
+        }
+    }
+}
+
+/// The pieces of `description`, a text as the pass that expanded it left it:
+/// its canonical form, cut where its references stand.
+///
+/// The places are the ones the expansion noted, followed through the
+/// normalization; no display name is looked for in the text. A reference
+/// that has no place of its own in the canonical form is part of the text
+/// around it: one whose display name the normalization left nothing of, or
+/// joined with a combining mark written after it.
+#[must_use]
+pub fn pieces(description: &RenderedDescription) -> Vec<Piece> {
+    let text = normalize::description(description.rendered());
+    let places = normalize::places(description.rendered(), description.reference_places());
+    let mut pieces = Vec::new();
+    let mut at = 0;
+    for (item, place) in description.references().iter().zip(places) {
+        // What does not cut the text where it can be cut is left as text.
+        let Some(place) =
+            place.filter(|place| at <= place.start && text.get(place.clone()).is_some())
+        else {
+            continue;
+        };
+        if at < place.start {
+            pieces.push(Piece::Text {
+                text: text[at..place.start].to_owned(),
+            });
+        }
+        pieces.push(Piece::Reference {
+            item: item.clone(),
+            text: text[place.clone()].to_owned(),
+        });
+        at = place.end;
+    }
+    if at < text.len() {
+        pieces.push(Piece::Text {
+            text: text[at..].to_owned(),
+        });
+    }
+    pieces
+}
+
+/// The one piece a text without a known reference is.
+fn whole(text: &str) -> Vec<Piece> {
+    if text.is_empty() {
+        Vec::new()
+    } else {
+        vec![Piece::Text {
+            text: text.to_owned(),
+        }]
+    }
+}
+
+/// The pieces of every description and of every item body of a project, by
+/// the id of the node or of the item: nodes and items share one id space.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pieces {
+    by_id: BTreeMap<String, Vec<Piece>>,
+}
+
+impl Pieces {
+    /// The pieces of the texts of a loaded project.
+    #[must_use]
+    pub fn of_project(project: &Project) -> Self {
+        let descriptions = project.blocks.iter().map(|block| {
+            let common = block.common();
+            (common.id.value.clone(), pieces(&common.description))
+        });
+        let bodies = project
+            .items
+            .iter()
+            .map(|item| (item.id.value.clone(), pieces(&item.body)));
+        Self {
+            by_id: descriptions.chain(bodies).collect(),
+        }
+    }
+
+    /// The pieces of `text`, the description of the node or the body of the
+    /// item `id`: the ones the project gave when they are the pieces of
+    /// that very text, and the text as one piece otherwise, so that what is
+    /// answered is always `text` when joined.
+    #[must_use]
+    pub fn of(&self, id: &str, text: &str) -> Vec<Piece> {
+        match self.by_id.get(id) {
+            Some(pieces) if joined_are(pieces, text) => pieces.clone(),
+            _ => whole(text),
+        }
+    }
+}
+
+/// Whether `pieces`, joined in order, are `text`.
+fn joined_are(pieces: &[Piece], text: &str) -> bool {
+    let mut rest = text;
+    for piece in pieces {
+        match rest.strip_prefix(piece.text()) {
+            Some(after) => rest = after,
+            None => return false,
+        }
+    }
+    rest.is_empty()
+}
 
 /// One node's local view, as content to present.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -34,6 +172,9 @@ pub struct LocalContent {
     pub comment: Option<String>,
     /// The description the decision judges.
     pub description: String,
+    /// `description` cut where its references stand: joined, the pieces are
+    /// `description`.
+    pub pieces: Vec<Piece>,
     /// Present on bind nodes: the evidence the claim is bound to.
     pub evidence: Option<EvidenceContent>,
     /// Present when the node has children.
@@ -64,6 +205,8 @@ pub struct ItemContent {
     pub name: String,
     /// The body, with its values and references already replaced.
     pub body: String,
+    /// `body` cut where its references stand: joined, the pieces are `body`.
+    pub pieces: Vec<Piece>,
     /// The comment on the item itself.
     pub comment: Option<String>,
     /// Present on a figure: its image.
@@ -124,6 +267,10 @@ pub struct ChildContent {
     /// The child's description; `None` when the view does not define the
     /// child, which a checked project never produces.
     pub description: Option<String>,
+    /// `description` cut where its references stand, when there is one. The
+    /// items a listed node refers to are not among the items of the node
+    /// that lists it: a front end links them where every item is listed.
+    pub pieces: Option<Vec<Piece>>,
 }
 
 /// The deadline annotations, each with the comment on its property.
@@ -156,9 +303,23 @@ impl EvidenceContent {
 
 impl LocalContent {
     /// The local view of `node`, read from `view`, with the contract body of
-    /// a test bind read from `evidence`.
+    /// a test bind read from `evidence`. Nothing says here where the
+    /// references stand, so each text is one piece
+    /// ([`LocalContent::with_pieces`]).
     #[must_use]
     pub fn of(view: &ArgumentView, evidence: &EvidenceSet, node: &ViewNode) -> Self {
+        Self::with_pieces(view, evidence, node, &Pieces::default())
+    }
+
+    /// The local view of `node` as [`LocalContent::of`] reads it, each text
+    /// cut where `pieces` says its references stand.
+    #[must_use]
+    pub fn with_pieces(
+        view: &ArgumentView,
+        evidence: &EvidenceSet,
+        node: &ViewNode,
+        pieces: &Pieces,
+    ) -> Self {
         let comments = &node.comments;
         let on = |property: Property| comments.properties.get(&property).cloned();
 
@@ -187,6 +348,9 @@ impl LocalContent {
                     id: child.clone(),
                     comment: comments.children.get(child).cloned(),
                     description: view.node(child).map(|node| node.description.clone()),
+                    pieces: view
+                        .node(child)
+                        .map(|node| pieces.of(&node.id, &node.description)),
                 })
                 .collect(),
         });
@@ -199,6 +363,9 @@ impl LocalContent {
                     id: entry.id.clone(),
                     comment: entry.comment.clone(),
                     description: view.node(&entry.id).map(|node| node.description.clone()),
+                    pieces: view
+                        .node(&entry.id)
+                        .map(|node| pieces.of(&node.id, &node.description)),
                 })
                 .collect(),
         });
@@ -226,6 +393,7 @@ impl LocalContent {
                 kind: item.kind,
                 name: item.name.clone(),
                 body: item.body.clone(),
+                pieces: pieces.of(&item.id, &item.body),
                 comment: item.comment.clone(),
                 figure: item.figure.as_ref().map(|figure| FigureContent {
                     path: figure.path.clone(),
@@ -241,6 +409,7 @@ impl LocalContent {
             mode: node.mode,
             comment: comments.block.clone(),
             description: node.description.clone(),
+            pieces: pieces.of(&node.id, &node.description),
             evidence,
             children,
             defeaters,
@@ -333,11 +502,13 @@ mod tests {
                     id: "zeta".to_owned(),
                     comment: None,
                     description: Some("zeta holds".to_owned()),
+                    pieces: Some(whole("zeta holds")),
                 },
                 ChildContent {
                     id: "alpha".to_owned(),
                     comment: Some("on the entry".to_owned()),
                     description: Some("alpha holds".to_owned()),
+                    pieces: Some(whole("alpha holds")),
                 },
             ]
         );

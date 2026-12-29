@@ -1,0 +1,9 @@
+# A project for the browser tests of terms, figures and tables
+# (`web/e2e/items.spec.ts`): two nodes refer to a term, a figure and a
+# table, the term refers to the figure, and the figure is in a namespace.
+
+[project]
+name = "items-review"
+
+[values]
+files = []

@@ -1444,3 +1444,185 @@ fn the_same_records_on_a_part_written_unsigned_do_not_count_where_signed_ones_ar
     // their signature.
     assert!(policy_not_formal(&after), "{after}");
 }
+
+// --- The image of a figure ---------------------------------------------------------
+
+const FIGURE_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 4 4\">\
+     <style>.wheel { fill: teal }</style><rect class=\"wheel\" width=\"4\" height=\"4\"/></svg>";
+
+/// A project whose node `wheels` refers to a figure, the image of which is
+/// `figures/wheel layout.svg`; beside it lies an SVG that carries a script,
+/// which no figure names.
+fn with_a_figure() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let write = |path: &str, content: &str| {
+        let path = dir.path().join(path);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("the directory");
+        std::fs::write(path, content).expect("the file is written");
+    };
+    write(
+        "inka.toml",
+        "[project]\nname = \"figures\"\n\n[values]\nfiles = []\n",
+    );
+    write(
+        "argument/main.inka",
+        "objective root {\n    ```\n    The satellite points\n    ```\n    supporters: wheels\n}\n\n\
+         fiat wheels {\n    ```\n    The wheels are mounted as in {@layout}\n    ```\n}\n\n\
+         figure layout {\n    ```\n    The pyramid layout.\n    ```\n    name: \"Figure 1\"\n    \
+         file: \"figures/wheel layout.svg\"\n}\n",
+    );
+    write("figures/wheel layout.svg", FIGURE_SVG);
+    write(
+        "figures/scripted.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>",
+    );
+    dir
+}
+
+/// The header section of a response in lower case, and its body.
+fn head_and_body(response: &str) -> (String, &str) {
+    let (head, body) = response
+        .split_once("\r\n\r\n")
+        .expect("a response has a header section");
+    (head.to_ascii_lowercase(), body)
+}
+
+/// The address of the image of the figure the page of `server` shows on
+/// the node `wheels`, as the page asks for it: by the path and the digest
+/// its local view holds.
+fn figure_address(server: &Server) -> String {
+    let page = page(server);
+    let wheels = page["nodes"]
+        .as_array()
+        .expect("a page lists its nodes")
+        .iter()
+        .find(|node| node["id"] == "wheels")
+        .unwrap_or_else(|| panic!("the page has the node: {page}"));
+    let figure = &wheels["local"]["items"][0]["figure"];
+    let path = figure["path"].as_str().expect("a path");
+    let digest = figure["digest"].as_str().expect("a digest");
+    assert_eq!(figure["media_type"], "image/svg+xml");
+    format!(
+        "/api/files/{}?sha256={}",
+        path.replace(' ', "%20"),
+        digest.strip_prefix("sha256:").expect("a SHA-256")
+    )
+}
+
+#[test]
+fn the_image_of_a_figure_is_served_by_the_digest_of_the_local_view_as_an_image_of_its_kind() {
+    // Arrange
+    let dir = with_a_figure();
+    let server = Server::start_in(dir.path());
+    let address = figure_address(&server);
+
+    // Act
+    let response = server.request("GET", &address);
+
+    // Assert: the bytes, as an SVG image, to be shown and not saved, under
+    // headers that keep it from being read as anything else, from running
+    // anything and from loading anything from anywhere.
+    let (head, body) = head_and_body(&response);
+    assert!(head.starts_with("http/1.1 200 ok"), "{head}");
+    assert_eq!(body, FIGURE_SVG);
+    assert!(head.contains("content-type: image/svg+xml"), "{head}");
+    assert!(head.contains("x-content-type-options: nosniff"), "{head}");
+    assert!(
+        head.contains("content-disposition: inline; filename=\"wheel_layout.svg\""),
+        "{head}"
+    );
+    assert!(head.contains("cache-control: no-store"), "{head}");
+    assert!(
+        head.contains(
+            "content-security-policy: default-src 'none'; style-src 'unsafe-inline'; \
+             img-src data:; sandbox"
+        ),
+        "{head}"
+    );
+}
+
+#[test]
+fn the_image_of_a_figure_is_not_served_once_its_bytes_no_longer_have_the_digest() {
+    // Arrange: the page was computed, and the file changed after.
+    let dir = with_a_figure();
+    let server = Server::start_in(dir.path());
+    let address = figure_address(&server);
+    std::fs::write(
+        dir.path().join("figures/wheel layout.svg"),
+        FIGURE_SVG.replace("teal", "red"),
+    )
+    .expect("the image is rewritten");
+
+    // Act
+    let response = server.request("GET", &address);
+
+    // Assert: 409 and no bytes, so the page says that the image changed.
+    let (head, body) = head_and_body(&response);
+    assert!(head.starts_with("http/1.1 409 conflict"), "{head}");
+    assert_eq!(body, "");
+    // The page read again holds the digest the file has now, and is served it.
+    let again = server.request("GET", &figure_address(&server));
+    assert!(again.starts_with("HTTP/1.1 200 OK"), "{again}");
+    assert!(again.contains("fill: red"), "{again}");
+}
+
+#[test]
+fn the_image_of_a_figure_is_not_served_by_a_digest_that_is_not_its_own() {
+    // Arrange
+    let dir = with_a_figure();
+    let server = Server::start_in(dir.path());
+    let address = figure_address(&server);
+    let (path, _) = address.split_once('?').expect("a query");
+
+    // Act
+    let response = server.request("GET", &format!("{path}?sha256={}", "0".repeat(64)));
+
+    // Assert
+    assert!(response.starts_with("HTTP/1.1 409 Conflict"), "{response}");
+}
+
+#[test]
+fn an_svg_no_figure_may_show_is_served_as_a_download_and_never_as_an_image() {
+    // Arrange
+    let dir = with_a_figure();
+    let server = Server::start_in(dir.path());
+
+    // Act
+    let response = server.request("GET", "/api/files/figures/scripted.svg");
+
+    // Assert
+    let (head, _) = head_and_body(&response);
+    assert!(head.starts_with("http/1.1 200 ok"), "{head}");
+    assert!(
+        head.contains("content-type: application/octet-stream"),
+        "{head}"
+    );
+    assert!(head.contains("content-disposition: attachment"), "{head}");
+    assert!(head.contains("x-content-type-options: nosniff"), "{head}");
+    assert!(
+        head.contains("content-security-policy: default-src 'none'; sandbox"),
+        "{head}"
+    );
+}
+
+#[test]
+fn the_page_may_show_an_image_of_its_own_server_and_of_nowhere_else() {
+    // Arrange
+    let server = Server::start("aocs");
+
+    // Act
+    let response = server.request("GET", "/api/session");
+
+    // Assert: the policy of every answer names this server alone for images.
+    let (head, _) = head_and_body(&response);
+    let policy = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-security-policy: "))
+        .expect("a policy");
+    let images: Vec<&str> = policy
+        .split(';')
+        .map(str::trim)
+        .filter(|directive| directive.starts_with("img-src"))
+        .collect();
+    assert_eq!(images, ["img-src 'self'"]);
+}

@@ -141,9 +141,9 @@ const CORE_HEADER: &str = "x-inka-core";
 /// same line, should the viewer ever fail to. Nothing is allowed that the
 /// bundle does not need, and what it needs comes from this server alone:
 ///
-/// - `default-src 'none'`: whatever is not named below is refused — images,
-///   media, frames, objects, workers and manifests among them. The bundle
-///   has none of its own, so text that names one loads nothing.
+/// - `default-src 'none'`: whatever is not named below is refused — media,
+///   frames, objects, workers and manifests among them. The bundle has
+///   none of its own, so text that names one loads nothing.
 /// - `script-src 'self' 'wasm-unsafe-eval'`: the bundle's own script file,
 ///   and the compiling of the core the bundle carries as WebAssembly, which
 ///   comes from this server too. No inline script, no event-handler
@@ -154,6 +154,10 @@ const CORE_HEADER: &str = "x-inka-core";
 ///   previews set go through the style object of an element, which a policy
 ///   does not govern.
 /// - `font-src 'self'`: the typeface vendored into the bundle.
+/// - `img-src 'self'`: the image of a figure, a file of the project this
+///   server answers with while its bytes have the digest the page asks by
+///   (`GET /api/files/<path>`). The page shows it as an image element, and
+///   an image from anywhere else is still refused.
 /// - `connect-src 'self'`: the project's files, the session, the core's
 ///   module, and what the page has signed and written, on this server.
 /// - `base-uri 'none'`, `form-action 'none'`, `frame-ancestors 'none'`: what
@@ -161,7 +165,7 @@ const CORE_HEADER: &str = "x-inka-core";
 ///   addresses, no form posts anywhere, and no other page frames this one.
 const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; \
      style-src 'self'; \
-     font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; \
+     font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; \
      frame-ancestors 'none'";
 
 /// The viewer bundle `build.rs` found at compile time, as `(path, bytes)`.
@@ -497,13 +501,16 @@ fn router(app: App, assets: Assets) -> Router {
 }
 
 /// Sets the policy on a response, replacing any it already names but the
-/// stricter one a file of the project is answered under
-/// ([`files::PROJECT_FILE_POLICY`]).
+/// one a file of the project is answered under
+/// ([`files::PROJECT_FILE_POLICY`], [`files::PROJECT_SVG_POLICY`]), which
+/// lets the file do less than a page of the bundle.
 async fn with_content_security_policy(mut response: Response) -> Response {
     let stricter = response
         .headers()
         .get(header::CONTENT_SECURITY_POLICY)
-        .is_some_and(|policy| policy == files::PROJECT_FILE_POLICY);
+        .is_some_and(|policy| {
+            policy == files::PROJECT_FILE_POLICY || policy == files::PROJECT_SVG_POLICY
+        });
     if !stricter {
         response.headers_mut().insert(
             header::CONTENT_SECURITY_POLICY,
@@ -3038,6 +3045,8 @@ mod tests {
                 );
             }
         }
+        // An image is one of this server's: the file of a figure.
+        assert_eq!(sources(&policy, "img-src"), ["'self'"]);
         // What `default-src` does not cover is closed by name.
         for directive in ["base-uri", "form-action", "frame-ancestors"] {
             assert_eq!(sources(&policy, directive), ["'none'"], "{directive}");
@@ -3555,6 +3564,68 @@ mod tests {
                 files::PROJECT_FILE_POLICY,
                 "{name}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_svg_a_figure_may_show_is_shown_as_an_image_and_any_other_is_a_download() {
+        // Arrange: one that draws with a style and an image written in it
+        // as data, one that refers outside itself, and one that is an SVG
+        // by its name alone.
+        let dir = project();
+        let write = |name: &str, content: &str| {
+            std::fs::write(dir.path().join("argument").join(name), content).expect("written");
+        };
+        write(
+            "drawn.svg",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><style>rect { fill: red }</style>\
+             <rect/><image href=\"data:image/png;base64,iVBORw0KGgo=\"/></svg>",
+        );
+        write(
+            "outside.svg",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"https://example.org/x.png\"/></svg>",
+        );
+        write("named.svg", "not an SVG at all");
+        let answer = async |name: &str| {
+            let response = call(
+                read_only(dir.path(), Assets::None),
+                Method::GET,
+                &format!("/api/files/argument/{name}"),
+            )
+            .await;
+            let header = |name| {
+                response
+                    .headers()
+                    .get(name)
+                    .expect("the header")
+                    .to_str()
+                    .expect("text")
+                    .to_owned()
+            };
+            (
+                header(header::CONTENT_TYPE),
+                header(header::CONTENT_DISPOSITION),
+                header(header::CONTENT_SECURITY_POLICY),
+                header(header::X_CONTENT_TYPE_OPTIONS),
+            )
+        };
+
+        // Act
+        let drawn = answer("drawn.svg").await;
+        let outside = answer("outside.svg").await;
+        let named = answer("named.svg").await;
+
+        // Assert: the one a project could load as a figure is an image,
+        // under the policy that lets it draw; the others are saved.
+        assert_eq!(drawn.0, "image/svg+xml");
+        assert!(drawn.1.starts_with("inline"), "{}", drawn.1);
+        assert_eq!(drawn.2, files::PROJECT_SVG_POLICY);
+        assert_eq!(drawn.3, "nosniff");
+        for other in [outside, named] {
+            assert_eq!(other.0, "application/octet-stream");
+            assert!(other.1.starts_with("attachment"), "{}", other.1);
+            assert_eq!(other.2, files::PROJECT_FILE_POLICY);
+            assert_eq!(other.3, "nosniff");
         }
     }
 

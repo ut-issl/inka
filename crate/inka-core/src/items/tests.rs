@@ -187,3 +187,24 @@ fn what_is_not_an_svg_document_is_refused() {
         ]
     );
 }
+
+#[test]
+fn bytes_are_an_image_a_figure_shows_only_when_a_project_could_load_them_as_one() {
+    use super::image::{ImageType, MAX_IMAGE_BYTES, shown_as};
+
+    // Arrange
+    let png = b"\x89PNG\r\n\x1a\nrest";
+    let svg = format!("<svg {NS}><rect/></svg>");
+    let scripted = format!("<svg {NS}><script/></svg>");
+    let large = [png.as_slice(), &vec![0; MAX_IMAGE_BYTES]].concat();
+
+    // Act & Assert: the name and the content agree, in any case of the
+    // extension, and an SVG carries nothing a figure refuses.
+    assert_eq!(shown_as("layout.PNG", png), Some(ImageType::Png));
+    assert_eq!(shown_as("layout.svg", svg.as_bytes()), Some(ImageType::Svg));
+    assert_eq!(shown_as("layout.svg", png), None);
+    assert_eq!(shown_as("layout.png", svg.as_bytes()), None);
+    assert_eq!(shown_as("layout.svg", scripted.as_bytes()), None);
+    assert_eq!(shown_as("layout.txt", png), None);
+    assert_eq!(shown_as("layout.png", &large), None);
+}

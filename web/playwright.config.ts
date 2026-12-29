@@ -29,6 +29,10 @@ import { defineConfig, devices } from '@playwright/test'
  * dev server is in front of it, because what is tested there is what an
  * installed `inka` hands a browser.
  *
+ * A tenth stands alone in the same way, on a throwaway copy of
+ * `e2e/fixtures/items` — a project with a term, a figure and a table — since
+ * the image of a figure is shown under that policy too.
+ *
  * Every server listens on a port of its own and none is ever reused: a server
  * left running for development — an `inka serve` on another project, or a dev
  * server that forwards to one — would otherwise be tested in place of these,
@@ -40,6 +44,7 @@ const RECORDING = { serve: 'http://127.0.0.1:8788', frontend: 'http://localhost:
 const HOSTILE = { serve: 'http://127.0.0.1:8789' }
 const HOLDS = { serve: 'http://127.0.0.1:8790', frontend: 'http://localhost:5190' }
 const POLICY = { serve: 'http://127.0.0.1:8791', frontend: 'http://localhost:5191' }
+const ITEMS = { serve: 'http://127.0.0.1:8792' }
 
 /**
  * The environment of every `inka serve`: a configuration directory that does
@@ -78,7 +83,7 @@ export default defineConfig({
   projects: [
     {
       name: 'read-only',
-      testIgnore: /(recording|hostile|holds|policy)\.spec\.ts$/,
+      testIgnore: /(recording|hostile|holds|policy|items)\.spec\.ts$/,
       use: { ...devices['Desktop Chrome'], baseURL: READ_ONLY.frontend },
     },
     {
@@ -108,6 +113,13 @@ export default defineConfig({
       // One project, and the last test records a decision in it.
       fullyParallel: false,
       use: { ...devices['Desktop Chrome'], baseURL: HOSTILE.serve },
+    },
+    {
+      name: 'items',
+      testMatch: /items\.spec\.ts$/,
+      // One project, and the last test records a decision in it.
+      fullyParallel: false,
+      use: { ...devices['Desktop Chrome'], baseURL: ITEMS.serve },
     },
   ],
   webServer: [
@@ -150,6 +162,15 @@ export default defineConfig({
       env: NO_DEVICE,
       url: `${POLICY.serve}/api/files`,
       reuseExistingServer: false,
+      timeout: 600_000,
+      stdout: 'ignore',
+    },
+    {
+      command: 'node e2e/items-server.mjs 8792 e2e',
+      env: NO_DEVICE,
+      url: `${ITEMS.serve}/api/files`,
+      reuseExistingServer: false,
+      // The bundle is built first, then `inka`.
       timeout: 600_000,
       stdout: 'ignore',
     },

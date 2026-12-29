@@ -17,6 +17,7 @@ use std::path::Path;
 
 use crate::evidence::EvidenceSet;
 use crate::graph::Graph;
+use crate::local::Pieces;
 use crate::manifest::Manifest;
 use crate::policy::ast::Policy;
 use crate::policy::canonical::{Canonical, canonical};
@@ -32,6 +33,10 @@ pub struct Argument {
     pub manifest: Manifest,
     pub evidence: EvidenceSet,
     pub view: ArgumentView,
+    /// Where the references to items stand in each description of
+    /// [`Argument::view`] and in the body of each of its items: what a
+    /// front end links, which the text of the view does not say.
+    pub pieces: Pieces,
     /// The policy of a project that names one: what the
     /// acceptances of a node must meet. `None` asks for one acceptance from
     /// anyone.
@@ -152,6 +157,7 @@ pub fn load_argument_with(project_dir: &Path, reader: &dyn ReadText) -> Result<A
 
     let view = ArgumentView::of_project(&project, &graph);
     Ok(Argument {
+        pieces: Pieces::of_project(&project),
         policy_canonical: project.policy.as_ref().map(canonical),
         manifest: project.manifest,
         evidence: project.evidence,

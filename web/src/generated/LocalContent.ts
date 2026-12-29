@@ -4,6 +4,7 @@ import type { DeadlineContent } from "./DeadlineContent";
 import type { EvidenceContent } from "./EvidenceContent";
 import type { ItemContent } from "./ItemContent";
 import type { Mode } from "./Mode";
+import type { Piece } from "./Piece";
 
 /**
  * One node's local view, as content to present.
@@ -17,6 +18,11 @@ comment: string | null,
  * The description the decision judges.
  */
 description: string,
+/**
+ * `description` cut where its references stand: joined, the pieces are
+ * `description`.
+ */
+pieces: Array<Piece>,
 /**
  * Present on bind nodes: the evidence the claim is bound to.
  */

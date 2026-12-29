@@ -1,0 +1,7 @@
+figure layout {
+    ```
+    The pyramid layout of the four wheels.
+    ```
+    name: "Figure: wheel layout"
+    file: "figures/wheel-layout.svg"
+}

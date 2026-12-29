@@ -41,13 +41,40 @@
 //! block-ID order, and edge elements come parent by parent in each parent's
 //! declaration order. There is no `label` field — a node's label is its id, so
 //! a renderer reads `id` and the two cannot drift apart.
+//!
+//! The terms, figures and tables of the argument come after the nodes and
+//! their edges, so an argument without items exports as it always did:
+//!
+//! ```json
+//!   { "data": { "id": "rw", "item": "term", "name": "reaction wheel",
+//!               "body": "…", "tags": ["aocs"], "comment": "…" } },
+//!   { "data": { "id": "aocs::layout", "item": "figure", "name": "Figure 1",
+//!               "body": "…", "tags": [],
+//!               "figure": { "file": "figures/layout.svg",
+//!                           "media_type": "image/svg+xml", "digest": "sha256:…" } } },
+//!   { "data": { "id": "wheels@>rw", "source": "wheels", "target": "rw",
+//!               "kind": "reference" } }
+//! ```
+//!
+//! An item is an element with `item` — `term`, `figure` or `table` — where a
+//! node has `mode`: it is no node of the argument, and a consumer that draws
+//! the graph leaves out the elements with `item` and the edges of kind
+//! `reference`. Its `comment` is omitted when there is none, and `figure` is
+//! there on a figure only. A reference is an edge of kind `reference` from
+//! the node or the item whose text holds `{@id}` to the item it names, with
+//! the id `source@>target`: one for each pair, however often the text names
+//! the item. The item elements come in id order; the reference edges follow
+//! them, those of the nodes in node order and then those of the items in id
+//! order, each source's in the order its text first names them.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::Path;
 
 use inka_core::graph::EdgeKind;
-use inka_core::view::{ArgumentView, Deadline, Evidence, EvidenceKind, Mode, ViewEdge, ViewNode};
+use inka_core::view::{
+    ArgumentView, Deadline, Evidence, EvidenceKind, ItemKind, Mode, ViewEdge, ViewItem, ViewNode,
+};
 use serde::Serialize;
 
 use crate::check::Outcome;
@@ -62,6 +89,47 @@ use crate::load::load_view;
 enum Element<'v> {
     Node { data: NodeData<'v> },
     Edge { data: EdgeData<'v> },
+    Item { data: ItemData<'v> },
+    Reference { data: ReferenceData<'v> },
+}
+
+/// A term, a figure or a table: no node of the argument, and told from one
+/// by `item` in the place of `mode`.
+#[derive(Debug, Serialize)]
+struct ItemData<'v> {
+    id: &'v str,
+    /// `term`, `figure` or `table`.
+    item: ItemKind,
+    /// The display name a reference reads as.
+    name: &'v str,
+    body: &'v str,
+    tags: &'v [String],
+    /// The comment on the item itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comment: Option<&'v str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    figure: Option<FigureData<'v>>,
+}
+
+/// The image of a figure: its file from the project root, its media type
+/// and the SHA-256 of its bytes.
+#[derive(Debug, Serialize)]
+struct FigureData<'v> {
+    file: &'v str,
+    media_type: &'v str,
+    digest: String,
+}
+
+/// A reference from a node or an item to the item its text names.
+#[derive(Debug, Serialize)]
+struct ReferenceData<'v> {
+    /// `source@>target`: no id of a block contains `@` or `>`, so it is the
+    /// id of no other element.
+    id: String,
+    source: &'v str,
+    target: &'v str,
+    /// Always `reference`.
+    kind: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -132,6 +200,9 @@ pub fn to_json(view: &ArgumentView) -> serde_json::Result<String> {
         .iter()
         .map(|node| node_element(view, node))
         .chain(view.edges.iter().map(|edge| edge_element(view, edge)))
+        .chain(view.items.iter().map(item_element))
+        .chain((view.nodes.iter()).flat_map(|node| reference_elements(&node.id, &node.references)))
+        .chain((view.items.iter()).flat_map(|item| reference_elements(&item.id, &item.references)))
         .collect();
     let mut json = serde_json::to_string_pretty(&elements)?;
     json.push('\n');
@@ -153,6 +224,44 @@ fn node_element<'v>(view: &'v ArgumentView, node: &'v ViewNode) -> Element<'v> {
             comments: comments_data(node),
         },
     }
+}
+
+fn item_element(item: &ViewItem) -> Element<'_> {
+    Element::Item {
+        data: ItemData {
+            id: &item.id,
+            item: item.kind,
+            name: &item.name,
+            body: &item.body,
+            tags: &item.tags,
+            comment: item.comment.as_deref(),
+            figure: item.figure.as_ref().map(|figure| FigureData {
+                file: &figure.path,
+                media_type: &figure.media_type,
+                digest: figure.digest.to_string(),
+            }),
+        },
+    }
+}
+
+/// One reference edge for each item `references`, the ids the text of
+/// `source` names, holds: each once, in the order it first stands.
+fn reference_elements<'v>(
+    source: &'v str,
+    references: &'v [String],
+) -> impl Iterator<Item = Element<'v>> {
+    let mut seen = std::collections::BTreeSet::new();
+    references
+        .iter()
+        .filter(move |target| seen.insert(target.as_str()))
+        .map(move |target| Element::Reference {
+            data: ReferenceData {
+                id: format!("{source}@>{target}"),
+                source,
+                target,
+                kind: "reference",
+            },
+        })
 }
 
 fn comments_data(node: &ViewNode) -> BTreeMap<&'static str, &str> {

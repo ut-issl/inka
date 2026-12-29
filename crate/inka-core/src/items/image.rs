@@ -179,6 +179,26 @@ pub(super) fn load(
     })
 }
 
+/// What the file named `name` with the content `bytes` is, when a figure
+/// may show it: an image of one of the four types by its name and by its
+/// content, which agree, of at most [`MAX_IMAGE_BYTES`], and, for an SVG,
+/// one that carries nothing a figure refuses. `None` otherwise.
+///
+/// This is the check of [`load`] on bytes already read, for a front end
+/// that serves a file and has to say what it is: what it answers as an
+/// image is what a project could have loaded as one.
+#[must_use]
+pub fn shown_as(name: &str, bytes: &[u8]) -> Option<ImageType> {
+    let kind = ImageType::of_extension(Path::new(name))?;
+    if bytes.len() > MAX_IMAGE_BYTES || ImageType::of_content(bytes) != Some(kind) {
+        return None;
+    }
+    if kind == ImageType::Svg && !svg::findings(bytes).is_empty() {
+        return None;
+    }
+    Some(kind)
+}
+
 /// The path of the file a figure names as `written`, from the project root:
 /// with `/` between its names and without `.` or `..`. For a path that
 /// [`load`] took; empty for one it refuses as outside the project.

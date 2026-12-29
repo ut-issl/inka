@@ -15,6 +15,14 @@ export function routeNow(): string {
 /** The page the parts of the policy are reviewed on. */
 export const POLICY_PATH = '/policy'
 
+/** The page that lists every term, figure and table. */
+export const ITEMS_PATH = '/items'
+
+/** An item on the page that lists them. */
+export function itemPath(id: string): string {
+  return `${ITEMS_PATH}/${encodeURIComponent(id)}`
+}
+
 /** A target on the review surface. */
 export function reviewPath(id: string): string {
   return `/review/${encodeURIComponent(id)}`
