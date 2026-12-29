@@ -24,6 +24,7 @@ use std::path::Path;
 use inka_core::counting::HoldRuling;
 use inka_core::eval::BlameReason;
 use inka_core::graph::Side;
+use inka_core::hash::StoredItem;
 use inka_core::hash::{StoredView, ViewHash};
 use inka_core::lines::{LineChange, LineDifference};
 use inka_core::queue::{QueueChoice, StateFilter};
@@ -33,7 +34,9 @@ use inka_core::records;
 use inka_core::review::{self as core_review, BlockedReason, DecideError, Expected, Operation};
 use inka_core::storage::WorkingTree;
 use inka_core::view::Mode;
-use inka_core::wire::{Deadlines, FailingHold, HoldData, NodeData, Status, ViewDifference};
+use inka_core::wire::{
+    Deadlines, FailingHold, HoldData, ItemsChange, NodeData, Status, ViewDifference,
+};
 
 use super::single::{covering_on, places_line, record_line, remaining_on, stays_in_force};
 use super::{
@@ -2114,19 +2117,98 @@ fn difference(changed: &ViewDifference) -> Vec<String> {
         ));
     }
     if let Some(items) = &changed.items {
-        // What the hash holds of an item is shown as far as a line goes:
-        // its kind and its display name. How an item reads now is in the
-        // local view above.
         lines.push("items:".to_owned());
-        for item in &items.removed {
-            lines.push(format!("- {} \"{}\"", item.kind.name(), item.name));
+        lines.extend(items_difference(items));
+    }
+    lines
+}
+
+/// What changed in the items a node reaches, item by item. The store keeps
+/// no id of an item, so an item that changed is found by what stayed: one of
+/// the same kind and display name is that item with another body, comment
+/// or image, and failing that the one of the same kind at the same place of
+/// the table is that item under another name. Of such an item, each thing
+/// that changed is said under it: the name as what it was, the body and the
+/// comment line by line, the image by its digest. An item with no such
+/// counterpart is gone (`-`) or new (`+`). When no item changed, the places
+/// of the references did.
+pub(super) fn items_difference(changed: &ItemsChange) -> Vec<String> {
+    let same = |a: &StoredItem, b: &StoredItem| {
+        (a.kind, &a.name, &a.body, &a.comment, &a.image_hash)
+            == (b.kind, &b.name, &b.body, &b.comment, &b.image_hash)
+    };
+    // The items of each table that the other does not hold as they are,
+    // with their place in it.
+    let mut before: Vec<(usize, &StoredItem)> = changed.before.iter().enumerate().collect();
+    let mut now: Vec<(usize, &StoredItem)> = Vec::new();
+    for (place, item) in changed.now.iter().enumerate() {
+        match before.iter().position(|(_, old)| same(old, item)) {
+            Some(found) => {
+                before.remove(found);
+            }
+            None => now.push((place, item)),
         }
-        for item in &items.added {
-            lines.push(format!("+ {} \"{}\"", item.kind.name(), item.name));
+    }
+    let mut lines = Vec::new();
+    let mut added = Vec::new();
+    for (place, item) in now {
+        let counterpart = before
+            .iter()
+            .position(|(_, old)| old.kind == item.kind && old.name == item.name)
+            .or_else(|| {
+                before
+                    .iter()
+                    .position(|(at, old)| *at == place && old.kind == item.kind)
+            });
+        let Some(found) = counterpart else {
+            added.push(item);
+            continue;
+        };
+        let (_, old) = before.remove(found);
+        if old.name == item.name {
+            lines.push(format!("  {} \"{}\":", item.kind.name(), item.name));
+        } else {
+            lines.push(format!(
+                "  {} \"{}\", named \"{}\" before:",
+                item.kind.name(),
+                item.name,
+                old.name
+            ));
         }
-        if items.removed.is_empty() && items.added.is_empty() {
-            lines.push("the references to them changed".to_owned());
+        let mut texts = |label: &str, was: &str, is: &str| {
+            if was != is {
+                lines.push(format!("    {label}:"));
+                let compared = inka_core::lines::line_by_line(was, is);
+                lines.extend(
+                    printed(&compared)
+                        .into_iter()
+                        .map(|line| format!("    {line}")),
+                );
+            }
+        };
+        texts("body", &old.body, &item.body);
+        texts(
+            "comment",
+            old.comment.as_deref().unwrap_or(""),
+            item.comment.as_deref().unwrap_or(""),
+        );
+        if old.image_hash != item.image_hash {
+            let named = |hash: &Option<String>| hash.clone().unwrap_or_else(|| "none".to_owned());
+            lines.push(format!(
+                "    image: was {}, is now {}",
+                named(&old.image_hash),
+                named(&item.image_hash)
+            ));
         }
+    }
+    for (_, item) in before {
+        lines.push(format!("- {} \"{}\"", item.kind.name(), item.name));
+    }
+    for item in added {
+        lines.push(format!("+ {} \"{}\"", item.kind.name(), item.name));
+    }
+    if lines.is_empty() {
+        lines.push("  the references to them changed".to_owned());
     }
     lines
 }
