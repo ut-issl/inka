@@ -60,12 +60,12 @@
 
 | 判断 | 引数 |
 | --- | --- |
-| Accept | `<node> --accept [--comment <text>]` |
-| Mark resolved | `<node> --resolved [--comment <text>]` |
+| Accept | `<node> --accept [--comment <text>] [--until <phase>]` |
+| Mark resolved | `<node> --resolved [--comment <text>] [--until <phase>]` |
 | Place hold | `<node> --hold --comment <text>` |
 | ノードへの Abstain | `<node> --abstain [--comment <text>]` |
 | hold への Abstain | `--abstain --on <hold> [--comment <text>]` |
-| Dismiss | `<node> --dismiss --comment <text>` |
+| Dismiss | `<node> --dismiss --comment <text> [--until <phase>]` |
 | Release hold | `--release <hold> --comment <text>` |
 | Reattach hold | `--reattach <hold> --to <node> [--comment <text>]` |
 
@@ -89,6 +89,20 @@
   `` `shown` cannot be dismissed: a dismissal sets aside a bind of the con side whose evidence is not
   imported, and `shown` is on the pro side `` である。理由は `is no bind` や `has its evidence` のことも
   ある。
+- `--until <phase>` は `--accept`、`--resolved`、`--dismiss` と組み合わせる。レコードはそのフェーズを
+  `until` として持つ。これはレビューする人自身の留保で、プロジェクトがそのフェーズを過ぎると、その
+  レコードは数えない(`spec.md` の「評価の意味論」)。このフラグがなければ、レコードは `until` を
+  持たない。レコードを確認する行は、フェーズを示す。
+  `recorded accept of fiat:leaf until M1 in records/bob.jsonl` である。
+  - フェーズは、ポリシーの `phases` にあるもののうち、現在フェーズかそれより後のものである。それ以外は、
+    規則が理由を示して拒否し、終了コード 1 で終了する。フェーズのないプロジェクトでは
+    `` `until: M1` names a phase, and the project has none: the phases are declared by `phases` and `current`
+    in the policy ``、プロジェクトにないフェーズでは
+    `` unknown phase `M9` in `until`; the `phases` of the policy lists `M0`, `M1` ``、プロジェクトが過ぎた
+    フェーズでは `` the current phase `M1` is past `until: M0`: the record would count for nothing `` である。
+  - 判断のフラグがないとき、`--hold`、`--abstain`、`--release`、`--reattach`、`--list`、`--policy` と
+    組み合わせたときは、`--until` は使い方の誤りである。hold、abstain、release にはフェーズまでという留保を
+    付けない。ポリシーの部分へのレコードにも付けない。
 - 規則が求めるコメントは、引数の解析ではなく規則が求める。`--comment` のない `--hold`、`--release`、
   `--dismiss` は、
   ほかの拒否と同じく、規則の文で拒否し、終了コード 1 で終了する。レビューする人がすでに判断した対象への
@@ -495,6 +509,9 @@
 | Answer defeater | `answer [d]efeater` | `d` |
 | Turn into defeater | `[t]urn into defeater` | `t` |
 | Dismiss | `d[i]smiss` | `i` |
+| フェーズまでの Accept | `accept [u]ntil a phase` | `u` |
+| フェーズまでの Mark resolved | `resolved [u]ntil a phase` | `u` |
+| フェーズまでの Dismiss | `dismiss [u]ntil a phase` | `u` |
 | hold を署名し直す | `si[g]n` | `g` |
 | (次へ進む) | `[s]kip` | `s` |
 | (セッションを終える) | `[q]uit` | `q` |
@@ -519,6 +536,12 @@
 選択肢を表示するプロンプトでは、どれも最後に `[s]kip` と `[q]uit` が続く。たとえば
 `[a]ccept  place [h]old  a[b]stain  raise [d]efeater  [s]kip  [q]uit >` である。
 
+フェーズのあるプロジェクトでは、Accept、Mark resolved、Dismiss を受け取るノードの行に、その言葉のすぐ
+あとにキーがもう 1 つ出る。`accept [u]ntil a phase`、`resolved [u]ntil a phase`、`dismiss [u]ntil a phase`
+のどれかで、たとえば
+`[a]ccept  accept [u]ntil a phase  place [h]old  a[b]stain  raise [d]efeater  [s]kip  [q]uit >` である。
+フェーズのないプロジェクトにはこのキーを出さず、プロンプトは上のとおりである。
+
 - 入力を求めるプロンプト(コメント、付け直す先のノード、defeater の id、テキスト、フェーズ)は、キーを
   表示しない。そこで入力した `q` は、入力した文字として扱う。空行の意味は、プロンプトによって違う。
   - 必須のコメントは、必要な理由(`a release must say why` など)を示して、もう一度尋ねる。この
@@ -532,9 +555,17 @@
 - Not resolved は hold を記録する。Place hold も同じである。どちらも理由を尋ねる。
 - Dismiss は、hold と同じくすぐに `dismiss` を記録し、理由を尋ねる。`a dismissal must say why` である。
   dismiss が数えられるのは、ノードに適用されている hold がなくなってからである。
+- `u` は、そのノードで `a`、`r`、`i` が記録するものを、フェーズまでという留保を付けて記録する。
+  レビューする人自身の `until` である(`spec.md` の「評価の意味論」)。まずフェーズを尋ねる。
+  尋ね方は defeater の `until:` と同じで、現在フェーズ以降のフェーズを、「なし」を先頭にして番号とともに
+  並べる。`until: [0] none  [1] EM  [2] FM` のあとに `until (a number; none when empty) >` が続く。空行と
+  `0` は「なし」で、そのときのレコードは `a`、`r`、`i` が作るものと同じである。レコードはフェーズの名前を
+  そのまま持つので、論証の `until:` には書けない名前のフェーズも並べる。このプロンプトで入力が終わったら、
+  何も記録しない。そのあとは `a`、`r`、`i` のあとと同じである。必要なら理由を尋ね、ノードの hold を
+  順に示し、レコードを書いて、フェーズとともに確認する。`recorded accept of fiat:leaf until FM` である。
 - レビューする人が現在の内容をすでに判断した対象は、その判断とともに表示する。
-  `your judgement: accept` である。選べるのは Change decision で、ノードの場面の言葉を表示し、理由を
-  尋ねる。
+  `your judgement: accept` である。`until` を持つ判断なら `your judgement: accept until FM` である。
+  選べるのは Change decision で、ノードの場面の言葉を表示し、理由を尋ねる。
 
 ### defeater を書く
 
@@ -731,7 +762,8 @@ hold は、置かれたノードがどうなっても、解除されるまで残
 ## ポリシーが除外したレコード
 
 規則のフィルタ(`only:`)は、その規則のもとで数えるものからレコードを除外する(`policy-language.md`、
-フィルタ)。`inka eval` と `inka review` は、何も黙って落とさないように除外した数を示し、`--verbose` を
+フィルタ)。レビューする人が自分の受理に付けた `until` も、ポリシーの現在フェーズがそのフェーズを過ぎると、
+その受理を除外する(`spec.md` の「評価の意味論」)。`inka eval` と `inka review` は、何も黙って落とさないように除外した数を示し、`--verbose` を
 付けるとそれぞれを理由とともに並べる。
 
 - レコードは、除外されたノードごとに 1 つ、release なら指している hold について 1 つと数える。数えるのは、
@@ -740,6 +772,15 @@ hold は、置かれたノードがどうなっても、解除されるまで残
   ある規則が除外し、別の規則が残すレコードも、除外した規則とともに数える。受理は、そのノードにほかに何が
   あっても数える。適用されている hold があっても、期限が過ぎていても同じである。終わった hold の release
   は数えない。
+- 自身の `until` によって除外された受理(accept、resolved、dismiss)は、それが数えられるはずのノードごとに
+  1 つと数え、そのノードで規則が除外したものより前に並べる。どの規則のもとでも数えないので、規則は
+  示さない。理由は、その `until` と現在フェーズである。
+  `` accept by ? bob in inka review on cell: left out by its own until:M1: the current phase `M2` is past it ``
+  である。ポリシーにないフェーズを指すものは
+  `` …: left out by its own until:M9: the `phases` of the policy does not list it, and the current phase is
+  `M2` `` となる。これらは、ポリシーのないプロジェクトでも、同じ行の下に示す。そのようなプロジェクトには
+  フェーズがないので、そこで `until` を持つレコード(手で書かれたものか、ポリシーを外す前に書かれたもの)は
+  `…: left out by its own until:M1: the project has no phases` となる。
 - `--verbose` がなければ、blame と hold のあとの 1 行で数を示す。
   `records left out by the policy: 3 (--verbose lists them)` である。1 つもなければ何も示さない。
 - `--verbose` を付けると、その行は `records left out by the policy: 3` となり、続けて各レコードを 1 行ずつ
@@ -773,6 +814,12 @@ hold は、置かれたノードがどうなっても、解除されるまで残
 | `node` | 除外されたノード。release では省く |
 | `hold` | release が指している hold の識別子。release 以外では省く |
 | `rules` | そこで除外した各規則。ファイルの順に、見出しと通らなかったフィルタを `{"rule", "filters"}` で示す |
+| `until` | 自身の `until` によって除外された理由。`{"phase", "current", "listed"}`。ほかのレコードでは省く |
+
+自身の `until` によって除外されたレコードでは、`rules` は `[]` である。`until` の `phase` はレコードが指している
+フェーズ、`current` は現在フェーズ(フェーズのないプロジェクトでは `null`)である。`listed` は、指している
+フェーズがポリシーの `phases` にあるかどうかで、現在フェーズがそれを過ぎているときは `true`、フェーズの位置を
+決められないときは `false` である。
 
 ## 受け入れられていないポリシー
 

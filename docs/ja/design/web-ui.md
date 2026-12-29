@@ -285,7 +285,9 @@ Web UI が保つ不変条件。Web UI は 2 つの面を持つ 1 つのアプリ
   release は、契約内容のあとに、契約内容から区別して、`records left out by the policy: N` の下に並べる。
   それぞれの文言は `inka eval --verbose` と同じである(`cli.md`、ポリシーが除外したレコード)。
   `` accept by ? bob in inka review on cell: left out by the rule `accept fiat *` of the policy: not
-  frontend(browser), signed `` である。1 つもなければ何も示さない。どのノードにも適用されていない hold に
+  frontend(browser), signed `` である。1 つもなければ何も示さない。レビューする人自身の `until` によって
+  除外された受け入れも、同じようにそこに並べる。`` accept by ? bob in inka serve on cell: left out by its
+  own until:M1: the current phase `M2` is past it `` である。どのノードにも適用されていない hold に
   ついて除外した release は、どのノードの局所ビューにも出ない。ページが全体の結果を不合格にしている hold を
   並べるところで、その hold の下に示す。ノードに適用されている hold について除外した release は、その hold が
   経路の 1 つを失って全体の結果を不合格にしている場合も、そのノードの局所ビューに並べる。
@@ -515,6 +517,17 @@ Hold that fails the overall result と呼ぶ。それぞれを、記録した人
   1 つが成り立つときである。supporter の 1 つが退けられている、defeater の 1 つが established である、
   bind の証拠が pass していない。
 - Not resolved は hold を、Mark resolved は `resolved` を、Accept は `accept` を記録する。
+- フェーズのあるプロジェクトでは、Accept、Mark resolved、Dismiss を出すステップで、コメントの下に
+  `Until (optional)` という入力がもう 1 つ出る。現在フェーズ以降のフェーズの一覧で、先頭は `no until` である。
+  レビューする人がほかを選ぶまでは `no until` が選ばれている。そこで選んだフェーズは、レコードの `until` に
+  なる。これはレビューする人自身の留保で、そのフェーズを過ぎると、そのレコードは数えない(`spec.md` の
+  「評価の意味論」)。`until` が付くのは Accept、Mark resolved、Dismiss だけで、同じステップから記録した
+  hold と abstain には付かない。ノードの hold を待っている accept は、選んだフェーズを保ち、そのことを示す。
+  `Your accept until M2 is recorded once every hold on the node is released.` である。記録したことは
+  `Recorded accept of fiat:leaf until M2.` と示し、レビューする人自身の判断は
+  `your judgement: accept until M2` と表示する。どのフェーズを並べるかはコアが決め、ページがそれを持つ。
+  フェーズのないプロジェクトには、この入力を出さない。レコードの `until` を知らないコアで計算したページにも
+  出さない。そのコアは、`until` なしで判断を記録してしまうからである。
 - 証拠がない bind は、Accept も Mark resolved も受け取らない。証拠が届くまでは、同意する対象がないから
   である。そうした bind のうち反対の立場のものでは、Dismiss が、hold と同じくすぐに `dismiss` を記録し、
   理由を尋ねる。証拠を集められないことを理由に、反論を退けるものである。ノードに適用されている hold が
