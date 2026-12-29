@@ -42,6 +42,17 @@ impl ReadText for Overlays {
         }
     }
 
+    fn read_up_to(&self, path: &Path, limit: usize) -> std::io::Result<Vec<u8>> {
+        match self.texts.get(path) {
+            Some(text) => {
+                let mut content = text.clone().into_bytes();
+                content.truncate(limit);
+                Ok(content)
+            }
+            None => DiskText.read_up_to(path, limit),
+        }
+    }
+
     /// Which files exist is the disk's to say: an unsaved buffer always
     /// shadows a file that already has a path.
     fn list(&self, dir: &Path) -> std::io::Result<Vec<Entry>> {

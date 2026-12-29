@@ -131,17 +131,20 @@ pub(super) fn load(
              `{written}`; the extension is `.png`, `.jpg`, `.jpeg`, `.svg` or `.webp`"
         ))
     })?;
-    let bytes = reader.read(&path).map_err(|error| {
-        one(if error.kind() == io::ErrorKind::NotFound {
-            format!("the file of the figure is missing: `{written}`")
-        } else {
-            format!("the file of the figure cannot be read: `{written}`: {error}")
-        })
-    })?;
+    // No more of the file than tells that it is too large is held: a
+    // figure may name any file of the project.
+    let bytes = reader
+        .read_up_to(&path, MAX_IMAGE_BYTES + 1)
+        .map_err(|error| {
+            one(if error.kind() == io::ErrorKind::NotFound {
+                format!("the file of the figure is missing: `{written}`")
+            } else {
+                format!("the file of the figure cannot be read: `{written}`: {error}")
+            })
+        })?;
     if bytes.len() > MAX_IMAGE_BYTES {
         return Err(one(format!(
-            "the file of the figure is larger than 5 MiB: `{written}` is {} bytes",
-            bytes.len()
+            "the file of the figure is larger than 5 MiB: `{written}`"
         )));
     }
     match ImageType::of_content(&bytes) {

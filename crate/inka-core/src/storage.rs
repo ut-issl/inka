@@ -64,6 +64,28 @@ pub trait ReadText {
     /// exist is [`io::ErrorKind::NotFound`].
     fn read(&self, path: &Path) -> io::Result<Vec<u8>>;
 
+    /// Reads the content of the file at `path` up to `limit` bytes: the
+    /// whole content when it is shorter than `limit`, and otherwise its
+    /// first `limit` bytes and nothing more. A caller that takes a file of
+    /// at most `n` bytes asks for `n + 1` and tells a longer one by the
+    /// length of the answer, without the file being held whole.
+    ///
+    /// A storage that notes what is read through it notes the file only
+    /// when the answer is its whole content.
+    ///
+    /// The default reads the whole file and cuts it, which is right for a
+    /// storage that holds its files in memory; one that reads a disk reads
+    /// no more than `limit` bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns what [`ReadText::read`] returns.
+    fn read_up_to(&self, path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+        let mut content = self.read(path)?;
+        content.truncate(limit);
+        Ok(content)
+    }
+
     /// Reads the full text of the file at `path`.
     ///
     /// # Errors
@@ -600,6 +622,21 @@ impl<S: Storage> ReadText for Pinned<'_, S> {
                 outcome: &outcome,
             },
         );
+        outcome
+    }
+
+    fn read_up_to(&self, path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+        let outcome = self.storage.read_up_to(path, limit);
+        // A file cut short is not what the file holds: it is not noted.
+        if !outcome.as_ref().is_ok_and(|content| content.len() >= limit) {
+            self.storage.take_in(
+                &mut self.held(),
+                Read::File {
+                    path,
+                    outcome: &outcome,
+                },
+            );
+        }
         outcome
     }
 
@@ -1297,6 +1334,20 @@ fn entry_towards(dir: &Path, path: &Path) -> Option<Entry> {
 /// [`io::ErrorKind::InvalidInput`] error for anything else that is not a
 /// regular file.
 pub fn read_regular(path: &Path, follow_last: bool) -> io::Result<Vec<u8>> {
+    read_regular_up_to(path, follow_last, None)
+}
+
+/// [`read_regular`], reading no more than `limit` bytes when one is given:
+/// a file that grows while it is read is still not read past it.
+///
+/// # Errors
+///
+/// As [`read_regular`].
+pub fn read_regular_up_to(
+    path: &Path,
+    follow_last: bool,
+    limit: Option<usize>,
+) -> io::Result<Vec<u8>> {
     use std::io::Read as _;
     let mut options = fs::OpenOptions::new();
     options.read(true);
@@ -1322,8 +1373,17 @@ pub fn read_regular(path: &Path, follow_last: bool) -> io::Result<Vec<u8>> {
             "not a regular file",
         ));
     }
-    let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
-    file.read_to_end(&mut bytes)?;
+    let size = usize::try_from(metadata.len()).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(limit.map_or(size, |limit| size.min(limit)));
+    match limit {
+        Some(limit) => {
+            let limit = u64::try_from(limit).unwrap_or(u64::MAX);
+            file.take(limit).read_to_end(&mut bytes)?;
+        }
+        None => {
+            file.read_to_end(&mut bytes)?;
+        }
+    }
     Ok(bytes)
 }
 
@@ -1353,6 +1413,10 @@ pub struct DiskText;
 impl ReadText for DiskText {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         read_regular(path, true)
+    }
+
+    fn read_up_to(&self, path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+        read_regular_up_to(path, true, Some(limit))
     }
 
     fn list(&self, dir: &Path) -> io::Result<Vec<Entry>> {
@@ -1609,6 +1673,15 @@ impl ReadText for WorkingTree {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         let outcome = DiskText.read(path);
         self.seen().saw_file(path, &outcome);
+        outcome
+    }
+
+    fn read_up_to(&self, path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+        let outcome = DiskText.read_up_to(path, limit);
+        // A file cut short is not what the file holds: it is not noted.
+        if !outcome.as_ref().is_ok_and(|content| content.len() >= limit) {
+            self.seen().saw_file(path, &outcome);
+        }
         outcome
     }
 

@@ -97,13 +97,13 @@ pub(super) fn findings(bytes: &[u8]) -> Vec<String> {
                 );
             }
             // An animation that sets a reference writes it where the checks
-            // above do not see it.
-            if lower == "attributename"
-                && matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "href" | "xlink:href" | "src"
-                )
-            {
+            // above do not see it. The attribute is told by its local name,
+            // whatever prefix it is written with: a prefix may be bound to
+            // any namespace, and no attribute called `href` or `src` is
+            // animated for another reason.
+            let animated = value.trim().to_ascii_lowercase();
+            let local = animated.rsplit(':').next().unwrap_or(&animated);
+            if lower == "attributename" && matches!(local, "href" | "src") {
                 found.add(
                     "animated",
                     format!("animates the reference `{}`", value.trim()),

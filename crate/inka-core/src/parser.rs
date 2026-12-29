@@ -540,8 +540,11 @@ impl<'a> Parser<'a> {
             // is left to be read as what it is. A namespace is joined by
             // `::`, which is another token, so a qualified reference is not
             // taken for one.
-            if matches!(self.peek_kind(), Some(TokenKind::Ident(_)))
-                && matches!(self.peek_kind_at(1), Some(TokenKind::Colon))
+            // The header of an item is no entry either: the entry is
+            // missing, and the item is left to be read as what it is.
+            if (matches!(self.peek_kind(), Some(TokenKind::Ident(_)))
+                && matches!(self.peek_kind_at(1), Some(TokenKind::Colon)))
+                || self.at_item_header()
             {
                 self.error(name_span, message.clone());
                 break;
@@ -685,6 +688,11 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_until(&mut self, raw: &mut RawBlock, name_span: Span) -> Option<Anchor> {
+        // The header of an item is not a phase name: the phase is missing.
+        if self.at_item_header() {
+            self.error(name_span, "expected a phase name after `until:`");
+            return None;
+        }
         let Some(phase) = self.expect_ident("expected a phase name after `until:`") else {
             self.skip_to_entry_boundary();
             return None;
@@ -698,6 +706,11 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_promote(&mut self, raw: &mut RawBlock, name_span: Span) -> Option<Anchor> {
+        // The header of an item is not a target: the target is missing.
+        if self.at_item_header() {
+            self.error(name_span, "expected a promote target after `promote:`");
+            return None;
+        }
         let (target_span, mode) = match self.peek() {
             Some(Spanned {
                 span,
@@ -1228,16 +1241,27 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether a block begins at the current token, as told from inside
-    /// another block or from text that did not parse: a mode keyword, or the
-    /// word of an item directly followed by an identifier, its id. The word
-    /// of an item is an identifier, and alone it may be a reference or a
-    /// phase name.
+    /// another block or from text that did not parse: a mode keyword, or
+    /// the header of an item.
     fn at_block_start(&self) -> bool {
-        match self.head() {
-            Some(Head::Node(_)) => true,
-            Some(Head::Item(_)) => matches!(self.peek_kind_at(1), Some(TokenKind::Ident(_))),
-            None => false,
+        matches!(self.head(), Some(Head::Node(_))) || self.at_item_header()
+    }
+
+    /// Whether the header of an item begins at the current token: `term`,
+    /// `figure` or `table`, an identifier, any tags, and `{`. The word of
+    /// an item is an identifier, and without the rest it may be a
+    /// reference or a phase name; with it, nothing else is written so.
+    fn at_item_header(&self) -> bool {
+        if !matches!(self.head(), Some(Head::Item(_)))
+            || !matches!(self.peek_kind_at(1), Some(TokenKind::Ident(_)))
+        {
+            return false;
         }
+        let mut offset = 2;
+        while matches!(self.peek_kind_at(offset), Some(TokenKind::Tag(_))) {
+            offset += 1;
+        }
+        matches!(self.peek_kind_at(offset), Some(TokenKind::LeftBrace))
     }
 }
 
@@ -2432,6 +2456,71 @@ structure s {
         );
         assert_eq!(parse.items.len(), 1);
         assert_eq!(parse.blocks.len(), 1);
+    }
+
+    #[test]
+    fn an_item_after_a_list_without_an_entry_is_not_taken_for_the_entry() {
+        for list in ["supporters:", "supporters: a,", "defeaters:"] {
+            // Act: the list ends where the header of a term begins.
+            let parse = parse_str(&format!(
+                "structure s {{\n```\nx\n```\n{list}\nterm t #tag {{\n```\nA term.\n```\nname: \"T\"\n}}\n"
+            ));
+
+            // Assert: the term is read as a term, with its body and name.
+            assert!(
+                has_message(&parse, "unclosed block: expected `}` before the next block"),
+                "{list}: {:?}",
+                messages(&parse)
+            );
+            let [item] = parse.items.as_slice() else {
+                panic!("{list}: expected the term, got {:?}", parse.items);
+            };
+            assert_eq!(item.id.value, "t");
+            assert_eq!(item.name.value, "T");
+            assert_eq!(item.body.raw, "A term.\n");
+        }
+    }
+
+    #[test]
+    fn an_item_after_an_until_or_a_promote_without_a_value_is_not_taken_for_the_value() {
+        for (property, expected) in [
+            ("until:", "expected a phase name after `until:`"),
+            (
+                "until: M1\npromote:",
+                "expected a promote target after `promote:`",
+            ),
+        ] {
+            // Act
+            let parse = parse_str(&format!(
+                "fiat f {{\n```\nx\n```\n{property}\nfigure g {{\n```\nA figure.\n```\nname: \"G\"\nfile: \"g.png\"\n}}\n"
+            ));
+
+            // Assert
+            assert_eq!(
+                messages(&parse),
+                [
+                    expected,
+                    "unclosed block: expected `}` before the next block"
+                ],
+                "{property}"
+            );
+            assert_eq!(parse.items.len(), 1, "{property}");
+            assert_eq!(parse.items[0].id.value, "g");
+        }
+    }
+
+    #[test]
+    fn the_word_of_an_item_before_a_property_is_still_an_entry_or_a_phase() {
+        // Act: `term` is a supporter and `table` a phase, each directly
+        // before the name of the next property.
+        let parse = parse_str(
+            "structure s {\n```\nx\n```\nsupporters: term\nuntil: table\ndefeaters: figure\n}\n",
+        );
+
+        // Assert
+        assert_eq!(messages(&parse), Vec::<&str>::new());
+        assert_eq!(ids(parse.blocks[0].supporters()), ["term"]);
+        assert_eq!(ids(parse.blocks[0].defeaters()), ["figure"]);
     }
 
     #[test]
