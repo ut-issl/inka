@@ -1,0 +1,62 @@
+---
+source: crate/inka-cli/tests/items.rs
+expression: "aocs_items(&[\"--json\"])"
+---
+{
+  "items": [
+    {
+      "kind": "table",
+      "id": "momentum_budget",
+      "name": "momentum budget",
+      "tags": [
+        "actuator"
+      ],
+      "body": "| Quantity                         | Value                    |\n| -------------------------------- | ------------------------ |\n| Margin on torque and momentum    | 30 % |\n| Unloading by magnetorquers       | once per orbit           |",
+      "comment": null,
+      "figure": null,
+      "references": [],
+      "referred_by": [
+        "unloading_plan_ok"
+      ],
+      "reached_by": []
+    },
+    {
+      "kind": "term",
+      "id": "rw",
+      "name": "reaction wheel",
+      "tags": [
+        "actuator"
+      ],
+      "body": "A reaction wheel: a flywheel whose speed is changed to exchange angular\nmomentum with the body.",
+      "comment": "As the wheel supplier names the unit.",
+      "figure": null,
+      "references": [],
+      "referred_by": [
+        "actuator_authority_ok"
+      ],
+      "reached_by": []
+    },
+    {
+      "kind": "figure",
+      "id": "wheel_layout",
+      "name": "Figure: wheel layout",
+      "tags": [
+        "actuator"
+      ],
+      "body": "The pyramid layout of the four wheels: any three of them span the body\naxes, so one reaction wheel may fail. See reaction wheel.",
+      "comment": null,
+      "figure": {
+        "file": "figures/wheel-layout.svg",
+        "media_type": "image/svg+xml",
+        "digest": "sha256:f890404a8ce8d116e75676de81424a479e4d75f2b51de021c46d44787e71d8eb"
+      },
+      "references": [
+        "rw"
+      ],
+      "referred_by": [
+        "actuator_authority_ok"
+      ],
+      "reached_by": []
+    }
+  ]
+}

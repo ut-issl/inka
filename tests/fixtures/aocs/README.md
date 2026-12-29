@@ -19,12 +19,17 @@ Japanese version: [README_ja.md](README_ja.md)
 | `argument/safety.inka` | Branches 2–3: detumbling and safe mode (#safety); includes a markdown bullet-list contract |
 | `argument/momentum.inka` | Branch 4: momentum management; shares `actuator_authority_ok` with pointing |
 | `argument/assumptions.inka` | Disturbance-model and mass-property assumptions (fiat), shared across branches |
+| `argument/items.inka` | The items: the term `rw`, the figure `wheel_layout`, the table `momentum_budget` |
+| `figures/wheel-layout.svg` | The image of the figure `wheel_layout` |
 
 Features exercised: bind ×5 (veriq references), `#safety` / `#mission` tags,
 `{$var}` ×8 (numbers with units), **DAG sharing of a bind node**
 (`actuator_authority_ok` has two parents), fiat with `until: FM` /
-`promote: bind` (the EM-phase debt made explicit), and a markdown bullet-list
-contract (`safe_mode_ok`).
+`promote: bind` (the EM-phase debt made explicit), a markdown bullet-list
+contract (`safe_mode_ok`), and **a term, a figure and a table** referred to with
+`{@id}`: `actuator_authority_ok` refers to `rw` and `wheel_layout`, whose caption
+refers to `rw` again, and `unloading_plan_ok` refers to `momentum_budget`, whose
+body interpolates a value.
 
 ## Findings (current status)
 

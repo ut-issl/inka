@@ -9,7 +9,7 @@ expression: "export(\"aocs\")"
       "mode": "bind",
       "namespace": "",
       "file": "pointing.inka",
-      "description": "Reaction-wheel torque and momentum capacity carry a margin of at least 30 % against sustained worst-case disturbance torque",
+      "description": "Each reaction wheel in Figure: wheel layout carries a torque and momentum margin of at least 30 % against sustained worst-case disturbance torque",
       "tags": [],
       "root": false,
       "evidence": {
@@ -232,7 +232,7 @@ expression: "export(\"aocs\")"
       "mode": "fiat",
       "namespace": "",
       "file": "momentum.inka",
-      "description": "Periodic magnetorquer unloading has an unloading capacity exceeding the disturbance momentum accumulation rate, and is compatible with the observation schedule",
+      "description": "Periodic magnetorquer unloading, as the momentum budget plans it, has an unloading capacity exceeding the disturbance momentum accumulation rate, and is compatible with the observation schedule",
       "tags": [],
       "root": false,
       "deadline": {
@@ -366,6 +366,77 @@ expression: "export(\"aocs\")"
       "id": "safe_mode_ok->safemode_power_positive",
       "source": "safe_mode_ok",
       "target": "safemode_power_positive"
+    }
+  },
+  {
+    "data": {
+      "id": "momentum_budget",
+      "item": "table",
+      "name": "momentum budget",
+      "body": "| Quantity                         | Value                    |\n| -------------------------------- | ------------------------ |\n| Margin on torque and momentum    | 30 % |\n| Unloading by magnetorquers       | once per orbit           |",
+      "tags": [
+        "actuator"
+      ]
+    }
+  },
+  {
+    "data": {
+      "id": "rw",
+      "item": "term",
+      "name": "reaction wheel",
+      "body": "A reaction wheel: a flywheel whose speed is changed to exchange angular\nmomentum with the body.",
+      "tags": [
+        "actuator"
+      ],
+      "comment": "As the wheel supplier names the unit."
+    }
+  },
+  {
+    "data": {
+      "id": "wheel_layout",
+      "item": "figure",
+      "name": "Figure: wheel layout",
+      "body": "The pyramid layout of the four wheels: any three of them span the body\naxes, so one reaction wheel may fail. See reaction wheel.",
+      "tags": [
+        "actuator"
+      ],
+      "figure": {
+        "file": "figures/wheel-layout.svg",
+        "media_type": "image/svg+xml",
+        "digest": "sha256:f890404a8ce8d116e75676de81424a479e4d75f2b51de021c46d44787e71d8eb"
+      }
+    }
+  },
+  {
+    "data": {
+      "id": "actuator_authority_ok@>rw",
+      "source": "actuator_authority_ok",
+      "target": "rw",
+      "kind": "reference"
+    }
+  },
+  {
+    "data": {
+      "id": "actuator_authority_ok@>wheel_layout",
+      "source": "actuator_authority_ok",
+      "target": "wheel_layout",
+      "kind": "reference"
+    }
+  },
+  {
+    "data": {
+      "id": "unloading_plan_ok@>momentum_budget",
+      "source": "unloading_plan_ok",
+      "target": "momentum_budget",
+      "kind": "reference"
+    }
+  },
+  {
+    "data": {
+      "id": "wheel_layout@>rw",
+      "source": "wheel_layout",
+      "target": "rw",
+      "kind": "reference"
     }
   }
 ]

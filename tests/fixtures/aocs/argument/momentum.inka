@@ -12,7 +12,7 @@ structure momentum_ok {
 
 fiat unloading_plan_ok {
     ```
-    Periodic magnetorquer unloading has an unloading capacity exceeding the disturbance momentum accumulation rate, and is compatible with the observation schedule
+    Periodic magnetorquer unloading, as the {@momentum_budget} plans it, has an unloading capacity exceeding the disturbance momentum accumulation rate, and is compatible with the observation schedule
     ```
     until: FM
     promote: bind

@@ -1529,13 +1529,22 @@ fn a_listing_of_the_project_wants_the_files_the_snapshot_hands_a_page() {
         // Act
         let wanted = wanted_of(&dir);
 
-        // Assert: the very files the snapshot of the project on the disk has.
+        // Assert: the very files the snapshot of the project on the disk
+        // has, with the images of the figures, which a page asks for once
+        // it has the argument files the listing names.
         let snapshot = files::snapshot(&WorkingTree::new(&dir), &dir).expect("the project reads");
+        let mut with_images = wanted.clone();
+        with_images.extend(files::figure_files(&snapshot));
+        with_images.sort();
         assert_eq!(
-            wanted,
+            with_images,
             snapshot.keys().cloned().collect::<Vec<_>>(),
             "the fixture {name}"
         );
+        if name == "aocs" {
+            assert_eq!(files::figure_files(&snapshot), ["figures/wheel-layout.svg"]);
+            assert!(!wanted.contains(&"figures/wheel-layout.svg".to_owned()));
+        }
     }
 }
 

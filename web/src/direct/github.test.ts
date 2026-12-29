@@ -163,9 +163,14 @@ describe('a branch read through the API', () => {
     const read = await readBranch(openedBy('/owner/repo/tree/main') as never, core, request)
     const page = JSON.parse(core.page(read.files)) as unknown
 
-    // Assert: the page, and the very files the core wants of the tree.
+    // Assert: the page, and the very files the core reads of the tree.
     expect(page).toEqual(served)
-    expect([...read.files.keys()]).toEqual(core.wantedFiles(fixture(name).get('inka.toml'), [...fixture(name).keys()]))
+    // The files the core wants of the tree, then the images its figures name.
+    expect([...read.files.keys()]).toEqual([
+      ...core.wantedFiles(fixture(name).get('inka.toml'), [...fixture(name).keys()]),
+      ...core.figureFiles(read.files),
+    ])
+    expect(core.figureFiles(read.files)).toEqual(name === 'aocs' ? ['figures/wheel-layout.svg'] : [])
     expect(read.files.has('README.md')).toBe(false)
     expect(read.state).toBe('tip')
   })

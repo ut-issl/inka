@@ -242,8 +242,10 @@ fn an_argument_without_defeaters_exports_no_kind() {
     for fixture in ["aocs", "dogfood"] {
         let elements = elements(fixture);
         assert!(
-            edges(&elements).iter().all(|(_, _, kind)| kind.is_none()),
-            "{fixture}: a supporter edge carries no `kind`"
+            edges(&elements)
+                .iter()
+                .all(|(_, _, kind)| matches!(kind, None | Some("reference"))),
+            "{fixture}: a supporter edge carries no `kind`, and no edge is to a defeater"
         );
     }
 }

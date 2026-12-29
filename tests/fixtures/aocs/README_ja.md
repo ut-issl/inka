@@ -18,11 +18,15 @@ bind ノードの DAG 共有**——を意図的に使う。
 | `argument/safety.inka` | 枝2・3: デタンブリングとセーフモード(#safety)。markdown 箇条書きの契約を含む |
 | `argument/momentum.inka` | 枝4: 角運動量管理。`actuator_authority_ok` を pointing と共有 |
 | `argument/assumptions.inka` | 外乱モデル・質量特性の仮定(fiat)。複数枝から共有 |
+| `argument/items.inka` | description が参照する項目: 用語 `rw`、図 `wheel_layout`、表 `momentum_budget` |
+| `figures/wheel-layout.svg` | 図 `wheel_layout` の画像 |
 
 使っている機能: bind ×5(veriq 参照)、`#safety` / `#mission` タグ、`{$var}` ×8
 (数値+単位)、**bind ノードの DAG 共有**(`actuator_authority_ok` は2親)、
 fiat の `until: FM` / `promote: bind`(EM 段階の負債の明示)、markdown 箇条書き契約
-(`safe_mode_ok`)。
+(`safe_mode_ok`)、`{@id}` で参照する**用語・図・表**(`actuator_authority_ok` は `rw` と
+`wheel_layout` を参照し、`wheel_layout` のキャプションは再び `rw` を参照する。`unloading_plan_ok` は
+`momentum_budget` を参照し、その本文は値を展開する)。
 
 ## 発見事項(現在の状態)
 

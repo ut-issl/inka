@@ -1,0 +1,12 @@
+---
+source: crate/inka-cli/tests/items.rs
+expression: "aocs_items(&[])"
+---
+table momentum_budget #actuator  "momentum budget"
+  referred to by: unloading_plan_ok
+term rw #actuator  "reaction wheel"
+  referred to by: actuator_authority_ok
+  referred to in the items: wheel_layout
+figure wheel_layout #actuator  "Figure: wheel layout"
+  file: figures/wheel-layout.svg (image/svg+xml)
+  referred to by: actuator_authority_ok

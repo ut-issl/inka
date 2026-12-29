@@ -1,6 +1,5 @@
 ---
 source: crate/inka-core/tests/view.rs
-assertion_line: 107
 expression: "view_of(\"aocs\")"
 ---
 ArgumentView {
@@ -10,7 +9,7 @@ ArgumentView {
             mode: Bind,
             namespace: "",
             file: "pointing.inka",
-            description: "Reaction-wheel torque and momentum capacity carry a margin of at least 30 % against sustained worst-case disturbance torque",
+            description: "Each reaction wheel in Figure: wheel layout carries a torque and momentum margin of at least 30 % against sustained worst-case disturbance torque",
             tags: [],
             evidence: Some(
                 Evidence {
@@ -31,7 +30,10 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
-            references: [],
+            references: [
+                "rw",
+                "wheel_layout",
+            ],
         },
         ViewNode {
             id: "aocs_ok",
@@ -429,7 +431,7 @@ ArgumentView {
             mode: Fiat,
             namespace: "",
             file: "momentum.inka",
-            description: "Periodic magnetorquer unloading has an unloading capacity exceeding the disturbance momentum accumulation rate, and is compatible with the observation schedule",
+            description: "Periodic magnetorquer unloading, as the momentum budget plans it, has an unloading capacity exceeding the disturbance momentum accumulation rate, and is compatible with the observation schedule",
             tags: [],
             evidence: None,
             deadline: Some(
@@ -450,7 +452,9 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
-            references: [],
+            references: [
+                "momentum_budget",
+            ],
         },
     ],
     edges: [
@@ -567,5 +571,88 @@ ArgumentView {
         "sun_pointing_stable": 1637,
         "unloading_plan_ok": 361,
     },
-    items: [],
+    items: [
+        ViewItem {
+            id: "momentum_budget",
+            kind: Table,
+            name: "momentum budget",
+            body: "| Quantity                         | Value                    |\n| -------------------------------- | ------------------------ |\n| Margin on torque and momentum    | 30 % |\n| Unloading by magnetorquers       | once per orbit           |",
+            comment: None,
+            tags: [
+                "actuator",
+            ],
+            figure: None,
+            references: [],
+        },
+        ViewItem {
+            id: "rw",
+            kind: Term,
+            name: "reaction wheel",
+            body: "A reaction wheel: a flywheel whose speed is changed to exchange angular\nmomentum with the body.",
+            comment: Some(
+                "As the wheel supplier names the unit.",
+            ),
+            tags: [
+                "actuator",
+            ],
+            figure: None,
+            references: [],
+        },
+        ViewItem {
+            id: "wheel_layout",
+            kind: Figure,
+            name: "Figure: wheel layout",
+            body: "The pyramid layout of the four wheels: any three of them span the body\naxes, so one reaction wheel may fail. See reaction wheel.",
+            comment: None,
+            tags: [
+                "actuator",
+            ],
+            figure: Some(
+                ViewFigure {
+                    path: "figures/wheel-layout.svg",
+                    media_type: "image/svg+xml",
+                    digest: ImageHash(
+                        [
+                            248,
+                            144,
+                            64,
+                            74,
+                            140,
+                            232,
+                            209,
+                            22,
+                            231,
+                            86,
+                            118,
+                            222,
+                            129,
+                            66,
+                            74,
+                            71,
+                            158,
+                            77,
+                            117,
+                            242,
+                            181,
+                            29,
+                            224,
+                            33,
+                            196,
+                            109,
+                            68,
+                            120,
+                            126,
+                            113,
+                            216,
+                            235,
+                        ],
+                    ),
+                },
+            ),
+            references: [
+                "rw",
+                "rw",
+            ],
+        },
+    ],
 }

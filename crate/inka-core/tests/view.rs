@@ -21,7 +21,7 @@ fn view_of(name: &str) -> ArgumentView {
         .unwrap_or_else(|error| panic!("{name} should load: {error}"));
     let graph = Graph::build(&project.blocks)
         .unwrap_or_else(|errors| panic!("{name} should build a graph: {errors:?}"));
-    ArgumentView::build(&graph, &project.source_map)
+    ArgumentView::of_project(&project, &graph)
 }
 
 /// The invariants every projection holds, whatever the project.
