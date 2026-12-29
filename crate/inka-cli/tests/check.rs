@@ -1117,6 +1117,9 @@ fn such_a_character_changes_no_verdict_and_is_said_by_the_check_alone() {
 
 /// The project of [`project_with_controls`] with its evidence in a file
 /// whose name carries an escape sequence, as the manifest may name one.
+/// Windows refuses such a name for a file, so the tests that use it are
+/// for the systems that take it.
+#[cfg(unix)]
 fn project_with_a_hostile_evidence_name() -> tempfile::TempDir {
     let dir = project_with_controls();
     std::fs::write(
@@ -1133,6 +1136,7 @@ fn project_with_a_hostile_evidence_name() -> tempfile::TempDir {
     dir
 }
 
+#[cfg(unix)]
 #[test]
 fn the_name_of_an_evidence_file_reaches_the_terminal_with_its_escape_as_a_code_point() {
     // Arrange
@@ -1158,6 +1162,7 @@ fn the_name_of_an_evidence_file_reaches_the_terminal_with_its_escape_as_a_code_p
     assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
 }
 
+#[cfg(unix)]
 #[test]
 fn an_error_that_names_a_file_of_the_project_sends_no_escape_of_its_name() {
     // Arrange: the evidence the manifest names is not there.
