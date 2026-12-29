@@ -170,6 +170,7 @@ fn items_as_json_is_the_same_listing_as_one_document() {
                 "references": ["budget"],
                 "referred_by": [],
                 "reached_by": ["wheels"],
+            "referred_by_items": ["rw"],
             },
             {
                 "kind": "table",
@@ -182,6 +183,7 @@ fn items_as_json_is_the_same_listing_as_one_document() {
                 "references": [],
                 "referred_by": ["budget_ok"],
                 "reached_by": ["wheels"],
+            "referred_by_items": ["aocs::layout"],
             },
             {
                 "kind": "term",
@@ -194,6 +196,7 @@ fn items_as_json_is_the_same_listing_as_one_document() {
                 "references": ["aocs::layout"],
                 "referred_by": ["wheels"],
                 "reached_by": [],
+            "referred_by_items": [],
             },
             {
                 "kind": "term",
@@ -206,6 +209,7 @@ fn items_as_json_is_the_same_listing_as_one_document() {
                 "references": [],
                 "referred_by": [],
                 "reached_by": [],
+            "referred_by_items": [],
             },
         ]})
     );
@@ -234,6 +238,19 @@ fn items_are_narrowed_by_kind_and_by_tag() {
     assert_eq!(none, "");
     // What refers to an item is not narrowed with the listing.
     assert_eq!(terms["items"][0]["referred_by"], json!(["wheels"]));
+    // Neither are the items that refer to it: the term that names the
+    // figure is not listed with it, and is named all the same.
+    let figures = json(&["--kind", "figure"]);
+    assert_eq!(ids(&figures), ["aocs::layout"]);
+    assert_eq!(figures["items"][0]["referred_by_items"], json!(["rw"]));
+    assert_eq!(figures["items"][0]["reached_by"], json!(["wheels"]));
+    assert_eq!(
+        listed(&["--kind", "figure"]),
+        "figure aocs::layout  \"Figure 1\"\n  \
+         file: figures/layout.svg (image/svg+xml)\n  \
+         reached through other items by: wheels\n  \
+         referred to in the items: rw\n"
+    );
 }
 
 #[test]

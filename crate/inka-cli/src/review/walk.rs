@@ -2126,8 +2126,8 @@ fn difference(changed: &ViewDifference) -> Vec<String> {
 /// What changed in the items a node reaches, item by item. The store keeps
 /// no id of an item, so an item that changed is found by what stayed: one of
 /// the same kind and display name is that item with another body, comment
-/// or image, and failing that the one of the same kind at the same place of
-/// the table is that item under another name. Of such an item, each thing
+/// or image; and, among the items no such pairing takes, the one of the same
+/// kind at the same place of the table is that item under another name. Of such an item, each thing
 /// that changed is said under it: the name as what it was, the body and the
 /// comment line by line, the image by its digest. An item with no such
 /// counterpart is gone (`-`) or new (`+`). When no item changed, the places
@@ -2149,22 +2149,35 @@ pub(super) fn items_difference(changed: &ItemsChange) -> Vec<String> {
             None => now.push((place, item)),
         }
     }
+    // Every item of the same kind and display name is paired first, over
+    // the whole of the two tables; only what is left of each is paired by
+    // its place. An item that is new before one that changed then does not
+    // take the earlier reading of that one for its own.
+    let mut counterparts: Vec<Option<&StoredItem>> = now
+        .iter()
+        .map(|(_, item)| {
+            let found = before
+                .iter()
+                .position(|(_, old)| old.kind == item.kind && old.name == item.name)?;
+            Some(before.remove(found).1)
+        })
+        .collect();
+    for ((place, item), counterpart) in now.iter().zip(&mut counterparts) {
+        if counterpart.is_none()
+            && let Some(found) = before
+                .iter()
+                .position(|(at, old)| at == place && old.kind == item.kind)
+        {
+            *counterpart = Some(before.remove(found).1);
+        }
+    }
     let mut lines = Vec::new();
     let mut added = Vec::new();
-    for (place, item) in now {
-        let counterpart = before
-            .iter()
-            .position(|(_, old)| old.kind == item.kind && old.name == item.name)
-            .or_else(|| {
-                before
-                    .iter()
-                    .position(|(at, old)| *at == place && old.kind == item.kind)
-            });
-        let Some(found) = counterpart else {
+    for ((_, item), counterpart) in now.into_iter().zip(counterparts) {
+        let Some(old) = counterpart else {
             added.push(item);
             continue;
         };
-        let (_, old) = before.remove(found);
         if old.name == item.name {
             lines.push(format!("  {} \"{}\":", item.kind.name(), item.name));
         } else {
