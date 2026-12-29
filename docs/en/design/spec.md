@@ -197,9 +197,9 @@ bind actuator_authority_ok {
   nodes that refer to it.
 - The body of an item is shown as a description is: CommonMark, without the
   table extension. The body of a `table` is therefore not drawn as a table. The
-  Web UI shows its rows as the lines of one paragraph, each with its `|`, and
-  its source view shows them as written; `inka review` prints the lines as
-  written.
+  Web UI shows its rows run together as the text of one paragraph, each row
+  still with its `|`, and its source view shows them as written; `inka review`
+  prints the lines as written.
 - Images. A figure's file is PNG, JPEG, SVG or WebP, told by its extension and
   by its first bytes, which must agree, and at most 5 MiB. A front end shows it
   only as an image element, where the browser runs no script and loads nothing
