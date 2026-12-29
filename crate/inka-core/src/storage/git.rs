@@ -121,10 +121,11 @@ pub(super) fn tree_at(project: &Path, paths: &[&Path], commit: &str) -> Result<T
     tree_within(project, paths, commit, None).map(|(tree, _)| tree)
 }
 
-/// [`tree_at`], with the content of no file longer than `limit` bytes read:
-/// what [`super::ReadText::tree_at_within`] returns for a working tree. The
-/// size of each file is asked of git first, and the content only of those
-/// within the limit.
+/// What `commit` holds at each of `paths`, each taken as one file, with the
+/// content of no file longer than `limit` bytes read: what
+/// [`super::ReadText::tree_at_within`] returns for a working tree. What is
+/// at each path is asked of git first, without entering a directory, then
+/// the size of each file, and the content only of those within the limit.
 pub(super) fn tree_at_within(
     project: &Path,
     paths: &[&Path],
@@ -158,10 +159,14 @@ fn tree_within(
         return Err(Unread::Earlier);
     }
     let commit = text(&resolved.stdout);
-    let listed = place.listed(&commit).map_err(|error| match error {
-        Unread::Parent => Unread::Earlier,
-        other => other,
-    })?;
+    // Within a limit each path is one file: what is under a directory is
+    // not listed, and so not read.
+    let listed = place
+        .listed_as(&commit, limit.is_none())
+        .map_err(|error| match error {
+            Unread::Parent => Unread::Earlier,
+            other => other,
+        })?;
     let mut blobs: BTreeSet<&str> = listed.files.values().map(String::as_str).collect();
     // The objects that are too long to be read: their size is asked, and
     // their content is not.
@@ -197,6 +202,7 @@ fn tree_within(
         links: listed.links,
         submodules: listed.submodules,
         too_long,
+        directories: listed.directories,
     };
     Ok((tree, blobs.len()))
 }
@@ -612,6 +618,13 @@ impl Place {
     /// itself be one. Neither is a submodule, of which a commit holds the
     /// id of a commit of another repository: it is not read.
     fn listed(&self, commit: &str) -> Result<Listed, Unread> {
+        self.listed_as(commit, true)
+    }
+
+    /// [`Place::listed`] when `under`, and otherwise what `commit` holds at
+    /// the paths themselves, each taken as one file: a path that is a
+    /// directory is named as one, and nothing under it is listed.
+    fn listed_as(&self, commit: &str, under: bool) -> Result<Listed, Unread> {
         let mut listed = Listed::default();
         // Git lists a whole commit when it is given no path: nothing is
         // listed. The commit must be there all the same, as it must be to
@@ -628,14 +641,17 @@ impl Place {
         }
         // Without the final `/`, a path names the directory and what is
         // under it, or whatever else the commit has there.
-        let mut arguments = vec![
-            OsString::from("ls-tree"),
-            OsString::from("-r"),
+        // Without `-r`, a directory is listed as itself, and not entered.
+        let mut arguments = vec![OsString::from("ls-tree")];
+        if under {
+            arguments.push(OsString::from("-r"));
+        }
+        arguments.extend([
             OsString::from("-z"),
             OsString::from("--full-tree"),
             OsString::from(commit),
             OsString::from("--"),
-        ];
+        ]);
         for spot in &self.spots {
             arguments.push(os_of(&spot.tree[..spot.tree.len() - 1])?);
         }
@@ -663,7 +679,8 @@ impl Place {
             // A submodule is a commit of another repository: it is named,
             // and nothing of it is read.
             let submodule = kind == "commit";
-            if kind != "blob" && !submodule {
+            let directory = kind == "tree";
+            if kind != "blob" && !submodule && !directory {
                 continue;
             }
             let named = &entry[tab + 1..];
@@ -682,7 +699,9 @@ impl Place {
                     }
                 }
                 found = true;
-                if submodule {
+                if directory {
+                    listed.directories.insert(path);
+                } else if submodule {
                     listed.submodules.insert(path);
                 } else if mode == "120000" {
                     listed.links.insert(path);
@@ -862,6 +881,9 @@ struct Listed {
     links: BTreeSet<PathBuf>,
     /// The paths that are submodules.
     submodules: BTreeSet<PathBuf>,
+    /// The paths asked for that are directories, when what is under a
+    /// directory was not listed.
+    directories: BTreeSet<PathBuf>,
 }
 
 /// Runs git in `directory` and waits for it.
@@ -1216,5 +1238,53 @@ mod tests {
         assert_eq!(read_whole, 2);
         assert!(whole.too_long.is_empty());
         assert_eq!(through_the_interface, Ok(within));
+    }
+
+    #[test]
+    fn a_path_that_is_a_directory_is_named_as_one_and_nothing_under_it_is_read() {
+        // Arrange: a commit that holds a directory where a figure names a
+        // file, with a small and a large file under it, beside a file.
+        let root = tempfile::tempdir().expect("a directory");
+        let repo = root.path();
+        git(repo, &["init", "--quiet"]);
+        std::fs::create_dir_all(repo.join("pics.png/deeper")).expect("the directory is made");
+        std::fs::write(repo.join("pics.png/small.svg"), "<svg/>").expect("the file writes");
+        std::fs::write(repo.join("pics.png/deeper/large.png"), vec![7u8; 4096])
+            .expect("the file writes");
+        std::fs::write(repo.join("one.svg"), "<svg/>").expect("the file writes");
+        git(repo, &["add", "."]);
+        git(repo, &["commit", "--quiet", "-m", "one"]);
+        let paths = [
+            Path::new("pics.png"),
+            Path::new("one.svg"),
+            Path::new("none.png"),
+        ];
+
+        // Act: within a limit, each path is one file; without one, a path
+        // names what is under it too.
+        let (within, read_within) =
+            super::tree_within(repo, &paths, "HEAD", Some(100)).expect("the commit is read");
+        let (only_the_directory, read_of_the_directory) =
+            super::tree_within(repo, &paths[..1], "HEAD", Some(100)).expect("the commit is read");
+        let (whole, read_whole) =
+            super::tree_within(repo, &paths, "HEAD", None).expect("the commit is read");
+
+        // Assert: the directory is named, no file under it is given, named
+        // as too long, or asked of git; the file beside it is read, and the
+        // path the commit holds nothing at is nowhere.
+        let directory = repo.join("pics.png");
+        assert_eq!(within.directories.iter().collect::<Vec<_>>(), [&directory]);
+        assert_eq!(
+            within.files.keys().collect::<Vec<_>>(),
+            [&repo.join("one.svg")]
+        );
+        assert!(within.too_long.is_empty());
+        assert_eq!(read_within, 1);
+        assert_eq!(read_of_the_directory, 0);
+        assert!(only_the_directory.files.is_empty() && only_the_directory.too_long.is_empty());
+        // Without a limit, as before: the files under the directory.
+        assert_eq!(read_whole, 2);
+        assert!(whole.directories.is_empty());
+        assert_eq!(whole.files.len(), 3);
     }
 }

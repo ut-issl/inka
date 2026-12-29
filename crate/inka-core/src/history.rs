@@ -1789,6 +1789,10 @@ type ReadTree<'a> = dyn Fn(&[&Path], Option<usize>) -> Result<Tree, Unread> + 'a
 /// The part `current` of a policy, as a record names it.
 const CURRENT: &str = "current";
 
+/// The name of the file that stands, for the loader, under a directory of
+/// a commit that was not entered ([`evaluated_of`]).
+const NOT_ENTERED: &str = ".not-entered";
+
 /// The directory of the argument of a project, by its path inside it.
 const ARGUMENT_DIR: &str = "argument";
 
@@ -1990,6 +1994,12 @@ fn evaluated_of(
         // on the disk, and looks at nothing else of it.
         for path in more.too_long {
             read.files.insert(path, vec![0; limit + 1]);
+        }
+        // A directory was not entered. The loader is handed an empty file
+        // under it, which makes the path a directory for it too, and it
+        // says of it what it says of a directory on the disk.
+        for path in more.directories {
+            read.files.insert(path.join(NOT_ENTERED), Vec::new());
         }
         read.links.extend(more.links);
         read.submodules.extend(more.submodules);
