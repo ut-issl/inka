@@ -66,12 +66,12 @@ function Items({ changed }: { changed: ItemsChange }) {
         <ul className="difference__entries">
           {changed.removed.map((item, index) => (
             <li key={`removed-${index}`} className="difference__line--removed">
-              {`- ${item.kind} "${neutralize(item.name)}"`}
+              - {item.kind} &quot;{shownText(item.name)}&quot;
             </li>
           ))}
           {changed.added.map((item, index) => (
             <li key={`added-${index}`} className="difference__line--added">
-              {`+ ${item.kind} "${neutralize(item.name)}"`}
+              + {item.kind} &quot;{shownText(item.name)}&quot;
             </li>
           ))}
         </ul>
