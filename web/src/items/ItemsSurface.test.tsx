@@ -199,6 +199,24 @@ describe('ItemsSurface', () => {
     await waitFor(() => expect(screen.getByRole('article', { name: 'figure Figure 1' })).toHaveFocus())
   })
 
+  test('narrowing the list by hand leaves the keyboard on the control, also when the item of the address stays listed', async () => {
+    const user = userEvent.setup()
+    renderAt('/items/layout')
+    const figure = screen.getByRole('article', { name: 'figure Figure 1' })
+    expect(figure).toHaveFocus()
+
+    // The list goes from three items to one, and the figure is still in it.
+    await user.click(screen.getByRole('button', { name: 'Figures (1)' }))
+
+    expect(shownItems()).toEqual(['figure Figure 1'])
+    expect(screen.getByRole('button', { name: 'Figures (1)' })).toHaveFocus()
+    // The next stop of the keyboard is the next control, not inside the item.
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'Tables (1)' })).toHaveFocus()
+    await user.click(screen.getByRole('button', { name: 'All (3)' }))
+    expect(screen.getByRole('button', { name: 'All (3)' })).toHaveFocus()
+  })
+
   test('says that the argument has no item of an address that names none', () => {
     renderAt('/items/gone')
 
