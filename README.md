@@ -163,6 +163,36 @@ argument is not established while its policy is not formal. The policy is also w
 acceptance a node needs; see
 [Policy language](docs/en/design/policy-language.md).
 
+An argument can define the terms, figures and tables its descriptions use — *items* — once, and refer to
+them with `{@id}`, which reads as the display name of the item. The aocs example does, in
+`argument/items.inka` and `argument/pointing.inka` (the description is cut short here):
+
+````text
+term rw #actuator {
+    ```
+    A reaction wheel: a flywheel whose speed is changed to exchange angular
+    momentum with the body.
+    ```
+    name: "reaction wheel"
+}
+
+bind actuator_authority_ok {
+    ```
+    Each {@rw} in {@wheel_layout} carries a torque and momentum margin of at least {$wheel_momentum_margin} …
+    ```
+    veriq: "aocs.verify_momentum_budget"
+}
+````
+
+A `figure` also names an image file of the project with `file:`, and a `table` holds its rows in its body.
+An item is not a node: nothing is accepted on it. It is part of what an acceptance of each node that refers
+to it covers, so changing its display name, its body, the comment on it or its image makes those acceptances
+stale, as changing a value does. `inka items` lists the items with the nodes that refer to each:
+
+```console
+inka items --path tests/fixtures/aocs
+```
+
 `init` also writes a `.gitattributes` with three lines, `records/*.jsonl -text`,
 `records/views/** -text` and `records/policies/** -text`. Records are compared with the git history
 byte for byte, so git must not convert their line endings on checkout, which it does on a machine

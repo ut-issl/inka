@@ -1,0 +1,30 @@
+// The terms, the figure and the table the descriptions refer to. An item is
+// not a node: it is defined once, and a description links to it with {@id}.
+
+// As the wheel supplier names the unit.
+term rw #actuator {
+    ```
+    A reaction wheel: a flywheel whose speed is changed to exchange angular
+    momentum with the body.
+    ```
+    name: "reaction wheel"
+}
+
+figure wheel_layout #actuator {
+    ```
+    The pyramid layout of the four wheels: any three of them span the body
+    axes, so one {@rw} may fail. See {@rw}.
+    ```
+    name: "Figure: wheel layout"
+    file: "figures/wheel-layout.svg"
+}
+
+table momentum_budget #actuator {
+    ```
+    | Quantity                         | Value                    |
+    | -------------------------------- | ------------------------ |
+    | Margin on torque and momentum    | {$wheel_momentum_margin} |
+    | Unloading by magnetorquers       | once per orbit           |
+    ```
+    name: "momentum budget"
+}

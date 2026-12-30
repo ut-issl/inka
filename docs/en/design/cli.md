@@ -534,8 +534,9 @@ has the `frontend` value `review`.
   its description refers to and those their bodies refer to, each once, in the order the view hash numbers
   them (`spec.md`, Hashing). Each is in a frame that carries its kind, its id and its display name in the top
   edge, under the comment on it, with its body in full: it is contract content, as the description and the
-  contract body of a test are, and a line wider than the terminal is wrapped, never cut. A target that
-  refers to no item has no `items:`.
+  contract body of a test are, and a line wider than the terminal is wrapped, never cut. The body is printed
+  as text: the rows of a `table` are its lines as written, each with its `|`, and no table is drawn. A target
+  that refers to no item has no `items:`.
   - A terminal shows no image. The foot of a figure's frame gives the file from the project root with its
     media type, the digest of its bytes that an acceptance binds to, and the line
     `the image is not shown in a terminal: open the file to see what you judge`. The walk does not keep an

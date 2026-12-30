@@ -311,6 +311,31 @@ fn items_of_an_argument_without_items_lists_nothing() {
     assert_eq!(run(&["--json"]), "{\n  \"items\": []\n}\n");
 }
 
+// --- The aocs fixture ------------------------------------------------------------
+
+/// What `inka items` with `args` writes for the aocs fixture, which defines
+/// a term, a figure and a table and refers to each.
+fn aocs_items(args: &[&str]) -> String {
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/aocs");
+    let assert = inka()
+        .args(["items", "--path", fixture])
+        .args(args)
+        .assert()
+        .success()
+        .stderr("");
+    String::from_utf8(assert.get_output().stdout.clone()).expect("the listing is UTF-8")
+}
+
+#[test]
+fn the_items_of_the_aocs_fixture_match_their_snapshot() {
+    insta::assert_snapshot!(aocs_items(&[]));
+}
+
+#[test]
+fn the_items_of_the_aocs_fixture_as_json_match_their_snapshot() {
+    insta::assert_snapshot!(aocs_items(&["--json"]));
+}
+
 // --- inka export ---------------------------------------------------------------
 
 /// The elements `inka export` writes for the project.

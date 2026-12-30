@@ -47,6 +47,9 @@ jobs:
               - '**/*.inka'
               - '**/inka.toml'
               - 'web/e2e/fixtures/holds/**'
+              # The image of a figure is read with the project that names it.
+              - 'web/e2e/fixtures/items/**'
+              - 'tests/fixtures/**'
               # Generated from, and checked against, the Rust definitions.
               - 'web/src/generated/**'
               - 'web/fixtures/*.page.json'
@@ -185,6 +188,11 @@ jobs:
         # The browser tests start from it as it is committed, records
         # included, so it must check on its own: every defeater registered.
         run: ./target/debug/inka check web/e2e/fixtures/holds
+
+      - name: Run inka check on the project of the browser tests of the items
+        # Its figure is served and shown as it is committed: the image must
+        # be one a figure may show.
+        run: ./target/debug/inka check web/e2e/fixtures/items
 
   licenses:
     name: Check dependency licenses

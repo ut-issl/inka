@@ -54,8 +54,8 @@ fn all_fixtures_parse_without_diagnostics() {
                 .collect::<Vec<_>>()
         );
         assert!(
-            !result.blocks.is_empty(),
-            "{}: produced no blocks",
+            !result.blocks.is_empty() || !result.items.is_empty(),
+            "{}: produced no blocks and no items",
             path.display()
         );
     }

@@ -31,7 +31,7 @@ bind control_law_ok {
 // (momentum.inka).
 bind actuator_authority_ok {
     ```
-    Reaction-wheel torque and momentum capacity carry a margin of at least {$wheel_momentum_margin} against sustained worst-case disturbance torque
+    Each {@rw} in {@wheel_layout} carries a torque and momentum margin of at least {$wheel_momentum_margin} against sustained worst-case disturbance torque
     ```
     veriq: "aocs.verify_momentum_budget"
 }

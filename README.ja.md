@@ -160,6 +160,36 @@ inka init my-argument
 プロジェクトのディレクトリで `inka review --policy --as <reviewer>` を実行して，ポリシーの部分を受け入れてください。ノードが誰の受け入れを必要とするかも，
 ポリシーに書きます。[ポリシー言語](docs/ja/design/policy-language.md)を参照してください。
 
+論証では，description が使う用語・図・表(項目)を 1 度だけ定義し，`{@id}` で参照できます。`{@id}` は
+その項目の表示名として読まれます。aocs の例は `argument/items.inka` と `argument/pointing.inka` でこれを
+使っています(description は途中まで)。
+
+````text
+term rw #actuator {
+    ```
+    A reaction wheel: a flywheel whose speed is changed to exchange angular
+    momentum with the body.
+    ```
+    name: "reaction wheel"
+}
+
+bind actuator_authority_ok {
+    ```
+    Each {@rw} in {@wheel_layout} carries a torque and momentum margin of at least {$wheel_momentum_margin} …
+    ```
+    veriq: "aocs.verify_momentum_budget"
+}
+````
+
+`figure` は，このほかに `file:` でプロジェクト内の画像ファイルを指し，`table` は本文に行を持ちます。
+項目はノードではなく，項目そのものを受け入れることはありません。項目は，それを参照する各ノードへの受け入れが
+対象とする内容の一部です。そのため，表示名，本文，項目へのコメント，画像のどれかを変えると，値を変えたときと
+同じく，それらの受け入れは古くなります。`inka items` は，項目を，それぞれを参照するノードとともに一覧します。
+
+```console
+inka items --path tests/fixtures/aocs
+```
+
 `init` は `.gitattributes` も書きます。中身は `records/*.jsonl -text`，`records/views/** -text`，
 `records/policies/** -text` の 3 行です。レコードは git の履歴とバイト単位で比べるので，checkout のときに git が改行を変換しては
 いけません。`core.autocrlf` を設定したマシンでは，git はこの変換をします。すでに `.gitattributes` が

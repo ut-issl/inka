@@ -190,13 +190,22 @@ bind actuator_authority_ok {
   nothing, and a policy selector does not select items.
 - An item is contract content of every node whose description refers to it,
   directly or through the bodies of other items (see
-  [Hashing](#hashing)): changing its display name, its body or its
-  image makes the acceptances of those nodes stale, as changing a value does. A
-  review presents the items a target refers to together with the target.
+  [Hashing](#hashing)): changing its display name, its body, the comment on it
+  or its image makes the acceptances of those nodes stale, as changing a value
+  does. A review presents the items a target refers to together with the
+  target, and `inka items` and the page of the items list every item with the
+  nodes that refer to it.
+- The body of an item is shown as a description is: CommonMark, without the
+  table extension. The body of a `table` is therefore not drawn as a table. The
+  Web UI shows its rows run together as the text of one paragraph, each row
+  still with its `|`, and its source view shows them as written; `inka review`
+  prints the lines as written.
 - Images. A figure's file is PNG, JPEG, SVG or WebP, told by its extension and
   by its first bytes, which must agree, and at most 5 MiB. A front end shows it
   only as an image element, where the browser runs no script and loads nothing
-  else.
+  else. A terminal shows no image: `inka review` prints the path of the file,
+  its type and the digest an acceptance binds to, and says that the image is
+  to be looked at in the file.
 - `check` reports, as errors: a `{@id}` that names no item, or names a node; a
   cycle of references between items; a figure whose file is missing, lies
   outside the project, is of another type or is larger than 5 MiB; an SVG that

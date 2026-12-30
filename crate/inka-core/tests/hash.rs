@@ -324,7 +324,7 @@ fn every_node_of_every_fixture_project_hashes_reproducibly() {
             .unwrap_or_else(|error| panic!("{name} should load: {error}"));
         let graph = Graph::build(&project.blocks)
             .unwrap_or_else(|errors| panic!("{name} should build a graph: {errors:?}"));
-        let view = ArgumentView::build(&graph, &project.source_map);
+        let view = ArgumentView::of_project(&project, &graph);
         assert!(!view.nodes.is_empty(), "{name} should project some nodes");
 
         // Act & Assert: eval's input is repository content only, so the same
