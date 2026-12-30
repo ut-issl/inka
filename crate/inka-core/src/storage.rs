@@ -2975,22 +2975,11 @@ impl InMemory {
 }
 
 impl ReadText for Files {
-    /// The file at `path`. A path that files lie under is a directory, and
-    /// is refused as the disk refuses one.
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        if let Some(content) = self.0.get(path) {
-            return Ok(content.clone());
-        }
-        let from = (std::ops::Bound::Included(path), std::ops::Bound::Unbounded);
-        let directory = (self.0.range::<Path, _>(from))
-            .next()
-            .is_some_and(|(held, _)| held.starts_with(path));
-        Err(if directory {
-            // The words `read_regular` refuses a directory with.
-            io::Error::new(io::ErrorKind::IsADirectory, "Is a directory")
-        } else {
-            io::Error::new(io::ErrorKind::NotFound, "no such file")
-        })
+        self.0
+            .get(path)
+            .cloned()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such file"))
     }
 
     fn list(&self, dir: &Path) -> io::Result<Vec<Entry>> {

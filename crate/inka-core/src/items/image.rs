@@ -136,7 +136,13 @@ pub(super) fn load(
     let bytes = reader
         .read_up_to(&path, MAX_IMAGE_BYTES + 1)
         .map_err(|error| {
-            one(if error.kind() == io::ErrorKind::NotFound {
+            // What reading a directory as a file fails with is the
+            // platform's and the storage's, and differs from one to
+            // another. Whether the path is a directory is asked of the
+            // storage, which lists one, and said in words of its own.
+            one(if crate::project::is_directory(&path, reader) {
+                format!("the file of the figure is a directory: `{written}`")
+            } else if error.kind() == io::ErrorKind::NotFound {
                 format!("the file of the figure is missing: `{written}`")
             } else {
                 format!("the file of the figure cannot be read: `{written}`: {error}")
