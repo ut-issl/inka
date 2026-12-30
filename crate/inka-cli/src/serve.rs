@@ -91,6 +91,7 @@ use tower_http::services::{ServeDir, ServeFile};
 
 use crate::check::Outcome;
 use crate::load::load_project_view;
+use crate::render::printed;
 
 mod files;
 
@@ -368,7 +369,7 @@ pub fn run(
     // A project of another version is not one to serve findings for: no edit
     // of the argument makes this inka the right one, so stop before listening.
     if let Some(mismatch) = version_mismatch(project_dir, &DiskText) {
-        writeln!(err, "error: {mismatch}")?;
+        writeln!(err, "error: {}", printed(&mismatch.to_string()))?;
         return Ok(Outcome::Failed);
     }
 
@@ -393,7 +394,7 @@ pub fn run(
     let assets = match resolve_assets(options.assets.as_deref(), embedded::WEB_ASSETS) {
         Ok(assets) => assets,
         Err(message) => {
-            writeln!(err, "error: {message}")?;
+            writeln!(err, "error: {}", printed(&message))?;
             return Ok(Outcome::Failed);
         }
     };
@@ -439,7 +440,7 @@ pub fn run(
         // opened no session, and writes nothing.
         if store.is_some() {
             for line in defeaters_at_start(&project_dir, reviewer.as_ref()) {
-                writeln!(err, "{line}")?;
+                writeln!(err, "{}", printed(&line))?;
             }
         }
         if let Some(recording) = &recording {

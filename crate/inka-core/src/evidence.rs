@@ -31,6 +31,7 @@ pub use inka_evidence::{Execution, InvalidEvidence, Outcome};
 
 use crate::hash::{InterfaceHash, Preimage};
 use crate::normalize;
+use crate::source::Warning;
 use crate::storage::ReadText;
 
 /// The domain tag framing every test-evidence interface preimage.
@@ -195,6 +196,18 @@ pub fn load_files(
     files: &[PathBuf],
     reader: &dyn ReadText,
 ) -> Result<EvidenceSet, EvidenceError> {
+    load_files_noting(base_dir, files, reader, &mut Vec::new())
+}
+
+/// [`load_files`], adding to `warnings` what `inka check` says of the text
+/// of each file that parsed: the characters in it that no surface draws as
+/// written ([`crate::stand_in`]).
+pub(crate) fn load_files_noting(
+    base_dir: &Path,
+    files: &[PathBuf],
+    reader: &dyn ReadText,
+    warnings: &mut Vec<Warning>,
+) -> Result<EvidenceSet, EvidenceError> {
     let mut tests = BTreeMap::new();
     for relative in files {
         let path = base_dir.join(relative);
@@ -206,6 +219,10 @@ pub fn load_files(
             })?;
         let parsed = inka_evidence::parse(&text)
             .map_err(|error| EvidenceError::of_file(error, path.clone()))?;
+        warnings.extend(crate::stand_in::json_warnings(
+            &path.display().to_string(),
+            &text,
+        ));
         for test in parsed {
             if tests.contains_key(&test.id) {
                 return Err(EvidenceError::Invalid {

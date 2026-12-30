@@ -49,7 +49,7 @@ use super::walk::{
     ABSTAIN, ACCEPT, Offer, PLACE_HOLD, QUIT, RELEASE_HOLD, SKIP, choose, offer, printed,
 };
 use super::{
-    Decision, Request, Screen, Session, fail, has_changed, prompt_comment, read_answer, sanitize,
+    Decision, Request, Screen, Session, fail, has_changed, prompt_comment, read_answer,
     write_policy_not_formal,
 };
 use crate::check::Outcome;
@@ -247,6 +247,8 @@ pub(super) fn run(
 /// A hash given in full is passed on as it is, and the core says whether
 /// it is one of a formal version.
 fn stated(named: &str, records: &Records) -> Result<Replaced, String> {
+    // The message is an error, written to standard error: no styling.
+    let screen = Screen::UNSTYLED;
     if named == "none" {
         return Ok(Replaced::None);
     }
@@ -258,7 +260,7 @@ fn stated(named: &str, records: &Records) -> Result<Replaced, String> {
         return Err(format!(
             "`{}` does not name a version: --replaces takes `none`, the hash of a version, \
              `sha256:` and 64 hex digits, or the first {SHORTEST_PREFIX} or more of the digits",
-            sanitize(named)
+            screen.shown(named)
         ));
     }
     let prefix = format!("sha256:{digits}");
@@ -381,7 +383,11 @@ fn list(
         lines.push(String::new());
         lines.push(format!("holds in force on parts: {}", review.holds.len()));
         for hold in &review.holds {
-            lines.extend(hold_lines(hold).into_iter().map(|line| format!("  {line}")));
+            lines.extend(
+                hold_lines(hold, screen)
+                    .into_iter()
+                    .map(|line| format!("  {line}")),
+            );
         }
     }
     Ok(lines)
@@ -421,7 +427,7 @@ fn part_lines(
         &[
             format!(
                 "[{place}/{total}] {}",
-                screen.id().apply_to(sanitize(&part.part))
+                screen.id().apply_to(screen.shown(&part.part))
             ),
             change.to_owned(),
             acceptances.to_owned(),
@@ -430,18 +436,25 @@ fn part_lines(
     );
     let mut lines = vec![String::new(), header];
     if let Some(missing) = &part.missing {
-        lines.push(format!("   {}", sanitize(&formal::missing_part(missing))));
+        lines.push(format!(
+            "   {}",
+            screen.shown(&formal::missing_part(missing))
+        ));
     }
     if let Some(own) = part.own {
         lines.push(format!("   your last judgement on it: {}", own.name()));
     }
     lines.push(String::new());
-    lines.extend(printed(&part.difference).iter().map(|line| sanitize(line)));
+    lines.extend(
+        printed(&part.difference)
+            .iter()
+            .map(|line| screen.shown(line)),
+    );
     if !part.members.is_empty() {
         lines.push(String::new());
         lines.extend((part.members.iter()).map(|member| member_line(member, screen)));
     }
-    let effects = effect_lines(part, opened);
+    let effects = effect_lines(part, opened, screen);
     if !effects.is_empty() {
         lines.push(String::new());
         lines.extend(effects);
@@ -515,8 +528,8 @@ fn member_line(member: &AccountMember, screen: Screen) -> String {
     };
     // The text is made safe for a terminal before the mark is styled: the
     // escapes of the style are the only ones in the line.
-    let account = sanitize(&format!("{}: ", member.account()));
-    let said = sanitize(&said);
+    let account = screen.shown(&format!("{}: ", member.account()));
+    let said = screen.shown(&said);
     match said.strip_prefix(MISMATCH) {
         Some(rest) if member.verdict == Verdict::Mismatch => {
             let mark = screen
@@ -531,10 +544,10 @@ fn member_line(member: &AccountMember, screen: Screen) -> String {
 /// What the rules shown with `part` change: for each, how many nodes it
 /// selects and of how many the requirement changes, and, `opened`, each of
 /// those nodes with the requirement before and after.
-fn effect_lines(part: &PartReview, opened: bool) -> Vec<String> {
+fn effect_lines(part: &PartReview, opened: bool, screen: Screen) -> Vec<String> {
     let mut lines = Vec::new();
     for effect in &part.effects {
-        let heading = sanitize(&effect.heading);
+        let heading = screen.shown(&effect.heading);
         let rule = match effect.change {
             RuleChange::Added | RuleChange::Changed => String::new(),
             RuleChange::Removed => format!("removed rule `{heading}`: "),
@@ -549,13 +562,13 @@ fn effect_lines(part: &PartReview, opened: bool) -> Vec<String> {
                 effect.changed.len()
             )
         } else {
-            sanitize(&format!(
+            screen.shown(&format!(
                 "{rule}selects these parts of its own version: {}",
                 effect.selects_parts.join(", ")
             ))
         });
         if opened {
-            lines.extend(node_lines(effect));
+            lines.extend(node_lines(effect, screen));
         }
     }
     lines
@@ -571,17 +584,17 @@ fn nodes(count: usize) -> String {
 
 /// Each node whose requirement `effect` changes: its id, its mode and the
 /// opening of its description, then what was asked of it and what is.
-fn node_lines(effect: &RuleEffect) -> Vec<String> {
+fn node_lines(effect: &RuleEffect, screen: Screen) -> Vec<String> {
     let mut lines = Vec::new();
     for node in &effect.changed {
-        lines.push(sanitize(&format!(
+        lines.push(screen.shown(&format!(
             "  {} ({}): {}",
             node.id,
             node.mode.name(),
             node.opening
         )));
-        lines.extend(asked_lines("before", &node.before));
-        lines.extend(asked_lines("after", &node.after));
+        lines.extend(asked_lines("before", &node.before, screen));
+        lines.extend(asked_lines("after", &node.after, screen));
     }
     lines
 }
@@ -589,7 +602,7 @@ fn node_lines(effect: &RuleEffect) -> Vec<String> {
 /// What the rules of one version ask of a node, one rule to a line under
 /// `label`: its heading, its requirement, and its filters. No rule is the
 /// built-in requirement.
-fn asked_lines(label: &str, asked: &[AskedOf]) -> Vec<String> {
+fn asked_lines(label: &str, asked: &[AskedOf], screen: Screen) -> Vec<String> {
     if asked.is_empty() {
         return vec![format!("    {label}: the built-in requirement")];
     }
@@ -608,7 +621,7 @@ fn asked_lines(label: &str, asked: &[AskedOf]) -> Vec<String> {
             // the text of the rule is the same.
             let fresh = (asked.fresh_in.as_ref())
                 .map_or_else(String::new, |phase| format!(" (fresh: of phase {phase})"));
-            sanitize(&format!(
+            screen.shown(&format!(
                 "    {label}: `{}`{require}{only}{fresh}",
                 asked.rule
             ))
@@ -618,10 +631,10 @@ fn asked_lines(label: &str, asked: &[AskedOf]) -> Vec<String> {
 
 /// A hold in force on a part: what every front end says of it, and under
 /// it the identifier a release names it by.
-fn hold_lines(hold: &PartHold) -> Vec<String> {
+fn hold_lines(hold: &PartHold, screen: Screen) -> Vec<String> {
     vec![
-        sanitize(&formal::part_hold(hold)),
-        format!("  hold {}", sanitize(&hold.id)),
+        screen.shown(&formal::part_hold(hold)),
+        format!("  hold {}", screen.shown(&hold.id)),
     ]
 }
 
@@ -635,7 +648,9 @@ fn recorded_line(record: &PartRecord, file: ViewHash, screen: Screen) -> String 
         _ => console::Style::new().green(),
     });
     let recorded = style.apply_to(format!("recorded {}", record.label().name()));
-    let part = screen.id().apply_to(sanitize(&record.part().to_string()));
+    let part = screen
+        .id()
+        .apply_to(screen.shown(&record.part().to_string()));
     let on = match record.re() {
         Some(hold) => format!("{hold} (on {part})"),
         None => part.to_string(),
@@ -1015,7 +1030,7 @@ impl<'a, 's, 'i, O: Write, E: Write> Parts<'a, 's, 'i, O, E> {
         let operation = loop {
             match choose(self.session, self.out, offers)? {
                 'o' => {
-                    for line in effect_lines(part, true) {
+                    for line in effect_lines(part, true, self.session.screen) {
                         writeln!(self.out, "{line}")?;
                     }
                 }
@@ -1050,6 +1065,7 @@ impl<'a, 's, 'i, O: Write, E: Write> Parts<'a, 's, 'i, O, E> {
     /// Goes through the holds in force on parts that were there before the
     /// session and that the reviewer has not abstained on.
     fn holds(&mut self) -> io::Result<Flow> {
+        let screen = self.session.screen;
         let Some(review) = self.review()? else {
             return Ok(Flow::Quit);
         };
@@ -1077,11 +1093,11 @@ impl<'a, 's, 'i, O: Write, E: Write> Parts<'a, 's, 'i, O, E> {
                     break;
                 };
                 let header = ruled(
-                    &[format!("hold on {}", sanitize(&hold.part))],
+                    &[format!("hold on {}", screen.shown(&hold.part))],
                     self.session.screen,
                 );
                 writeln!(self.out, "\n{header}")?;
-                for line in hold_lines(hold) {
+                for line in hold_lines(hold, self.session.screen) {
                     writeln!(self.out, "   {line}")?;
                 }
                 writeln!(self.out)?;
@@ -1151,6 +1167,7 @@ impl<'a, 's, 'i, O: Write, E: Write> Parts<'a, 's, 'i, O, E> {
     /// it. A record the rules take only with a reason is asked for the
     /// reason and tried again with it.
     fn record(&mut self, mut operation: PartOperation) -> io::Result<Tried> {
+        let screen = self.session.screen;
         loop {
             let timestamp = (self.session.now)();
             let reviewer = self.reading.reviewer(self.asked.request, Frontend::Review);
@@ -1171,7 +1188,7 @@ impl<'a, 's, 'i, O: Write, E: Write> Parts<'a, 's, 'i, O, E> {
                 Err(DecideError::Refused(refusal @ Refusal::CommentRequiredAgain { .. }))
                     if comment_of(&mut operation).is_none() =>
                 {
-                    writeln!(self.out, "{}", sanitize(&refusal.to_string()))?;
+                    writeln!(self.out, "{}", screen.shown(&refusal.to_string()))?;
                     let Some(reason) = self.required_comment("a further record must say why")?
                     else {
                         return Ok(Tried::Done);
@@ -1185,6 +1202,7 @@ impl<'a, 's, 'i, O: Write, E: Write> Parts<'a, 's, 'i, O, E> {
 
     /// Says what follows from an operation that was not recorded.
     fn not_recorded(&mut self, error: &DecideError) -> io::Result<Tried> {
+        let screen = self.session.screen;
         let changed = has_changed(error);
         self.read()?;
         if self.lost {
@@ -1196,7 +1214,7 @@ impl<'a, 's, 'i, O: Write, E: Write> Parts<'a, 's, 'i, O, E> {
                 self.out,
                 "{}; the project has changed since this was shown: showing it again as it \
                  reads now",
-                sanitize(&error.to_string())
+                screen.shown(&error.to_string())
             )?;
             return Ok(Tried::Again);
         }
@@ -1216,7 +1234,7 @@ impl<'a, 's, 'i, O: Write, E: Write> Parts<'a, 's, 'i, O, E> {
             if review.formal {
                 writeln!(self.out, "{}", accepted_line(&review.version))?;
             }
-            write_policy_not_formal(review.not_formal.as_ref(), self.out)?;
+            write_policy_not_formal(review.not_formal.as_ref(), self.session.screen, self.out)?;
         }
         Ok(if self.failed == 0 {
             Outcome::Ok
@@ -1795,7 +1813,7 @@ mod tests {
         }];
 
         // Act
-        let lines = asked_lines("after", &asked);
+        let lines = asked_lines("after", &asked, PLAIN);
 
         // Assert
         assert_eq!(
@@ -1918,12 +1936,19 @@ mod tests {
         let plain = member_line(&member, PLAIN);
         let styled = member_line(&member, colour);
 
-        // Assert: the style is the only escape in the line.
+        // Assert: the escape of the comment is drawn as its code point, in
+        // reverse video when styled, and the style is the only escape in
+        // the line.
         assert_eq!(
             plain,
-            "id(github:42): MISMATCH: the comment says `erin[31m`, the signed records name `bob`"
+            "id(github:42): MISMATCH: the comment says `erin<U+001B>[31m`, the signed records \
+             name `bob`"
         );
         assert_ne!(styled, plain);
+        assert!(
+            styled.contains("erin\u{1b}[7m<U+001B>\u{1b}[27m[31m"),
+            "{styled:?}"
+        );
         assert_eq!(console::strip_ansi_codes(&styled), plain);
     }
 

@@ -40,7 +40,7 @@ use inka_core::argument::Argument;
 
 use crate::load::load_project_view;
 use crate::online;
-use crate::render::render;
+use crate::render::{printed, render};
 
 /// Runs `inka eval` against `project_dir`, writing the verdict to `out` and
 /// any findings to `err`.
@@ -476,7 +476,24 @@ impl<'e> Shown<'e> {
 
 /// The summary line and, when anything failed, the blame list — one line per
 /// reason, spelled `<kind>:<id>: <reason>`.
+///
+/// The report quotes the project — ids, the comments of holds, the names of
+/// reviewers — and carries no styling, so it is written whole and each
+/// character a terminal must not get is made its stand-in on the way out
+/// ([`printed`]).
 fn write_human(
+    evaluation: &Evaluation,
+    shown: &Shown<'_>,
+    verbose: bool,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let mut report = Vec::new();
+    write_report(evaluation, shown, verbose, &mut report)?;
+    out.write_all(printed(&String::from_utf8_lossy(&report)).as_bytes())
+}
+
+/// [`write_human`], as the project spells it.
+fn write_report(
     evaluation: &Evaluation,
     shown: &Shown<'_>,
     verbose: bool,

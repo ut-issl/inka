@@ -3154,6 +3154,11 @@ mod tests {
             })
             .collect();
 
+        // The one list that is not a type: the characters drawn as a
+        // stand-in, which the page splits a text by.
+        let mut fresh = fresh;
+        fresh.insert("standIns.ts".to_owned(), crate::stand_in::typescript());
+
         // Assert
         if std::env::var_os("INKA_UPDATE_GENERATED").is_some() {
             let dir = generated_dir();
