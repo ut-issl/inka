@@ -145,13 +145,16 @@ export function Steps({
   useEffect(() => {
     if (!figures(nodeNow.current)?.fetching) onImages.current.splice(0).forEach((go) => go())
   })
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    // Set here and not only where the ref is made: in development React
+    // takes an effect down and sets it up again, and the steps are then
+    // not gone.
+    gone.current = false
+    return () => {
       gone.current = true
       onImages.current.splice(0).forEach((go) => go())
-    },
-    [],
-  )
+    }
+  }, [])
   /**
    * Sends a decision, and holds an accept or a resolved to the figures of
    * the target at the moment it is sent, whoever sends it: the judgement
