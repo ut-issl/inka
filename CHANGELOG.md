@@ -5,6 +5,111 @@ Each `## v<version>` section becomes the body of its GitHub Release, and `CHANGE
 GitHub Releases keep line breaks, so write one sentence per line.
 See [RELEASING.md](RELEASING.md) for how a release is cut.
 
+## v0.0.15
+
+This release adds terms, figures and tables: an argument defines each once, a description refers to it, and every
+front end lists them with the nodes that use each.
+A reviewer can give their own acceptance until a phase, and a character that no surface draws as written is shown as
+its code point.
+It breaks compatibility: a stored view written by v0.0.14 is not read until two keys are added to it.
+By the rule in `RELEASING.md` such a release bumps the minor version; this one carries a patch version as an
+exception.
+`docs/en/design/spec.md` describes the items, and `docs/en/design/cli.md` the commands.
+
+### Breaking changes
+
+- A stored view (`records/views/<hash>.json`) has the keys `items` and `references`, and both are required.
+  A stored view without them is an error.
+  Add `"items": []` and `"references": []` to an existing file: for a node that refers to no item this is its
+  content, and the hash that names the file stays the same.
+  No hash of an existing node changes, so the acceptances stay as they are.
+- `{@id}` in a description is a reference to an item.
+  A `{@id}` that names no item, or names a node, is an error of `inka check`.
+  In a comment it is literal, as `{$var}` is.
+- `inka-evidence-rust` writes its JUnit report into a directory of the run under cargo's target directory
+  (`inka-evidence-run-*`, removed after the run), where it was `nextest/<profile>/junit.xml`.
+- `inka-core`: `ViewDifference` has the field `items`, the stored view has `items` and `references`, and the local
+  view carries the items of the node and the pieces of its description.
+
+### Terms, figures and tables
+
+- Three kinds of block in an argument file: `term`, `figure` and `table`, each with an id, optional tags, a display
+  name in `name:` and a body in the fence.
+  A `figure` also names an image file of the project in `file:`.
+  The three words are not reserved: one opens an item only where a block begins.
+- An item is not a node: it is not in the graph, has no status and is not reviewed as a target.
+  Its id shares the id space of the nodes.
+- `{@id}` in a description, or in the body of an item, expands to the display name of the item.
+  The body of an item may use `{$var}` as well.
+- An item is contract content of every node that refers to it, directly or through the bodies of other items.
+  Changing its display name, its body, the comment on it or its image makes the acceptances of those nodes stale,
+  as changing a value does.
+- An image is PNG, JPEG, SVG or WebP, at most 5 MiB.
+  An SVG that carries a script, an event handler, a `foreignObject`, a reference to anything outside the file or a
+  `<!DOCTYPE` is refused.
+- `inka check` reports a reference that names no item, a cycle of references between items, and a figure whose
+  file is missing, outside the project, of another type or too large.
+  An item that nothing refers to is a warning.
+- `inka review` shows the items of a target in the walk.
+  A terminal shows no image: it prints the file, its type and the digest the acceptance binds to.
+  `--list` and a single decision do not show the items.
+- `inka items [--kind <kind>]... [--tag <tag>]... [--json]` lists the items with the nodes that refer to each, and
+  `inka export` carries the items and their references.
+- The Web UI links a reference to its item and previews it, shows the items of a target in the local view, and
+  lists every item on a page of its own.
+  It shows the image of a figure only while the bytes have the digest of the local view, and offers no acceptance
+  of a target whose figure is not on screen.
+- The language server completes, hovers, jumps to, finds and renames an item, and the VS Code extension colours
+  the blocks and the references.
+- The Web UI draws a table written in the syntax of GitHub Flavored Markdown as a table, in every text it draws as
+  Markdown.
+  No other part of that dialect is taken.
+  A wide table scrolls in a box of its own, and no cell that is written is left out.
+  The terminal prints the rows as written.
+
+### A reviewer's own `until`
+
+- A reviewer can give their `accept`, `resolved` or `dismiss` until a phase.
+  The record stops counting once the project is past that phase; only the positions in `phases` are compared, never
+  a time.
+- It is set by `inka review --accept|--resolved|--dismiss <id> --until <phase>`, by the key `u` in the walk, and by
+  an `Until` select in the Web UI.
+  It is refused in a project without phases, for a phase the project does not list, and for a phase already passed.
+- A record that is past its `until` is listed among the records left out, with the reason, on every surface and in
+  `left_out` of `inka eval --json`.
+- The record keeps its form: its version stays 3, and no hash changes.
+  No front end wrote an `until` before; a record that already carries one is now enforced.
+
+### Characters that are not drawn as written
+
+- A control character other than a tab or a line feed, and a bidirectional embedding, override or isolate control,
+  was dropped from a text before it was shown, while the hashes keep it.
+  It is now shown as its code point, `<U+202E>`: in reverse video in a styled terminal, and as an element of its own
+  in the Web UI.
+  The character itself reaches neither the terminal nor the page.
+- This holds in `inka review` and in the Web UI for descriptions, comments, ids, evidence targets, contract bodies
+  and the texts of a hold and of a difference.
+- `inka check` warns of such a character in an argument file, the policy file and imported evidence, with the file
+  and the position.
+  The check still exits 0.
+- A line feed in a text shown on one line is `<U+000A>`, where it was dropped.
+- No hash, record or verdict changes.
+
+### Fixes
+
+- `inka-evidence-rust` finds its JUnit report when cargo's target directory is set outside the workspace, by
+  `CARGO_TARGET_DIR` or `build.target-dir`.
+  It failed there with a message that blamed a nextest configuration.
+  Two runs in one target directory no longer share a report.
+- The application opened directly in a browser says that a repository cannot be read where it said that the
+  branch was missing.
+- The issuer Worker is built with `worker-build` 0.10.0, which the `worker` crate 0.10 needs.
+
+### Other changes
+
+- The aocs example has a term, a figure and a table.
+- This release ships no new issuer key.
+
 ## v0.0.14
 
 This release adds the policy language: a project states, in a file that is reviewed like the argument, whose agreement
