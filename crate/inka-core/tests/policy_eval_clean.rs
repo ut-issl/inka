@@ -1159,8 +1159,8 @@ fn a_commit_whose_figure_names_a_directory_is_not_checked_and_nothing_under_it_i
             "records/carol.jsonl: line 1, which HEAD adds, is an acceptance of the part \
              `current` of the policy under a version whose rule asks for a clean evaluation \
              (`eval-clean`), and HEAD cannot be evaluated (what it holds does not load as a \
-             project: the file of the figure cannot be read: `figures/cell.png`: Is a \
-             directory), so the acceptance was not checked against the history"
+             project: the file of the figure is a directory: `figures/cell.png`), so the \
+             acceptance was not checked against the history"
                 .to_owned(),
             true
         )]

@@ -684,7 +684,7 @@ fn read_file(path: &Path, reader: &dyn ReadText) -> Result<String, LoadError> {
 
 /// Whether `path`, which did not read as a file, is a directory: it lists,
 /// or the listing of the directory it is in gives it as one.
-fn is_directory(path: &Path, reader: &dyn ReadText) -> bool {
+pub(crate) fn is_directory(path: &Path, reader: &dyn ReadText) -> bool {
     reader.list(path).is_ok()
         || path.parent().is_some_and(|parent| {
             reader.list(parent).is_ok_and(|entries| {
