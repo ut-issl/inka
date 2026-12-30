@@ -1046,3 +1046,28 @@ fn a_role_the_policy_does_not_declare_is_refused_by_the_server() {
     assert_eq!(answer["message"], "the policy declares no role `crew`");
     assert_eq!(policy(path), POLICY);
 }
+
+#[test]
+fn a_role_that_is_refused_is_named_with_the_escape_of_its_name_as_a_code_point() {
+    // Arrange
+    let dir = project();
+    let path = dir.path();
+    accept_signed(path, "alice", Provider::GitHub, "583231", "leaf");
+    let before = fs::read(path.join("project.inkapolicy")).expect("the policy reads");
+
+    // Act: a role the policy does not declare, named with an escape sequence.
+    let output = accounts(path, None, &["lead", "cr\u{1b}[2Jew"]);
+
+    // Assert: refused as any such role, the name read and not run, and
+    // nothing written.
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(stdout(&output), "");
+    assert_eq!(
+        stderr(&output),
+        "error: the policy declares no role `cr<U+001B>[2Jew`\n"
+    );
+    assert_eq!(
+        fs::read(path.join("project.inkapolicy")).expect("the policy reads"),
+        before
+    );
+}

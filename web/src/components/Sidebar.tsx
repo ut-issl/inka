@@ -25,7 +25,7 @@ import { rememberedSearch, rememberSearch } from '../model/remembered'
 import { groupHeading, reviewDetailLines } from '../model/wording'
 import { hungAsDefeaters } from '../graph/visibility'
 import { nodePath, type Surface } from '../paths'
-import { neutralize } from '../text/neutralize'
+import { shownText } from '../text/shown'
 import { NodeReference } from './NodeReference'
 import { FilterNotice, QueueControls } from './QueueControls'
 import { StatusBadge } from './StatusBadge'
@@ -135,11 +135,11 @@ function Queue({ snapshot, nodes, surface, currentId }: Props) {
                     current={id === currentId}
                   >
                     <span className="queue__mode">{node.mode}:</span>
-                    <span className="queue__id">{neutralize(id)}</span>
+                    <span className="queue__id">{shownText(id)}</span>
                     {defeaters.has(id) ? <span className="nodes__role">defeater</span> : null}
                     {detail.map((line) => (
                       <span key={line} className="queue__detail">
-                        {neutralize(line)}
+                        {shownText(line)}
                       </span>
                     ))}
                   </NodeReference>
@@ -184,8 +184,8 @@ function NodeList({ label, heading, ids, nodes, surface, currentId }: ListProps)
               >
                 <span className="nodes__name">
                   <span className="queue__mode">{node.mode}:</span>
-                  <span className="queue__id">{neutralize(id)}</span>
-                  <span className="nodes__namespace">{neutralize(node.namespace)}</span>
+                  <span className="queue__id">{shownText(id)}</span>
+                  <span className="nodes__namespace">{shownText(node.namespace)}</span>
                   {defeaters.has(id) ? <span className="nodes__role">defeater</span> : null}
                 </span>
                 <StatusBadge status={node.status} />

@@ -38,7 +38,7 @@ import {
 } from '../model/review'
 import { previewText } from '../model/session'
 import { person, reviewDetail } from '../model/wording'
-import { neutralize } from '../text/neutralize'
+import { shownText } from '../text/shown'
 import { useDraft } from '../hooks/useDraft'
 import { useNarrow } from '../hooks/useNarrow'
 import { DefeaterForm } from './DefeaterForm'
@@ -383,7 +383,7 @@ export function Steps({
         {from ? <HoldCard hold={from} /> : null}
         {changed ? (
           <p className="steps__note" role="alert">
-            {neutralize(`${named} reads differently now than when this form was opened: what it says now is shown above.`)}
+            {shownText(`${named} reads differently now than when this form was opened: what it says now is shown above.`)}
           </p>
         ) : null}
         <DefeaterForm
@@ -447,7 +447,7 @@ export function Steps({
     return (
       <section className="steps" aria-label="A hold in force on the node">
         <h3 ref={heading} tabIndex={-1} className="steps__heading">
-          Hold {toGoThrough.length === 1 ? '' : `1 of ${toGoThrough.length} `}in force on {neutralize(targetOf(node))}
+          Hold {toGoThrough.length === 1 ? '' : `1 of ${toGoThrough.length} `}in force on {shownText(targetOf(node))}
         </h3>
         {pending ? (
           <p className="steps__note">
@@ -456,7 +456,7 @@ export function Steps({
         ) : null}
         {/* On a narrow screen the local view is folded away: the hold shows its text whole. */}
         <HoldCard hold={hold} whole={narrow && !byTheLocalView} />
-        {after ? <p className="steps__note">{neutralize(after)}</p> : null}
+        {after ? <p className="steps__note">{shownText(after)}</p> : null}
         <Choices
           key={hold.id}
           reviewer={reviewer}
@@ -534,14 +534,14 @@ function Judging({
       {own ? (
         <p className="steps__own">
           your judgement: {own.label}
-          {own.comment === null ? '' : ` — ${neutralize(own.comment)}`}
+          {own.comment === null ? '' : <> — {shownText(own.comment)}</>}
         </p>
       ) : null}
       {holds.length > 0 ? (
         <p className="steps__note">
           {holds.length === 1 ? '1 hold is' : `${holds.length} holds are`} in force on this node; each is taken after
           the judgement.
-          {remaining ? ` ${neutralize(remaining)}` : ''}
+          {remaining ? <> {shownText(remaining)}</> : ''}
         </p>
       ) : null}
       {own && !changing ? (
@@ -645,7 +645,7 @@ export function ReasonNeeded({ asked, reviewer }: { asked: Asked; reviewer: Revi
       <h3 ref={heading} tabIndex={-1} className="steps__heading">
         A reason is needed
       </h3>
-      <p role="alert">{neutralize(asked.message)}</p>
+      <p role="alert">{shownText(asked.message)}</p>
       <Choices
         reviewer={reviewer}
         choices={[{ name: asked.name, reason: 'required', act: (comment) => asked.give(comment ?? '') }]}
@@ -701,7 +701,7 @@ export function Choices({
   return (
     <div className="decision" role="group" aria-label="Decision">
       <p className="decision__reviewer">
-        Recording as <strong>{neutralize(person(reviewer.approver, reviewer.display_name))}</strong>
+        Recording as <strong>{shownText(person(reviewer.approver, reviewer.display_name))}</strong>
       </p>
       <label className="decision__label" htmlFor={commentId}>
         Comment

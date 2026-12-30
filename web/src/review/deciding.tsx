@@ -22,7 +22,7 @@ import type { Snapshot } from '../generated/Snapshot'
 import { remainingHolds } from '../model/review'
 import { forgetDraft } from '../model/remembered'
 import { recordAboutHold, recordDecision } from '../model/session'
-import { neutralize } from '../text/neutralize'
+import { shownText } from '../text/shown'
 
 /** Where a decision is made: the node, the hash on screen and its side; `null` for one about a hold. */
 export type On = { readonly id: string; readonly hash: string; readonly side: Side } | null
@@ -71,8 +71,8 @@ export function OutcomeLine({ outcome }: { outcome: Outcome | null }) {
   if (!outcome) return null
   return (
     <div className={`outcome outcome--${outcome.kind}`} role={outcome.kind === 'problem' ? 'alert' : 'status'}>
-      <p className="outcome__message">{neutralize(outcome.message)}</p>
-      {outcome.note ? <p className="outcome__note">{neutralize(outcome.note)}</p> : null}
+      <p className="outcome__message">{shownText(outcome.message)}</p>
+      {outcome.note ? <p className="outcome__note">{shownText(outcome.note)}</p> : null}
     </div>
   )
 }
@@ -140,7 +140,7 @@ export function LeftLine({ left }: { left: string | null }) {
   if (!left) return null
   return (
     <p className="outcome outcome--problem" role="alert">
-      {neutralize(left)}
+      {shownText(left)}
     </p>
   )
 }

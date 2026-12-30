@@ -360,8 +360,29 @@ The local view is the unit both surfaces present a node in. It is what an accept
   from its rendering. Rendering is for reading: every word of the description is on screen in it, but Markdown
   folds whitespace and line breaks, and those are contract content too. The source is where they are inspected,
   and this is the only contract content that takes an interaction to see.
-- Text from the argument is never executed or trusted as markup beyond CommonMark; control and bidirectional
-  override characters are neutralized as `inka review` neutralizes them.
+- Text from the argument is never executed or trusted as markup beyond CommonMark.
+- A control character other than a tab or a line feed, and a bidirectional embedding, override or isolate
+  control, never reaches the page, and none is dropped: each is drawn as its stand-in, its code point as in
+  `<U+202E>`, as `inka review` draws it (`spec.md`, Front ends, which lists the characters; the list the page
+  uses is generated from the one in the core). Two texts that differ only in such a character therefore read
+  differently, as they are accepted differently.
+  - A stand-in is an element of its own, with a colour and a frame of its own, read left to right whatever
+    the text around it does, and named for assistive technology: `control character U+202E`. Text typed in the
+    argument cannot make one: `<U+202E>` written in a description is that text, without the frame.
+  - It is drawn wherever text from the argument, the policy, the evidence or a record is shown, on both
+    surfaces: a description, a comment, an id, an evidence target, the contract body of a test, the texts of a
+    hold and of a defeater, the difference since an acceptance, a card of the graph, a preview.
+  - In a rendered description the characters are taken out before the text is parsed as CommonMark and put
+    back as stand-ins after, so none is folded as white space, replaced or read as a line ending by the
+    parser. The source of the description shows the same stand-in at the same place for each such character
+    the description holds. A character reference is another matter: `&#x202E;` in a description is eight
+    plain characters of the text that is hashed. The rendering reads it as CommonMark does, as the character
+    it names, and draws that as its stand-in; the source shows the reference as it is written, and decodes
+    nothing. A link whose destination holds such a character is not a link: the destination is shown, with
+    the stand-in, and is not followed.
+  - Where no element can be — the accessible name of a region — the stand-in is the bare text `<U+202E>`.
+  - A contract body ends a line at CRLF as at a line feed, as its interface hash does; any other carriage
+    return is drawn as `<U+000D>`.
 
 ## Review surface
 

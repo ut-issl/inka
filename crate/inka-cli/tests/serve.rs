@@ -1444,3 +1444,106 @@ fn the_same_records_on_a_part_written_unsigned_do_not_count_where_signed_ones_ar
     // their signature.
     assert!(policy_not_formal(&after), "{after}");
 }
+
+/// A project that checks, in a directory whose name carries an escape
+/// sequence; `manifest` is written into the `[project]` table.
+#[cfg(unix)]
+fn project_in_a_directory_with_an_escape(
+    manifest: &str,
+) -> (tempfile::TempDir, std::path::PathBuf) {
+    let scratch = tempfile::tempdir().expect("a temp dir creates");
+    let project = scratch.path().join("pro\u{1b}[2Jject");
+    std::fs::create_dir_all(project.join("argument")).expect("create the project");
+    std::fs::write(
+        project.join("inka.toml"),
+        format!("[project]\nname = \"demo\"\n{manifest}\n[values]\nfiles = []\n"),
+    )
+    .expect("write inka.toml");
+    std::fs::write(
+        project.join("argument/main.inka"),
+        "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
+         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
+    )
+    .expect("write the argument");
+    (scratch, project)
+}
+
+/// The exit status of an `inka serve` that does not start, and what it
+/// wrote to standard error.
+fn refused_to_start(project: &Path, arguments: &[&str]) -> (Option<i32>, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_inka"))
+        .env(
+            "INKA_CONFIG_DIR",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/no-device"),
+        )
+        .arg("serve")
+        .arg(project)
+        .args(["--port", "0"])
+        .args(arguments)
+        .output()
+        .expect("the inka binary should start");
+    (
+        output.status.code(),
+        String::from_utf8(output.stderr).expect("UTF-8"),
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn a_project_of_another_version_is_refused_with_the_escape_of_its_path_as_a_code_point() {
+    // Arrange
+    let (_scratch, project) = project_in_a_directory_with_an_escape("inka-version = \"9.9.9\"\n");
+
+    // Act
+    let (code, stderr) = refused_to_start(&project, &[]);
+
+    // Assert: refused before listening, as any project of another version.
+    assert_eq!(code, Some(1), "{stderr:?}");
+    assert!(stderr.starts_with("error: "), "{stderr:?}");
+    assert!(
+        stderr.contains("pro<U+001B>[2Jject/inka.toml: the project uses inka 9.9.9"),
+        "{stderr:?}"
+    );
+    assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
+}
+
+#[test]
+fn a_bundle_that_is_not_there_is_named_with_the_escape_of_its_path_as_a_code_point() {
+    // Act: no such directory; nothing is made on disk.
+    let (code, stderr) =
+        refused_to_start(&workspace_fixture("aocs"), &["--assets", "no\u{1b}[2Jdir"]);
+
+    // Assert
+    assert_eq!(code, Some(1), "{stderr:?}");
+    assert_eq!(stderr, "error: no viewer bundle at `no<U+001B>[2Jdir`\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn what_a_read_only_server_says_at_startup_has_the_escape_of_a_path_as_a_code_point() {
+    // Arrange: a record file that does not read, so which defeaters are
+    // registered is not known, which is said with the path of the file.
+    let (_scratch, project) = project_in_a_directory_with_an_escape("");
+    std::fs::create_dir(project.join("records")).expect("create records/");
+    std::fs::write(project.join("records/alice.jsonl"), "not a record\n").expect("write a record");
+
+    // Act: the server starts all the same.
+    let server = Server::start_in(&project);
+
+    // Assert
+    assert!(
+        server
+            .startup
+            .contains("warning: which defeaters are registered is not known: "),
+        "{:?}",
+        server.startup
+    );
+    assert!(
+        server
+            .startup
+            .contains("pro<U+001B>[2Jject/records/alice.jsonl:1: "),
+        "{:?}",
+        server.startup
+    );
+    assert!(!server.startup.contains('\u{1b}'), "{:?}", server.startup);
+}

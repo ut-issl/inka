@@ -13,6 +13,35 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
   may be recorded, and no state of a node or of the queue, is decided in the command line.
 - Every write goes through the storage of the project and is conditional on what was read for that decision.
   A decision that finds the project changed writes nothing.
+- Text out of an argument file, the policy, imported evidence or a record never reaches the terminal with a
+  character that could act on it, and none of it is dropped. `inka review` draws each control character
+  other than a tab, and each bidirectional embedding, override or isolate control, as its stand-in — its code
+  point, as in `<U+202E>` (`spec.md`, Front ends, which lists the characters) — wherever it prints such
+  text: in the list, in the walk and after one decision; in a description, a comment, an id, an evidence
+  target and the contract body of a test; in what a hold, a defeater and the difference since an acceptance
+  show; and in the review of the policy. So an escape sequence in a comment is read, not run —
+  `// red <U+001B>[31malert` — and two texts that differ only in such a character print differently.
+  - When the output is styled, a stand-in is in reverse video, switched on and off by itself, so the colour
+    of the text around it carries on after it. A frame is as wide as the stand-ins make its text.
+  - Without styling — a pipe, `NO_COLOR`, `--color never` — the stand-in is the bare `<U+202E>`, as a state
+    without colour is the bare word: nothing is added to it and nothing in the text is escaped. It then reads
+    as the same characters typed in the argument would. `inka check` tells the two apart: it warns of
+    every such character with its file, line and column, and warns of nothing for the typed text.
+  - Where the text is on one line — a hold with its comment, a reason — a line feed in it is drawn as
+    `<U+000A>`: it would otherwise break the line where the layout has none. Text shown over several lines —
+    a description, a comment above a property, a contract body — ends its lines at line feeds.
+  - A message written to standard error is not styled, and its stand-ins are bare.
+  - The same holds outside `inka review`, for what a command prints of the project for a person to read.
+    Every finding — an error, a warning, with or without a snippet — is printed in one place, which draws the
+    stand-ins in its message, in the name of its file and in its snippet; the header of a snippet still gives
+    the line and the column the finding has in the file as it is written. The report `inka eval` prints for a
+    person, which has no styling, is drawn the same way as a whole. So a file name or an id that carries an
+    escape sequence is read in what `inka check`, `inka eval` and `inka review` print for a person, and is not
+    run.
+  - Output for a program is not such output. JSON output — `inka eval --json`, and any other a command
+    gives — is data, and carries the text as it is, with no stand-in: a hold whose comment holds U+202E has it
+    there. JSON escapes what JSON requires, the control characters below U+0020, and nothing more; what reads
+    the output is the one to draw it.
 - A decision that is refused writes nothing, prints `error:` and the reason on standard error, and exits
   with 1. Arguments that cannot be told apart at all — a node with no flag of a decision, two decisions at
   once — are a usage error, which exits with 2 before the project is read.
@@ -440,7 +469,8 @@ has the `frontend` value `review`.
   evidence provides `t::contrary` ``.
 - A `test` bind whose evidence is imported shows the contract body of the test under `test: "<test-id>"`, in
   full, in a frame titled `body`. Its line breaks and indentation are kept; a tab becomes four spaces, and a line
-  wider than the terminal is wrapped, never cut.
+  wider than the terminal is wrapped, never cut. A line that ends in CRLF ends as one that ends in a line feed,
+  as in the interface hash; any other carriage return is drawn as `<U+000D>` ([Foundation](#foundation)).
 - A bind whose test no imported evidence provides is said so in one of two ways, wherever the reason is given:
   `` no imported test evidence provides `t::shown` `` when the project imports evidence that lacks the test, and
   `` the project imports no test evidence: nothing provides `t::shown` `` when its `[evidence]` section names no
