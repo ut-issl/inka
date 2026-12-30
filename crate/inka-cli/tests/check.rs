@@ -1084,3 +1084,276 @@ fn an_item_nothing_refers_to_is_a_warning_and_still_exits_zero() {
             "term `rw` is not referred to: no description and no item names it with `{@rw}`",
         ));
 }
+
+/// A project whose argument carries an escape and a right-to-left override
+/// on one line, and whose imported evidence carries an override written as
+/// itself and an escape written `\u001b`.
+fn project_with_controls() -> tempfile::TempDir {
+    let dir = tempfile::TempDir::new().expect("create a temp dir");
+    std::fs::write(
+        dir.path().join("inka.toml"),
+        "[project]\nname = \"demo\"\n\n[values]\nfiles = []\n\n\
+         [evidence]\nfiles = [\"evidence.json\"]\n",
+    )
+    .expect("write inka.toml");
+    std::fs::create_dir(dir.path().join("argument")).expect("create argument/");
+    std::fs::write(
+        dir.path().join("argument/main.inka"),
+        "objective root {\n    ```\n    the root claim\n    ```\n    supporters: tested\n}\n\n\
+         bind tested {\n    ```\n    日本語 pay\u{202E}gpj.exe \u{1b}[2J now\n    ```\n    \
+         test: \"t::holds\"\n}\n",
+    )
+    .expect("write the argument");
+    std::fs::write(
+        dir.path().join("evidence.json"),
+        "{\"v\": 1, \"tests\": [\n  {\"id\": \"t::holds\", \"body\": \"a\u{202E}b\\u001bc\", \
+         \"executions\": [{\"case\": \"default\", \"outcome\": \"pass\"}]}\n]}\n",
+    )
+    .expect("write the evidence");
+    dir
+}
+
+#[test]
+fn a_character_no_surface_draws_as_written_is_a_warning_with_its_file_and_position() {
+    // Arrange
+    let dir = project_with_controls();
+
+    // Act: a warning does not fail the check.
+    let assert = inka()
+        .current_dir(dir.path())
+        .args(["--color", "never", "check", "."])
+        .assert()
+        .success();
+    let stderr = String::from_utf8(assert.get_output().stderr.clone())
+        .expect("diagnostic output should be valid UTF-8");
+
+    // Assert: one warning for the line of the argument, at its first such
+    // character — the twelfth of the tenth line — naming each with its
+    // column.
+    assert!(
+        stderr.contains(
+            "Warning: 2 characters of this line are not drawn as written: U+202E at column 12, \
+             U+001B at column 21; `inka review` and the Web UI show the code point of each \
+             instead\n"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(&common::with_native_separators(
+            "./argument/main.inka:10:12"
+        )),
+        "{stderr}"
+    );
+    // And one for the line of the evidence, by its path, line and column.
+    assert!(
+        stderr.contains(&format!(
+            "warning: 2 characters of line 2 of `{}` are not drawn as written: U+202E at column \
+             32, U+001B at column 34; `inka review` and the Web UI show the code point of each \
+             instead\n",
+            common::with_native_separators("./evidence.json")
+        )),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn the_snippet_of_a_finding_prints_such_a_character_as_its_code_point() {
+    // Arrange
+    let dir = project_with_controls();
+
+    // Act
+    let assert = inka()
+        .current_dir(dir.path())
+        .args(["--color", "never", "check", "."])
+        .assert()
+        .success();
+    let stderr = String::from_utf8(assert.get_output().stderr.clone())
+        .expect("diagnostic output should be valid UTF-8");
+
+    // Assert: the line as the terminal may show it, the override underlined
+    // where its stand-in is, and no control of the file on the terminal.
+    assert!(
+        stderr.contains("日本語 pay<U+202E>gpj.exe <U+001B>[2J now\n"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr
+            .chars()
+            .any(|character| character.is_control() && character != '\n'),
+        "{stderr:?}"
+    );
+    assert!(!stderr.contains('\u{202E}'), "{stderr:?}");
+}
+
+#[test]
+fn such_a_character_changes_no_verdict_and_is_said_by_the_check_alone() {
+    // Arrange
+    let dir = project_with_controls();
+
+    // Act: the evaluation runs to its verdict.
+    let assert = inka()
+        .current_dir(dir.path())
+        .args(["--color", "never", "eval", "."])
+        .assert();
+    let output = assert.get_output();
+    let stdout = String::from_utf8(output.stdout.clone()).expect("the report is UTF-8");
+    let stderr = String::from_utf8(output.stderr.clone()).expect("the messages are UTF-8");
+
+    // Assert: the project was evaluated, not refused — both nodes are
+    // counted and blamed for what they lack, which is no acceptance, and
+    // the exit status is that of an argument that is not established.
+    assert_eq!(
+        stdout,
+        "established 0/2\nblame:\n  \
+         objective:root: no acceptance covers the current content\n  \
+         bind:tested: no acceptance covers the current content\n",
+        "{stderr}"
+    );
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    // And the evaluation says nothing of the characters.
+    assert!(!stdout.contains("not drawn as written"), "{stdout}");
+    assert!(!stderr.contains("not drawn as written"), "{stderr}");
+    assert!(!stderr.contains("error"), "{stderr}");
+}
+
+/// The project of [`project_with_controls`] with its evidence in a file
+/// whose name carries an escape sequence, as the manifest may name one.
+/// Windows refuses such a name for a file, so the tests that use it are
+/// for the systems that take it.
+#[cfg(unix)]
+fn project_with_a_hostile_evidence_name() -> tempfile::TempDir {
+    let dir = project_with_controls();
+    std::fs::write(
+        dir.path().join("inka.toml"),
+        "[project]\nname = \"demo\"\n\n[values]\nfiles = []\n\n\
+         [evidence]\nfiles = [\"ev\\u001B[2J.json\"]\n",
+    )
+    .expect("write inka.toml");
+    std::fs::rename(
+        dir.path().join("evidence.json"),
+        dir.path().join("ev\u{1b}[2J.json"),
+    )
+    .expect("rename the evidence");
+    dir
+}
+
+#[cfg(unix)]
+#[test]
+fn the_name_of_an_evidence_file_reaches_the_terminal_with_its_escape_as_a_code_point() {
+    // Arrange
+    let dir = project_with_a_hostile_evidence_name();
+
+    // Act: the warning of the evidence names the file.
+    let assert = inka()
+        .current_dir(dir.path())
+        .args(["--color", "never", "check", "."])
+        .assert()
+        .success();
+    let stderr = String::from_utf8(assert.get_output().stderr.clone())
+        .expect("diagnostic output should be valid UTF-8");
+
+    // Assert: by its stand-in, and the escape is not sent.
+    assert!(
+        stderr.contains(&format!(
+            "of line 2 of `{}` are not drawn as written",
+            common::with_native_separators("./ev<U+001B>[2J.json")
+        )),
+        "{stderr:?}"
+    );
+    assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_error_that_names_a_file_of_the_project_sends_no_escape_of_its_name() {
+    // Arrange: the evidence the manifest names is not there.
+    let dir = project_with_a_hostile_evidence_name();
+    std::fs::remove_file(dir.path().join("ev\u{1b}[2J.json")).expect("remove the evidence");
+
+    // Act & Assert: `check`, `eval` and `review --list` each refuse the
+    // project, naming the file by its stand-in.
+    for arguments in [
+        vec!["check", "."],
+        vec!["eval", "."],
+        vec!["review", "--list", "--as", "alice"],
+    ] {
+        let assert = inka()
+            .current_dir(dir.path())
+            .args(["--color", "never"])
+            .args(&arguments)
+            .assert()
+            .failure();
+        let output = assert.get_output();
+        let stderr = String::from_utf8(output.stderr.clone()).expect("UTF-8");
+        let stdout = String::from_utf8(output.stdout.clone()).expect("UTF-8");
+        assert!(
+            stderr.contains("ev<U+001B>[2J.json"),
+            "{arguments:?}: {stderr:?}"
+        );
+        assert!(!stderr.contains('\u{1b}'), "{arguments:?}: {stderr:?}");
+        assert!(!stdout.contains('\u{1b}'), "{arguments:?}: {stdout:?}");
+    }
+}
+
+#[test]
+fn the_policy_is_warned_of_such_a_character_as_an_argument_file_is() {
+    // Arrange: a policy with an override in a comment of its first line.
+    let dir = tempfile::TempDir::new().expect("create a temp dir");
+    std::fs::write(
+        dir.path().join("inka.toml"),
+        "[project]\nname = \"demo\"\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("write inka.toml");
+    std::fs::write(
+        dir.path().join("project.inkapolicy"),
+        "// who \u{202E}decides\nrole chief { dave }\n\naccept * {\n    require: role(chief)\n}\n\n\
+         accept policy {\n    require: role(chief)\n}\n",
+    )
+    .expect("write the policy");
+    std::fs::create_dir(dir.path().join("argument")).expect("create argument/");
+    std::fs::write(
+        dir.path().join("argument/main.inka"),
+        two_blocks("supporters"),
+    )
+    .expect("write the argument");
+
+    // Act & Assert
+    inka()
+        .current_dir(dir.path())
+        .args(["--color", "never", "check", "."])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "Warning: U+202E at column 8 on this line is not drawn as written: `inka review` and \
+             the Web UI show its code point instead\n",
+        ))
+        .stderr(predicate::str::contains(common::with_native_separators(
+            "./project.inkapolicy:1:8",
+        )))
+        .stderr(predicate::str::contains("// who <U+202E>decides\n"));
+}
+
+#[test]
+fn the_report_of_an_evaluation_draws_such_a_character_of_a_record_as_its_code_point() {
+    // Arrange: a hold whose comment carries a right-to-left override.
+    let dir = project_with_controls();
+    inka()
+        .current_dir(dir.path())
+        .args(["review", "tested", "--hold", "--as", "alice", "--comment"])
+        .arg("why \u{202E}not")
+        .assert()
+        .success();
+
+    // Act
+    let assert = inka()
+        .current_dir(dir.path())
+        .args(["--color", "never", "eval", "."])
+        .assert();
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).expect("UTF-8");
+
+    // Assert: the comment is in the report, with the stand-in and without
+    // the character.
+    assert!(stdout.contains(": why <U+202E>not"), "{stdout:?}");
+    assert!(!stdout.contains('\u{202E}'), "{stdout:?}");
+}

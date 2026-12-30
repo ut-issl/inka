@@ -45,7 +45,7 @@ use serde::Serialize;
 use crate::check::Outcome;
 use crate::eval::carries;
 use crate::load::load_view;
-use crate::review::sanitize;
+use crate::review::Screen;
 
 /// What `inka items` lists and how.
 #[derive(Debug, Clone, Copy)]
@@ -181,6 +181,17 @@ fn listing<'v>(view: &'v ArgumentView, shape: &Shape<'_>) -> Listing<'v> {
     }
 }
 
+/// `text` as the listing prints it: each character no surface draws as
+/// written as its stand-in ([`Screen::shown`]), in no style, since the
+/// listing carries none.
+fn shown(text: &str) -> String {
+    Screen {
+        color: false,
+        width: Screen::DEFAULT_WIDTH,
+    }
+    .shown(text)
+}
+
 /// The listing for a person: each item on a line of its own — its kind, its
 /// id, its tags and its display name — and under it the file of a figure,
 /// the nodes that refer to it, those that reach it through other items, and
@@ -190,27 +201,27 @@ fn write_listing(listing: &Listing<'_>, out: &mut impl Write) -> io::Result<()> 
         let tags: Vec<String> = item
             .tags
             .iter()
-            .map(|tag| format!(" #{}", sanitize(tag)))
+            .map(|tag| format!(" #{}", shown(tag)))
             .collect();
         let tags = tags.concat();
         writeln!(
             out,
             "{} {}{tags}  \"{}\"",
             item.kind.name(),
-            sanitize(item.id),
-            sanitize(item.name)
+            shown(item.id),
+            shown(item.name)
         )?;
         if let Some(figure) = &item.figure {
             writeln!(
                 out,
                 "  file: {} ({})",
-                sanitize(figure.file),
+                shown(figure.file),
                 figure.media_type
             )?;
         }
         let named = |ids: &[&str]| -> String {
             ids.iter()
-                .map(|id| sanitize(id))
+                .map(|id| shown(id))
                 .collect::<Vec<_>>()
                 .join(", ")
         };

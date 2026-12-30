@@ -12,7 +12,7 @@ import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 
 import type { NodeData } from '../generated/NodeData'
-import { neutralize } from '../text/neutralize'
+import { shownText } from '../text/shown'
 import { Markdown } from './Markdown'
 import { StatusBadge } from './StatusBadge'
 
@@ -32,7 +32,7 @@ export function NodeReference({ node, id, to, className = 'reference', children,
   if (!node) {
     return (
       <Link className={className} to={to} aria-current={current ? 'true' : undefined}>
-        {children ?? neutralize(id)}
+        {children ?? shownText(id)}
       </Link>
     )
   }
@@ -96,7 +96,7 @@ function Previewed({ node, id, to, className, children, current }: Required<Omit
             focused.current = false
           }}
         >
-          {children ?? neutralize(id)}
+          {children ?? shownText(id)}
         </Link>
       </HoverCard.Trigger>
       <HoverCard.Portal>
@@ -114,10 +114,10 @@ export function NodePreview({ node }: { node: NodeData }) {
     <div className="preview__body" role="note" aria-label={`Preview of ${node.id}`}>
       <p className="preview__target">
         <span className="preview__mode">{node.mode}:</span>
-        <span className="preview__id">{neutralize(node.id)}</span>
+        <span className="preview__id">{shownText(node.id)}</span>
         <StatusBadge status={node.status} />
       </p>
-      <p className="preview__namespace">{neutralize(node.namespace)}</p>
+      <p className="preview__namespace">{shownText(node.namespace)}</p>
       {/* A reference to an item is its display name here: the local view of the node links it. */}
       <Markdown text={node.local.description} pieces={node.local.pieces} references="names" />
     </div>

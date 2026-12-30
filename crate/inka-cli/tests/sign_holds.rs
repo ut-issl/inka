@@ -208,3 +208,23 @@ fn the_help_names_the_mode() {
         .success()
         .stdout(predicate::str::contains("--sign-holds"));
 }
+
+#[test]
+fn another_name_given_with_an_escape_is_refused_with_the_escape_as_a_code_point() {
+    let dir = project();
+    let before = store(dir.path());
+    let config = valid_device("iwata");
+
+    inka(config.path())
+        .args(["review", "--sign-holds", "--as", "sa\u{1b}[2Jto", "--path"])
+        .arg(dir.path())
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(
+            "error: the certificate on this device is for `iwata`; `--as sa<U+001B>[2Jto` cannot \
+             record under another name\n",
+        );
+
+    assert_eq!(store(dir.path()), before);
+}

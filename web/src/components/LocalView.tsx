@@ -63,7 +63,8 @@ import {
   reviewDetailLines,
   statusDetail,
 } from '../model/wording'
-import { neutralize } from '../text/neutralize'
+import { shownText } from '../text/shown'
+import { plain } from '../text/standIn'
 import { Description } from './Description'
 import { ItemCard } from './ItemCard'
 import { type ItemsHere, ItemsHereContext } from './ItemReference'
@@ -101,7 +102,7 @@ export function LocalView({ node, nodes, reference = plainReference, actions, le
       <header className="local__header">
         <h2 id={`local-${node.id}`} className="local__target">
           <span className="local__mode">{node.mode}:</span>
-          <span className="local__id">{neutralize(node.id)}</span>
+          <span className="local__id">{shownText(node.id)}</span>
         </h2>
         {/* The side is a word; what Accept and a hold mean depends on it. */}
         <span className={`local__side local__side--${node.side ?? 'none'}`}>{node.side ?? 'no side'}</span>
@@ -109,16 +110,16 @@ export function LocalView({ node, nodes, reference = plainReference, actions, le
         {review ? <ReviewBadge state={review} /> : null}
         {/* A bind whose evidence is not there says so as a state of its own. */}
         {node.without_evidence ? <span className="pill pill--without-evidence">{EVIDENCE_NOT_THERE}</span> : null}
-        <span className="local__namespace">{neutralize(node.namespace)}</span>
+        <span className="local__namespace">{shownText(node.namespace)}</span>
       </header>
       <ul className="local__details">
         {statusDetail(node.status).map((detail) => (
-          <li key={detail}>{neutralize(detail)}</li>
+          <li key={detail}>{shownText(detail)}</li>
         ))}
         {review
-          ? reviewDetailLines(review).map((line) => <li key={`review ${line}`}>{neutralize(line)}</li>)
+          ? reviewDetailLines(review).map((line) => <li key={`review ${line}`}>{shownText(line)}</li>)
           : null}
-        {node.without_evidence ? <li>{neutralize(blockedReason(node.without_evidence))}</li> : null}
+        {node.without_evidence ? <li>{shownText(blockedReason(node.without_evidence))}</li> : null}
       </ul>
 
       <ItemsHereContext.Provider value={here}>
@@ -132,7 +133,7 @@ export function LocalView({ node, nodes, reference = plainReference, actions, le
           <Property
             name={local.evidence.kind}
             comment={local.evidence.comment}
-            value={<code>&quot;{neutralize(local.evidence.target)}&quot;</code>}
+            value={<code>&quot;{shownText(local.evidence.target)}&quot;</code>}
           />
         ) : null}
         {/* Only a test whose evidence is imported has a body; a bind without its evidence says why above. */}
@@ -154,7 +155,7 @@ export function LocalView({ node, nodes, reference = plainReference, actions, le
 
         {local.deadline ? (
           <>
-            <Property name="until" comment={local.deadline.until_comment} value={neutralize(local.deadline.until)} />
+            <Property name="until" comment={local.deadline.until_comment} value={shownText(local.deadline.until)} />
             {local.deadline.promote ? (
               <Property name="promote" comment={local.deadline.promote.comment} value={local.deadline.promote.mode} />
             ) : null}
@@ -258,7 +259,7 @@ function LeftOut({ records }: { records: readonly LeftOutRecord[] }) {
       <p>{leftOutCount(records.length)}</p>
       <ul>
         {records.map((record) => (
-          <li key={`${record.id} ${record.node ?? record.hold ?? ''}`}>{neutralize(leftOutEntry(record))}</li>
+          <li key={`${record.id} ${record.node ?? record.hold ?? ''}`}>{shownText(leftOutEntry(record))}</li>
         ))}
       </ul>
     </section>
@@ -266,7 +267,7 @@ function LeftOut({ records }: { records: readonly LeftOutRecord[] }) {
 }
 
 function plainReference(id: string): ReactNode {
-  return <span className="reference">{neutralize(id)}</span>
+  return <span className="reference">{shownText(id)}</span>
 }
 
 /** A child's status beside its id, spelled out. */
@@ -288,10 +289,10 @@ function ChildStatusDetail({ child }: { child: NodeData | undefined }) {
     <div
       className={`local__child-status local__child-status--${child.status.state}`}
       role="note"
-      aria-label={`Status of ${neutralize(child.id)}`}
+      aria-label={`Status of ${plain(child.id)}`}
     >
       {details.map((detail) => (
-        <p key={detail}>{neutralize(detail)}</p>
+        <p key={detail}>{shownText(detail)}</p>
       ))}
     </div>
   )
@@ -300,14 +301,17 @@ function ChildStatusDetail({ child }: { child: NodeData | undefined }) {
 /**
  * The contract body of a test, verbatim as source: its line breaks and
  * indentation are kept, and a line wider than the card wraps rather than
- * scrolls out of sight.
+ * scrolls out of sight. A line that ends in CRLF ends as one in a line feed
+ * does: the interface hash is taken of the body with exactly that
+ * normalized, so the carriage return of a line ending is not a character
+ * to draw, and any other is.
  */
 function Body({ text }: { text: string }) {
   return (
     <figure className="local__body" aria-label="Contract body">
       <figcaption className="local__body-label">body</figcaption>
       <pre className="local__body-text">
-        <code>{neutralize(text)}</code>
+        <code>{shownText(text.replaceAll('\r\n', '\n'))}</code>
       </pre>
     </figure>
   )
@@ -329,13 +333,11 @@ function Comment({ text }: { text: string | null }) {
   return (
     <p className="local__comment">
       <span className="visually-hidden">Comment: </span>
-      {neutralize(text)
-        .split('\n')
-        .map((line, index) => (
-          <span key={index} className="local__comment-line">
-            {line === '' ? '//' : `// ${line}`}
-          </span>
-        ))}
+      {text.split('\n').map((line, index) => (
+        <span key={index} className="local__comment-line">
+          {line === '' ? '//' : <>// {shownText(line)}</>}
+        </span>
+      ))}
     </p>
   )
 }

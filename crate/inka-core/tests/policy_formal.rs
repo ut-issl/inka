@@ -500,6 +500,7 @@ fn an_acceptance_given_before_joining_a_role_does_not_count_for_it() {
             inka_core::review::Operation::Accept {
                 target: "cell".to_owned(),
                 comment: Some("as the lead".to_owned()),
+                until: None,
             },
         )
         .expect("a further acceptance that says why is recorded");

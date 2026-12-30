@@ -28,7 +28,7 @@ use inka_core::storage::{FileWrite, ReadState, ReadText, Storage, WorkingTree, W
 use crate::check::Outcome;
 use crate::load::load_project_view_with;
 use crate::place::writable;
-use crate::render::render;
+use crate::render::{printed, render};
 
 /// Runs `inka policy canon` on `file`.
 ///
@@ -45,7 +45,11 @@ pub fn canon(
     let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
         Err(error) => {
-            writeln!(err, "error: cannot read {}: {error}", file.display())?;
+            writeln!(
+                err,
+                "{}",
+                printed(&format!("error: cannot read {}: {error}", file.display()))
+            )?;
             return Ok(Outcome::Failed);
         }
     };
@@ -350,7 +354,7 @@ pub fn accounts(
             | Failure::NotWritten(message)
             | Failure::Partial(message),
         ) => {
-            writeln!(err, "error: {message}")?;
+            writeln!(err, "error: {}", printed(&message))?;
             Ok(Outcome::Failed)
         }
     }

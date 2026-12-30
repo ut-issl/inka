@@ -13,4 +13,9 @@ label: Label,
 /**
  * The comment it carries, when it has one.
  */
-comment: string | null, };
+comment: string | null,
+/**
+ * The phase of its `until`, the reviewer's reservation, when it has
+ * one: past it the record no longer counts. Left out when it has none.
+ */
+until?: string, };

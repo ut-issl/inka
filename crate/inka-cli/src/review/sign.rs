@@ -26,9 +26,7 @@ use inka_core::view::Property;
 
 use super::single::record_line;
 use super::walk::{Offer, QUIT, SKIP, choose, offer};
-use super::{
-    Frame, Request, Screen, Session, comment_lines, fail, frame, has_changed, sanitize, wrap,
-};
+use super::{Frame, Request, Screen, Session, comment_lines, fail, frame, has_changed, wrap};
 use crate::check::Outcome;
 
 /// Signs the hold on screen again.
@@ -147,7 +145,7 @@ pub(super) fn run(
                 out,
                 "Signing a hold takes it on as your own judgement, as {}: the name an unsigned \
                  hold was recorded under cannot be verified.",
-                sanitize(&judge::person(
+                screen.shown(&judge::person(
                     signer.reviewer(),
                     Some(signer.display_name())
                 ))
@@ -213,6 +211,7 @@ fn sign(
     err: &mut impl Write,
     color: bool,
 ) -> io::Result<Signed> {
+    let screen = session.screen;
     let Some(device) = request.device.as_ref() else {
         unreachable!("a session that signs holds has a device");
     };
@@ -254,7 +253,7 @@ fn sign(
                 out,
                 "{}; the records have changed since this hold was shown: showing what is \
                  offered as they read now",
-                sanitize(&error.to_string())
+                screen.shown(&error.to_string())
             )?;
             Ok(Signed::Changed)
         }
@@ -317,10 +316,10 @@ fn show(
     writeln!(
         out,
         "  recorded by {}",
-        sanitize(&Judge::of(hold).to_string())
+        screen.shown(&Judge::of(hold).to_string())
     )?;
     let comment = hold.comment().unwrap_or_default();
-    for (index, line) in wrap(comment, screen.width.saturating_sub(4 + 9))
+    for (index, line) in wrap(comment, screen.width.saturating_sub(4 + 9), screen)
         .iter()
         .enumerate()
     {
@@ -354,7 +353,7 @@ fn write_stored_view(
             return writeln!(
                 out,
                 "  the local view it was placed on cannot be shown: {}",
-                sanitize(&error.to_string())
+                screen.shown(&error.to_string())
             );
         }
     };
@@ -374,7 +373,7 @@ fn write_stored_view(
     };
     comment("block", "    ", out)?;
     for line in frame(
-        &wrap(&view.description, width),
+        &wrap(&view.description, width, screen),
         None,
         &[],
         Frame::Child,
@@ -384,7 +383,7 @@ fn write_stored_view(
     }
     comment(Property::Until.name(), "    ", out)?;
     if let Some(deadline) = &view.deadline {
-        writeln!(out, "    until: {}", sanitize(&deadline.until))?;
+        writeln!(out, "    until: {}", screen.shown(&deadline.until))?;
     }
     comment(Property::Promote.name(), "    ", out)?;
     if let Some(promote) = view.deadline.as_ref().and_then(|deadline| deadline.promote) {
@@ -408,7 +407,7 @@ fn write_stored_view(
                 writeln!(out, "      {line}")?;
             }
             for line in frame(
-                &wrap(&entry.description, width.saturating_sub(2)),
+                &wrap(&entry.description, width.saturating_sub(2), screen),
                 None,
                 &[],
                 Frame::Child,
@@ -423,14 +422,14 @@ fn write_stored_view(
     comment(Property::Test.name(), "    ", out)?;
     comment(Property::Veriq.name(), "    ", out)?;
     if let Some(interface) = &view.interface_hash {
-        writeln!(out, "    interface hash: {}", sanitize(interface))?;
+        writeln!(out, "    interface hash: {}", screen.shown(interface))?;
     }
     if let Some(evidence) = &view.evidence {
         writeln!(
             out,
             "    evidence, not imported: {} {}",
             evidence.kind.name(),
-            sanitize(&evidence.reference)
+            screen.shown(&evidence.reference)
         )?;
     }
     Ok(())
@@ -1240,10 +1239,12 @@ bind solved {
             Decision::Accept {
                 target: "leaf".to_owned(),
                 comment: None,
+                until: None,
             },
             Decision::Resolved {
                 target: "doubt".to_owned(),
                 comment: None,
+                until: None,
             },
             Decision::Abstain {
                 target: "root".to_owned(),
