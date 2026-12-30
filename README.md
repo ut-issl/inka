@@ -300,7 +300,9 @@ reviewers, and its README shows what `inka eval` says of it.
 
 The other decisions: `--abstain` records that no judgement is made, on a node or, with `--on <hold>`, on a
 hold; `--reattach <hold> --to <node>` places a hold whose node is gone on another node; and `--dismiss` sets
-aside a bind of the con side whose evidence cannot be gathered. `--all` walks every target, those already
+aside a bind of the con side whose evidence cannot be gathered. `--until <phase>` gives an `--accept`, a
+`--resolved` or a `--dismiss` until a phase of the policy: once the project is past it, that record no longer
+counts, and `inka eval` says so among the records left out. `--all` walks every target, those already
 judged among them. `--tag`, `--state` and `--namespace` narrow the list and the walk to the targets that
 carry a tag, are in a review state, or are in a namespace, and `--order` lists and walks them `leaves-up`,
 `roots-down`, by `file` or by `id`.

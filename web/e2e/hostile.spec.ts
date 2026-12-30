@@ -20,7 +20,14 @@ import { expect, test, type Page } from '@playwright/test'
 
 test.describe.configure({ mode: 'serial' })
 
-const NODES = ['hostile_root', 'hostile_markdown', 'hostile_leaf', 'hostile_handlers', 'hostile_deadline']
+const NODES = [
+  'hostile_root',
+  'hostile_markdown',
+  'hostile_leaf',
+  'hostile_handlers',
+  'hostile_deadline',
+  'hostile_controls',
+]
 
 /** What a page did that text could have caused, collected from before it loads. */
 interface Watch {
@@ -150,6 +157,56 @@ test('Markdown that points outside is shown, not followed: no image loads and no
   await expect(followed).toHaveAttribute('rel', /noopener/)
   await expect(followed).toHaveAttribute('rel', /noreferrer/)
 
+  await expectInert(page, seen)
+})
+
+test('a control or a bidirectional override is drawn as its code point, in an element of its own, and never sent to the page', async ({
+  page,
+  baseURL,
+}) => {
+  const seen = await watch(page, baseURL)
+  const sent = /[\0-\x08\x0B-\x1F\x7F-\x9F‪-‮⁦-⁩]/
+  await page.goto('/#/review/hostile_controls')
+  const contract = page.getByRole('region', { name: 'Contract content' })
+  const subject = contract.locator('.local__subject')
+
+  // The rendering: each character is its code point, where it was written.
+  await expect(subject).toContainText('pay <U+202E>gpj.exe and clear <U+001B>[2J the screen.')
+  await expect(subject.locator('code').first()).toHaveText('code <U+202E>too')
+  await expect(contract).toContainText('// a right-to-left override (U+202E). reviewed <U+202E>backwards')
+  // A destination that carries one is shown with it, and is not a link.
+  await expect(subject.getByRole('link')).toHaveCount(0)
+  await expect(subject.locator('.md-destination')).toHaveText('https://outside.invalid/<U+202E>gpj.exe')
+  // Each is an element with a name, a frame and a colour of its own, read left to right.
+  const standIns = subject.getByRole('img', { name: 'control character U+202E' })
+  await expect(standIns).toHaveCount(4)
+  await expect(subject.getByRole('img', { name: 'control character U+001B' })).toHaveText('<U+001B>')
+  const drawn = await standIns.first().evaluate((standIn) => {
+    const style = getComputedStyle(standIn)
+    const around = getComputedStyle(standIn.parentElement!)
+    return {
+      framed: style.borderTopStyle === 'solid' && parseFloat(style.borderTopWidth) > 0,
+      ownColour: style.color !== around.color,
+      direction: style.direction,
+      isolated: style.unicodeBidi,
+    }
+  })
+  expect(drawn).toEqual({ framed: true, ownColour: true, direction: 'ltr', isolated: 'isolate' })
+  expect(await page.locator('body').evaluate((body) => body.textContent ?? '')).not.toMatch(sent)
+
+  // The source of the description shows the same stand-ins.
+  const rendered = await subject.locator('.stand-in').evaluateAll((all) => all.map((one) => one.outerHTML))
+  await subject.getByRole('button', { name: 'Source' }).click()
+  await expect(subject.locator('pre')).toContainText('pay <U+202E>gpj.exe and clear <U+001B>[2J the screen.')
+  expect(await subject.locator('.stand-in').evaluateAll((all) => all.map((one) => one.outerHTML))).toEqual(rendered)
+  expect(await page.locator('body').evaluate((body) => body.textContent ?? '')).not.toMatch(sent)
+
+  // Under the node that lists it, and on its card in the graph.
+  await page.goto('/#/review/hostile_root')
+  await expect(contract.getByRole('img', { name: 'control character U+001B' })).toHaveCount(1)
+  await page.goto('/#/graph/hostile_controls')
+  await expect(page.locator('.card[data-id="hostile_controls"] .stand-in').first()).toHaveText('<U+202E>')
+  expect(await page.locator('body').evaluate((body) => body.textContent ?? '')).not.toMatch(sent)
   await expectInert(page, seen)
 })
 

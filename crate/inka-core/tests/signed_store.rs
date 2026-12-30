@@ -121,6 +121,7 @@ fn signed_accept(storage: &InMemory) -> Record {
         Operation::Accept {
             target: "leaf".to_owned(),
             comment: None,
+            until: None,
         },
         Issuers::shipped(),
         1,
@@ -272,7 +273,10 @@ fn send(storage: &InMemory, issuers: &Issuers) -> (DecisionResponse, InMemory) {
             target: Some("root".to_owned()),
             view_hash: Some(view_hash),
             side: Some(Side::Pro),
-            decision: DecisionData::Accept { comment: None },
+            decision: DecisionData::Accept {
+                comment: None,
+                until: None,
+            },
         },
         instant(4),
         issuers,

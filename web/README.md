@@ -136,15 +136,17 @@ development the proxy in `vite.config.ts` addresses requests to the real server 
 
 ### Generated from Rust
 
-Two things here are generated from the Rust definition and never edited:
+Three things here are generated from the Rust definition and never edited:
 
 - `src/generated/*.ts` — the TypeScript types of the page, one file per Rust type. The bundle is embedded in
   the `inka` that answers it, so the two always match, and nothing in `src/` re-states or re-validates the
   shape.
+- `src/generated/standIns.ts` — the characters drawn as a stand-in instead of as written, from the one list in
+  `crate/inka-core/src/stand_in.rs`.
 - `fixtures/*.page.json` — the page for each of the two example projects, which the unit tests read.
   `src/model/fixtures.test.ts` holds them to what the viewer relies on.
 
-`cargo test -p inka-core` fails when either is out of date. Regenerate both from the repository root:
+`cargo test -p inka-core` fails when any of them is out of date. Regenerate them from the repository root:
 
 ```sh
 INKA_UPDATE_GENERATED=1 cargo test -p inka-core
@@ -154,7 +156,7 @@ INKA_UPDATE_GENERATED=1 cargo test -p inka-core
 
 ```text
 src/
-  generated/  the page's types, generated from Rust
+  generated/  the page's types and the list of stand-ins, generated from Rust
   model/      the page, independent of any rendering
     view      the page's nodes by id
     modes     the order the discharge modes are listed in
@@ -166,7 +168,7 @@ src/
     remembered what the viewer had open, kept in the browser per project
     queueChoice what the viewer chose for the queue, sent with the request for the page
     wording   how a status and a review state are spelled out
-  text/       neutralizing text from the argument before it is shown
+  text/       text from the argument as it is drawn: the stand-ins of the characters not drawn as written
   review/     the review surface: the queue, the walk over it, the decision controls
   policy/     the policy page: the version replaced, the parts that changed, the holds on parts
   graph/      the graph surface
@@ -201,7 +203,7 @@ overlap, a child is below its parent), never pixels.
 | The same in a browser, on both surfaces, under the served policy | `e2e/fixtures/hostile` | `hostile.spec.ts` |
 | Served under a policy with no inline script and no other origin | `serve.rs` | `serve.rs`, `hostile.spec.ts` |
 | A description's source is one control away | `components/Description.tsx` | `LocalView.test.tsx` |
-| Control and bidirectional characters neutralized | `text/neutralize.ts` | `neutralize.test.ts` |
+| Control and bidirectional characters drawn as code points | `text/shown.tsx` | `shown.test.tsx`, `standIn.test.ts` |
 | Queue as `inka review --list`; walk in queue order | `review/ReviewSurface.tsx` | `ReviewSurface.test.tsx` |
 | Status and review state spelled out, never colour alone | `model/wording.ts` | `LocalView.test.tsx` |
 | A child says where it stands, and why when it is blamed | `components/LocalView.tsx` | `LocalView.test.tsx` |

@@ -105,6 +105,7 @@ impl Project {
             None => Operation::Accept {
                 target,
                 comment: comment.map(str::to_owned),
+                until: None,
             },
             Some(comment) => Operation::Hold {
                 target,
@@ -143,6 +144,50 @@ impl Project {
     /// An accept or a resolved, by the side of the node.
     fn accept(&mut self, approver: &str, id: &str) -> Record {
         self.decide(approver, id, None, None)
+    }
+
+    /// An accept or a resolved of `approver` on the node named `id` that
+    /// carries their reservation `until`, recorded under the phases of the
+    /// project as every front end records, or what refused it.
+    fn try_accept_until(
+        &mut self,
+        approver: &str,
+        id: &str,
+        until: &str,
+    ) -> Result<Record, inka_core::review::DecideError> {
+        let argument = self.argument();
+        let store = self.store();
+        let timestamp = self.now();
+        let storage = inka_core::storage::WorkingTree::new(self.dir.path());
+        let reviewer = Reviewer {
+            storage: &storage,
+            records_dir: &store,
+            approver,
+            phase: &argument.manifest.phases.current,
+            policy_canonical: argument.policy_canonical.as_ref(),
+            frontend: Frontend::Review,
+            issuers: inka_core::identity::Issuers::shipped(),
+            device: None,
+        };
+        let operation = Operation::Accept {
+            target: id.to_owned(),
+            comment: Some("for this phase".to_owned()),
+            until: Some(until.to_owned()),
+        };
+        let mut written = recording::apply_to(
+            &reviewer,
+            &argument,
+            Expected::default(),
+            operation,
+            timestamp,
+        )?;
+        Ok(written.pop().expect("one record is written"))
+    }
+
+    /// [`Project::try_accept_until`], which is not refused.
+    fn accept_until(&mut self, approver: &str, id: &str, until: &str) -> Record {
+        self.try_accept_until(approver, id, until)
+            .unwrap_or_else(|error| panic!("`{id}` takes the acceptance: {error}"))
     }
 
     /// An acceptance that says why, which a second record on a target must.
@@ -2457,6 +2502,7 @@ fn the_page_of_a_project_counts_the_records_its_reader_holds() {
         Operation::Accept {
             target: "root".to_owned(),
             comment: None,
+            until: None,
         },
         1,
     );
@@ -2720,4 +2766,370 @@ fn unsigned_in(reviewer: &str, frontend: Frontend) -> inka_core::judge::Judge {
         display_name: None,
         frontend,
     }
+}
+
+// --- A reviewer's own `until` ------------------------------------------------
+
+/// `root` rests on `leaf`; neither has a deadline of its own.
+fn plain() -> Vec<String> {
+    vec![
+        block("objective", "root", "the claim", &["leaf"], &[]),
+        fiat("leaf", "taken as given"),
+    ]
+}
+
+/// The one record an evaluation leaves out, as its JSON gives it.
+fn the_left_out(evaluation: &Evaluation) -> serde_json::Value {
+    match evaluation.left_out.as_slice() {
+        [record] => serde_json::to_value(record).expect("it serializes"),
+        records => panic!("expected one record left out, got {records:?}"),
+    }
+}
+
+#[test]
+fn an_accept_counts_until_the_phase_of_its_own_until_has_passed_and_not_after() {
+    // Arrange: in M1, alice accepts `root`, and `leaf` until M1.
+    let mut project = Project::new(&plain());
+    project.phase("M1");
+    project.accept("alice", "root");
+    let reserved = project.accept_until("alice", "leaf", "M1");
+    assert_eq!(reserved.label(), Label::Accept);
+    assert_eq!(reserved.until(), Some("M1"));
+
+    // Assert: in the phase it names it counts, and nothing is left out.
+    let evaluation = project.evaluate();
+    assert_eq!(established(&evaluation), ["leaf", "root"]);
+    assert_eq!(evaluation.left_out, []);
+
+    // Act: the project moves to M2. Nothing is edited, nothing recorded.
+    project.phase("M2");
+
+    // Assert: the accept no longer counts, and it is listed with the
+    // reason, which names its `until` and the current phase.
+    let evaluation = project.evaluate();
+    assert_eq!(established(&evaluation), [] as [&str; 0]);
+    assert_eq!(
+        reasons(&evaluation, "leaf"),
+        [BlameReason::MissingAcceptance]
+    );
+    assert_eq!(
+        the_left_out(&evaluation),
+        serde_json::json!({
+            "id": reserved.id().to_string(),
+            "label": "accept",
+            "by": {"reviewer": "alice", "display_name": null, "frontend": "review"},
+            "target": "fiat:leaf",
+            "node": "leaf",
+            "rules": [],
+            "until": {"phase": "M1", "current": "M2", "listed": true},
+        })
+    );
+    assert_eq!(
+        inka_core::eval::left_out_entry(&evaluation.left_out[0]),
+        "accept by ? alice in inka review on leaf: left out by its own until:M1: the current \
+         phase `M2` is past it"
+    );
+    // The node is the reviewer's to judge again, and anyone else's.
+    assert_eq!(
+        queued(&project, "alice", "leaf"),
+        Some(QueueState::NotAccepted)
+    );
+    assert_eq!(
+        queued(&project, "bob", "leaf"),
+        Some(QueueState::NotAccepted)
+    );
+}
+
+#[test]
+fn a_resolved_counts_until_the_phase_of_its_own_until_has_passed_and_not_after() {
+    // Arrange: in M1, bob resolves the counterclaim `doubt` until M1.
+    let mut project = Project::new(&mirrored());
+    project.phase("M1");
+    let reserved = project.accept_until("bob", "doubt", "M1");
+    assert_eq!(reserved.label(), Label::Resolved);
+
+    // Assert: it counts. The counterclaim lists nothing, so it stands
+    // whatever is recorded; what is asked is whether the resolved counts.
+    let evaluation = project.evaluate();
+    assert_eq!(
+        reasons(&evaluation, "doubt"),
+        [BlameReason::DefeaterStanding]
+    );
+    assert_eq!(evaluation.left_out, []);
+
+    // Act
+    project.phase("M2");
+
+    // Assert: past M1 it does not, and it is listed.
+    let evaluation = project.evaluate();
+    assert_eq!(
+        reasons(&evaluation, "doubt"),
+        [
+            BlameReason::MissingAcceptance,
+            BlameReason::DefeaterStanding
+        ]
+    );
+    let left_out = the_left_out(&evaluation);
+    assert_eq!(left_out["label"], "resolved");
+    assert_eq!(left_out["node"], "doubt");
+    assert_eq!(
+        left_out["until"],
+        serde_json::json!({"phase": "M1", "current": "M2", "listed": true})
+    );
+}
+
+#[test]
+fn an_acceptance_whose_own_until_names_a_later_phase_still_counts() {
+    // Arrange & Act: accepted in M1 until M2, and the project moves to M2.
+    let mut project = Project::new(&plain());
+    project.phase("M1");
+    project.accept("alice", "root");
+    project.accept_until("alice", "leaf", "M2");
+    project.phase("M2");
+
+    // Assert: M2 is not past M2.
+    let evaluation = project.evaluate();
+    assert_eq!(established(&evaluation), ["leaf", "root"]);
+    assert_eq!(evaluation.left_out, []);
+}
+
+#[test]
+fn an_acceptance_past_its_own_until_is_still_its_reviewers_last_judgement() {
+    // Arrange: alice accepts `leaf` without a reservation, then again
+    // until M1; bob accepts it without one.
+    let mut project = Project::new(&plain());
+    project.phase("M1");
+    project.accept("alice", "root");
+    project.accept("alice", "leaf");
+    project.accept_until("alice", "leaf", "M1");
+
+    // Act
+    project.phase("M2");
+
+    // Assert: the earlier accept of alice does not count in place of the
+    // later one: going on takes a new record.
+    let evaluation = project.evaluate();
+    assert_eq!(established(&evaluation), [] as [&str; 0]);
+    assert_eq!(evaluation.left_out.len(), 1);
+
+    // Act: alice accepts again, which a further record must say why.
+    project.accept_again("alice", "leaf");
+
+    // Assert: the new record is the last, and counts; nothing is left out.
+    let evaluation = project.evaluate();
+    assert_eq!(established(&evaluation), ["leaf", "root"]);
+    assert_eq!(evaluation.left_out, []);
+}
+
+#[test]
+fn an_acceptance_of_another_reviewer_counts_beside_one_past_its_own_until() {
+    // Arrange
+    let mut project = Project::new(&plain());
+    project.phase("M1");
+    project.accept("alice", "root");
+    project.accept_until("alice", "leaf", "M1");
+    project.accept("bob", "leaf");
+
+    // Act
+    project.phase("M2");
+
+    // Assert: bob's counts, alice's is left out and said.
+    let evaluation = project.evaluate();
+    assert_eq!(established(&evaluation), ["leaf", "root"]);
+    assert_eq!(the_left_out(&evaluation)["by"]["reviewer"], "alice");
+    // The node is still offered to alice, whose own acceptance is not
+    // among those that count.
+    assert_eq!(
+        queued(&project, "alice", "leaf"),
+        Some(QueueState::AcceptedByOthers {
+            by: vec![unsigned("bob")]
+        })
+    );
+}
+
+#[test]
+fn an_until_is_refused_without_phases_for_an_unknown_phase_and_for_a_phase_already_passed() {
+    // Arrange: a project without a policy has no phases.
+    let mut project = Project::new(&plain());
+
+    // Act & Assert
+    let error = project
+        .try_accept_until("alice", "leaf", "M1")
+        .expect_err("refused without phases");
+    assert_eq!(
+        error.to_string(),
+        "`until: M1` names a phase, and the project has none: the phases are declared by \
+         `phases` and `current` in the policy"
+    );
+
+    // Arrange: the phases M1 and M2, the current one M2.
+    project.phase("M2");
+
+    // Act & Assert: a phase the project does not list.
+    let error = project
+        .try_accept_until("alice", "leaf", "M9")
+        .expect_err("refused for an unknown phase");
+    assert_eq!(
+        error.to_string(),
+        "unknown phase `M9` in `until`; the `phases` of the policy lists `M1`, `M2`"
+    );
+
+    // Act & Assert: a phase the project is past.
+    let error = project
+        .try_accept_until("alice", "leaf", "M1")
+        .expect_err("refused for a phase already passed");
+    assert_eq!(
+        error.to_string(),
+        "the current phase `M2` is past `until: M1`: the record would count for nothing"
+    );
+
+    // Assert: nothing was written, and the current phase is taken.
+    assert_eq!(
+        project
+            .records()
+            .iter()
+            .filter(|r| r.until().is_some())
+            .count(),
+        0
+    );
+    project.accept_until("alice", "leaf", "M2");
+}
+
+#[test]
+fn an_acceptance_whose_own_until_names_a_phase_the_project_does_not_list_is_left_out_and_said() {
+    // Arrange: an accept written by hand whose `until` names no phase of
+    // the project, as after a phase was renamed or removed.
+    let mut project = Project::new(&plain());
+    project.phase("M1");
+    project.accept("alice", "root");
+    let accept = project.accept("bob", "leaf");
+    project.append(NodeFields {
+        reviewer: "alice".to_owned(),
+        until: Some("M9".to_owned()),
+        ..fields_of(&accept)
+    });
+    // bob takes his acceptance back, so that only alice's is asked of.
+    project.append(NodeFields {
+        label: Label::Abstain,
+        ..fields_of(&accept)
+    });
+
+    // Act
+    let evaluation = project.evaluate();
+
+    // Assert: the phase cannot be placed, so the record is not shown to be
+    // within it: it is left out, as `fresh(p)` leaves out a record whose
+    // phase is not listed, and the evaluation goes on.
+    assert_eq!(established(&evaluation), [] as [&str; 0]);
+    assert_eq!(
+        the_left_out(&evaluation)["until"],
+        serde_json::json!({"phase": "M9", "current": "M1", "listed": false})
+    );
+    assert_eq!(
+        inka_core::eval::left_out_entry(&evaluation.left_out[0]),
+        "accept by ? alice in inka review on leaf: left out by its own until:M9: the `phases` \
+         of the policy does not list it, and the current phase is `M1`"
+    );
+}
+
+#[test]
+fn without_a_policy_an_acceptance_that_carries_an_until_is_left_out_and_said() {
+    // Arrange: a project without a policy has no phases, and records no
+    // `until`; this one was written by hand, or the policy was taken away.
+    let mut project = Project::new(&plain());
+    project.accept("alice", "root");
+    let accept = project.accept("bob", "leaf");
+    project.append(NodeFields {
+        reviewer: "alice".to_owned(),
+        until: Some("M1".to_owned()),
+        ..fields_of(&accept)
+    });
+
+    // Act
+    let evaluation = project.evaluate();
+
+    // Assert: bob's counts; alice's is left out, and listed though there
+    // is no policy to leave anything out.
+    assert_eq!(established(&evaluation), ["leaf", "root"]);
+    assert_eq!(
+        the_left_out(&evaluation)["until"],
+        serde_json::json!({"phase": "M1", "current": null, "listed": false})
+    );
+    assert_eq!(
+        inka_core::eval::left_out_entry(&evaluation.left_out[0]),
+        "accept by ? alice in inka review on leaf: left out by its own until:M1: the project \
+         has no phases"
+    );
+}
+
+#[test]
+fn a_hold_that_carries_an_until_stops_its_node_past_that_phase_as_any_hold_does() {
+    // Arrange: a hold written by hand with an `until`, which no front end
+    // writes: the reservation is read on an acceptance only.
+    let mut project = Project::new(&plain());
+    project.phase("M1");
+    project.accept_all("alice");
+    let hold = project.hold("bob", "leaf", "not shown");
+    let mut project_records = project.records();
+    assert_eq!(
+        project_records.pop().map(|record| record.id()),
+        Some(hold.id())
+    );
+    let reserved = project.append(NodeFields {
+        comment: Some("not shown, for now".to_owned()),
+        until: Some("M1".to_owned()),
+        reviewer: "carol".to_owned(),
+        ..fields_of(&hold)
+    });
+    project.release("bob", &hold);
+
+    // Act
+    project.phase("M2");
+
+    // Assert: carol's hold is in force, and nothing is left out.
+    let evaluation = project.evaluate();
+    assert_eq!(the_hold(&evaluation).id, reserved.id().to_string());
+    assert_eq!(on_hold(&evaluation), ["leaf"]);
+    assert_eq!(evaluation.left_out, []);
+}
+
+#[test]
+fn a_page_gives_the_reviewer_the_until_of_their_own_judgement_and_the_phases_one_may_name() {
+    // Arrange
+    let mut project = Project::new(&plain());
+    project.phase("M1");
+    project.accept_until("alice", "leaf", "M2");
+
+    // Act
+    let page = serde_json::to_value(inka_core::wire::page(
+        project.dir.path(),
+        Some("alice"),
+        inka_core::identity::Issuers::shipped(),
+    ))
+    .expect("a page serializes");
+
+    // Assert
+    let leaf = page["nodes"]
+        .as_array()
+        .expect("the page lists its nodes")
+        .iter()
+        .find(|node| node["id"] == "leaf")
+        .expect("`leaf` is on the page");
+    assert_eq!(
+        leaf["own"],
+        serde_json::json!({"label": "accept", "comment": "for this phase", "until": "M2"})
+    );
+    assert_eq!(page["deadlines"]["ahead"], serde_json::json!(["M1", "M2"]));
+
+    // Act: the project moves on.
+    project.phase("M2");
+    let page = serde_json::to_value(inka_core::wire::page(
+        project.dir.path(),
+        Some("alice"),
+        inka_core::identity::Issuers::shipped(),
+    ))
+    .expect("a page serializes");
+
+    // Assert: a phase the project is past is not one a record may name.
+    assert_eq!(page["deadlines"]["ahead"], serde_json::json!(["M2"]));
 }

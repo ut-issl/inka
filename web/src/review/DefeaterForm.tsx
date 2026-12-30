@@ -20,7 +20,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { Markdown } from '../components/Markdown'
 import type { Deadlines } from '../generated/Deadlines'
 import type { Preview } from '../generated/Preview'
-import { neutralize } from '../text/neutralize'
+import { shownText } from '../text/shown'
 
 interface Props {
   /** The operation, as its button says it. */
@@ -111,14 +111,14 @@ export function DefeaterForm({
   return (
     <div className="decision defeater-form" role="group" aria-label={name}>
       <p className="decision__hint">
-        {name} on {neutralize(on)}: a new <code>fiat</code> block, written directly after it and listed in its{' '}
+        {name} on {shownText(on)}: a new <code>fiat</code> block, written directly after it and listed in its{' '}
         <code>defeaters:</code>, with your hold on it.
       </p>
       <label className="decision__label" htmlFor={idId}>
         Id of the defeater
       </label>
       <input id={idId} type="text" value={id} onChange={(event) => setId(event.target.value)} />
-      {note ? <p className="decision__hint">{neutralize(note)}</p> : null}
+      {note ? <p className="decision__hint">{shownText(note)}</p> : null}
       <label className="decision__label" htmlFor={textId}>
         Text
       </label>
@@ -144,25 +144,25 @@ export function DefeaterForm({
           <>
             {read.messages.map((message) => (
               <p key={message} className="decision__hint">
-                {neutralize(message)}
+                {shownText(message)}
               </p>
             ))}
             <Markdown text={text} />
           </>
         ) : (
-          <p className="decision__hint">{neutralize(read.message)}</p>
+          <p className="decision__hint">{shownText(read.message)}</p>
         )}
       </section>
       {deadlines.passed.length > 0 ? (
         <p className="decision__hint">
-          {neutralize(
+          {shownText(
             `not offered, since the project is past them: ${deadlines.passed.map((phase) => `\`${phase}\``).join(', ')}`,
           )}
         </p>
       ) : null}
       {deadlines.unnamable.length > 0 ? (
         <p className="decision__hint">
-          {neutralize(
+          {shownText(
             `not offered, since an \`until:\` cannot be written with the name: ${deadlines.unnamable
               .map((phase) => `\`${phase}\``)
               .join(', ')}`,
@@ -178,7 +178,7 @@ export function DefeaterForm({
             <option value="">none</option>
             {deadlines.offered.map((phase) => (
               <option key={phase} value={phase}>
-                {neutralize(phase)}
+                {shownText(phase)}
               </option>
             ))}
           </select>
@@ -186,7 +186,7 @@ export function DefeaterForm({
       ) : null}
       {blocked ? (
         <p className="decision__hint decision__hint--lines" role="status">
-          {neutralize(blocked)}
+          {shownText(blocked)}
         </p>
       ) : null}
       {/* On a narrow screen, the row of the step that stays at the bottom edge. */}

@@ -49,8 +49,9 @@ are the parts of #406 still to come.
    no-subtree-expansion rule holds in any UI. **Delivered:** the review session
    in the browser (#340), with the review walk, holds and
    defeaters (#406: #429, #430, #431, #452); the diff, from the local view stored beside each
-   record (#406: #413, #425, #429). Reviewer-side `until:` is not delivered
-   (#35).
+   record (#406: #413, #425, #429); the reviewer-side `until`, which a
+   reviewer puts on their own accept, resolved or dismiss in `inka review` and
+   in the Web UI, and past which that record no longer counts (#35).
 3. **What-if evaluation.** `--forecast <phase>`, `--margin`,
    `--without-reviewer`, `--as-of`, `--diff-acceptances` — all thin wrappers
    that re-run the pure eval with substituted inputs. Not delivered (#36).

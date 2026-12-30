@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::ast::{Block, Description, Item};
-use crate::evidence::{EvidenceError, EvidenceSet, load_files};
+use crate::evidence::{EvidenceError, EvidenceSet, load_files_noting};
 use crate::format::format_source;
 use crate::interpolate::RenderedDescription;
 use crate::items::{self, Image};
@@ -56,8 +56,10 @@ pub struct Project {
     /// manifest imports none. Loaded here so that a missing or malformed
     /// evidence file is an input error for every command, not only `eval`.
     pub evidence: EvidenceSet,
-    /// What the argument files were warned about as they were read: a
-    /// spelling that still loads but is on its way out. They are about the
+    /// What the argument files, the policy and the imported evidence were
+    /// warned about as they were read: a spelling that still loads but is
+    /// on its way out, and a character no surface draws as written
+    /// ([`crate::stand_in`]). They are about the
     /// text, not about what the project evaluates to, so they are not among
     /// the warnings of [`LoadOutcome`], which every command prints:
     /// [`crate::graph::check`] reports them.
@@ -318,8 +320,11 @@ pub fn version_mismatch(project_dir: &Path, reader: &dyn ReadText) -> Option<Loa
 fn load(project_dir: &Path, reader: &dyn ReadText) -> Result<Project, LoadError> {
     let mut manifest = load_manifest(project_dir, reader)?;
     let values = load_values(project_dir, &manifest.values.files, reader)?;
+    let mut source_warnings = Vec::new();
     let evidence = match &manifest.evidence {
-        Some(section) => load_files(project_dir, &section.files, reader)?,
+        Some(section) => {
+            load_files_noting(project_dir, &section.files, reader, &mut source_warnings)?
+        }
         None => EvidenceSet::default(),
     };
 
@@ -327,13 +332,13 @@ fn load(project_dir: &Path, reader: &dyn ReadText) -> Result<Project, LoadError>
     let mut blocks = Vec::new();
     let mut parsed_items = Vec::new();
     let mut errors = Vec::new();
-    let mut source_warnings = Vec::new();
     // The policy first: its phases are the project's, which the argument's
     // `until:` names.
     let policy = match &manifest.policy {
         Some(section) => {
             let (path, text) = read_policy(project_dir, section, reader)?;
             let file_id = source_map.add_file(path, text.clone());
+            source_warnings.extend(crate::stand_in::warnings(file_id, &text));
             let parse = crate::policy::parse(file_id, &text);
             errors.extend(parse.errors);
             match crate::policy::phases(&parse.policy) {
@@ -662,7 +667,7 @@ fn lex_and_parse(source_map: &mut SourceMap, path: PathBuf, text: String) -> Par
         .file(file_id)
         .expect("file was just added to the map")
         .text;
-    match Lexer::new(file_id, text).lex() {
+    let mut parsed = match Lexer::new(file_id, text).lex() {
         Ok(tokens) => parse(file_id, &tokens),
         Err(lex_error) => Parse {
             blocks: Vec::new(),
@@ -671,7 +676,13 @@ fn lex_and_parse(source_map: &mut SourceMap, path: PathBuf, text: String) -> Par
             errors: vec![lex_error],
             warnings: Vec::new(),
         },
-    }
+    };
+    // The characters no surface draws as written are warned of where they
+    // are written, whatever they are part of.
+    parsed
+        .warnings
+        .extend(crate::stand_in::warnings(file_id, text));
+    parsed
 }
 
 fn read_file(path: &Path, reader: &dyn ReadText) -> Result<String, LoadError> {

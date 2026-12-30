@@ -4,7 +4,9 @@
 //! The flags are the labels a record can carry: `--accept`, `--resolved`,
 //! `--hold`, `--abstain` and `--dismiss` on a node, `--abstain --on <hold>`
 //! and `--release <hold>` on a hold, and `--reattach <hold> --to <node>`,
-//! which writes a hold and a release together.
+//! which writes a hold and a release together. `--until <phase>` goes with
+//! `--accept`, `--resolved` and `--dismiss`: the reservation of the
+//! reviewer, past which the record no longer counts.
 //!
 //! Every decision is applied by [`core_review::apply`], the function `inka
 //! serve` applies a page's request by: what is recorded, what is refused and
@@ -22,20 +24,24 @@ use inka_core::review::{self as core_review, Operation, Reviewer};
 use inka_core::storage::WorkingTree;
 use inka_core::wire::{NodeData, Snapshot, Status};
 
-use super::{Screen, Session, sanitize};
+use super::{Screen, Session};
 
 /// A decision the non-interactive form records, as its flags give it.
 #[derive(Debug)]
 pub enum Decision {
     /// `<node> --accept`: the node, which is on the pro side, is accepted.
+    /// With `--until <phase>`, until the project is past that phase.
     Accept {
         target: String,
         comment: Option<String>,
+        until: Option<String>,
     },
     /// `<node> --resolved`: the node, which is on the con side, is resolved.
+    /// With `--until <phase>`, until the project is past that phase.
     Resolved {
         target: String,
         comment: Option<String>,
+        until: Option<String>,
     },
     /// `<node> --hold`: a hold is placed on the node. It must say why, and
     /// the rules refuse it when it does not.
@@ -50,10 +56,12 @@ pub enum Decision {
     },
     /// `<node> --dismiss`: the node, a bind of the con side whose evidence
     /// is not imported, is set aside. It must say why, and the rules refuse
-    /// it when it does not, or when the node is not such a bind.
+    /// it when it does not, or when the node is not such a bind. With
+    /// `--until <phase>`, until the project is past that phase.
     Dismiss {
         target: String,
         comment: Option<String>,
+        until: Option<String>,
     },
     /// `--abstain --on <hold>`: no judgement on whether the hold should be
     /// released.
@@ -125,6 +133,7 @@ pub(super) fn run(
         context.approver,
         released.as_deref(),
         &released_on,
+        session.screen,
     ));
     Ok(lines)
 }
@@ -139,18 +148,28 @@ fn operation_of(
 ) -> Result<Operation, String> {
     let hold = |named: &str| hold_named(context, named);
     Ok(match decision {
-        Decision::Accept { target, comment } => {
+        Decision::Accept {
+            target,
+            comment,
+            until,
+        } => {
             on_the_side(argument, target, Side::Pro)?;
             Operation::Accept {
                 target: target.clone(),
                 comment: comment.clone(),
+                until: until.clone(),
             }
         }
-        Decision::Resolved { target, comment } => {
+        Decision::Resolved {
+            target,
+            comment,
+            until,
+        } => {
             on_the_side(argument, target, Side::Con)?;
             Operation::Accept {
                 target: target.clone(),
                 comment: comment.clone(),
+                until: until.clone(),
             }
         }
         Decision::Hold { target, comment } => Operation::Hold {
@@ -161,9 +180,14 @@ fn operation_of(
             target: target.clone(),
             comment: comment.clone(),
         },
-        Decision::Dismiss { target, comment } => Operation::Dismiss {
+        Decision::Dismiss {
+            target,
+            comment,
+            until,
+        } => Operation::Dismiss {
             target: target.clone(),
             comment: comment.clone(),
+            until: until.clone(),
         },
         Decision::AbstainOn {
             hold: named,
@@ -255,6 +279,8 @@ pub(super) enum HoldName<'a> {
 /// How `named` names a hold, or that it names none: it is neither an
 /// identifier nor the start of one.
 pub(super) fn hold_name(named: &str) -> Result<HoldName<'_>, String> {
+    // The message is an error, written to standard error: no styling.
+    let screen = Screen::UNSTYLED;
     if let Ok(id) = named.parse::<RecordId>() {
         return Ok(HoldName::Full(id));
     }
@@ -269,7 +295,7 @@ pub(super) fn hold_name(named: &str) -> Result<HoldName<'_>, String> {
     Err(format!(
         "`{}` does not name a hold: a hold is named by the identifier of its record, \
          `sha256:` and 64 hex digits, or by the first {SHORTEST_PREFIX} or more of the digits",
-        sanitize(named)
+        screen.shown(named)
     ))
 }
 
@@ -294,6 +320,8 @@ pub(super) struct Named {
 /// there is not one: none does, or several do, which are then listed so
 /// that one can be named by more digits.
 pub(super) fn one_of(digits: &str, holds: &[Named]) -> Result<RecordId, String> {
+    // The message is an error, written to standard error: no styling.
+    let screen = Screen::UNSTYLED;
     let prefix = format!("sha256:{digits}");
     let matching: Vec<&Named> = holds
         .iter()
@@ -312,8 +340,8 @@ pub(super) fn one_of(digits: &str, holds: &[Named]) -> Result<RecordId, String> 
                 .map(|hold| format!(
                     "{} (by {} on {})",
                     hold.id,
-                    sanitize(&hold.by.to_string()),
-                    sanitize(&hold.target)
+                    screen.shown(&hold.by.to_string()),
+                    screen.shown(&hold.target)
                 ))
                 .collect::<Vec<_>>()
                 .join(", ")
@@ -372,6 +400,7 @@ fn remaining_holds(
     approver: &str,
     released: Option<&str>,
     released_on: &[String],
+    screen: Screen,
 ) -> Vec<String> {
     let Some(released) = released else {
         return Vec::new();
@@ -390,9 +419,9 @@ fn remaining_holds(
     ) else {
         return Vec::new();
     };
-    let mut lines = stays_in_force(&page.snapshot, released);
-    lines.extend(remaining_on(&page.snapshot.nodes, released_on));
-    lines.extend(covering_on(&page.snapshot, released));
+    let mut lines = stays_in_force(&page.snapshot, released, screen);
+    lines.extend(remaining_on(&page.snapshot.nodes, released_on, screen));
+    lines.extend(covering_on(&page.snapshot, released, screen));
     lines
 }
 
@@ -400,7 +429,7 @@ fn remaining_holds(
 /// that refer to it do not end it: that it stays in force, and which
 /// `release` rules of the policy they do not meet. Nothing when the hold
 /// is ended.
-pub(super) fn stays_in_force(page: &Snapshot, released: &str) -> Vec<String> {
+pub(super) fn stays_in_force(page: &Snapshot, released: &str, screen: Screen) -> Vec<String> {
     let on_nodes = page
         .nodes
         .iter()
@@ -422,7 +451,7 @@ pub(super) fn stays_in_force(page: &Snapshot, released: &str) -> Vec<String> {
     } else {
         format!("hold {released} stays in force: {}", why.join("; "))
     };
-    vec![sanitize(&line)]
+    vec![screen.shown(&line)]
 }
 
 /// What is said after the hold `released` is released about each hold that
@@ -433,7 +462,7 @@ pub(super) fn stays_in_force(page: &Snapshot, released: &str) -> Vec<String> {
 /// The holds are those in force on a node of the page, and those that fail
 /// the overall result: a covering hold whose nodes and their listers are
 /// all gone stands on no node, and remains all the same. Each is said once.
-pub(super) fn covering_on(page: &Snapshot, released: &str) -> Vec<String> {
+pub(super) fn covering_on(page: &Snapshot, released: &str, screen: Screen) -> Vec<String> {
     let covering = format!("covers {released} on ");
     let on_nodes = page
         .nodes
@@ -457,9 +486,9 @@ pub(super) fn covering_on(page: &Snapshot, released: &str) -> Vec<String> {
         lines.push(format!(
             "hold {id} by {} remains on {}: it was placed to cover the released hold on {}, and \
              is released on its own",
-            sanitize(&by.to_string()),
-            sanitize(target),
-            sanitize(listers)
+            screen.shown(&by.to_string()),
+            screen.shown(target),
+            screen.shown(listers)
         ));
     }
     lines
@@ -468,7 +497,11 @@ pub(super) fn covering_on(page: &Snapshot, released: &str) -> Vec<String> {
 /// As [`remaining_holds`], of the nodes of a page that was read already:
 /// the reading a session goes on with, so that what is said here is what
 /// its next prompt shows.
-pub(super) fn remaining_on(nodes: &[NodeData], released_on: &[String]) -> Vec<String> {
+pub(super) fn remaining_on(
+    nodes: &[NodeData],
+    released_on: &[String],
+    screen: Screen,
+) -> Vec<String> {
     nodes
         .iter()
         .filter(|node| released_on.contains(&node.id))
@@ -486,8 +519,8 @@ pub(super) fn remaining_on(nodes: &[NodeData], released_on: &[String]) -> Vec<St
                 .count();
             match holding {
                 0 => format!("no hold remains on {target}: it can be removed"),
-                1 => format!("1 hold remains on {target}: by {}", sanitize(&by)),
-                count => format!("{count} holds remain on {target}: by {}", sanitize(&by)),
+                1 => format!("1 hold remains on {target}: by {}", screen.shown(&by)),
+                count => format!("{count} holds remain on {target}: by {}", screen.shown(&by)),
             }
         })
         .collect()
@@ -495,7 +528,8 @@ pub(super) fn remaining_on(nodes: &[NodeData], released_on: &[String]) -> Vec<St
 
 /// The confirmation of one record: the label and what it is on.
 /// A record about a hold — a release, an abstain on a hold — names the hold,
-/// and in brackets what the hold was placed on.
+/// and in brackets what the hold was placed on. A record that carries its
+/// reviewer's `until` says the phase after what it is on.
 pub(super) fn record_line(record: &Record, screen: Screen) -> String {
     let style = screen.styled(match record.label() {
         Label::Accept | Label::Resolved | Label::Release | Label::Dismiss => {
@@ -506,9 +540,12 @@ pub(super) fn record_line(record: &Record, screen: Screen) -> String {
     });
     let recorded = style.apply_to(format!("recorded {}", record.label().name()));
     let target = screen.target(record.target().kind(), record.target().id());
+    let until = record.until().map_or_else(String::new, |until| {
+        format!(" until {}", screen.shown(until))
+    });
     match record.re() {
-        Some(hold) => format!("{recorded} of {hold} (on {target})"),
-        None => format!("{recorded} of {target}"),
+        Some(hold) => format!("{recorded} of {hold} (on {target}){until}"),
+        None => format!("{recorded} of {target}{until}"),
     }
 }
 
