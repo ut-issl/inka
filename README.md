@@ -67,7 +67,9 @@ inka export tests/fixtures/aocs > aocs.elements.json
 Each node carries its id, discharge mode, namespace, interpolated description, tags, whether it is
 an objective root, evidence target, deadline and attached comments. Each edge is one entry of a
 `supporters:` or `defeaters:` list, from the block that lists it to the block it names, and carries that
-entry's comment; an edge to a defeater has `"kind": "defeater"`. The output is deterministic, so
+entry's comment; an edge to a defeater has `"kind": "defeater"`. The terms, figures and tables of the
+argument follow as elements with `item`, and each reference to one as an edge with `"kind": "reference"`;
+`inka items` lists them with the nodes that refer to each. The output is deterministic, so
 it diffs cleanly between runs. An argument that does not load, or whose graph has errors, exports nothing;
 what only `check` looks at, such as a defeater not registered, does not stop it.
 

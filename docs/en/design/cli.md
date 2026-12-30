@@ -522,6 +522,27 @@ has the `frontend` value `review`.
     the stored view holds the text of what was listed and not its id. An entry whose text or comment was
     edited is one entry gone and one new.
   - `interface hash:` — for a bind, the hash that was there and the one that is there now.
+  - `items:` — the terms, figures and tables the target reaches. An item that changed is named by its kind
+    and its display name, with each thing of it that changed under it: `body:` and `comment:` line by line
+    as the description is, and `image: was sha256:…, is now sha256:…` for a figure whose file changed. The
+    stored view holds no id of an item, so an item is found again by what stayed: one of the same kind and
+    display name; and, among the items that pairing leaves, the one of the same kind at the same place of the
+    table, which is then shown as `` term "power bus", named "bus" before: ``. An item with neither is one gone
+    under `-` and one new under `+`, each by its kind and display name. When no item changed and the
+    description refers to them at other places, one line says `the references to them changed`.
+- The local view of a target ends with the items it reaches, under `items:` — the terms, figures and tables
+  its description refers to and those their bodies refer to, each once, in the order the view hash numbers
+  them (`spec.md`, Hashing). Each is in a frame that carries its kind, its id and its display name in the top
+  edge, under the comment on it, with its body in full: it is contract content, as the description and the
+  contract body of a test are, and a line wider than the terminal is wrapped, never cut. A target that
+  refers to no item has no `items:`.
+  - A terminal shows no image. The foot of a figure's frame gives the file from the project root with its
+    media type, the digest of its bytes that an acceptance binds to, and the line
+    `the image is not shown in a terminal: open the file to see what you judge`. The walk does not keep an
+    acceptance back until the image is seen, as the Web UI does (`web-ui.md`, Contract text): it cannot
+    tell.
+  - The list (`--list`) names the targets and shows the content of none, and a decision given on the
+    command line prints no local view: neither shows an item.
 - A decision is recorded only on the local view that was on screen, and on the side the target was shown on:
   the view hash does not cover the side, and the side decides whether an acceptance is an accept or a resolved.
   When the project has changed since — by an edit, or by a record someone else wrote — nothing is recorded,
@@ -1683,6 +1704,53 @@ and order).
   and namespace narrow the walk; the order applies.
 - These flags go with a list or a walk, as `--tag` does. With the flag of a decision, or with `--sign-holds`,
   they are a usage error.
+
+## The items: `inka items`
+
+`inka items [--path <dir>] [--kind <kind>]... [--tag <tag>]... [--json]` lists the terms, figures and tables
+of the argument, each with the nodes that refer to it. It reads the project and records nothing.
+
+- Every item is listed, in id order: its kind, its id, its tags and its display name on one line, as in
+  `term rw #aocs  "reaction wheel"`. Under it:
+  - `file: figures/layout.svg (image/svg+xml)` on a figure: its file from the project root and its media
+    type;
+  - `referred to by: wheels, …` — the nodes whose description refers to the item, in id order;
+  - `reached through other items by: …` — the nodes that reach it only through the body of another item:
+    their acceptances are stale when the item changes, as those of the first are;
+  - `referred to in the items: …` — the items whose body refers to it;
+  - `referred to by no node` on an item no node refers to or reaches. That nothing refers to an item is a
+    warning of `inka check`; the listing names the item all the same.
+- `--kind term`, `--kind figure` and `--kind table` narrow the listing to the items of that kind; given
+  several times, to those of any of them. Another value is a usage error.
+- `--tag <tag>` narrows it to the items that carry the tag, written with or without `#`; several are needed
+  together, as for `inka review --tag` (Narrowing by tag). The nodes named under an item are not narrowed.
+- `--path` is the project directory, the current one when left out.
+- A project that does not load is reported on standard error as every command that loads one reports it,
+  nothing is listed, and the exit code is 1.
+- `--json` writes the same listing as one document, `{"items": [...]}`, in the same order. Each entry has:
+  `kind` (`term`, `figure` or `table`); `id`; `name`, the display name; `tags`, without `#`, as written;
+  `body`, with its values and references put in; `comment`, the comment on the item, or `null`; `figure`,
+  `null` on a term and a table, and on a figure an object with `file`, `media_type` and `digest`
+  (`"sha256:<hex>"`, of the bytes of the file); `references`, the ids of the items its body refers to, each
+  once, in the order it first names them; `referred_by` and `reached_by`, the ids of the nodes of the two
+  lines above, in id order; `referred_by_items`, the ids of the items whose body refers to it, in id order.
+  The last three are not narrowed with the listing: an item `--kind` or `--tag` leaves out is still named
+  where it refers to one that is listed. An argument without items gives `{"items": []}`.
+
+## The items in `inka export`
+
+`inka export` writes the argument as cytoscape `elements`. The items come after the nodes and their edges,
+so an argument without items exports as before.
+
+- An item is an element whose `data` has `id`, `item` (`term`, `figure` or `table`), `name`, `body`, `tags`,
+  `comment` when there is one, and on a figure `figure` with `file`, `media_type` and `digest`. It has no
+  `mode`: an item is no node of the argument, and a consumer that draws the graph leaves out the elements
+  with `item`.
+- A reference is an edge element with `"kind": "reference"`, from the node or the item whose text holds
+  `{@id}` to the item it names, with the id `source@>target`. There is one for each pair, however often the
+  text names the item.
+- The items come in id order. The references follow: those of the nodes in node order, then those of the
+  items in id order, each source's in the order its text first names them.
 
 ## Not invariant
 

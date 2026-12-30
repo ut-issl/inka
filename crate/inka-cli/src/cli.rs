@@ -236,6 +236,25 @@ pub enum Command {
         #[command(subcommand)]
         command: PolicyCommand,
     },
+    /// List the terms, figures and tables of the argument, each with the
+    /// nodes that refer to it.
+    Items {
+        /// Project directory holding `inka.toml`; defaults to the current
+        /// directory.
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        /// List only the items of this kind: `term`, `figure` or `table`.
+        /// Given several times, the items of any of them.
+        #[arg(long = "kind", value_name = "KIND", value_parser = item_kind)]
+        kinds: Vec<inka_core::view::ItemKind>,
+        /// List only the items that carry this tag; several are needed
+        /// together.
+        #[arg(long = "tag", value_name = "TAG", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        tags: Vec<String>,
+        /// Write the listing as JSON instead of the lines for a person.
+        #[arg(long)]
+        json: bool,
+    },
     /// Write the argument to standard output as cytoscape `elements` JSON.
     Export {
         /// Project directory holding `inka.toml`; defaults to the current
@@ -455,6 +474,15 @@ fn fingerprint(given: &str) -> Result<String, String> {
                 .to_owned(),
         ),
     }
+}
+
+/// A kind of item as `--kind` takes it.
+fn item_kind(given: &str) -> Result<inka_core::view::ItemKind, String> {
+    use inka_core::view::ItemKind;
+    [ItemKind::Term, ItemKind::Figure, ItemKind::Table]
+        .into_iter()
+        .find(|kind| kind.name() == given)
+        .ok_or_else(|| "expected `term`, `figure` or `table`".to_owned())
 }
 
 #[cfg(test)]

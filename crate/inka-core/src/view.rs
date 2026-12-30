@@ -378,8 +378,19 @@ impl ArgumentView {
     /// ([`ViewNode::references`]) or of an item ([`ViewItem::references`]).
     #[must_use]
     pub fn reached<'a>(&'a self, references: &'a [String]) -> Vec<&'a ViewItem> {
+        if references.is_empty() {
+            return Vec::new();
+        }
+        // The items by id, made once for the walk: it asks for an item at
+        // every reference it follows. The first item of an id is the one
+        // [`ArgumentView::item`] answers.
+        let by_id: std::collections::HashMap<&str, &ViewItem> = (self.items.iter().rev())
+            .map(|item| (item.id.as_str(), item))
+            .collect();
         crate::items::walk(references, |id| {
-            self.item(id).map(|item| (item, item.references.as_slice()))
+            by_id
+                .get(id)
+                .map(|item| (*item, item.references.as_slice()))
         })
     }
 
