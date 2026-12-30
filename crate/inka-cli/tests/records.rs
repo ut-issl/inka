@@ -1268,6 +1268,25 @@ fn as_may_repeat_the_name_of_the_certificate_and_names_no_one_else() {
 }
 
 #[test]
+fn another_name_given_with_an_escape_is_refused_with_the_escape_as_a_code_point() {
+    let dir = project();
+    let config = valid_device("iwata");
+
+    review_on(dir.path(), config.path(), Some("sa\u{1b}[2Jto"))
+        .arg("twin")
+        .arg("--accept")
+        .assert()
+        .failure()
+        .code(1)
+        .stdout("")
+        .stderr(
+            "error: the certificate on this device is for `iwata`; `--as sa<U+001B>[2Jto` cannot \
+             record under another name\n",
+        );
+    assert!(!dir.path().join("records").exists());
+}
+
+#[test]
 fn the_queue_of_another_name_than_the_certificate_is_listed() {
     let dir = project();
     let config = valid_device("iwata");

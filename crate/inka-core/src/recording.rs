@@ -15,6 +15,10 @@
 //!   leave out stops nothing. A hold and an abstain can always be recorded.
 //! - An acceptance is an accept on a node of the pro side and a resolved on
 //!   one of the con side; the label is not the reviewer's to choose.
+//! - An acceptance or a dismissal may carry an `until`, the reservation of
+//!   its reviewer: a phase of the project, the current one or a later one.
+//!   It is refused in a project without phases, and when it names a phase
+//!   the project does not list or is already past.
 //! - Releases end the hold they name, and nothing else ends one. With no
 //!   policy, or no `release` rule on the hold, any one release ends it;
 //!   otherwise the releases must meet every `release` rule on it, and one
@@ -67,10 +71,13 @@ use crate::view::{ArgumentView, Mode, ViewNode};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Operation {
     /// Agrees to the local view of the node named `target`: an accept on the
-    /// pro side, a resolved on the con side.
+    /// pro side, a resolved on the con side. `until` is the reviewer's
+    /// reservation, when they make one: the phase past which the record no
+    /// longer counts.
     Accept {
         target: String,
         comment: Option<String>,
+        until: Option<String>,
     },
     /// Refuses that agreement, and says why. When the text of the node
     /// stands in other places — nodes of the same kind and view hash under
@@ -87,10 +94,12 @@ pub enum Operation {
     /// Sets aside the counterclaim named `target`, a bind of the con side
     /// whose evidence is not imported, because the evidence cannot be
     /// gathered; says why. It counts as its resolved does, on the text the
-    /// bind has while its evidence is not there.
+    /// bind has while its evidence is not there, and takes an `until` as an
+    /// acceptance does.
     Dismiss {
         target: String,
         comment: Option<String>,
+        until: Option<String>,
     },
     /// States no judgement on whether `hold` should be released.
     AbstainOnHold {
@@ -438,6 +447,7 @@ pub(crate) fn raise<S: Storage>(
     let state = State {
         reviewer,
         view: &after.view,
+        phases: &after.manifest.phases,
         evidence: &after.evidence,
         ruling: HoldRuling::of(&after, &loaded).map_err(decide_error)?,
         existing: loaded.into_nodes(),
@@ -598,6 +608,7 @@ pub fn unregistrable<S: Storage>(
     let state = State {
         reviewer,
         view: &argument.view,
+        phases: &argument.manifest.phases,
         evidence: &argument.evidence,
         // The records on nodes, in the version the project's format reads.
         existing: loaded.into_nodes(),
@@ -900,6 +911,24 @@ pub enum Refusal {
         .label.name()
     )]
     AlreadyRecorded { id: RecordId, label: Label },
+    /// A record was to carry an `until` in a project without phases.
+    #[error(
+        "`until: {until}` names a phase, and the project has none: the phases are declared \
+         by `phases` and `current` in the policy"
+    )]
+    UntilWithoutPhases { until: String },
+    /// A record was to carry an `until` that names no phase of the project.
+    #[error(
+        "unknown phase `{until}` in `until`; the `phases` of the policy lists {}",
+        crate::deadline::listing(.phases)
+    )]
+    UntilUnknownPhase { until: String, phases: Vec<String> },
+    /// A record was to carry an `until` the project is already past.
+    #[error(
+        "the current phase `{current}` is past `until: {until}`: the record would count \
+         for nothing"
+    )]
+    UntilPassed { until: String, current: String },
     /// A node was shown, by its hash, and the side it was shown on is not
     /// stated: what was shown is both.
     #[error(
@@ -993,6 +1022,8 @@ struct Said {
     re: Option<RecordId>,
     ancestors: Vec<[String; 2]>,
     tags: Vec<String>,
+    /// The reviewer's reservation on an acceptance or a dismissal.
+    until: Option<String>,
 }
 
 /// The records of the store and the current argument, as the rules read
@@ -1001,6 +1032,9 @@ struct State<'a, S> {
     reviewer: &'a Reviewer<'a, S>,
     view: &'a ArgumentView,
     evidence: &'a EvidenceSet,
+    /// The phases of the project, which the `until` of a record names one
+    /// of.
+    phases: &'a PhasesSection,
     existing: Vec<Record>,
     /// Which holds are ended, and which nodes a hold stops, under the
     /// policy of the project.
@@ -1141,7 +1175,7 @@ impl<S> State<'_, S> {
                 reviewer: self.reviewer.approver.to_owned(),
                 timestamp: self.timestamp.clone(),
                 phase: phase_of(self.reviewer),
-                until: None,
+                until: said.until,
                 policy_hash: self
                     .reviewer
                     .policy_canonical
@@ -1346,6 +1380,7 @@ impl<S> State<'_, S> {
                 &gap.node,
                 Some(Label::Hold),
                 Some(covers(&gap)),
+                None,
                 Expected::default(),
                 &of_text,
             )?;
@@ -1386,6 +1421,7 @@ impl<S> State<'_, S> {
             re: None,
             ancestors: ancestors_of(self.view, &[&[node.id.as_str()], &of_text[..]].concat()),
             tags: node.tags.clone(),
+            until: None,
         })?;
         self.says_why(&record)?;
         Ok(record)
@@ -1500,7 +1536,51 @@ impl<S> State<'_, S> {
         comment: Option<String>,
         expected: Expected,
     ) -> Result<(Record, crate::hash::StoredView), DecideError> {
-        self.judgement_reaching(target, label, comment, expected, &[])
+        self.judgement_reaching(target, label, comment, None, expected, &[])
+    }
+
+    /// [`State::judgement`] of an acceptance or a dismissal, which carries
+    /// the reservation `until` of its reviewer when they make one.
+    fn judgement_until(
+        &self,
+        target: &str,
+        label: Option<Label>,
+        comment: Option<String>,
+        until: Option<String>,
+        expected: Expected,
+    ) -> Result<(Record, crate::hash::StoredView), DecideError> {
+        self.judgement_reaching(target, label, comment, until, expected, &[])
+    }
+
+    /// Holds the reservation `until` of a record to the phases of the
+    /// project: it names one of them, the current one or a later one. A
+    /// project without phases has nothing it could be compared with, and a
+    /// phase the project is past would leave the record out from the start.
+    fn reservable(&self, until: &str) -> Result<(), Refusal> {
+        let phases = self.phases;
+        let until = until.to_owned();
+        if phases.is_empty() {
+            return Err(Refusal::UntilWithoutPhases { until });
+        }
+        let index = phases.phase_index();
+        let Some(&named) = index.get(until.as_str()) else {
+            return Err(Refusal::UntilUnknownPhase {
+                until,
+                phases: phases.order.clone(),
+            });
+        };
+        // A current phase the order does not list is an error of the
+        // policy, which the evaluation reports.
+        if index
+            .get(phases.current.as_str())
+            .is_some_and(|&current| current > named)
+        {
+            return Err(Refusal::UntilPassed {
+                until,
+                current: phases.current.clone(),
+            });
+        }
+        Ok(())
     }
 
     /// [`State::judgement`], whose record also records the ancestry of each
@@ -1511,6 +1591,7 @@ impl<S> State<'_, S> {
         target: &str,
         label: Option<Label>,
         comment: Option<String>,
+        until: Option<String>,
         expected: Expected,
         also: &[&str],
     ) -> Result<(Record, crate::hash::StoredView), DecideError> {
@@ -1563,6 +1644,9 @@ impl<S> State<'_, S> {
             return Err(Refusal::CommentRequired { label }.into());
         }
         self.fits_the_evidence(node, side, label)?;
+        if let Some(until) = &until {
+            self.reservable(until)?;
+        }
         // The record first, so that one that is already in the store is
         // told so whatever has been recorded since.
         let record = self.candidate(Said {
@@ -1574,6 +1658,7 @@ impl<S> State<'_, S> {
             re: None,
             ancestors: ancestors_of(self.view, &[&[node.id.as_str()], also].concat()),
             tags: node.tags.clone(),
+            until,
         })?;
         if matches!(label, Label::Accept | Label::Resolved) {
             // A hold the `hold` rules of the node leave out stops nothing.
@@ -1630,6 +1715,7 @@ impl<S> State<'_, S> {
             re: None,
             ancestors: hold.ancestors().to_vec(),
             tags: hold.tags().to_vec(),
+            until: None,
         })
     }
 
@@ -1653,6 +1739,7 @@ impl<S> State<'_, S> {
             re: Some(hold.id()),
             ancestors: hold.ancestors().to_vec(),
             tags: hold.tags().to_vec(),
+            until: None,
         })
     }
 }
@@ -1675,6 +1762,10 @@ impl<S> State<'_, S> {
 /// nothing is recorded. The two records of a reattachment are written
 /// together or not at all.
 ///
+/// No phases are read here, as no policy is: an operation whose record
+/// carries an `until` is refused as in a project without phases, and
+/// [`apply_to`] takes it.
+///
 /// # Errors
 ///
 /// Returns [`DecideError::Refused`] with the rule that refuses the
@@ -1694,7 +1785,15 @@ pub fn apply<S: Storage>(
         HoldRuling::new(view, evidence, &PhasesSection::default(), None, records)
             .map_err(decide_error)
     };
-    apply_ruled(reviewer, view, ruled, expected.into(), operation, timestamp)
+    apply_ruled(
+        reviewer,
+        view,
+        &PhasesSection::default(),
+        ruled,
+        expected.into(),
+        operation,
+        timestamp,
+    )
 }
 
 /// [`apply`] under the policy of `argument`: its `release` rules say whether
@@ -1717,6 +1816,7 @@ pub fn apply_to<S: Storage>(
     apply_ruled(
         reviewer,
         &argument.view,
+        &argument.manifest.phases,
         ruled,
         expected.into(),
         operation,
@@ -1740,6 +1840,7 @@ fn decide_error(error: EvalError) -> DecideError {
 fn apply_ruled<'a, S: Storage>(
     reviewer: &Reviewer<'_, S>,
     view: &'a ArgumentView,
+    phases: &'a PhasesSection,
     ruled: impl FnOnce(&Records) -> Result<HoldRuling<'a>, DecideError>,
     expected: Expected,
     operation: Operation,
@@ -1763,6 +1864,7 @@ fn apply_ruled<'a, S: Storage>(
     let state = State {
         reviewer,
         view,
+        phases,
         evidence: ruling.evidence(),
         existing: loaded.into_nodes(),
         ruling,
@@ -1771,8 +1873,13 @@ fn apply_ruled<'a, S: Storage>(
 
     // Everything is decided before anything is written.
     let (views, written): (Vec<_>, Vec<Record>) = match operation {
-        Operation::Accept { target, comment } => {
-            let (record, stored) = state.judgement(&target, None, comment, expected)?;
+        Operation::Accept {
+            target,
+            comment,
+            until,
+        } => {
+            let (record, stored) =
+                state.judgement_until(&target, None, comment, until, expected)?;
             (vec![(record.view_hash(), stored)], vec![record])
         }
         Operation::Hold { target, comment } => {
@@ -1783,9 +1890,13 @@ fn apply_ruled<'a, S: Storage>(
             let holds = state.for_each_place(record, comment.as_ref())?;
             (vec![(holds[0].view_hash(), stored)], holds)
         }
-        Operation::Dismiss { target, comment } => {
+        Operation::Dismiss {
+            target,
+            comment,
+            until,
+        } => {
             let (record, stored) =
-                state.judgement(&target, Some(Label::Dismiss), comment, expected)?;
+                state.judgement_until(&target, Some(Label::Dismiss), comment, until, expected)?;
             (vec![(record.view_hash(), stored)], vec![record])
         }
         Operation::Abstain { target, comment } => {

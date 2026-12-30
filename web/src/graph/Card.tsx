@@ -18,7 +18,7 @@ import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
 import { Markdown } from '../components/Markdown'
 import { StatusBadge } from '../components/StatusBadge'
 import type { NodeData } from '../generated/NodeData'
-import { neutralize } from '../text/neutralize'
+import { shownText } from '../text/shown'
 
 export interface CardData extends Record<string, unknown> {
   readonly node: NodeData
@@ -62,9 +62,9 @@ export function Card({ data }: NodeProps<CardNode>) {
             onSelect(node.id)
           }}
         >
-          <span className="card__id">{neutralize(node.id)}</span>
+          <span className="card__id">{shownText(node.id)}</span>
         </button>
-        <span className="card__namespace">{neutralize(node.namespace)}</span>
+        <span className="card__namespace">{shownText(node.namespace)}</span>
       </p>
       {unreachable ? <p className="card__unreachable">unreachable from any objective</p> : null}
       <div className="card__description">

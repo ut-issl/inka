@@ -29,7 +29,7 @@
 //! status `inka eval` gives a child (established, blamed, not established)
 //! or, in blue, a block id. The state is always spelled out too, so the
 //! uncoloured rendering loses nothing. Styling wraps text that has already
-//! been through [`sanitize`]; it is never read from a source file or a
+//! been through [`Screen::shown`]; it is never read from a source file or a
 //! record. Descriptions are wrapped to the terminal by `textwrap`, and the
 //! guides that hang the entries under their list are drawn by `termtree`.
 //!
@@ -54,6 +54,7 @@ use inka_core::graph::Side;
 use inka_core::identity::{Device, Issuers};
 use inka_core::judge::{self, Judge};
 use inka_core::local::{ChildrenContent, LocalContent};
+use inka_core::normalize;
 use inka_core::queue::QueueChoice;
 #[cfg(test)]
 use inka_core::queue::QueueOrder;
@@ -67,6 +68,7 @@ use inka_core::review::{
     Reviewer,
 };
 use inka_core::source::{Diagnostics, Error, SourceMap};
+use inka_core::stand_in::{self, Run};
 use inka_core::storage::WorkingTree;
 use inka_core::view::{ArgumentView, Mode, Property, ViewNode};
 use inka_core::wire::{FailingHold, NodeData, Status};
@@ -183,6 +185,60 @@ impl Screen {
     fn styled(self, style: Style) -> Style {
         style.force_styling(self.color)
     }
+
+    /// Text out of a source file or a record, as one line of the terminal
+    /// shows it.
+    ///
+    /// A control character must not reach the terminal, where an escape
+    /// sequence could spoof the prompt the reviewer answers, and a
+    /// bidirectional embedding, override or isolate control must not either,
+    /// so text cannot be shown in an order other than the one that was
+    /// hashed. The hashes keep these characters, so none is dropped: each is
+    /// drawn as its stand-in, its code point as in `<U+202E>`
+    /// ([`inka_core::stand_in`], which lists them), in reverse video when
+    /// the output is styled. Reverse video is switched on and off by itself,
+    /// so the style around the text carries on after it. Tabs are ordinary
+    /// content, as are the other format characters, such as the joiners
+    /// emoji are built from.
+    ///
+    /// The text is one line: what has several is split first
+    /// ([`lines`]). A line feed left in it would break the line where the
+    /// layout has none, so it is drawn as a stand-in too.
+    fn shown(self, text: &str) -> String {
+        let mut shown = String::with_capacity(text.len());
+        for run in stand_in::runs(text) {
+            match run {
+                Run::Text(text) => {
+                    for (index, line) in text.split('\n').enumerate() {
+                        if index > 0 {
+                            self.stand_in('\n', &mut shown);
+                        }
+                        shown.push_str(line);
+                    }
+                }
+                Run::StandIn(character) => self.stand_in(character, &mut shown),
+            }
+        }
+        shown
+    }
+
+    /// Writes the stand-in of `character` to `shown`.
+    fn stand_in(self, character: char, shown: &mut String) {
+        let stand_in = stand_in::stand_in(character);
+        if self.color {
+            // SGR 7 and 27: reverse video on and off, and nothing else.
+            let _ = write!(shown, "\u{1b}[7m{stand_in}\u{1b}[27m");
+        } else {
+            shown.push_str(&stand_in);
+        }
+    }
+
+    /// A screen without styling: what is written to standard error, and
+    /// into a message whose caller decides where it goes.
+    const UNSTYLED: Screen = Screen {
+        color: false,
+        width: Screen::DEFAULT_WIDTH,
+    };
 
     /// A block id, wherever one is shown.
     fn id(self) -> Style {
@@ -687,14 +743,14 @@ fn write_queue(
             writeln!(
                 out,
                 "  {} by {} on {}: {} ({})",
-                sanitize(&hold.id),
-                sanitize(&hold.by.to_string()),
-                sanitize(&hold.target),
-                sanitize(&hold.comment),
-                sanitize(&crate::eval::place_of_a_hold(hold.without_target, on))
+                screen.shown(&hold.id),
+                screen.shown(&hold.by.to_string()),
+                screen.shown(&hold.target),
+                screen.shown(&hold.comment),
+                screen.shown(&crate::eval::place_of_a_hold(hold.without_target, on))
             )?;
             for note in crate::eval::hold_notes(&hold.unmet, left_out.iter().copied()) {
-                writeln!(out, "    {}", sanitize(&note))?;
+                writeln!(out, "    {}", screen.shown(&note))?;
             }
         }
     }
@@ -703,7 +759,7 @@ fn write_queue(
         write_failing_holds(&failing, &page.snapshot.nodes, screen, out)?;
     }
     write_left_out(&left_out_shown(page, &choice.tags), verbose, screen, out)?;
-    write_policy_not_formal(page.snapshot.policy_not_formal.as_ref(), out)
+    write_policy_not_formal(page.snapshot.policy_not_formal.as_ref(), screen, out)
 }
 
 /// What `inka eval` says of a policy that is not formal, in its lines
@@ -713,6 +769,7 @@ fn write_queue(
 /// when the policy is formal. A filter does not narrow it.
 fn write_policy_not_formal(
     not_formal: Option<&inka_core::policy::formal::NotFormal>,
+    screen: Screen,
     out: &mut impl Write,
 ) -> io::Result<()> {
     let Some(not_formal) = not_formal else {
@@ -720,7 +777,7 @@ fn write_policy_not_formal(
     };
     writeln!(out)?;
     for line in inka_core::policy::formal::not_formal_lines(not_formal) {
-        writeln!(out, "{}", sanitize(&line))?;
+        writeln!(out, "{}", screen.shown(&line))?;
     }
     Ok(())
 }
@@ -740,7 +797,7 @@ fn write_left_out(
     writeln!(out)?;
     if !verbose {
         for line in crate::eval::left_out_lines(left_out, false) {
-            writeln!(out, "{}", sanitize(&line))?;
+            writeln!(out, "{}", screen.shown(&line))?;
         }
         return Ok(());
     }
@@ -754,7 +811,7 @@ fn write_left_out(
         writeln!(
             out,
             "  {}",
-            sanitize(&inka_core::eval::left_out_entry(record))
+            screen.shown(&inka_core::eval::left_out_entry(record))
         )?;
     }
     Ok(())
@@ -910,24 +967,24 @@ fn write_failing_hold(
     out: &mut impl Write,
 ) -> io::Result<()> {
     {
-        let place = sanitize(&crate::eval::place_of_a_hold(
+        let place = screen.shown(&crate::eval::place_of_a_hold(
             hold.without_target,
             &hold.in_force_on,
         ));
         writeln!(
             out,
             "  {} by {} on {}: {} ({place})",
-            sanitize(&hold.id),
-            sanitize(&hold.by.to_string()),
-            sanitize(&hold.target),
-            sanitize(&hold.comment),
+            screen.shown(&hold.id),
+            screen.shown(&hold.by.to_string()),
+            screen.shown(&hold.target),
+            screen.shown(&hold.comment),
         )?;
         writeln!(
             out,
             "    {}",
             screen
                 .dim()
-                .apply_to(sanitize(&crate::eval::why_a_hold_fails(&hold.lost_at)))
+                .apply_to(screen.shown(&crate::eval::why_a_hold_fails(&hold.lost_at)))
         )?;
         let left_out = nodes.iter().filter_map(|node| {
             let on_node = node.holds.iter().find(|on_node| on_node.id == hold.id)?;
@@ -935,7 +992,7 @@ fn write_failing_hold(
                 .then_some((node.id.as_str(), on_node.left_out_by.as_slice()))
         });
         for note in crate::eval::hold_notes(&hold.unmet, left_out) {
-            writeln!(out, "    {}", sanitize(&note))?;
+            writeln!(out, "    {}", screen.shown(&note))?;
         }
     }
     Ok(())
@@ -1018,8 +1075,14 @@ fn section_rows(queue: &ReviewQueue, group: Group, prelude: bool, screen: Screen
             .iter()
             .map(|item| {
                 // One reason to a line, who holds it after the last.
-                let mut lines: Vec<String> = item.reasons.iter().map(blocked_line).collect();
-                if let (Some(held), Some(last)) = (held_line(&item.held_by), lines.last_mut()) {
+                let mut lines: Vec<String> = item
+                    .reasons
+                    .iter()
+                    .map(|reason| blocked_line(reason, screen))
+                    .collect();
+                if let (Some(held), Some(last)) =
+                    (held_line(&item.held_by, screen), lines.last_mut())
+                {
                     *last = format!("{last}; {held}");
                 }
                 let mut lines = lines.into_iter();
@@ -1038,13 +1101,13 @@ fn section_rows(queue: &ReviewQueue, group: Group, prelude: bool, screen: Screen
         // The prelude lists what the walk will not prompt on.
         .filter(|item| !(prelude && item.state.takes_decision()))
         .map(|item| {
-            let detail = state_detail(&item.state);
+            let detail = state_detail(&item.state, screen);
             // A bind whose evidence is not there says so, and why, on a line
             // of its own.
             let evidence = item
                 .without_evidence
                 .as_ref()
-                .map(|reason| format!("{EVIDENCE_NOT_THERE}: {}", blocked_line(reason)));
+                .map(|reason| format!("{EVIDENCE_NOT_THERE}: {}", blocked_line(reason, screen)));
             let (detail, more) = match (detail, evidence) {
                 (Some(detail), Some(evidence)) => (Some(detail), vec![evidence]),
                 (None, evidence) => (evidence, Vec::new()),
@@ -1124,13 +1187,19 @@ fn write_shown(
         writeln!(out, "   {}", screen.group(group).apply_to(detail))?;
     }
     for rule in &heading.rules_not_met {
-        writeln!(out, "   {}", screen.group(group).apply_to(sanitize(rule)))?;
+        writeln!(
+            out,
+            "   {}",
+            screen.group(group).apply_to(screen.shown(rule))
+        )?;
     }
     if let Some(reason) = &heading.without_evidence {
         writeln!(
             out,
             "   {}",
-            screen.group(Group::Blocked).apply_to(blocked_line(reason))
+            screen
+                .group(Group::Blocked)
+                .apply_to(blocked_line(reason, screen))
         )?;
     }
     writeln!(out)?;
@@ -1203,7 +1272,7 @@ fn write_description(
     out: &mut impl Write,
 ) -> io::Result<()> {
     // Two columns of indent, then a border and a space on either side.
-    let lines = wrap(text, screen.width.saturating_sub(2 + 4));
+    let lines = wrap(text, screen.width.saturating_sub(2 + 4), screen);
     for line in frame(&lines, None, &[], Frame::Subject(group), screen) {
         writeln!(out, "  {line}")?;
     }
@@ -1333,7 +1402,7 @@ fn write_list(
     let entries = children.entries.iter().map(|child| {
         let description = child.description.as_deref().unwrap_or("(not defined)");
         let mut lines = comment_lines(child.comment.as_deref(), screen);
-        let id = screen.id().apply_to(sanitize(&child.id)).to_string();
+        let id = screen.id().apply_to(screen.shown(&child.id)).to_string();
         let standing = statuses.get(child.id.as_str());
         let title = match standing {
             Some(node) => format!(
@@ -1345,9 +1414,9 @@ fn write_list(
             ),
             None => id,
         };
-        let footer = standing.map_or_else(Vec::new, |node| status_footer(node, width));
+        let footer = standing.map_or_else(Vec::new, |node| status_footer(node, width, screen));
         lines.extend(frame(
-            &wrap(description, width),
+            &wrap(description, width, screen),
             Some(&title),
             &footer,
             Frame::Child,
@@ -1371,7 +1440,13 @@ fn write_body(body: &str, screen: Screen, out: &mut impl Write) -> io::Result<()
     // Two columns of indent, two more under the reference, then the frame's four.
     let width = screen.width.saturating_sub(2 + 2 + 4);
     let title = screen.dim().apply_to("body").to_string();
-    for line in frame(&wrap(body, width), Some(&title), &[], Frame::Child, screen) {
+    for line in frame(
+        &wrap(&normalize::evidence_body(body), width, screen),
+        Some(&title),
+        &[],
+        Frame::Child,
+        screen,
+    ) {
         writeln!(out, "    {line}")?;
     }
     Ok(())
@@ -1390,7 +1465,7 @@ fn write_property(
         out,
         "  {} {}",
         screen.key().apply_to(format!("{}:", property.name())),
-        sanitize(value)
+        screen.shown(value)
     )
 }
 
@@ -1406,9 +1481,9 @@ fn write_comment(text: Option<&str>, screen: Screen, out: &mut impl Write) -> io
 fn comment_lines(text: Option<&str>, screen: Screen) -> Vec<String> {
     let style = screen.dim();
     text.into_iter()
-        .flat_map(str::lines)
+        .flat_map(lines)
         .map(|line| {
-            let line = sanitize(line);
+            let line = screen.shown(line);
             let comment = if line.is_empty() {
                 "//".to_owned()
             } else {
@@ -1419,35 +1494,74 @@ fn comment_lines(text: Option<&str>, screen: Screen) -> Vec<String> {
         .collect()
 }
 
-/// `text` made safe for the terminal and wrapped to `width` columns, never
-/// narrower than [`MIN_TEXT_WIDTH`]. The line breaks of the source are kept.
-/// A tab has no width a frame could be aligned to, so it becomes spaces.
-fn wrap(text: &str, width: usize) -> Vec<String> {
-    let clean: Vec<String> = text
-        .lines()
-        .map(|line| sanitize(line).replace('\t', "    "))
+/// The lines of `text`, which end at a line feed and at nothing else: a
+/// carriage return is a character to show, not part of a line ending.
+fn lines(text: &str) -> impl Iterator<Item = &str> {
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    (!text.is_empty())
+        .then(|| text.split('\n'))
+        .into_iter()
+        .flatten()
+}
+
+/// `text` as the terminal shows it ([`Screen::shown`]), wrapped to `width`
+/// columns, never narrower than [`MIN_TEXT_WIDTH`]. The line breaks of the
+/// source are kept. A tab has no width a frame could be aligned to, so it
+/// becomes spaces.
+fn wrap(text: &str, width: usize, screen: Screen) -> Vec<String> {
+    let clean: Vec<String> = lines(text)
+        .map(|line| screen.shown(line).replace('\t', "    "))
         .collect();
-    textwrap::wrap(&clean.join("\n"), width.max(MIN_TEXT_WIDTH))
+    let mut wrapped: Vec<String> = textwrap::wrap(&clean.join("\n"), width.max(MIN_TEXT_WIDTH))
         .into_iter()
         .map(std::borrow::Cow::into_owned)
-        .collect()
+        .collect();
+    if screen.color {
+        keep_reverse_within_lines(&mut wrapped);
+    }
+    wrapped
 }
 
-/// Text out of a source file or a record, made safe for the terminal.
+/// Reverse video on and off, as [`Screen::stand_in`] writes them.
+const REVERSE_ON: &str = "\u{1b}[7m";
+const REVERSE_OFF: &str = "\u{1b}[27m";
+
+/// Ends, on each line of `lines`, the reverse video a stand-in the wrap
+/// broke left on, and takes it up again on the next line: a frame is drawn
+/// around each line, and its border must not be in the style of a stand-in,
+/// nor may the rest of the stand-in lose it.
 ///
-/// Control characters must not reach it, where an escape sequence could spoof
-/// the prompt the reviewer answers; tabs are ordinary content. Bidirectional
-/// embedding, override, and isolate controls go too, so text cannot be shown
-/// in an order other than the one that was hashed. Other format characters,
-/// such as the joiners emoji are built from, stay.
-fn sanitize(line: &str) -> String {
-    line.chars()
-        .filter(|&c| (!c.is_control() || c == '\t') && !is_bidi_control(c))
-        .collect()
-}
-
-fn is_bidi_control(c: char) -> bool {
-    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+/// Every such sequence in the lines is one a stand-in was given: an escape
+/// of the text itself was made a stand-in before.
+fn keep_reverse_within_lines(lines: &mut [String]) {
+    let mut reversed = false;
+    for line in lines {
+        let on = line.rfind(REVERSE_ON);
+        let off = line.rfind(REVERSE_OFF);
+        let left_on = match (on, off) {
+            (Some(on), Some(off)) => on > off,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => reversed,
+        };
+        // A sequence the break left alone at an end of a line styles
+        // nothing there: it is taken away, not paired.
+        if reversed {
+            if line.starts_with(REVERSE_OFF) {
+                line.replace_range(..REVERSE_OFF.len(), "");
+            } else {
+                line.insert_str(0, REVERSE_ON);
+            }
+        }
+        if left_on {
+            if line.ends_with(REVERSE_ON) {
+                line.truncate(line.len() - REVERSE_ON.len());
+            } else {
+                line.push_str(REVERSE_OFF);
+            }
+        }
+        reversed = left_on;
+    }
 }
 
 /// A status as `inka eval` and the web UI spell it.
@@ -1500,15 +1614,15 @@ fn status_detail(node: &NodeData) -> Vec<String> {
 /// The foot of a child's frame: its [`status_detail`] wrapped to `width`.
 /// Several reasons are set apart as a list, each wrapped under its own dash,
 /// so where one ends and the next begins does not depend on the wrapping.
-fn status_footer(node: &NodeData, width: usize) -> Vec<String> {
+fn status_footer(node: &NodeData, width: usize, screen: Screen) -> Vec<String> {
     let details = status_detail(node);
     if let [detail] = details.as_slice() {
-        return wrap(detail, width);
+        return wrap(detail, width, screen);
     }
     details
         .iter()
         .flat_map(|detail| {
-            wrap(detail, width.saturating_sub(2))
+            wrap(detail, width.saturating_sub(2), screen)
                 .into_iter()
                 .enumerate()
                 .map(|(index, line)| {
@@ -1525,19 +1639,20 @@ fn status_footer(node: &NodeData, width: usize) -> Vec<String> {
 /// A hold says what ends it wherever it is shown, also where the target is
 /// offered for a decision: neither an acceptance nor an edit ends a hold, and
 /// a reviewer about to record one should know.
-fn state_detail(state: &QueueState) -> Option<String> {
+fn state_detail(state: &QueueState, screen: Screen) -> Option<String> {
     match state {
         QueueState::NotAccepted => None,
         QueueState::ChangedSinceAccepted { by: approvers } => Some(format!(
             "{} accepted an earlier version",
-            sanitize(&judge::list(approvers))
+            screen.shown(&judge::list(approvers))
         )),
         QueueState::AcceptedByOthers { by: approvers } => {
-            Some(format!("by {}", sanitize(&judge::list(approvers))))
+            Some(format!("by {}", screen.shown(&judge::list(approvers))))
         }
-        QueueState::OnHold { by, .. } => {
-            Some(format!("by {} ({HOLD_ENDS})", sanitize(&judge::list(by))))
-        }
+        QueueState::OnHold { by, .. } => Some(format!(
+            "by {} ({HOLD_ENDS})",
+            screen.shown(&judge::list(by))
+        )),
     }
 }
 
@@ -1546,23 +1661,26 @@ fn state_detail(state: &QueueState) -> Option<String> {
 const HOLD_ENDS: &str = "until a release of the hold; neither an acceptance nor an edit ends it";
 
 /// The hold on a blocked target, when one is in force on it.
-fn held_line(held_by: &[Judge]) -> Option<String> {
+fn held_line(held_by: &[Judge], screen: Screen) -> Option<String> {
     (!held_by.is_empty()).then(|| {
         format!(
             "on hold by {} until a release of the hold",
-            sanitize(&judge::list(held_by))
+            screen.shown(&judge::list(held_by))
         )
     })
 }
 
-fn blocked_line(reason: &BlockedReason) -> String {
+fn blocked_line(reason: &BlockedReason, screen: Screen) -> String {
     match reason {
         BlockedReason::MissingEvidence { target } => {
-            format!("no imported test evidence provides `{}`", sanitize(target))
+            format!(
+                "no imported test evidence provides `{}`",
+                screen.shown(target)
+            )
         }
         BlockedReason::NoEvidenceConfigured { target } => format!(
             "the project imports no test evidence: nothing provides `{}`",
-            sanitize(target)
+            screen.shown(target)
         ),
         BlockedReason::VeriqNotEvaluated => "veriq evidence is not evaluated yet".to_owned(),
         BlockedReason::OnNeitherSide => {
@@ -1571,7 +1689,7 @@ fn blocked_line(reason: &BlockedReason) -> String {
         BlockedReason::UntilExpired { until } => {
             format!(
                 "acceptances no longer count: the current phase is past until:{}",
-                sanitize(until)
+                screen.shown(until)
             )
         }
     }
@@ -1909,6 +2027,7 @@ mod tests {
                 decision: Decision::Accept {
                     target: "leaf".to_owned(),
                     comment: None,
+                    until: None,
                 },
             },
         };
@@ -2213,7 +2332,7 @@ fiat leaf {
             side: node.side,
             state: group.name(),
             group,
-            detail: state_detail(&item.state),
+            detail: state_detail(&item.state, screen),
             rules_not_met: Vec::new(),
             without_evidence: None,
         };
@@ -2621,7 +2740,7 @@ fiat leaf {
     }
 
     #[test]
-    fn source_text_reaches_the_terminal_without_escapes_or_bidi_controls() {
+    fn source_text_reaches_the_terminal_with_its_escapes_and_bidi_controls_as_code_points() {
         // Arrange: an escape sequence and a right-to-left override in a
         // comment, a line of nothing but control characters, and a tab.
         let dir = project_with(
@@ -2633,18 +2752,31 @@ fiat leaf {
 
         // Act
         let transcript = run_interactive(dir.path(), "s\ns\nq\n");
+        let (_, styled, _) = session_on(STYLED, "alice", dir.path(), false, "s\ns\nq\n");
 
-        // Assert
+        // Assert: none reaches the terminal, and none is dropped.
         assert!(!transcript.contains('\u{1b}'), "{transcript:?}");
         assert!(!transcript.contains('\u{202E}'), "{transcript:?}");
         assert!(
-            transcript.contains("  // red [31malert reversed\n  //\n  until: M0\n"),
+            transcript.contains(
+                "  // red <U+001B>[31malert<U+202E> reversed\n  // <U+001B><U+0007>\n  until: M0\n"
+            ),
             "{transcript:?}"
         );
         assert!(
             transcript.contains("  ║ taken    as given ║\n"),
             "{transcript:?}"
         );
+        // Styled, each is in reverse video inside the dimmed comment, which
+        // stays dimmed to its end.
+        assert!(
+            styled.contains(
+                "\u{1b}[2m// red \u{1b}[7m<U+001B>\u{1b}[27m[31malert\u{1b}[7m<U+202E>\u{1b}[27m \
+                 reversed\u{1b}[0m\n"
+            ),
+            "{styled:?}"
+        );
+        assert!(!carries_a_control(&styled, true), "{styled:?}");
     }
 
     #[test]
@@ -2654,16 +2786,23 @@ fiat leaf {
         let target = "t::\u{1b}[31mred\u{202E}::x".to_owned();
 
         // Act: both ways a bind is without its evidence.
-        let lacks = blocked_line(&BlockedReason::MissingEvidence {
-            target: target.clone(),
-        });
-        let none = blocked_line(&BlockedReason::NoEvidenceConfigured { target });
+        let lacks = blocked_line(
+            &BlockedReason::MissingEvidence {
+                target: target.clone(),
+            },
+            PLAIN,
+        );
+        let none = blocked_line(&BlockedReason::NoEvidenceConfigured { target }, PLAIN);
 
-        // Assert: the words differ, and neither carries a control.
-        assert_eq!(lacks, "no imported test evidence provides `t::[31mred::x`");
+        // Assert: the words differ, and each control is its code point.
+        assert_eq!(
+            lacks,
+            "no imported test evidence provides `t::<U+001B>[31mred<U+202E>::x`"
+        );
         assert_eq!(
             none,
-            "the project imports no test evidence: nothing provides `t::[31mred::x`"
+            "the project imports no test evidence: nothing provides \
+             `t::<U+001B>[31mred<U+202E>::x`"
         );
     }
 
@@ -2686,33 +2825,421 @@ fiat leaf {
 
         // Act & Assert
         assert_eq!(
-            state_detail(&QueueState::ChangedSinceAccepted { by: by.clone() }).as_deref(),
+            state_detail(&QueueState::ChangedSinceAccepted { by: by.clone() }, PLAIN).as_deref(),
             review["changed_since_accepted"].as_str()
         );
         assert_eq!(
-            state_detail(&QueueState::AcceptedByOthers { by: by.clone() }).as_deref(),
+            state_detail(&QueueState::AcceptedByOthers { by: by.clone() }, PLAIN).as_deref(),
             review["accepted_by_others"].as_str()
         );
         assert_eq!(
-            state_detail(&QueueState::OnHold {
-                by: by.clone(),
-                undecided: true
-            })
+            state_detail(
+                &QueueState::OnHold {
+                    by: by.clone(),
+                    undecided: true
+                },
+                PLAIN
+            )
             .as_deref(),
             review["on_hold"].as_str()
         );
-        assert_eq!(held_line(&by).as_deref(), review["held_by"].as_str());
+        assert_eq!(held_line(&by, PLAIN).as_deref(), review["held_by"].as_str());
+    }
+
+    /// A screen with styling, as a terminal has it.
+    const STYLED: Screen = Screen {
+        color: true,
+        width: 60,
+    };
+
+    /// What `action` prints for alice on `screen`.
+    fn printed_on(screen: Screen, action: Action, dir: &Path, answers: &str) -> String {
+        let request = Request {
+            approver: "alice".to_owned(),
+            device: None,
+            choice: QueueChoice::default(),
+            verbose: false,
+            action,
+        };
+        let mut input = Cursor::new(answers.as_bytes().to_owned());
+        let mut now = tick;
+        let session = Session {
+            input: &mut input,
+            input_is_tty: true,
+            now: &mut now,
+            screen,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        run(dir, &request, session, &mut out, &mut err, false).expect("writing to vecs succeeds");
+        String::from_utf8(out).expect("UTF-8")
+    }
+
+    /// Whether `text` carries a control character other than a line feed
+    /// and a tab, or a bidirectional control: what must not reach a
+    /// terminal. With `styled`, the sequences that style the output are
+    /// taken out first.
+    fn carries_a_control(text: &str, styled: bool) -> bool {
+        let text = if styled {
+            console::strip_ansi_codes(text).into_owned()
+        } else {
+            text.to_owned()
+        };
+        text.chars()
+            .any(|character| character != '\n' && stand_in::is_stood_in(character))
     }
 
     #[test]
-    fn sanitize_drops_controls_and_bidi_controls_but_keeps_tabs_and_joiners() {
-        assert_eq!(sanitize("a\u{1b}b\tc"), "ab\tc");
-        assert_eq!(sanitize("\u{2066}x\u{2069}\u{202A}y\u{202E}"), "xy");
+    fn a_character_the_terminal_must_not_get_is_drawn_as_its_code_point() {
+        assert_eq!(PLAIN.shown("a\u{1b}[31mb\tc"), "a<U+001B>[31mb\tc");
+        assert_eq!(
+            PLAIN.shown("\u{2066}x\u{2069}\u{202A}y\u{202E}"),
+            "<U+2066>x<U+2069><U+202A>y<U+202E>"
+        );
         // A zero-width joiner builds emoji; it is not a bidi control.
         assert_eq!(
-            sanitize("\u{1F469}\u{200D}\u{1F4BB}"),
+            PLAIN.shown("\u{1F469}\u{200D}\u{1F4BB}"),
             "\u{1F469}\u{200D}\u{1F4BB}"
         );
+    }
+
+    #[test]
+    fn a_stand_in_is_in_reverse_video_when_the_output_is_styled() {
+        assert_eq!(
+            STYLED.shown("a\u{202E}b\u{1b}"),
+            "a\u{1b}[7m<U+202E>\u{1b}[27mb\u{1b}[7m<U+001B>\u{1b}[27m"
+        );
+    }
+
+    #[test]
+    fn the_style_around_a_stand_in_carries_on_after_it() {
+        // Arrange & Act: an id in its blue, with an escape in the middle.
+        let id = STYLED.id().apply_to(STYLED.shown("a\u{1b}b")).to_string();
+
+        // Assert: reverse video is switched off by itself, and the blue is
+        // reset only at the end.
+        assert_eq!(
+            id,
+            "\u{1b}[34m\u{1b}[1ma\u{1b}[7m<U+001B>\u{1b}[27mb\u{1b}[0m"
+        );
+    }
+
+    #[test]
+    fn a_stand_in_takes_the_width_of_its_code_point_when_a_frame_is_measured() {
+        assert_eq!(measure_text_width(&STYLED.shown("a\u{202E}b")), 10);
+        assert_eq!(measure_text_width(&PLAIN.shown("a\u{202E}b")), 10);
+    }
+
+    #[test]
+    fn a_code_point_typed_in_a_text_is_not_in_reverse_video_as_a_stand_in_is() {
+        assert_eq!(STYLED.shown("typed <U+202E>"), "typed <U+202E>");
+        assert_ne!(
+            STYLED.shown("typed <U+202E>"),
+            STYLED.shown("typed \u{202E}")
+        );
+    }
+
+    #[test]
+    fn two_texts_that_differ_only_in_such_a_character_are_shown_differently() {
+        for screen in [PLAIN, STYLED] {
+            assert_ne!(screen.shown("accept\u{202E}"), screen.shown("accept"));
+            assert_ne!(
+                screen.shown("accept\u{202E}"),
+                screen.shown("accept\u{202D}")
+            );
+            assert_ne!(screen.shown("a\u{1b}b"), screen.shown("ab"));
+        }
+    }
+
+    #[test]
+    fn a_stand_in_the_wrap_breaks_keeps_its_reverse_video_on_each_line_and_off_the_frame() {
+        // Arrange: twenty columns end where the stand-in begins, inside it
+        // at each of its characters, and where it ends.
+        for before in 12..=20 {
+            let text = format!("{}\u{202E}{}", "x".repeat(before), "y".repeat(15));
+
+            // Act
+            let wrapped = wrap(&text, 20, STYLED);
+            let framed = frame(&wrapped, None, &[], Frame::Child, STYLED);
+
+            // Assert: the text is wrapped as it is without styling.
+            let plain = wrap(&text, 20, PLAIN);
+            let stripped: Vec<String> = wrapped
+                .iter()
+                .map(|line| console::strip_ansi_codes(line).into_owned())
+                .collect();
+            assert_eq!(stripped, plain);
+            assert_eq!(
+                plain.concat(),
+                format!("{}<U+202E>{}", "x".repeat(before), "y".repeat(15))
+            );
+            // Every character of the stand-in is in reverse video and
+            // nothing else is: on each line, framed or not, what is
+            // reversed is a piece of the stand-in that ends on that line,
+            // and the pieces make it whole.
+            for lines in [&wrapped, &framed] {
+                let mut reversed = String::new();
+                for line in lines {
+                    let mut rest = line.as_str();
+                    while let Some(on) = rest.find(REVERSE_ON) {
+                        assert!(!rest[..on].contains(REVERSE_OFF), "{line:?}");
+                        let after = &rest[on + REVERSE_ON.len()..];
+                        let off = after
+                            .find(REVERSE_OFF)
+                            .unwrap_or_else(|| panic!("reverse video ends on its line: {line:?}"));
+                        assert!(off > 0, "{line:?}");
+                        assert!(!after[..off].contains('\u{1b}'), "{line:?}");
+                        reversed.push_str(&after[..off]);
+                        rest = &after[off + REVERSE_OFF.len()..];
+                    }
+                    assert!(!rest.contains(REVERSE_OFF), "{line:?}");
+                }
+                assert_eq!(reversed, "<U+202E>", "{lines:?}");
+            }
+            // The frame is as wide as without styling.
+            let widths: Vec<usize> = framed.iter().map(|line| measure_text_width(line)).collect();
+            assert!(widths.iter().all(|width| *width == widths[0]), "{framed:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_feed_in_what_is_shown_on_one_line_is_drawn_as_its_code_point() {
+        assert_eq!(PLAIN.shown("one\ntwo"), "one<U+000A>two");
+        assert_ne!(PLAIN.shown("one\ntwo"), PLAIN.shown("onetwo"));
+    }
+
+    #[test]
+    fn a_text_of_several_lines_ends_its_lines_at_line_feeds_only() {
+        assert_eq!(lines("a\nb\n").collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(lines("a\r\nb\rc").collect::<Vec<_>>(), ["a\r", "b\rc"]);
+        assert_eq!(lines("a\n\nb").collect::<Vec<_>>(), ["a", "", "b"]);
+        assert_eq!(lines("").count(), 0);
+        assert_eq!(
+            wrap("a\r\nb", 40, PLAIN),
+            ["a<U+000D>".to_owned(), "b".to_owned()]
+        );
+    }
+
+    /// A project whose bind names a test with an override in its id, whose
+    /// imported body carries an escape, a lone carriage return and a line
+    /// that ends in CRLF, and whose leaf has an override in its description.
+    fn project_with_controls() -> tempfile::TempDir {
+        let dir = project_with(
+            "objective root {\n    ```\n    it is tested\n    ```\n    supporters: tested, leaf\n}\n\n\
+             bind tested {\n    ```\n    the margin holds\n    ```\n    // the rig test\n    \
+             test: \"margin::\u{202E}holds\"\n}\n\n\
+             fiat leaf {\n    ```\n    taken \u{202E}as given\n    ```\n}\n",
+        );
+        let manifest = dir.path().join("inka.toml");
+        let text = fs::read_to_string(&manifest).expect("the manifest reads");
+        fs::write(
+            &manifest,
+            format!("{text}\n[evidence]\nfiles = [\"evidence.json\"]\n"),
+        )
+        .expect("the manifest writes");
+        fs::write(
+            dir.path().join("evidence.json"),
+            "{\"v\": 1, \"tests\": [{\"id\": \"margin::\u{202E}holds\", \"body\": \"fn holds() \
+             {\\r\\n    clear(\\\"\\u001b[2J\\\");\\rlone\\n}\", \"executions\": [{\"case\": \
+             \"default\", \"outcome\": \"pass\"}]}]}",
+        )
+        .expect("the evidence writes");
+        dir
+    }
+
+    #[test]
+    fn the_walk_draws_the_stand_ins_of_a_description_a_test_id_and_a_contract_body() {
+        // Arrange
+        let dir = project_with_controls();
+
+        // Act
+        let transcript = printed_on(
+            PLAIN,
+            Action::Interactive { all: false },
+            dir.path(),
+            "s\ns\ns\n",
+        );
+
+        // Assert: the id, the body — whose line ending in CRLF ends as any
+        // other, and whose lone carriage return is drawn — the description,
+        // and the description again where the root lists the leaf.
+        assert!(!carries_a_control(&transcript, false), "{transcript:?}");
+        assert!(
+            transcript.contains(
+                "  test: \"margin::<U+202E>holds\"\n    \
+                 ╭─ body ────────────────────────────────╮\n    \
+                 │ fn holds() {                          │\n    \
+                 │     clear(\"<U+001B>[2J\");<U+000D>lone │\n    \
+                 │ }                                     │\n    \
+                 ╰───────────────────────────────────────╯\n"
+            ),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("  ║ taken <U+202E>as given ║\n"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("     │ taken <U+202E>as given "),
+            "{transcript}"
+        );
+    }
+
+    #[test]
+    fn styled_output_draws_the_stand_ins_in_reverse_video_and_sends_no_control_of_the_text() {
+        // Arrange
+        let dir = project_with_controls();
+
+        // Act
+        let transcript = printed_on(
+            STYLED,
+            Action::Interactive { all: false },
+            dir.path(),
+            "s\ns\ns\n",
+        );
+
+        // Assert: every escape left is one that styles, and the frames are
+        // as wide as the stand-ins make them.
+        assert!(!carries_a_control(&transcript, true), "{transcript:?}");
+        assert!(
+            transcript.contains("\"margin::\u{1b}[7m<U+202E>\u{1b}[27mholds\"\n"),
+            "{transcript:?}"
+        );
+        assert!(
+            transcript.contains(
+                "clear(\"\u{1b}[7m<U+001B>\u{1b}[27m[2J\");\u{1b}[7m<U+000D>\u{1b}[27mlone "
+            ),
+            "{transcript:?}"
+        );
+        assert!(
+            transcript.contains(" taken \u{1b}[7m<U+202E>\u{1b}[27mas given "),
+            "{transcript:?}"
+        );
+        assert_eq!(
+            console::strip_ansi_codes(&transcript),
+            printed_on(
+                PLAIN,
+                Action::Interactive { all: false },
+                dir.path(),
+                "s\ns\ns\n"
+            )
+        );
+    }
+
+    #[test]
+    fn a_hold_shows_the_stand_ins_of_its_comment_in_the_list_and_in_the_walk() {
+        // Arrange: a hold whose comment carries an override; a record takes
+        // no other control character.
+        let dir = project_with_controls();
+        let (outcome, _, err) = run_single(
+            "alice",
+            dir.path(),
+            Decision::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("why \u{202E}not".to_owned()),
+            },
+        );
+        assert!(matches!(outcome, Outcome::Ok), "{err}");
+
+        // Act
+        let list = printed_on(PLAIN, Action::List, dir.path(), "");
+        let styled = printed_on(STYLED, Action::List, dir.path(), "");
+        let walk = printed_on(
+            PLAIN,
+            Action::Interactive { all: true },
+            dir.path(),
+            &"s\n".repeat(6),
+        );
+
+        // Assert: under the holds in force, with the judgement of the
+        // reviewer, with the hold and the text it was placed on, and under
+        // the node that lists the held one.
+        assert!(
+            list.contains(" on fiat:leaf: why <U+202E>not (in force on leaf)\n"),
+            "{list}"
+        );
+        assert!(
+            styled
+                .contains(" on fiat:leaf: why \u{1b}[7m<U+202E>\u{1b}[27mnot (in force on leaf)\n"),
+            "{styled:?}"
+        );
+        assert!(
+            walk.contains("  your judgement: hold: why <U+202E>not\n"),
+            "{walk}"
+        );
+        assert!(
+            walk.contains(
+                " on fiat:leaf: why <U+202E>not\n    the text it was placed on:\n    \
+                 ╭────────────────────────╮\n    \
+                 │ taken <U+202E>as given │\n    \
+                 ╰────────────────────────╯\n"
+            ),
+            "{walk}"
+        );
+        assert!(walk.contains("fiat:leaf: why <U+202E>not "), "{walk}");
+        for printed in [&list, &walk] {
+            assert!(!carries_a_control(printed, false), "{printed:?}");
+        }
+        assert!(!carries_a_control(&styled, true), "{styled:?}");
+    }
+
+    #[test]
+    fn one_decision_draws_the_stand_ins_of_what_it_was_given_when_it_refuses_it() {
+        // Arrange & Act: a name of a hold that is none, with an escape.
+        let dir = project_with_controls();
+        let (outcome, _, err) = run_single(
+            "alice",
+            dir.path(),
+            Decision::Release {
+                hold: "nothing\u{1b}[2J\u{202E}".to_owned(),
+                comment: Some("no longer".to_owned()),
+            },
+        );
+
+        // Assert
+        assert!(matches!(outcome, Outcome::Failed), "{err}");
+        assert!(
+            err.contains("`nothing<U+001B>[2J<U+202E>` does not name a hold"),
+            "{err:?}"
+        );
+        assert!(!carries_a_control(&err, false), "{err:?}");
+    }
+
+    #[test]
+    fn what_changed_since_an_acceptance_shows_a_character_that_is_not_drawn_as_written() {
+        // Arrange: alice accepts the leaf; its description then gains an
+        // override and nothing else.
+        let argument = |leaf: &str| {
+            format!(
+                "objective root {{\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}}\n\n\
+                 fiat leaf {{\n    ```\n    {leaf}\n    ```\n}}\n"
+            )
+        };
+        let dir = project_with(&argument("taken as given"));
+        walked("alice", dir.path(), "a\nq\n");
+        fs::write(
+            dir.path().join("argument/arg.inka"),
+            argument("taken as\u{202E} given"),
+        )
+        .expect("the argument writes");
+
+        // Act
+        let plain = walked("alice", dir.path(), "q\n");
+        let (_, styled, _) = session_on(STYLED, "alice", dir.path(), false, "q\n");
+
+        // Assert: the two texts differ only in the override, the acceptance
+        // of one does not cover the other, and the difference shows why.
+        assert!(
+            plain.contains("fiat:leaf ── pro ── changed since accepted ─"),
+            "{plain}"
+        );
+        assert!(plain.contains("- taken as given\n"), "{plain}");
+        assert!(plain.contains("+ taken as<U+202E> given\n"), "{plain}");
+        assert!(
+            styled.contains("taken as\u{1b}[7m<U+202E>\u{1b}[27m given"),
+            "{styled:?}"
+        );
+        assert!(!carries_a_control(&plain, false), "{plain:?}");
+        assert!(!carries_a_control(&styled, true), "{styled:?}");
     }
 
     #[test]
@@ -3085,6 +3612,10 @@ fiat leaf {
     const LEAF_PROMPT: &str =
         "[a]ccept  place [h]old  a[b]stain  raise [d]efeater  [s]kip  [q]uit > ";
     const HOLD_PROMPT: &str = "re[l]ease hold  a[b]stain  [t]urn into defeater  [s]kip  [q]uit > ";
+    /// [`LEAF_PROMPT`] in a project with phases, where an accept can be
+    /// given until one of them.
+    const LEAF_PROMPT_WITH_PHASES: &str = "[a]ccept  accept [u]ntil a phase  place [h]old  a[b]stain  raise [d]efeater  [s]kip  \
+                                           [q]uit > ";
 
     #[test]
     fn a_defeater_of_the_source_is_registered_when_a_session_starts_and_only_then() {
@@ -3116,6 +3647,7 @@ fiat leaf {
                 decision: Decision::Accept {
                     target: "leaf".to_owned(),
                     comment: None,
+                    until: None,
                 },
             },
         };
@@ -4926,6 +5458,7 @@ fiat leaf {
         let accept = |target: &str| inka_core::recording::Operation::Accept {
             target: target.to_owned(),
             comment: None,
+            until: None,
         };
         record_from_elsewhere(
             dir.path(),
@@ -5170,7 +5703,7 @@ fiat leaf {
             again.contains("╭─ leaf_is_assumed ── defeater standing"),
             "{transcript}"
         );
-        assert!(again.contains(LEAF_PROMPT), "{transcript}");
+        assert!(again.contains(LEAF_PROMPT_WITH_PHASES), "{transcript}");
         assert_eq!(
             labels_of(dir.path(), "alice"),
             ["hold", "release", "abstain"]
@@ -7175,6 +7708,7 @@ fiat leaf {
             inka_core::recording::Operation::Accept {
                 target: "one".to_owned(),
                 comment: None,
+                until: None,
             },
             "2026-11-02T00:00:00Z",
         );
@@ -7277,6 +7811,259 @@ fiat leaf {
         let source =
             fs::read_to_string(dir.path().join("argument/arg.inka")).expect("the source reads");
         assert!(source.contains("    until: M1\n"), "{source}");
+    }
+
+    // --- The reviewer's own `until` in the walk (#35) --------------------
+
+    #[test]
+    fn in_a_project_with_phases_an_accept_is_given_until_one_with_the_key_u() {
+        // Arrange: a project of two phases, in the first.
+        let dir = project_with(CLAIM);
+        in_phase(dir.path(), "M0");
+
+        // Act: alice accepts the leaf until M1, by its number, and the root
+        // with no `until`.
+        let transcript = walked("alice", dir.path(), "u\n7\n2\na\n");
+
+        // Assert: the key is offered directly after the accept; the phases
+        // from the current one on are offered by number, none first.
+        assert!(transcript.contains(LEAF_PROMPT_WITH_PHASES), "{transcript}");
+        assert!(
+            transcript.contains(
+                "until: [0] none  [1] M0  [2] M1\nuntil (a number; none when empty) > \
+                 please answer a number from 0 to 2\n"
+            ),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("recorded accept of fiat:leaf until M1\n"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("recorded accept of objective:root\n"),
+            "{transcript}"
+        );
+        let records = records_of(dir.path(), "alice");
+        assert_eq!(records[0]["label"], "accept", "{records:?}");
+        assert_eq!(records[0]["until"], "M1", "{records:?}");
+        assert!(records[1]["until"].is_null(), "{records:?}");
+
+        // Act: with `--all`, the judgement is shown with its `until`.
+        let (_, again, _) = session("alice", dir.path(), true, "q\n");
+
+        // Assert
+        assert!(
+            again.contains("  your judgement: accept until M1\n"),
+            "{again}"
+        );
+    }
+
+    #[test]
+    fn an_until_left_empty_in_the_walk_records_the_accept_without_one() {
+        // Arrange
+        let dir = project_with(CLAIM);
+        in_phase(dir.path(), "M0");
+
+        // Act: alice asks for an `until` and names none.
+        let transcript = walked("alice", dir.path(), "u\n\nq\n");
+
+        // Assert
+        assert!(
+            transcript.contains("recorded accept of fiat:leaf\n"),
+            "{transcript}"
+        );
+        assert!(records_of(dir.path(), "alice")[0]["until"].is_null());
+    }
+
+    #[test]
+    fn the_end_of_the_input_at_the_phase_of_an_until_records_no_decision() {
+        // Arrange
+        let dir = project_with(CLAIM);
+        in_phase(dir.path(), "M0");
+
+        // Act: the input ends right after `u`, before a phase is answered.
+        let transcript = walked("alice", dir.path(), "u\n");
+
+        // Assert: unlike the empty answer, which is none and records the
+        // accept, no answer records nothing, and that is said.
+        assert!(
+            transcript.contains(
+                "until (a number; none when empty) > \nthe input ended; nothing is recorded\n"
+            ),
+            "{transcript}"
+        );
+        assert!(!transcript.contains("recorded accept"), "{transcript}");
+        assert!(
+            transcript.contains("decisions recorded: 0; "),
+            "{transcript}"
+        );
+        assert_eq!(
+            records_of(dir.path(), "alice"),
+            [] as [serde_json::Value; 0]
+        );
+    }
+
+    #[test]
+    fn a_dismissal_is_given_until_a_phase_in_the_walk_and_still_asks_for_its_reason() {
+        // Arrange: the root is argued against by a bind whose evidence is
+        // not imported, in a project with phases.
+        let dir = project_with(
+            "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n    defeaters: contrary\n}\n\n\
+             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
+             bind contrary {\n    ```\n    a test shows the contrary\n    ```\n    test: \"t::contrary\"\n}\n",
+        );
+        in_phase(dir.path(), "M0");
+
+        // Act: the session registers the bind with a hold of alice's own;
+        // she skips the leaf, changes her decision on the bind to a
+        // dismissal until M1, gives no reason at first, then one, and
+        // leaves.
+        let (outcome, transcript, err) = run_session(
+            "alice",
+            dir.path(),
+            b"s\nc\nu\n2\n\nthe evidence cannot be gathered before M1\nq\n",
+            &mut tick,
+        );
+
+        // Assert: the key follows the dismissal; the phase is asked first,
+        // then the reason, which is required; the record is a dismiss that
+        // carries both, and the line that confirms it names the phase.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(
+            transcript.contains(
+                "place [h]old  a[b]stain  d[i]smiss  dismiss [u]ntil a phase  answer [d]efeater  \
+                 [s]kip  [q]uit > until: [0] none  [1] M0  [2] M1\n"
+            ),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("a dismissal must say why"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("recorded dismiss of bind:contrary until M1\n"),
+            "{transcript}"
+        );
+        assert_eq!(
+            labels_of(dir.path(), "alice"),
+            ["hold", "dismiss"],
+            "{transcript}"
+        );
+        let dismissal = &records_of(dir.path(), "alice")[1];
+        assert_eq!(dismissal["until"], "M1", "{dismissal}");
+        assert_eq!(
+            dismissal["comment"], "the evidence cannot be gathered before M1",
+            "{dismissal}"
+        );
+    }
+
+    #[test]
+    fn a_phase_the_project_is_past_is_not_offered_for_the_until_of_an_accept() {
+        // Arrange: a project of two phases that is in the second.
+        let dir = project_with(CLAIM);
+        in_phase(dir.path(), "M1");
+
+        // Act
+        let transcript = walked("alice", dir.path(), "u\n1\nq\n");
+
+        // Assert: only the current phase takes a number.
+        assert!(
+            transcript.contains("until: [0] none  [1] M1\n"),
+            "{transcript}"
+        );
+        assert_eq!(records_of(dir.path(), "alice")[0]["until"], "M1");
+    }
+
+    #[test]
+    fn without_phases_the_walk_offers_no_until() {
+        // Arrange: a project without a policy has no phases.
+        let dir = project_with(CLAIM);
+
+        // Act: the key is not one of those offered.
+        let transcript = walked("alice", dir.path(), "u\nq\n");
+
+        // Assert
+        assert!(transcript.contains(LEAF_PROMPT), "{transcript}");
+        assert!(!transcript.contains("[u]ntil"), "{transcript}");
+        assert!(
+            transcript.contains("please answer a, h, b, d, s or q\n"),
+            "{transcript}"
+        );
+        assert_eq!(
+            records_of(dir.path(), "alice"),
+            [] as [serde_json::Value; 0]
+        );
+    }
+
+    #[test]
+    fn a_resolved_is_given_until_a_phase_in_the_walk_as_an_accept_is() {
+        // Arrange: a counterclaim with an answer, in a project with phases;
+        // its registration is released.
+        let dir = project_with(
+            "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n    defeaters: doubt\n}\n\n\
+             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
+             fiat doubt {\n    ```\n    too wide\n    ```\n    defeaters: answer\n}\n\n\
+             fiat answer {\n    ```\n    as wide as the evidence\n    ```\n}\n",
+        );
+        in_phase(dir.path(), "M0");
+        walked("zoe", dir.path(), "q\n");
+        for (id, at) in [
+            ("doubt", "2026-11-03T00:00:00Z"),
+            ("answer", "2026-11-03T00:00:01Z"),
+        ] {
+            record_from_elsewhere(
+                dir.path(),
+                "zoe",
+                inka_core::recording::Operation::Release {
+                    hold: hold_on(dir.path(), id).parse().expect("an identifier"),
+                    comment: Some("registered only".to_owned()),
+                },
+                at,
+            );
+        }
+
+        // Act: alice marks the counterclaim resolved until M0.
+        let alice = walked("alice", dir.path(), "s\ns\nu\n1\nq\n");
+
+        // Assert
+        assert!(
+            alice.contains(
+                "mark [r]esolved  resolved [u]ntil a phase  [n]ot resolved  a[b]stain  answer \
+                 [d]efeater  [s]kip  [q]uit > "
+            ),
+            "{alice}"
+        );
+        assert!(
+            alice.contains("recorded resolved of fiat:doubt until M0\n"),
+            "{alice}"
+        );
+        let records = records_of(dir.path(), "alice");
+        assert_eq!(records[0]["label"], "resolved", "{records:?}");
+        assert_eq!(records[0]["until"], "M0", "{records:?}");
+    }
+
+    #[test]
+    fn the_walk_says_a_record_past_its_own_until_among_the_records_left_out() {
+        // Arrange: alice accepts the leaf until M0, and the project moves
+        // to M1.
+        let dir = project_with(CLAIM);
+        in_phase(dir.path(), "M0");
+        walked("alice", dir.path(), "u\n1\nq\n");
+        in_phase(dir.path(), "M1");
+
+        // Act: with `--verbose`, bob starts a walk and leaves it.
+        let (_, transcript, _) = session_saying("bob", dir.path(), true, "q\n");
+
+        // Assert: the record is listed before the first target, with its
+        // `until` and the current phase, and the leaf is offered again.
+        assert!(
+            transcript.starts_with(
+                "records left out by the policy: 1\n  accept by ? alice in inka review on leaf: \
+                 left out by its own until:M0: the current phase `M1` is past it\n"
+            ),
+            "{transcript}"
+        );
+        assert!(transcript.contains("fiat:leaf ── pro ── "), "{transcript}");
     }
 
     // --- The walk without a policy and under one (#752) ------------------
@@ -7413,6 +8200,7 @@ fiat leaf {
             Decision::Accept {
                 target: "leaf".to_owned(),
                 comment: None,
+                until: None,
             },
         );
         assert!(matches!(outcome, Outcome::Ok), "{said}{err}");

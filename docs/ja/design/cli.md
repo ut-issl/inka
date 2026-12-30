@@ -13,6 +13,34 @@
   ノードやキューの状態も、コマンドラインでは決めない。
 - 書き込みはすべてプロジェクトのストレージを通し、その判断のために読んだ内容が変わっていないときにだけ
   行う。プロジェクトが変わっていた判断は、何も書かない。
+- 論証ファイル・ポリシー・取り込んだ証拠・レコードから来たテキストは、端末を操作しうる文字を含んだまま
+  端末に届くことがなく、文字を捨てられることもない。`inka review` は、タブを除く制御文字と、双方向の
+  埋め込み・上書き・分離の制御文字を、それぞれ代わりの表示で描く。代わりの表示はコードポイントで、
+  `<U+202E>` の形である(文字の一覧は `spec.md` の「フロントエンド」)。こうしたテキストを出力するところ
+  すべてでそうする。一覧・対話モード・1 つの判断のあと、description・コメント・id・証拠ターゲット・テストの
+  契約本文、hold・defeater・受け入れてからの差分が示すテキスト、ポリシーのレビューである。そのため、
+  コメントの中のエスケープシーケンスは実行されずに読める(`// red <U+001B>[31malert`)。こうした文字だけが
+  違う 2 つのテキストは、違う出力になる。
+  - 出力に装飾があるとき、代わりの表示は反転表示にする。反転だけを入れて切るので、前後のテキストの色は
+    そのあとも続く。枠の幅は、代わりの表示を含めたテキストの幅に合わせる。
+  - 装飾がないとき(パイプ、`NO_COLOR`、`--color never`)、代わりの表示は `<U+202E>` だけになる。色のない
+    状態が語だけになるのと同じで、何も足さず、テキストの側もエスケープしない。このとき、論証に同じ文字を
+    打ったものと同じに読める。2 つを区別するのは `inka check` である。こうした文字はすべて、ファイル・行・桁を
+    添えて警告し、打った文字については何も警告しない。
+  - テキストを 1 行に出すところ(コメント付きの hold、理由)では、その中の改行(LF)を `<U+000A>` と描く。
+    そうしないと、レイアウトにない位置で行が折れる。複数行で示すテキスト(description、プロパティの上の
+    コメント、契約本文)は、LF で行を分ける。
+  - 標準エラーに出すメッセージには装飾がなく、代わりの表示はそのままの文字で出る。
+  - `inka review` の外でも、コマンドがプロジェクトについて人が読むために出力するものは同じである。指摘
+    (エラーと警告。抜粋の有無を問わない)はすべて 1 か所で出力し、そこでメッセージ・ファイルの名前・抜粋の
+    中のこうした文字を代わりの表示にする。抜粋の見出しは、書かれたままのファイルでの行と桁を示す。
+    `inka eval` が人のために出力するレポートには装飾がなく、全体を同じように描く。そのため、エスケープ
+    シーケンスを含むファイル名や id は、`inka check`・`inka eval`・`inka review` が人のために出力するものの
+    中では読めるだけで、実行されない。
+  - プログラムのための出力は別である。JSON 出力(`inka eval --json` や、ほかのコマンドが出すもの)は
+    データであり、テキストをそのまま、代わりの表示なしで持つ。コメントに U+202E がある hold は、そこに
+    その文字を持つ。JSON がエスケープするのは JSON が求めるもの、つまり U+0020 より下の制御文字だけである。
+    描くのは、その出力を読む側である。
 - 拒否した判断は何も書かず、標準エラーに `error:` と理由を出力し、終了コード 1 で終了する。引数だけで
   意味が決まらないもの(判断のフラグがないノード、同時に 2 つの判断など)は使い方の誤りであり、
   プロジェクトを読む前に終了コード 2 で終了する。
@@ -60,12 +88,12 @@
 
 | 判断 | 引数 |
 | --- | --- |
-| Accept | `<node> --accept [--comment <text>]` |
-| Mark resolved | `<node> --resolved [--comment <text>]` |
+| Accept | `<node> --accept [--comment <text>] [--until <phase>]` |
+| Mark resolved | `<node> --resolved [--comment <text>] [--until <phase>]` |
 | Place hold | `<node> --hold --comment <text>` |
 | ノードへの Abstain | `<node> --abstain [--comment <text>]` |
 | hold への Abstain | `--abstain --on <hold> [--comment <text>]` |
-| Dismiss | `<node> --dismiss --comment <text>` |
+| Dismiss | `<node> --dismiss --comment <text> [--until <phase>]` |
 | Release hold | `--release <hold> --comment <text>` |
 | Reattach hold | `--reattach <hold> --to <node> [--comment <text>]` |
 
@@ -89,6 +117,20 @@
   `` `shown` cannot be dismissed: a dismissal sets aside a bind of the con side whose evidence is not
   imported, and `shown` is on the pro side `` である。理由は `is no bind` や `has its evidence` のことも
   ある。
+- `--until <phase>` は `--accept`、`--resolved`、`--dismiss` と組み合わせる。レコードはそのフェーズを
+  `until` として持つ。これはレビューする人自身の留保で、プロジェクトがそのフェーズを過ぎると、その
+  レコードは数えない(`spec.md` の「評価の意味論」)。このフラグがなければ、レコードは `until` を
+  持たない。レコードを確認する行は、フェーズを示す。
+  `recorded accept of fiat:leaf until M1 in records/bob.jsonl` である。
+  - フェーズは、ポリシーの `phases` にあるもののうち、現在フェーズかそれより後のものである。それ以外は、
+    規則が理由を示して拒否し、終了コード 1 で終了する。フェーズのないプロジェクトでは
+    `` `until: M1` names a phase, and the project has none: the phases are declared by `phases` and `current`
+    in the policy ``、プロジェクトにないフェーズでは
+    `` unknown phase `M9` in `until`; the `phases` of the policy lists `M0`, `M1` ``、プロジェクトが過ぎた
+    フェーズでは `` the current phase `M1` is past `until: M0`: the record would count for nothing `` である。
+  - 判断のフラグがないとき、`--hold`、`--abstain`、`--release`、`--reattach`、`--list`、`--policy` と
+    組み合わせたときは、`--until` は使い方の誤りである。hold、abstain、release にはフェーズまでという留保を
+    付けない。ポリシーの部分へのレコードにも付けない。
 - 規則が求めるコメントは、引数の解析ではなく規則が求める。`--comment` のない `--hold`、`--release`、
   `--dismiss` は、
   ほかの拒否と同じく、規則の文で拒否し、終了コード 1 で終了する。レビューする人がすでに判断した対象への
@@ -435,6 +477,8 @@
   provides `t::contrary` `` である。
 - 証拠を取り込んでいる `test` の bind は、`test: "<test-id>"` の下に、テストの契約本文を `body` という
   題の枠に入れて全文示す。改行とインデントを保つ。タブは空白 4 つにし、端末より広い行は切らずに折り返す。
+  CRLF で終わる行は、インターフェースハッシュと同じく、LF で終わる行と同じに扱う。それ以外の CR は
+  `<U+000D>` と描く(前述「基盤」節)。
 - 取り込んだ証拠のどれもテストを持たない bind は、理由を示すどこでも、次の 2 通りのどちらかで示す。
   テストを含まない証拠を取り込んでいるときは `` no imported test evidence provides `t::shown` ``、
   `[evidence]` 節がファイルを指定していないときは
@@ -495,6 +539,9 @@
 | Answer defeater | `answer [d]efeater` | `d` |
 | Turn into defeater | `[t]urn into defeater` | `t` |
 | Dismiss | `d[i]smiss` | `i` |
+| フェーズまでの Accept | `accept [u]ntil a phase` | `u` |
+| フェーズまでの Mark resolved | `resolved [u]ntil a phase` | `u` |
+| フェーズまでの Dismiss | `dismiss [u]ntil a phase` | `u` |
 | hold を署名し直す | `si[g]n` | `g` |
 | (次へ進む) | `[s]kip` | `s` |
 | (セッションを終える) | `[q]uit` | `q` |
@@ -519,6 +566,12 @@
 選択肢を表示するプロンプトでは、どれも最後に `[s]kip` と `[q]uit` が続く。たとえば
 `[a]ccept  place [h]old  a[b]stain  raise [d]efeater  [s]kip  [q]uit >` である。
 
+フェーズのあるプロジェクトでは、Accept、Mark resolved、Dismiss を受け取るノードの行に、その言葉のすぐ
+あとにキーがもう 1 つ出る。`accept [u]ntil a phase`、`resolved [u]ntil a phase`、`dismiss [u]ntil a phase`
+のどれかで、たとえば
+`[a]ccept  accept [u]ntil a phase  place [h]old  a[b]stain  raise [d]efeater  [s]kip  [q]uit >` である。
+フェーズのないプロジェクトにはこのキーを出さず、プロンプトは上のとおりである。
+
 - 入力を求めるプロンプト(コメント、付け直す先のノード、defeater の id、テキスト、フェーズ)は、キーを
   表示しない。そこで入力した `q` は、入力した文字として扱う。空行の意味は、プロンプトによって違う。
   - 必須のコメントは、必要な理由(`a release must say why` など)を示して、もう一度尋ねる。この
@@ -532,9 +585,17 @@
 - Not resolved は hold を記録する。Place hold も同じである。どちらも理由を尋ねる。
 - Dismiss は、hold と同じくすぐに `dismiss` を記録し、理由を尋ねる。`a dismissal must say why` である。
   dismiss が数えられるのは、ノードに適用されている hold がなくなってからである。
+- `u` は、そのノードで `a`、`r`、`i` が記録するものを、フェーズまでという留保を付けて記録する。
+  レビューする人自身の `until` である(`spec.md` の「評価の意味論」)。まずフェーズを尋ねる。
+  尋ね方は defeater の `until:` と同じで、現在フェーズ以降のフェーズを、「なし」を先頭にして番号とともに
+  並べる。`until: [0] none  [1] EM  [2] FM` のあとに `until (a number; none when empty) >` が続く。空行と
+  `0` は「なし」で、そのときのレコードは `a`、`r`、`i` が作るものと同じである。レコードはフェーズの名前を
+  そのまま持つので、論証の `until:` には書けない名前のフェーズも並べる。このプロンプトで入力が終わったら、
+  何も記録しない。そのあとは `a`、`r`、`i` のあとと同じである。必要なら理由を尋ね、ノードの hold を
+  順に示し、レコードを書いて、フェーズとともに確認する。`recorded accept of fiat:leaf until FM` である。
 - レビューする人が現在の内容をすでに判断した対象は、その判断とともに表示する。
-  `your judgement: accept` である。選べるのは Change decision で、ノードの場面の言葉を表示し、理由を
-  尋ねる。
+  `your judgement: accept` である。`until` を持つ判断なら `your judgement: accept until FM` である。
+  選べるのは Change decision で、ノードの場面の言葉を表示し、理由を尋ねる。
 
 ### defeater を書く
 
@@ -731,7 +792,8 @@ hold は、置かれたノードがどうなっても、解除されるまで残
 ## ポリシーが除外したレコード
 
 規則のフィルタ(`only:`)は、その規則のもとで数えるものからレコードを除外する(`policy-language.md`、
-フィルタ)。`inka eval` と `inka review` は、何も黙って落とさないように除外した数を示し、`--verbose` を
+フィルタ)。レビューする人が自分の受理に付けた `until` も、ポリシーの現在フェーズがそのフェーズを過ぎると、
+その受理を除外する(`spec.md` の「評価の意味論」)。`inka eval` と `inka review` は、何も黙って落とさないように除外した数を示し、`--verbose` を
 付けるとそれぞれを理由とともに並べる。
 
 - レコードは、除外されたノードごとに 1 つ、release なら指している hold について 1 つと数える。数えるのは、
@@ -740,6 +802,15 @@ hold は、置かれたノードがどうなっても、解除されるまで残
   ある規則が除外し、別の規則が残すレコードも、除外した規則とともに数える。受理は、そのノードにほかに何が
   あっても数える。適用されている hold があっても、期限が過ぎていても同じである。終わった hold の release
   は数えない。
+- 自身の `until` によって除外された受理(accept、resolved、dismiss)は、それが数えられるはずのノードごとに
+  1 つと数え、そのノードで規則が除外したものより前に並べる。どの規則のもとでも数えないので、規則は
+  示さない。理由は、その `until` と現在フェーズである。
+  `` accept by ? bob in inka review on cell: left out by its own until:M1: the current phase `M2` is past it ``
+  である。ポリシーにないフェーズを指すものは
+  `` …: left out by its own until:M9: the `phases` of the policy does not list it, and the current phase is
+  `M2` `` となる。これらは、ポリシーのないプロジェクトでも、同じ行の下に示す。そのようなプロジェクトには
+  フェーズがないので、そこで `until` を持つレコード(手で書かれたものか、ポリシーを外す前に書かれたもの)は
+  `…: left out by its own until:M1: the project has no phases` となる。
 - `--verbose` がなければ、blame と hold のあとの 1 行で数を示す。
   `records left out by the policy: 3 (--verbose lists them)` である。1 つもなければ何も示さない。
 - `--verbose` を付けると、その行は `records left out by the policy: 3` となり、続けて各レコードを 1 行ずつ
@@ -773,6 +844,12 @@ hold は、置かれたノードがどうなっても、解除されるまで残
 | `node` | 除外されたノード。release では省く |
 | `hold` | release が指している hold の識別子。release 以外では省く |
 | `rules` | そこで除外した各規則。ファイルの順に、見出しと通らなかったフィルタを `{"rule", "filters"}` で示す |
+| `until` | 自身の `until` によって除外された理由。`{"phase", "current", "listed"}`。ほかのレコードでは省く |
+
+自身の `until` によって除外されたレコードでは、`rules` は `[]` である。`until` の `phase` はレコードが指している
+フェーズ、`current` は現在フェーズ(フェーズのないプロジェクトでは `null`)である。`listed` は、指している
+フェーズがポリシーの `phases` にあるかどうかで、現在フェーズがそれを過ぎているときは `true`、フェーズの位置を
+決められないときは `false` である。
 
 ## 受け入れられていないポリシー
 

@@ -1764,7 +1764,10 @@ fn a_decision_from_the_served_page_is_a_record_that_names_that_front_end() {
             target: Some("leaf".to_owned()),
             view_hash: Some(hash.to_string()),
             side: leaf.side,
-            decision: DecisionData::Accept { comment: None },
+            decision: DecisionData::Accept {
+                comment: None,
+                until: None,
+            },
         },
         "2026-12-07T08:30:00Z".parse().expect("a valid timestamp"),
         inka_core::identity::Issuers::shipped(),
@@ -1842,7 +1845,10 @@ fn accept_from_the_page_as(
             target: Some(target.to_owned()),
             view_hash: Some(hash.to_string()),
             side: node.side,
-            decision: DecisionData::Accept { comment: None },
+            decision: DecisionData::Accept {
+                comment: None,
+                until: None,
+            },
         },
         "2026-12-07T08:30:00Z".parse().expect("a valid timestamp"),
         inka_core::identity::Issuers::shipped(),
@@ -2533,6 +2539,7 @@ fn accept_leaf_after(
         Operation::Accept {
             target: "leaf".to_owned(),
             comment: None,
+            until: None,
         },
         "2026-12-07T08:30:00Z".parse().expect("a valid timestamp"),
     )

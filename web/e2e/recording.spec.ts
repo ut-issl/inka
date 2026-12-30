@@ -155,3 +155,26 @@ test('at the width of a phone, the same steps are taken in the local view over t
   await expect(dialog.getByText(`Recorded accept of fiat:${id}.`)).toBeVisible()
   await expect(page).toHaveURL(new RegExp(`#/graph/${id}$`))
 })
+
+test('an accept is given until a phase of the project, and the judgement says so afterwards', async ({ page }) => {
+  // A fiat with no deadline of its own, in a project whose phases are BBM,
+  // EM and FM and that is in EM.
+  const id = 'disturbance_model_valid'
+  await page.goto(`/#/review/${id}`)
+  await expect(page.getByRole('heading', { level: 2 })).toHaveText(`fiat:${id}`)
+  const decision = page.getByRole('group', { name: 'Decision' })
+
+  // The phases from the current one on, and none, which is the default.
+  const until = decision.getByLabel('Until (optional)')
+  await expect(until.locator('option')).toHaveText(['no until', 'EM', 'FM'])
+  await expect(until).toHaveValue('')
+  await until.selectOption('FM')
+  await decision.getByRole('button', { name: 'Accept' }).click()
+
+  await expect(page.getByText(`Recorded accept of fiat:${id} until FM.`)).toBeVisible()
+
+  // The record carries the phase: a fresh load shows it with the judgement.
+  await page.reload()
+  await page.goto(`/#/review/${id}`)
+  await expect(page.getByText('your judgement: accept until FM')).toBeVisible()
+})
