@@ -124,6 +124,24 @@ impl PhaseOrder {
         self.current_name.as_deref()
     }
 
+    /// Why a record whose own `until` names `until` is left out, or `None`
+    /// when it still counts: the current phase is past the phase, or the
+    /// phase cannot be placed — `phases` does not list it, as in a project
+    /// without phases — and so cannot be shown not to have passed, as
+    /// `fresh(p)` leaves out a record whose phase is not listed.
+    pub(crate) fn past_own_until(&self, until: &str) -> Option<PastUntil> {
+        let listed = match self.is_past(until) {
+            Some(false) => return None,
+            Some(true) => true,
+            None => false,
+        };
+        Some(PastUntil {
+            phase: until.to_owned(),
+            current: self.current_name.clone(),
+            listed,
+        })
+    }
+
     /// Whether the current phase is past `until`, or `None` when `until` is
     /// not a declared phase and therefore cannot be compared.
     fn is_past(&self, until: &str) -> Option<bool> {
@@ -398,14 +416,32 @@ pub struct LeftOutOn {
     pub rules: Vec<String>,
 }
 
-/// A record the filters of a rule of the policy leave out of what counts
-/// under that rule (`policy-language.md` → Filters): an acceptance on a
-/// node, a release of a hold in force, or a hold on a node it is in force
-/// on. It is listed so that none is dropped silently.
+/// Why the `until` of a record, the reservation of its reviewer, leaves it
+/// out of what counts (`spec.md` → Evaluation semantics).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct PastUntil {
+    /// The phase the `until` of the record names.
+    pub phase: String,
+    /// The current phase of the project; `null` in a project without
+    /// phases.
+    pub current: Option<String>,
+    /// Whether the `phases` of the policy lists the phase: when it does,
+    /// the current phase is past it; when it does not, the phase cannot be
+    /// placed, and the record is left out all the same.
+    pub listed: bool,
+}
+
+/// A record left out of what counts: one the filters of a rule of the
+/// policy leave out under that rule (`policy-language.md` → Filters) — an
+/// acceptance on a node, a release of a hold in force, or a hold on a node
+/// it is in force on — or an acceptance past its own `until`. It is listed
+/// so that none is dropped silently.
 ///
 /// A record is listed once for each node, or hold, it is left out on, with
 /// every rule there that leaves it out. Another rule there may keep it, and
-/// it counts under that one.
+/// it counts under that one. An acceptance past its own `until` counts
+/// under no rule, and is listed with its `until` and no rule.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct LeftOutRecord {
@@ -427,8 +463,33 @@ pub struct LeftOutRecord {
     #[cfg_attr(test, ts(optional))]
     pub hold: Option<String>,
     /// The rules there that leave it out, in the order of the file, each
-    /// with the filters it does not pass.
+    /// with the filters it does not pass. Empty for an acceptance past its
+    /// own `until`.
     pub rules: Vec<LeftOut>,
+    /// Why its own `until` leaves it out, for an acceptance past it; left
+    /// out otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub until: Option<PastUntil>,
+}
+
+/// What is said of a record its own `until` leaves out, as every front end
+/// words it: the phase it names, and the current phase it is read against.
+#[must_use]
+pub fn past_own_until(until: &PastUntil) -> String {
+    let phase = &until.phase;
+    match (&until.current, until.listed) {
+        (Some(current), true) => {
+            format!("left out by its own until:{phase}: the current phase `{current}` is past it")
+        }
+        (Some(current), false) => format!(
+            "left out by its own until:{phase}: the `phases` of the policy does not list \
+             it, and the current phase is `{current}`"
+        ),
+        (None, _) => {
+            format!("left out by its own until:{phase}: the project has no phases")
+        }
+    }
 }
 
 /// How many records the filters of the policy leave out, as every front
@@ -439,12 +500,12 @@ pub fn left_out_count(count: usize) -> String {
     format!("records left out by the policy: {count}")
 }
 
-/// One record the filters of the policy leave out, as every front end
-/// words it: what it is, who made it and where, the node it is left out on
-/// or the hold it refers to, and each rule there that leaves it out with
-/// the filters it does not pass, as in `` accept by ? bob in inka review on
-/// cell: left out by the rule `accept fiat *` of the policy: not
-/// frontend(browser), signed ``.
+/// One record left out, as every front end words it: what it is, who made
+/// it and where, the node it is left out on or the hold it refers to, and
+/// each rule there that leaves it out with the filters it does not pass, as
+/// in `` accept by ? bob in inka review on cell: left out by the rule
+/// `accept fiat *` of the policy: not frontend(browser), signed ``. An
+/// acceptance past its own `until` says that instead ([`past_own_until`]).
 #[must_use]
 pub fn left_out_entry(record: &LeftOutRecord) -> String {
     let place = match (&record.node, &record.hold) {
@@ -453,15 +514,16 @@ pub fn left_out_entry(record: &LeftOutRecord) -> String {
         (None, None) => format!("on {}", record.target),
     };
     let rules: Vec<String> = record
-        .rules
+        .until
         .iter()
-        .map(|rule| {
+        .map(past_own_until)
+        .chain(record.rules.iter().map(|rule| {
             format!(
                 "left out by the rule `{}` of the policy: not {}",
                 rule.rule,
                 rule.filters.join(", ")
             )
-        })
+        }))
         .collect();
     format!(
         "{} by {} {place}: {}",

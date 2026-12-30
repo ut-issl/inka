@@ -90,12 +90,12 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
 
 | Decision | Arguments |
 | --- | --- |
-| Accept | `<node> --accept [--comment <text>]` |
-| Mark resolved | `<node> --resolved [--comment <text>]` |
+| Accept | `<node> --accept [--comment <text>] [--until <phase>]` |
+| Mark resolved | `<node> --resolved [--comment <text>] [--until <phase>]` |
 | Place hold | `<node> --hold --comment <text>` |
 | Abstain, on a node | `<node> --abstain [--comment <text>]` |
 | Abstain, on a hold | `--abstain --on <hold> [--comment <text>]` |
-| Dismiss | `<node> --dismiss --comment <text>` |
+| Dismiss | `<node> --dismiss --comment <text> [--until <phase>]` |
 | Release hold | `--release <hold> --comment <text>` |
 | Reattach hold | `--reattach <hold> --to <node> [--comment <text>]` |
 
@@ -118,6 +118,19 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
   node is refused with what a dismissal is for and why the node is not such a bind:
   `` `shown` cannot be dismissed: a dismissal sets aside a bind of the con side whose evidence is not
   imported, and `shown` is on the pro side `` — or `is no bind`, or `has its evidence`.
+- `--until <phase>` goes with `--accept`, `--resolved` and `--dismiss`: the record carries the phase as its
+  `until`, the reservation of its reviewer, and no longer counts once the project is past that phase (`spec.md`,
+  Evaluation semantics). Without the flag the record has none. The line that confirms the record names the
+  phase: `recorded accept of fiat:leaf until M1 in records/bob.jsonl`.
+  - The phase is one the `phases` of the policy lists, the current one or a later one. Any other is refused by
+    the rules, with exit 1 and the reason: in a project without phases,
+    `` `until: M1` names a phase, and the project has none: the phases are declared by `phases` and `current`
+    in the policy ``; for a phase the project does not list,
+    `` unknown phase `M9` in `until`; the `phases` of the policy lists `M0`, `M1` ``; for a phase the project
+    is past, `` the current phase `M1` is past `until: M0`: the record would count for nothing ``.
+  - With no flag of a decision, with `--hold`, `--abstain`, `--release` or `--reattach`, with `--list`, and
+    with `--policy`, `--until` is a usage error: a hold, an abstain and a release are not given until a
+    phase, and neither is a record on a part of the policy.
 - A comment the rules require is asked for by the rules, not by the parser: `--hold`, `--release` or
   `--dismiss` without `--comment` is refused with the rule's sentence and exits with 1, like every other
   refusal. So is any further record on a target the reviewer has already judged: a decision can be changed,
@@ -532,6 +545,9 @@ A key means one thing wherever it is offered.
 | Answer defeater | `answer [d]efeater` | `d` |
 | Turn into defeater | `[t]urn into defeater` | `t` |
 | Dismiss | `d[i]smiss` | `i` |
+| Accept until a phase | `accept [u]ntil a phase` | `u` |
+| Mark resolved until a phase | `resolved [u]ntil a phase` | `u` |
+| Dismiss until a phase | `dismiss [u]ntil a phase` | `u` |
 | Sign hold again | `si[g]n` | `g` |
 | (go on) | `[s]kip` | `s` |
 | (end the session) | `[q]uit` | `q` |
@@ -556,6 +572,11 @@ Change decision offers the words of the bind's row.
 `[s]kip` and `[q]uit` follow on every prompt that offers choices, as in
 `[a]ccept  place [h]old  a[b]stain  raise [d]efeater  [s]kip  [q]uit >`.
 
+In a project with phases, the row of a node that takes Accept, Mark resolved or Dismiss offers one more key,
+directly after that word: `accept [u]ntil a phase`, `resolved [u]ntil a phase` or `dismiss [u]ntil a phase`, as
+in `[a]ccept  accept [u]ntil a phase  place [h]old  a[b]stain  raise [d]efeater  [s]kip  [q]uit >`. A project
+without phases is offered none, and its prompts are as above.
+
 - A prompt that asks for something to be typed — a comment, the node of a reattachment, the id, the text and
   the phase of a defeater — offers no keys: `q` there is what was typed. What an empty line does depends
   on the prompt:
@@ -570,8 +591,18 @@ Change decision offers the words of the bind's row.
 - Not resolved records a hold, and Place hold does: each asks for the reason.
 - Dismiss records a `dismiss`, at once, as a hold is recorded, and asks for the reason:
   `a dismissal must say why`. It counts once no hold is left in force on the node.
-- A target the reviewer has judged as it reads now is shown with that judgement — `your judgement: accept` —
-  and takes Change decision, which offers the words of the node's situation and asks for the reason.
+- `u` records what `a`, `r` or `i` records on that node, given until a phase: the reviewer's own `until`
+  (`spec.md`, Evaluation semantics). It asks for the phase first, as the `until:` of a defeater is asked:
+  the phases from the current one on under their numbers, none first —
+  `until: [0] none  [1] EM  [2] FM`, then `until (a number; none when empty) >`. An empty line or `0` is none,
+  and the record is then the one `a`, `r` or `i` would have made. A phase is named in a record as it is, so
+  one whose name an `until:` of the argument cannot be written with is offered too. The end of the input at
+  that prompt records nothing. What follows is what follows `a`, `r` or `i`: the reason where one is asked,
+  the holds on the node, and the record, confirmed with its phase:
+  `recorded accept of fiat:leaf until FM`.
+- A target the reviewer has judged as it reads now is shown with that judgement — `your judgement: accept`, or
+  `your judgement: accept until FM` when it carries an `until` — and takes Change decision, which offers the
+  words of the node's situation and asks for the reason.
 
 ### Writing a defeater
 
@@ -772,9 +803,10 @@ names them all.
 
 ## Records left out by the policy
 
-The filters of a rule (`only:`) leave records out of what counts under it (`policy-language.md`, Filters).
-`inka eval` and `inka review` say how many, so that none is dropped silently, and with `--verbose` list each
-with the reason.
+The filters of a rule (`only:`) leave records out of what counts under it (`policy-language.md`, Filters), and
+the `until` a reviewer put on their own acceptance leaves it out once the current phase of the policy is past
+the phase it names (`spec.md`, Evaluation semantics). `inka eval` and `inka review` say how many, so that none
+is dropped silently, and with `--verbose` list each with the reason.
 
 - A record is counted once for each node it is left out on, or, for a release, once for the hold it refers to:
   an acceptance that the filters of an `accept` or `resolved` rule applying to its node leave out, a hold that
@@ -782,6 +814,15 @@ with the reason.
   a `release` rule on the hold leave out. A record one rule leaves out and another keeps is counted, with the
   rule that leaves it out. An acceptance is counted whatever else stands on its node, a hold in force or a
   deadline passed. A release of a hold that has ended is not.
+- An acceptance its own `until` leaves out — an accept, a resolved or a dismiss — is counted once for each
+  node it would count for, before those the rules leave out on that node. It counts under no rule, so no rule
+  is named for it: the reason is its `until` and the current phase, as in
+  `` accept by ? bob in inka review on cell: left out by its own until:M1: the current phase `M2` is past it ``.
+  One whose phase the policy does not list reads
+  `` …: left out by its own until:M9: the `phases` of the policy does not list it, and the current phase is
+  `M2` ``. These are said in a project without a policy as well, under the same line: such a project has no
+  phases, so a record that carries an `until` there — written by hand, or before the policy was taken away —
+  reads `…: left out by its own until:M1: the project has no phases`.
 - Without `--verbose`, one line after the blame and the holds says how many:
   `records left out by the policy: 3 (--verbose lists them)`. Nothing is said when there is none.
 - With `--verbose`, the line is `records left out by the policy: 3`, and each record follows, indented, one to
@@ -815,6 +856,12 @@ with the reason.
 | `node` | The node it is left out on; left out for a release |
 | `hold` | The identifier of the hold it refers to, for a release; left out otherwise |
 | `rules` | Each rule there that leaves it out, in file order: `{"rule", "filters"}`, its heading and failed filters |
+| `until` | Why its own `until` leaves it out: `{"phase", "current", "listed"}`; left out for any other record |
+
+For a record its own `until` leaves out, `rules` is `[]`, and `until` gives the phase the record names as
+`phase`, the current phase as `current` — `null` in a project without phases — and, as `listed`, whether the
+`phases` of the policy lists the phase named: `true` when the current phase is past it, `false` when the phase
+cannot be placed.
 
 ## A policy that is not accepted
 

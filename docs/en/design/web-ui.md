@@ -287,7 +287,9 @@ The local view is the unit both surfaces present a node in. It is what an accept
   it, are listed after the contract content and apart from it, under `records left out by the policy: N`, each
   in the words of `inka eval --verbose` (`cli.md`, Records left out by the policy): `` accept by ? bob in inka
   review on cell: left out by the rule `accept fiat *` of the policy: not frontend(browser), signed ``. Nothing
-  is shown when there is none. A release left out of a hold that is in force on no node is in no node's local
+  is shown when there is none. An acceptance its reviewer's own `until` leaves out is listed there in the same
+  way: `` accept by ? bob in inka serve on cell: left out by its own until:M1: the current phase `M2` is
+  past it ``. A release left out of a hold that is in force on no node is in no node's local
   view: it is said under that hold where the page lists the holds that fail the overall result. A release left
   out of a hold in force on a node is listed in that node's local view, also when the hold fails the overall
   result through a lost branch.
@@ -540,6 +542,20 @@ say: the page carries it for every node a record can be made on.
   is answered by is settled against it: a ground of it defeated, an answer to it established, or, for a bind,
   its evidence not passing.
 - Not resolved records a hold; Mark resolved records a `resolved`; Accept records an `accept`.
+- In a project with phases, the step that offers Accept, Mark resolved or Dismiss has one more control under
+  the comment, `Until (optional)`: a list of the phases from the current one on, with `no until` first, which
+  is chosen until the reviewer chooses another. A phase chosen there goes into the record as its `until`, the
+  reviewer's own reservation: past that phase the record no longer counts (`spec.md`, Evaluation semantics).
+  It goes with Accept, Mark resolved and Dismiss only: a hold or an abstain recorded from the same step
+  carries none. An accept that waits for the holds on the node keeps the phase it was given, and says it:
+  `Your accept until M2 is recorded once every hold on the node is released.` What was recorded is said with
+  it, `Recorded accept of fiat:leaf until M2.`, and the reviewer's own judgement is shown with it,
+  `your judgement: accept until M2`. The phases offered are the core's to say; the page carries them. When
+  the page is read again and no longer offers the phase chosen, the choice goes back to `no until`; an accept
+  or a resolved that was waiting with that phase is not recorded, which is said, and the judgement is offered
+  again. A
+  project without phases is offered no such control, and neither is a page computed by a core that knows no
+  `until` of a record, which would record the judgement without it.
 - A bind whose evidence is not there takes no Accept and no Mark resolved: until the evidence is there, there
   is nothing to agree to. Dismiss, on such a bind of the con side, records a `dismiss` at once, as a hold is
   recorded, and asks for the reason: the counterclaim is set aside because its evidence cannot be gathered.

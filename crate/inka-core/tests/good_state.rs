@@ -383,6 +383,7 @@ fn taking_a_held_answer_out_of_the_list_moves_its_hold_onto_the_counterclaim() {
             Operation::Accept {
                 target: "doubt".to_owned(),
                 comment: None,
+                until: None,
             },
         )
         .expect_err("the counterclaim is on hold");
@@ -504,7 +505,8 @@ fn after_a_defeater_is_deleted_its_parent_stays_unestablished_until_its_holds_ar
                 "alice",
                 Operation::Accept {
                     target: "root".to_owned(),
-                    comment: None
+                    comment: None,
+                    until: None,
                 }
             )
             .is_err()

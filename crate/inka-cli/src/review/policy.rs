@@ -669,7 +669,9 @@ fn recorded_line(record: &PartRecord, file: ViewHash, screen: Screen) -> String 
 fn operation_of(decision: &Decision, records: &Records) -> Result<PartOperation, String> {
     let (part, comment) = (String::clone, Option::<String>::clone);
     Ok(match decision {
-        Decision::Accept { target, comment: c } => PartOperation::Accept {
+        Decision::Accept {
+            target, comment: c, ..
+        } => PartOperation::Accept {
             part: part(target),
             comment: comment(c),
         },
@@ -1473,6 +1475,7 @@ mod tests {
             let decision = Decision::Accept {
                 target: part.to_owned(),
                 comment: None,
+                until: None,
             };
             let form = PolicyForm::Single { decision };
             let (outcome, out, err) = reviewed("carol", dir, replaces, form, "");
@@ -1550,6 +1553,7 @@ mod tests {
         let decision = Decision::Accept {
             target: "role:chief".to_owned(),
             comment: None,
+            until: None,
         };
         let form = PolicyForm::Single { decision };
         let (single, _, single_said) = reviewed("carol", dir.path(), None, form, "");

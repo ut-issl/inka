@@ -74,7 +74,8 @@ what-if evaluation flags; visualization; import/bundles; LLM lint; namespace
 resolution; reviewer-side `until:` enforcement; diff display when deciding;
 closure hashing.
 
-Delivered since: the LSP (#37); visualization (#340); diff display when deciding (#406: #413, #425, #429).
+Delivered since: the LSP (#37); visualization (#340); diff display when deciding (#406: #413, #425, #429);
+reviewer-side `until:` enforcement (#35).
 
 ## Testing the PoC itself
 

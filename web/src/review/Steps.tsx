@@ -14,9 +14,13 @@
  * The judgement waits in this page until step 5, and is dropped if the
  * reviewer leaves the target before then: the surface says so. What may be
  * recorded is the server's to decide; a refusal is shown as it comes.
+ *
+ * In a project with phases, step 1 also takes the reviewer's `until`: a
+ * phase, none by default, that an accept, a resolved or a dismissal is given
+ * until. Past it the record no longer counts.
  */
 
-import { type RefObject, useEffect, useId, useRef, useState } from 'react'
+import { type ReactNode, type RefObject, useEffect, useId, useRef, useState } from 'react'
 
 import type { DecisionData } from '../generated/DecisionData'
 import type { DecisionResponse } from '../generated/DecisionResponse'
@@ -30,15 +34,19 @@ import {
   JUDGEMENTS,
   judgementName,
   needsReason,
+  ownJudgement,
+  phasesAhead,
   remainingAfter,
   remainingHolds,
   stoppingHolds,
+  takesUntil,
   targetOf,
   type Judgement,
 } from '../model/review'
 import { previewText } from '../model/session'
 import { person, reviewDetail } from '../model/wording'
 import { shownText } from '../text/shown'
+import { plain } from '../text/standIn'
 import { useDraft } from '../hooks/useDraft'
 import { useNarrow } from '../hooks/useNarrow'
 import { DefeaterForm } from './DefeaterForm'
@@ -84,6 +92,8 @@ export interface StepsProps {
 interface Pending {
   readonly judgement: Judgement
   readonly comment: string | null
+  /** The phase it is given until, when the reviewer named one. */
+  readonly until: string | null
   readonly hash: string
   readonly side: Side
 }
@@ -247,11 +257,11 @@ export function Steps({
     setStep('judge')
   }
 
-  const judge = async (judgement: Judgement, comment: string | null) => {
+  const judge = async (judgement: Judgement, comment: string | null, until: string | null) => {
     if (!node || node.view_hash === null || !node.side) return
     const on = { id: node.id, hash: node.view_hash, side: node.side }
     if (isAcceptance(judgement)) {
-      setPending({ judgement, comment, hash: on.hash, side: on.side })
+      setPending({ judgement, comment, until, hash: on.hash, side: on.side })
       toHolds()
       return
     }
@@ -259,14 +269,15 @@ export function Steps({
       judgement === 'abstain'
         ? { label: 'abstain', comment, hold: null }
         : judgement === 'dismiss'
-          ? { label: 'dismiss', comment: comment ?? '' }
+          ? { label: 'dismiss', comment: comment ?? '', ...given(until) }
           : { label: 'hold', comment: comment ?? '' }
     const response = await send(on, decision, judgementName(judgement))
     if (response.outcome === 'recorded') {
       const written = response.records
       setPlaced((last) => new Set([...last, ...written]))
     }
-    if (answered(response, `${judgementName(judgement).toLowerCase()} of ${targetOf(node)}`)) toHolds()
+    const reserved = judgement === 'dismiss' ? untilWords(until) : ''
+    if (answered(response, `${judgementName(judgement).toLowerCase()} of ${targetOf(node)}${reserved}`)) toHolds()
   }
 
   /** Says what came of a request; `true` when it was recorded. */
@@ -357,14 +368,30 @@ export function Steps({
     if (!node.situation) return notRecorded(`${target} takes no decision now`)
     const left = stoppingHolds(node).length
     if (left > 0) return notRecorded(`${left === 1 ? '1 hold remains' : `${left} holds remain`} on ${target}`)
+    // The phase the judgement was given until is no longer one a record may
+    // name: it is neither recorded without the `until` the reviewer chose
+    // nor sent to be refused. It is dropped, which is said, and the
+    // judgement is offered again on the phases there are now.
+    if (pending.until !== null && !phasesAhead(snapshot.deadlines).includes(pending.until)) {
+      say(
+        'problem',
+        `no ${name} recorded: it was given until ${pending.until}, which is no longer a phase a record of this project can be given until`,
+      )
+      reset()
+      return
+    }
     const response = await send(
       { id: node.id, hash: pending.hash, side: pending.side },
-      { label: pending.judgement === 'resolved' ? 'resolved' : 'accept', comment: pending.comment },
+      {
+        label: pending.judgement === 'resolved' ? 'resolved' : 'accept',
+        comment: pending.comment,
+        ...given(pending.until),
+      },
       judgementName(pending.judgement),
     )
     // Recorded, the walk moves on. Otherwise what was said stays on screen,
     // and the judgement is offered again: nothing is sent again by itself.
-    const recorded = answered(response, `${name} of ${target}`)
+    const recorded = answered(response, `${name} of ${target}${untilWords(pending.until)}`)
     reset()
     if (recorded) moveOn()
   }
@@ -451,7 +478,8 @@ export function Steps({
         </h3>
         {pending ? (
           <p className="steps__note">
-            Your {judgementName(pending.judgement).toLowerCase()} is recorded once every hold on the node is released.
+            Your {judgementName(pending.judgement).toLowerCase()}
+            {shownText(untilWords(pending.until))} is recorded once every hold on the node is released.
           </p>
         ) : null}
         {/* On a narrow screen the local view is folded away: the hold shows its text whole. */}
@@ -481,6 +509,7 @@ export function Steps({
       project={snapshot.project}
       reviewer={reviewer}
       judgements={JUDGEMENTS[situation]}
+      phases={phasesAhead(snapshot.deadlines)}
       onJudge={judge}
       onSkipJudgement={toHolds}
       onSkipTarget={moveOn}
@@ -491,6 +520,16 @@ export function Steps({
   )
 }
 
+/** The `until` of a decision as it is sent: left out when the reviewer named no phase. */
+function given(until: string | null): { until?: string } {
+  return until === null ? {} : { until }
+}
+
+/** The phase a judgement is given until, as it is said after the judgement; nothing when there is none. */
+function untilWords(until: string | null): string {
+  return until === null ? '' : ` until ${until}`
+}
+
 /** Step 1: the judgement, or the change of one already recorded. */
 function Judging({
   node,
@@ -498,6 +537,7 @@ function Judging({
   project,
   reviewer,
   judgements,
+  phases,
   onJudge,
   onSkipJudgement,
   onSkipTarget,
@@ -511,7 +551,9 @@ function Judging({
   project: string | undefined
   reviewer: ReviewerSession
   judgements: readonly Judgement[]
-  onJudge: (judgement: Judgement, comment: string | null) => Promise<void>
+  /** The phases the reviewer's `until` may name; none in a project without phases. */
+  phases: readonly string[]
+  onJudge: (judgement: Judgement, comment: string | null, until: string | null) => Promise<void>
   onSkipJudgement: () => void
   onSkipTarget: () => void
   /** Opens the form a defeater is written in. */
@@ -521,6 +563,18 @@ function Judging({
 }) {
   const own = node.own
   const [changing, setChanging] = useState(false)
+  // The reviewer's `until`: none unless they name a phase.
+  const [chosenUntil, setUntil] = useState('')
+  const untilId = useId()
+  const untilHintId = useId()
+  const reserving = phases.length > 0 && judgements.some(takesUntil)
+  // A phase chosen that a page read since no longer offers is not chosen:
+  // nothing is sent that the reviewer cannot see, and it does not come back
+  // with the phase.
+  const until = reserving && phases.includes(chosenUntil) ? chosenUntil : ''
+  useEffect(() => {
+    if (chosenUntil !== until) setUntil(until)
+  }, [chosenUntil, until])
   // The comment is a draft, kept for this content until a decision on it is recorded.
   const draft = useDraft(project, node.id, hash)
   // A defeater is raised on the pro side and answers on the con side.
@@ -533,7 +587,7 @@ function Judging({
       </h3>
       {own ? (
         <p className="steps__own">
-          your judgement: {own.label}
+          your judgement: {shownText(ownJudgement(own))}
           {own.comment === null ? '' : <> — {shownText(own.comment)}</>}
         </p>
       ) : null}
@@ -566,7 +620,7 @@ function Judging({
             name: judgementName(judgement),
             // Changing a decision always says why.
             reason: own || needsReason(judgement) ? 'required' : 'optional',
-            act: (comment) => onJudge(judgement, comment),
+            act: (comment) => onJudge(judgement, comment, takesUntil(judgement) && until !== '' ? until : null),
           }))}
           hint={
             own
@@ -575,6 +629,33 @@ function Judging({
           }
           writes={writes}
           shared={draft}
+          {...(reserving
+            ? {
+                extra: (
+                  <>
+                    <label className="decision__label" htmlFor={untilId}>
+                      Until (optional)
+                    </label>
+                    <select
+                      id={untilId}
+                      value={until}
+                      aria-describedby={untilHintId}
+                      onChange={(event) => setUntil(event.target.value)}
+                    >
+                      <option value="">no until</option>
+                      {phases.map((phase) => (
+                        <option key={phase} value={phase}>
+                          {plain(phase)}
+                        </option>
+                      ))}
+                    </select>
+                    <p id={untilHintId} className="decision__hint">
+                      {untilHint(judgements)}
+                    </p>
+                  </>
+                ),
+              }
+            : {})}
           more={[
             { name: 'Skip judgement', act: onSkipJudgement },
             { name: 'Skip target', act: onSkipTarget },
@@ -583,6 +664,12 @@ function Judging({
       )}
     </section>
   )
+}
+
+/** What the `until` of the judgement a situation offers does, said under where it is chosen. */
+function untilHint(judgements: readonly Judgement[]): string {
+  const what = judgements.includes('accept') ? 'An accept' : judgements.includes('resolved') ? 'A resolved' : 'A dismissal'
+  return `${what} given until a phase no longer counts once the project is past that phase.`
 }
 
 /** A decision that waits for the reason the server asked for. */
@@ -670,6 +757,7 @@ export function Choices({
   more = [],
   writes = [],
   shared,
+  extra,
 }: {
   reviewer: ReviewerSession
   choices: readonly Choice[]
@@ -680,6 +768,8 @@ export function Choices({
   more?: ReadonlyArray<{ name: string; act: () => void }>
   /** The comment, when the surface keeps it for more than these choices. */
   shared?: { readonly comment: string; readonly setComment: (comment: string) => void }
+  /** What else the step takes, after the comment and before the operations. */
+  extra?: ReactNode
 }) {
   const [own, setOwn] = useState('')
   const comment = shared ? shared.comment : own
@@ -717,6 +807,7 @@ export function Choices({
       <p id={hintId} className="decision__hint">
         {hint}
       </p>
+      {extra}
       {/* The operations of the step: on a narrow screen, the row that stays at the bottom edge. */}
       <div className="decision__actions decision__actions--step">
         {choices.map((choice) => (

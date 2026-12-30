@@ -586,7 +586,8 @@ Whenever the record is changed, this version is incremented.
   the target carried then), `reviewer`, `timestamp` (RFC3339 UTC; eval reads
   it only to compare it with the validity of the record's certificate, never
   with a clock), `phase` (current phase at the time of the
-  record), `until` (reviewer-side reservation), `policy_hash`, `frontend`
+  record), `until` (the reviewer's own reservation: the phase past which the
+  record no longer counts, or `null`), `policy_hash`, `frontend`
   (the front end the record was made in; see [Identity](#identity)), `key_id` (the
   fingerprint of the signing key), `sig` (the signature) and `cert` (the
   certificate of the signing key). `key_id`, `sig` and `cert` are `null` on an
@@ -608,6 +609,15 @@ Whenever the record is changed, this version is incremented.
   `null` when the project has no phases — it has no policy, or its policy
   declares no `phases`. A project without phases records like any other,
   with `phase` `null`.
+- `until`: the reservation a reviewer puts on their own `accept`, `resolved`
+  or `dismiss`: the name of a phase of the project, and `null` when the
+  reviewer makes none, which is what every front end writes unless it is
+  asked. Once the current phase is past the phase named, the record no longer
+  counts (see [Evaluation semantics](#evaluation-semantics)). On a record of
+  any other label, and on a record on a part of the policy, the front ends
+  write `null`, and a value written there by hand is read by nothing. The
+  field is part of the canonical bytes, so of the identifier and of what is
+  signed, as every field but `sig` and `cert` is.
 - `policy_hash`: on a record on a node, the hash of the version of the policy
   in the file when it was written. On a record on a part of the version in
   the file: while that version is not formal, the hash of the version that is
@@ -736,6 +746,13 @@ UI alike.
   as one.
 - While a node has a hold in force, an accept or a resolved on it is not
   recorded. A hold and an abstain can always be recorded.
+- An accept, a resolved and a dismiss may carry `until`, when the reviewer
+  asks for it: one of the phases the policy declares, the current one or a
+  later one. It is refused in a project without phases, since there is
+  nothing the phase could be compared with; for a phase the project does not
+  list; and for a phase the project is already past, since the record would
+  count for nothing. No other record takes one, and no record on a part of the
+  policy does.
 - A bind whose evidence is not imported takes no accept and no resolved: the
   refusal says why its evidence is not there. A dismiss is recorded on a
   con-side bind whose evidence is not imported and on no other node, by
@@ -1000,8 +1017,11 @@ the key on the device, sign records with that key.
   as left out on each node it is left out on. Without such a rule every hold counts, so a project
   that requires signatures and does not want a hold under a mere name to stop
   it writes a `hold` rule as well (see [Policy language](policy-language.md),
-  Holds). eval and the review show how many records were left out, and with
-  `--verbose` list each with the reason; none is dropped silently.
+  Holds). An acceptance past its reviewer's own `until` is left out too,
+  under every rule and without a policy as well (see
+  [Evaluation semantics](#evaluation-semantics)). eval and the review show
+  how many records were left out, and with `--verbose` list each with the
+  reason; none is dropped silently.
 - Signing again. `inka review --sign-holds` lets a person take over unsigned
   holds as signed ones. It offers each unsigned hold that its effective releases
   do not end, where a release is effective when it is signed and counts under
@@ -1208,6 +1228,35 @@ record can be written.
   is not imported its view hash is that of its reference, which no accept or
   resolved is recorded on, so none counts for it; an acceptance counts again
   when evidence of the same interface is imported.
+- A reviewer's own `until`. An accept, a resolved or a dismiss that carries
+  `until` counts, as above, while the current phase is not past the phase it
+  names, and no longer once it is: exactly as no acceptance counts for a node
+  past the `until:` of the node, for this one record. Only phases are
+  compared, by their position in the declared order; no time is.
+  - The record stays its reviewer's last judgement on the target. An earlier
+    acceptance of the same reviewer does not count in its place: stopping is
+    what the reviewer asked for, and going on takes a new record, which, as a
+    further record on the target, must say why. The acceptances of other
+    reviewers are not touched.
+  - The node is then judged on the acceptances that are left, by the rules
+    that judge any node: the record left out adds no blame of its own. With
+    none left the node is blamed as those rules blame it — as a node nobody
+    has accepted, or, when an acceptance of an earlier text is recorded
+    under its name, as one that changed since it was accepted — and the
+    review offers it again, to its reviewer as to anyone.
+  - A record whose `until` names a phase the `phases` of the policy does not
+    list — after a phase was renamed or removed, or in a project that has no
+    phases, where no front end writes one — cannot be shown to be within that
+    phase, and is left out in the same way, as `fresh(p)` leaves out a
+    record whose phase is not listed
+    ([Policy language](policy-language.md), Filters). The evaluation goes on.
+    This differs from the `until:` of a node, which `inka check` and the
+    evaluation report as an error: a node can be edited, and a record cannot.
+  - A record its own `until` leaves out is listed among the records left
+    out, with the phase it names and the current phase, in a project with a
+    policy and in one without; none is dropped silently.
+  - On a hold, an abstain or a release, `until` says nothing: a hold that
+    carries one stops its node as any hold does.
 - A `dismiss` counts as a `resolved` does: it defeats the con-side bind it is
   on while no hold is in force on the bind, the registration hold included.
   It is of the text without the evidence: once the evidence is imported, the

@@ -64,6 +64,30 @@ describe('LocalView', () => {
     expect(within(screen.getByRole('region', { name: 'Contract content' })).queryByText(/left out/)).toBeNull()
   })
 
+  test('lists a record past its own until on the node with the phase it names and the current one', () => {
+    // Arrange
+    const leftOut: LeftOutRecord[] = [
+      {
+        id: 'sha256:01',
+        label: 'accept',
+        by: unsigned('bob'),
+        target: 'structure:parent',
+        node: 'parent',
+        rules: [],
+        until: { phase: 'M1', current: 'M2', listed: true },
+      },
+    ]
+
+    // Act
+    render(<LocalView node={parent} leftOut={leftOut} />)
+
+    // Assert
+    const section = screen.getByRole('region', { name: 'Records left out by the policy' })
+    expect(within(section).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'accept by ? bob in inka serve on parent: left out by its own until:M1: the current phase `M2` is past it',
+    ])
+  })
+
   test('shows nothing of records left out when none is on the node', () => {
     render(<LocalView node={parent} leftOut={[]} />)
 

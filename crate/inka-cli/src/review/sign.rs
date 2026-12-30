@@ -1239,10 +1239,12 @@ bind solved {
             Decision::Accept {
                 target: "leaf".to_owned(),
                 comment: None,
+                until: None,
             },
             Decision::Resolved {
                 target: "doubt".to_owned(),
                 comment: None,
+                until: None,
             },
             Decision::Abstain {
                 target: "root".to_owned(),

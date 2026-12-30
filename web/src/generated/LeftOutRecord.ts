@@ -2,16 +2,19 @@
 import type { Judge } from "./Judge";
 import type { Label } from "./Label";
 import type { LeftOut } from "./LeftOut";
+import type { PastUntil } from "./PastUntil";
 
 /**
- * A record the filters of a rule of the policy leave out of what counts
- * under that rule (`policy-language.md` → Filters): an acceptance on a
- * node, a release of a hold in force, or a hold on a node it is in force
- * on. It is listed so that none is dropped silently.
+ * A record left out of what counts: one the filters of a rule of the
+ * policy leave out under that rule (`policy-language.md` → Filters) — an
+ * acceptance on a node, a release of a hold in force, or a hold on a node
+ * it is in force on — or an acceptance past its own `until`. It is listed
+ * so that none is dropped silently.
  *
  * A record is listed once for each node, or hold, it is left out on, with
  * every rule there that leaves it out. Another rule there may keep it, and
- * it counts under that one.
+ * it counts under that one. An acceptance past its own `until` counts
+ * under no rule, and is listed with its `until` and no rule.
  */
 export type LeftOutRecord = {
 /**
@@ -41,6 +44,12 @@ node?: string,
 hold?: string,
 /**
  * The rules there that leave it out, in the order of the file, each
- * with the filters it does not pass.
+ * with the filters it does not pass. Empty for an acceptance past its
+ * own `until`.
  */
-rules: Array<LeftOut>, };
+rules: Array<LeftOut>,
+/**
+ * Why its own `until` leaves it out, for an acceptance past it; left
+ * out otherwise.
+ */
+until?: PastUntil, };

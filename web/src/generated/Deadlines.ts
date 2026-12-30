@@ -18,4 +18,11 @@ passed: Array<string>,
  * The phases from the current one on whose name an `until:` cannot be
  * written with.
  */
-unnamable: Array<string>, };
+unnamable: Array<string>,
+/**
+ * The phases from the current one on, in their order: those the
+ * `until` of a record, the reservation of its reviewer, may name. A
+ * record names a phase as it is, whatever its name. Empty in a project
+ * without phases, where no record takes an `until`.
+ */
+ahead: Array<string>, };

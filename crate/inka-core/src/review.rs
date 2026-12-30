@@ -939,6 +939,7 @@ fn reviewed(
                 wire::OwnJudgement {
                     label: record.label(),
                     comment: record.comment().map(str::to_owned),
+                    until: record.until().map(str::to_owned),
                 },
             );
         } else if let Some(view) =

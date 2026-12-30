@@ -787,6 +787,7 @@ mod tests {
                 rule: "accept fiat *".to_owned(),
                 filters: vec!["signed".to_owned()],
             }],
+            until: None,
         }
     }
 

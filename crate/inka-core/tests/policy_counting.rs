@@ -205,6 +205,7 @@ fn accept_signed(project: &mut Project, device: &Device, target: &str) {
             Operation::Accept {
                 target: target.to_owned(),
                 comment: None,
+                until: None,
             },
             timestamp,
         )
@@ -429,6 +430,7 @@ fn the_same_reviewer_twice_is_one_reviewer() {
         Operation::Accept {
             target: "cell".to_owned(),
             comment: Some("again".to_owned()),
+            until: None,
         },
     );
 
@@ -875,6 +877,7 @@ fn a_dismissal_counts_under_a_resolved_rule_as_a_resolved_does() {
             Operation::Dismiss {
                 target: "doubt".to_owned(),
                 comment: Some("the test cannot be run".to_owned()),
+                until: None,
             },
         );
     };
@@ -1040,6 +1043,7 @@ fn signed_keeps_the_records_whose_signature_is_verified() {
             Operation::Accept {
                 target: "cell".to_owned(),
                 comment: None,
+                until: None,
             },
             "2026-12-07T09:00:00Z".parse().expect("a valid timestamp"),
         )
@@ -1067,6 +1071,7 @@ fn signed_on_a_resolved_rule_leaves_out_an_unsigned_resolved() {
             Operation::Accept {
                 target: "refuted".to_owned(),
                 comment: None,
+                until: None,
             },
             "2026-12-07T09:00:00Z".parse().expect("a valid timestamp"),
         )
@@ -1111,6 +1116,7 @@ fn holds_until_and_evidence_are_the_same_with_and_without_a_policy() {
             Operation::Accept {
                 target: id.to_owned(),
                 comment: None,
+                until: None,
             },
         );
     }

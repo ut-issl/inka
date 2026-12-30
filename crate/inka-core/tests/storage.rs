@@ -147,6 +147,7 @@ fn accept_leaf_after<S: Storage>(
         Operation::Accept {
             target: "leaf".to_owned(),
             comment: None,
+            until: None,
         },
         now(),
     )
@@ -811,7 +812,10 @@ fn request(storage: &InMemory) -> DecisionRequest {
         target: Some("leaf".to_owned()),
         view_hash: Some(leaf_hash(&argument).to_string()),
         side: Some(Side::Pro),
-        decision: DecisionData::Accept { comment: None },
+        decision: DecisionData::Accept {
+            comment: None,
+            until: None,
+        },
     }
 }
 
@@ -1088,6 +1092,7 @@ fn decisions_from_a_page_one_after_another_through_one_storage_are_all_recorded(
     let again = DecisionRequest {
         decision: DecisionData::Accept {
             comment: Some("still given".to_owned()),
+            until: None,
         },
         ..request.clone()
     };
