@@ -23,8 +23,9 @@ errors: the exit status is zero whenever the evidence file was written.
   output this adapter consumes are nextest's; plain `cargo test` offers no
   stable machine-readable output).
 - A repository nextest configuration must not override `junit.path`; the
-  adapter enables JUnit output itself, as `inka-evidence-junit.xml` in
-  cargo's target directory, and reads it back from there.
+  adapter enables JUnit output itself, into a directory of the run under
+  cargo's target directory (`inka-evidence-run-*`, removed after the run),
+  and reads it back from there.
 
 ## What is declared and what is reported
 

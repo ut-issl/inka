@@ -131,19 +131,14 @@ pub fn run(cli: &Cli, plan: &Plan) -> Result<junit::Report, Error> {
     // `target/nextest` under the workspace root whatever cargo's target
     // directory is: the two are not the same place once the target
     // directory is set elsewhere.
-    let junit_path = plan.target_directory.join(JUNIT_FILE);
-    // A leftover report from an earlier run must never masquerade as this
-    // run's results.
-    if let Err(source) = std::fs::remove_file(&junit_path)
-        && source.kind() != std::io::ErrorKind::NotFound
-    {
-        return Err(Error::Write {
-            path: junit_path,
-            source,
-        });
-    }
-
-    let tool_config = write_tool_config(&plan.target_directory, &junit_path)?;
+    //
+    // The report and the configuration that names it are in a directory
+    // of this run alone, so a run reads the report its own child wrote:
+    // never that of another run in the same target directory, and never
+    // one left by an earlier run.
+    let scratch = RunDirectory::create(&plan.target_directory)?;
+    let junit_path = scratch.path.join(JUNIT_FILE);
+    let tool_config = write_tool_config(&scratch.path, &junit_path)?;
     let mut command = cargo_nextest(cli, "run");
     command.arg("--no-fail-fast");
     command
@@ -197,16 +192,52 @@ fn user_set_run_ignored(cli: &Cli) -> bool {
     nextest_own_args(cli).any(|arg| arg == "--run-ignored" || arg.starts_with("--run-ignored="))
 }
 
-/// The name of the `JUnit` report, in cargo's target directory.
-const JUNIT_FILE: &str = "inka-evidence-junit.xml";
+/// The name of the `JUnit` report, in the directory of the run.
+const JUNIT_FILE: &str = "junit.xml";
+
+/// A directory of one run, under cargo's target directory, removed when
+/// the run is over.
+struct RunDirectory {
+    path: PathBuf,
+}
+
+impl RunDirectory {
+    /// Creates a directory no other run has: creating one that exists
+    /// fails, and the next name is tried.
+    fn create(target_directory: &Path) -> Result<Self, Error> {
+        let process = std::process::id();
+        let mut attempt = 0_u32;
+        loop {
+            let path = target_directory.join(format!("inka-evidence-run-{process}-{attempt}"));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self { path }),
+                Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {
+                    attempt = attempt.checked_add(1).ok_or(Error::Write {
+                        path: path.clone(),
+                        source,
+                    })?;
+                }
+                Err(source) => return Err(Error::Write { path, source }),
+            }
+        }
+    }
+}
+
+impl Drop for RunDirectory {
+    fn drop(&mut self) {
+        // Nothing reads the directory after the run: a failure to remove
+        // it leaves a directory behind and changes no result.
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
 
 /// Writes the tool config that turns on `JUnit` output at `junit_path`,
-/// into the target directory so no extra temporary location is needed.
+/// into `directory`.
 ///
 /// Every profile inherits the path from the default one, so the report of
 /// a run under another profile is the same file.
-fn write_tool_config(target_directory: &Path, junit_path: &Path) -> Result<PathBuf, Error> {
-    let path = target_directory.join("inka-evidence-nextest.toml");
+fn write_tool_config(directory: &Path, junit_path: &Path) -> Result<PathBuf, Error> {
+    let path = directory.join("nextest.toml");
     let write_error = |source| Error::Write {
         path: path.clone(),
         source,
