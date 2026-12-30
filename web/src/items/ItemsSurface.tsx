@@ -15,7 +15,7 @@
  * no acceptance: a target is accepted on its own local view.
  */
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useParams } from 'react-router'
 
 import { ItemCard } from '../components/ItemCard'
@@ -53,16 +53,25 @@ export function ItemsSurface({ snapshot, nodes }: Props) {
   // A link followed to the address the page is already at changes no
   // address: it is counted, so that the item is gone to all the same.
   const [followed, setFollowed] = useState(0)
+  /**
+   * Whether an item is being gone to: from an address that came to name it,
+   * or a link followed to it, until it has the keyboard. Narrowing the list
+   * by hand goes to no item, and leaves the keyboard on the control used.
+   */
+  const going = useRef(false)
   // An item asked for by its address is shown whatever kind is chosen.
   useEffect(() => {
+    going.current = asked !== undefined
     if (asked !== undefined) setKind((chosen) => (chosen === null || chosen === asked.kind ? chosen : null))
   }, [asked, followed])
   const listed = kind === null ? items : items.filter((item) => item.kind === kind)
-  // The item the address names is gone to, and takes the keyboard.
+  // The item being gone to is scrolled to and takes the keyboard: at once,
+  // or once the list shows it, when its kind was narrowed away.
   useEffect(() => {
-    if (asked === undefined) return
+    if (!going.current || asked === undefined) return
     const shown = document.getElementById(itemAnchor(asked.id))
     if (shown === null) return
+    going.current = false
     shown.scrollIntoView?.({ block: 'start' })
     shown.focus({ preventScroll: true })
   }, [asked, listed.length, followed])

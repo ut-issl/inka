@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useMemo, useState } from 'react'
+import { StrictMode, useMemo, useState } from 'react'
 import { HashRouter, Route, Routes } from 'react-router'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
@@ -299,6 +299,40 @@ describe('a target that refers to a figure', () => {
       )
       expect(decisions).toEqual([{ label: 'accept', comment: null }])
       expect(within(asked).getByLabelText('Comment')).toHaveValue('checked with sato')
+
+      fireEvent.load(screen.getByRole('img', { name: 'Figure 1' }))
+
+      await screen.findByText('Recorded accept of fiat:wheels.')
+      expect(decisions).toEqual([
+        { label: 'accept', comment: null },
+        { label: 'accept', comment: 'checked with sato' },
+      ])
+    })
+
+    test('the accept waits for an image that is being fetched also where React sets every effect up twice, as in development', async () => {
+      const user = userEvent.setup()
+      const decisions = serving()
+      window.history.replaceState(null, '', '#/review/wheels')
+      render(
+        <StrictMode>
+          <Harness pages={[pageWith('a'), pageWith('a'), pageWith('a'), pageWith('a')]} />
+        </StrictMode>,
+      )
+      await act(async () => {})
+      const asked = await acceptAndBeAsked(user)
+      await user.click(screen.getByRole('button', { name: 'read again' }))
+      await screen.findByRole('img', { name: 'Figure 1' })
+
+      await user.type(within(asked).getByLabelText('Comment'), 'checked with sato')
+      await user.click(within(asked).getByRole('button', { name: 'Accept' }))
+
+      // The accept waits: it is not dropped as if the steps were gone.
+      await waitFor(() =>
+        expect(within(asked).getByRole('status')).toHaveTextContent(
+          'The image of “Figure 1” is being fetched: the accept is recorded once it is shown.',
+        ),
+      )
+      expect(decisions).toEqual([{ label: 'accept', comment: null }])
 
       fireEvent.load(screen.getByRole('img', { name: 'Figure 1' }))
 
