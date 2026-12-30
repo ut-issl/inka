@@ -10,6 +10,7 @@
 //! difference between the listings is an explicit error.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -125,23 +126,19 @@ const TESTS_FAILED: i32 = 100;
 /// Exit code 100 (tests failed) is a successful run: the failures are the
 /// evidence. Any other nonzero status is an adapter error.
 pub fn run(cli: &Cli, plan: &Plan) -> Result<junit::Report, Error> {
-    let junit_path = plan
-        .target_directory
-        .join("nextest")
-        .join(profile_name(cli))
-        .join("junit.xml");
-    // A leftover report from an earlier run must never masquerade as this
-    // run's results.
-    if let Err(source) = std::fs::remove_file(&junit_path)
-        && source.kind() != std::io::ErrorKind::NotFound
-    {
-        return Err(Error::Write {
-            path: junit_path,
-            source,
-        });
-    }
-
-    let tool_config = write_tool_config(&plan.target_directory)?;
+    // The adapter names the file itself, by an absolute path. A relative
+    // `junit.path` is resolved in nextest's store directory, which is
+    // `target/nextest` under the workspace root whatever cargo's target
+    // directory is: the two are not the same place once the target
+    // directory is set elsewhere.
+    //
+    // The report and the configuration that names it are in a directory
+    // of this run alone, so a run reads the report its own child wrote:
+    // never that of another run in the same target directory, and never
+    // one left by an earlier run.
+    let scratch = RunDirectory::create(&plan.target_directory)?;
+    let junit_path = scratch.path.join(JUNIT_FILE);
+    let tool_config = write_tool_config(&scratch.path, &junit_path)?;
     let mut command = cargo_nextest(cli, "run");
     command.arg("--no-fail-fast");
     command
@@ -190,43 +187,89 @@ fn nextest_own_args(cli: &Cli) -> impl Iterator<Item = &String> {
     cli.nextest_args.iter().take_while(|arg| *arg != "--")
 }
 
-/// The nextest profile the run will use: the last `--profile`/`-P` among
-/// nextest's own forwarded arguments, else `NEXTEST_PROFILE`, else
-/// `default`. The `JUnit` report lands in the profile's store directory,
-/// so the adapter must mirror nextest's own resolution.
-fn profile_name(cli: &Cli) -> String {
-    let mut profile = None;
-    let mut args = nextest_own_args(cli);
-    while let Some(arg) = args.next() {
-        if arg == "--profile" || arg == "-P" {
-            profile = args.next().cloned();
-        } else if let Some(value) = arg.strip_prefix("--profile=") {
-            profile = Some(value.to_owned());
-        } else if let Some(value) = arg.strip_prefix("-P").filter(|value| !value.is_empty()) {
-            profile = Some(value.trim_start_matches('=').to_owned());
-        }
-    }
-    profile
-        .or_else(|| std::env::var("NEXTEST_PROFILE").ok())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| String::from("default"))
-}
-
 /// Whether the forwarded arguments already pick a `--run-ignored` policy.
 fn user_set_run_ignored(cli: &Cli) -> bool {
     nextest_own_args(cli).any(|arg| arg == "--run-ignored" || arg.starts_with("--run-ignored="))
 }
 
-/// Writes the tool config that turns on `JUnit` output, into the target
-/// directory so no extra temporary location is needed.
-fn write_tool_config(target_directory: &Path) -> Result<PathBuf, Error> {
-    let path = target_directory.join("inka-evidence-nextest.toml");
-    let config = "[profile.default.junit]\npath = \"junit.xml\"\n";
-    std::fs::write(&path, config).map_err(|source| Error::Write {
+/// The name of the `JUnit` report, in the directory of the run.
+const JUNIT_FILE: &str = "junit.xml";
+
+/// A directory of one run, under cargo's target directory, removed when
+/// the run is over.
+struct RunDirectory {
+    path: PathBuf,
+}
+
+impl RunDirectory {
+    /// Creates a directory no other run has: creating one that exists
+    /// fails, and the next name is tried.
+    fn create(target_directory: &Path) -> Result<Self, Error> {
+        let process = std::process::id();
+        let mut attempt = 0_u32;
+        loop {
+            let path = target_directory.join(format!("inka-evidence-run-{process}-{attempt}"));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self { path }),
+                Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {
+                    attempt = attempt.checked_add(1).ok_or(Error::Write {
+                        path: path.clone(),
+                        source,
+                    })?;
+                }
+                Err(source) => return Err(Error::Write { path, source }),
+            }
+        }
+    }
+}
+
+impl Drop for RunDirectory {
+    fn drop(&mut self) {
+        // Nothing reads the directory after the run: a failure to remove
+        // it leaves a directory behind and changes no result.
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+/// Writes the tool config that turns on `JUnit` output at `junit_path`,
+/// into `directory`.
+///
+/// Every profile inherits the path from the default one, so the report of
+/// a run under another profile is the same file.
+fn write_tool_config(directory: &Path, junit_path: &Path) -> Result<PathBuf, Error> {
+    let path = directory.join("nextest.toml");
+    let write_error = |source| Error::Write {
         path: path.clone(),
         source,
+    };
+    let junit = junit_path.to_str().ok_or_else(|| {
+        write_error(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the target directory is not valid UTF-8",
+        ))
     })?;
+    let config = format!("[profile.default.junit]\npath = {}\n", toml_string(junit));
+    std::fs::write(&path, config).map_err(write_error)?;
     Ok(path)
+}
+
+/// `text` as a TOML basic string: a path on Windows carries backslashes,
+/// which such a string escapes.
+fn toml_string(text: &str) -> String {
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('"');
+    for character in text.chars() {
+        match character {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            control if control.is_control() => {
+                let _ = write!(quoted, "\\u{:04X}", u32::from(control));
+            }
+            other => quoted.push(other),
+        }
+    }
+    quoted.push('"');
+    quoted
 }
 
 /// Runs `cargo nextest list --message-format json` and parses it.
@@ -426,25 +469,6 @@ mod tests {
     }
 
     #[test]
-    fn profile_resolution_prefers_the_last_argument() {
-        let cli = cli_with_args(&["--profile", "ci", "-Pfinal"]);
-        assert_eq!(profile_name(&cli), "final");
-    }
-
-    #[test]
-    fn profile_resolution_accepts_the_equals_forms() {
-        assert_eq!(profile_name(&cli_with_args(&["--profile=ci"])), "ci");
-        assert_eq!(profile_name(&cli_with_args(&["-P=ci"])), "ci");
-    }
-
-    #[test]
-    fn arguments_after_a_double_dash_belong_to_the_test_binaries() {
-        let cli = cli_with_args(&["--", "--profile", "boom", "--run-ignored=all"]);
-        assert_eq!(profile_name(&cli), "default");
-        assert!(!user_set_run_ignored(&cli));
-    }
-
-    #[test]
     fn detects_a_user_supplied_run_ignored_policy() {
         assert!(user_set_run_ignored(&cli_with_args(&[
             "--run-ignored",
@@ -461,5 +485,15 @@ mod tests {
         let mut command_line = vec!["inka-evidence-rust", "--"];
         command_line.extend(args);
         Cli::parse_from(command_line)
+    }
+
+    #[test]
+    fn a_path_is_written_as_a_toml_string_that_reads_back_as_itself() {
+        // A path of Windows, a quote and a control character.
+        assert_eq!(
+            toml_string("C:\\target\\a \"b\"\u{1}"),
+            "\"C:\\\\target\\\\a \\\"b\\\"\\u0001\""
+        );
+        assert_eq!(toml_string("/work/target/x.xml"), "\"/work/target/x.xml\"");
     }
 }
