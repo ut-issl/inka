@@ -170,6 +170,42 @@ fn respects_filters_and_the_capsula_environment() {
 }
 
 #[test]
+fn reads_the_report_when_cargo_builds_outside_the_workspace() {
+    require_nextest();
+    let _guard = lock_sample();
+    // Cargo's target directory is set away from the workspace of the
+    // tested project, as `CARGO_TARGET_DIR` and `build.target-dir` do.
+    // nextest keeps its store directory under the workspace all the same,
+    // so the report is found only if the adapter names the file itself.
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("target-elsewhere");
+
+    let assert = adapter()
+        .arg("--manifest-path")
+        .arg(fixture_manifest("sample"))
+        .env("CARGO_TARGET_DIR", &target)
+        .arg("--")
+        .arg("passes")
+        .assert()
+        .success();
+
+    let text = String::from_utf8(assert.get_output().stdout.clone())
+        .expect("the evidence on standard output is UTF-8");
+    let tests = inka_evidence::parse(&text).expect("the evidence is valid");
+    let mut ids: Vec<&str> = tests.iter().map(|test| test.id.as_str()).collect();
+    ids.sort_unstable();
+    assert_eq!(
+        ids,
+        [
+            "sample::tests::nested::deep_passes",
+            "sample::tests::passes"
+        ]
+    );
+    for test in &tests {
+        assert_eq!(test.executions[0].outcome, Some(Outcome::Pass));
+    }
+}
+
+#[test]
 fn emits_skip_evidence_when_only_ignored_tests_match() {
     require_nextest();
     let _guard = lock_sample();
