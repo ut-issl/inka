@@ -28,7 +28,7 @@ describe('the way from text to markup', () => {
   })
 
   test('only the description renderer parses text into markup', () => {
-    const parsing = /from '(react-markdown|remark[\w-]*|rehype[\w-]*|marked|markdown-it|dompurify)'/
+    const parsing = /from '(react-markdown|remark[\w-]*|rehype[\w-]*|micromark[\w-]*|mdast[\w-]*|marked|markdown-it|dompurify)'/
     const importers = application.filter(([, source]) => parsing.test(source)).map(([path]) => path)
 
     expect(importers).toEqual(['../components/Markdown.tsx'])

@@ -920,6 +920,45 @@ a.reference:hover {
   overflow-wrap: anywhere;
 }
 
+/* A table is the exception: it keeps its columns, and scrolls sideways in a
+   box of its own when it is wider than the text around it. */
+.md-table {
+  max-width: 100%;
+  margin: 8px 0;
+  overflow-x: auto;
+}
+
+.md-table table {
+  border-collapse: collapse;
+  font-size: 0.95em;
+  overflow-wrap: normal;
+}
+
+.md-table th,
+.md-table td {
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.md-table th {
+  background: var(--surface-soft);
+  font-weight: 600;
+}
+
+.md-table .md-align-left {
+  text-align: left;
+}
+
+.md-table .md-align-center {
+  text-align: center;
+}
+
+.md-table .md-align-right {
+  text-align: right;
+}
+
 .md-title {
   margin-left: 4px;
   color: var(--muted);

@@ -198,6 +198,13 @@ test('the page of the items lists every item with the nodes that refer to it, an
   await expect(term.getByRole('list', { name: 'Referred to by' }).getByRole('link')).toHaveText(['wheels'])
   const table = list.getByRole('article', { name: 'table momentum budget' })
   await expect(table.getByRole('list', { name: 'Referred to by' }).getByRole('link')).toHaveText(['budget_ok'])
+  // Its body is drawn as the table it is written as, and no row is left as text.
+  await expect(table.getByRole('columnheader')).toHaveText(['wheel', 'margin'])
+  await expect(table.getByRole('cell')).toHaveText(['1', '30 %'])
+  await expect(table.locator('.item__body')).not.toContainText('|')
+  // In a box of its own, which is what would scroll: the page is no wider for it.
+  await expect(table.locator('.md-table')).toHaveCSS('overflow-x', 'auto')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 
   // Narrowed to one kind.
   await page.getByRole('group', { name: 'Kind' }).getByRole('button', { name: 'Tables (1)' }).click()

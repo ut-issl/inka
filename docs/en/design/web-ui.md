@@ -277,9 +277,9 @@ The local view is the unit both surfaces present a node in. It is what an accept
   every item its description refers to and every item reached through the body of another, each once, in the
   order the view hash numbers them (`spec.md`, Hashing). An item is shown with the comment on it, then its
   kind, its display name and its id, then the image and the path of the file of a figure, and then its body,
-  rendered as a description is: Markdown for a term and a table, the caption for a figure. The renderer is
-  CommonMark without the table extension, so the body of a `table` is not drawn as a table: its rows read run
-  together as the text of one paragraph, each still with its `|`, and as written in the source view.
+  rendered as a description is: Markdown for a term and a table, the caption for a figure. A table
+  written in a body is drawn as a table, as one written in a description is ([Contract text](#contract-text)),
+  and reads as written in the source view.
   `inka review` prints the same items in the same order, each with its body under its heading and, for a figure, the
   file, its type and its digest under the body, where the page has the image above it (`cli.md`). All of it is on
   screen, and nothing of it is folded away behind a click: an item is contract content of the node. The items a listed
@@ -365,6 +365,15 @@ The local view is the unit both surfaces present a node in. It is what an accept
 ## Contract text
 
 - A description is rendered as CommonMark. Comments, ids and evidence targets are plain text.
+- A table written in the syntax of GitHub Flavored Markdown is drawn as a table, wherever Markdown is drawn:
+  in a description, in the body of an item, in a preview, on a card and in the texts a review shows. Its
+  columns are aligned as the delimiter row says. A cell is drawn as any other text is: Markdown in it is read,
+  a reference to an item is its link, a character that is not drawn as written is its stand-in, and raw HTML
+  is text. A display name is put back into its cell after the table is read, so a `|` in a display name is
+  text of that cell and makes no column. A table wider than the text around it scrolls sideways in a box of
+  its own and widens nothing; this is the one place where a description scrolls, and the source view shows
+  the rows as written. No other extension of that dialect is read: a bare URL is not made a link, which the
+  text would not show as one, and `~~text~~`, `- [ ]` and a footnote are the text they are.
 - Rendering never hides or alters contract content. Raw HTML in a description is shown as text, not
   interpreted. No remote resource is loaded: an image is shown as its alternative text and destination, and a
   link shows where it leads.
@@ -431,7 +440,7 @@ The local view is the unit both surfaces present a node in. It is what an accept
   from its rendering. Rendering is for reading: every word of the description is on screen in it, but Markdown
   folds whitespace and line breaks, and those are contract content too. The source is where they are inspected,
   and this is the only contract content that takes an interaction to see.
-- Text from the argument is never executed or trusted as markup beyond CommonMark.
+- Text from the argument is never executed or trusted as markup beyond CommonMark and the table syntax.
 - A control character other than a tab or a line feed, and a bidirectional embedding, override or isolate
   control, never reaches the page, and none is dropped: each is drawn as its stand-in, its code point as in
   `<U+202E>`, as `inka review` draws it (`spec.md`, Front ends, which lists the characters; the list the page

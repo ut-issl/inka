@@ -195,11 +195,13 @@ bind actuator_authority_ok {
   does. A review presents the items a target refers to together with the
   target, and `inka items` and the page of the items list every item with the
   nodes that refer to it.
-- The body of an item is shown as a description is: CommonMark, without the
-  table extension. The body of a `table` is therefore not drawn as a table. The
-  Web UI shows its rows run together as the text of one paragraph, each row
-  still with its `|`, and its source view shows them as written; `inka review`
-  prints the lines as written.
+- The body of an item is shown as a description is. The Web UI draws both as
+  CommonMark and, of GitHub Flavored Markdown, the table syntax alone: a
+  table written in the body of a `table`, or in any description, is drawn
+  as a table with the alignment of its columns, and its source view shows
+  the rows as written. No other extension is read: a bare URL is no link,
+  and `~~text~~`, `- [ ]` and a footnote are text. `inka review` prints the
+  lines as written.
 - Images. A figure's file is PNG, JPEG, SVG or WebP, told by its extension and
   by its first bytes, which must agree, and at most 5 MiB. A front end shows it
   only as an image element, where the browser runs no script and loads nothing

@@ -144,6 +144,24 @@ describe('the items of a local view', () => {
     expect(within(subject).getByRole('link')).toHaveTextContent('Lay<U+202E>out')
   })
 
+  test('draws a table written in the body of an item as a table, and shows its rows as written in the source', async () => {
+    const user = userEvent.setup()
+    const written = '| wheel | margin |\n| ----- | -----: |\n| 1     | 30 %   |'
+    const rows = item('rows', 'table', 'margins', [text(written)])
+    const node = referring(page.nodes.find((one) => one.id === 'wheels')!, [reference('rows', 'margins')], [rows])
+    render(<LocalView node={node} />)
+    const card = screen.getByRole('article', { name: 'table margins' })
+
+    expect(within(card).getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual(['wheel', 'margin'])
+    expect(within(card).getAllByRole('cell').map((cell) => cell.textContent)).toEqual(['1', '30 %'])
+    expect(within(card).getAllByRole('cell')[1]).toHaveClass('md-align-right')
+
+    // The source is the text as it is hashed: nothing of it is drawn.
+    await user.click(within(card).getByRole('button', { name: 'Source' }))
+    expect(card.querySelector('pre')!.textContent).toBe(written)
+    expect(within(card).queryByRole('table')).toBeNull()
+  })
+
   test('a node that refers to no item shows no list of items', () => {
     render(<LocalView node={root} />)
 
