@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="160" viewBox="0 0 240 160">
+  <style>
+    .body { fill: #e2e8f0; stroke: #0f172a; stroke-width: 2 }
+    .wheel { fill: #0e7490 }
+  </style>
+  <polygon class="body" points="120,20 220,140 20,140"/>
+  <circle class="wheel" cx="120" cy="50" r="12"/>
+  <circle class="wheel" cx="70" cy="120" r="12"/>
+  <circle class="wheel" cx="170" cy="120" r="12"/>
+  <circle class="wheel" cx="120" cy="105" r="12"/>
+</svg>

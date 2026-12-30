@@ -31,7 +31,7 @@ use crate::hash::{StoredEntry, StoredItem, StoredView, ViewHash};
 use crate::identity::{Device, Issuers};
 use crate::judge::Judge;
 use crate::lines::LineDifference;
-use crate::local::LocalContent;
+use crate::local::{FigureContent, LocalContent, Piece, Pieces};
 use crate::policy::formal::{Formality, NotFormal};
 use crate::policy::review::{self as policy_review, Choice, PolicyReview, Proposal, ReviewError};
 use crate::queue::QueueChoice;
@@ -46,7 +46,7 @@ use crate::review::{
 };
 use crate::source::{DiagnosticRef, Diagnostics, Error, SourceMap, Warning};
 use crate::storage::{DiskText, Pinned, ReadText, Storage, WorkingTree};
-use crate::view::{ArgumentView, Mode};
+use crate::view::{ArgumentView, ItemKind, Mode};
 
 /// What one request for a project answers with.
 // One page is made for each request and serialized at once: that the answer
@@ -98,6 +98,11 @@ pub struct Snapshot {
     /// `inka eval` fails for them, and no target in the queue shows them, so
     /// a review is told of them here.
     pub failing_holds: Vec<FailingHold>,
+    /// Every term, figure and table of the project, in sorted id order,
+    /// each with the nodes that refer to it: what the page that lists the
+    /// items shows. One that nothing refers to is here too. Empty for a
+    /// project that defines none.
+    pub items: Vec<ItemData>,
     /// Every record the filters of the policy leave out, as `inka eval`
     /// lists them (`policy-language.md` → Filters): the page shows how
     /// many beside the count of the argument, and each node lists in its
@@ -287,6 +292,32 @@ pub struct OwnJudgement {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub until: Option<String>,
+}
+
+/// One term, figure or table, as the page that lists every item shows it:
+/// what it is, and the nodes that refer to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ItemData {
+    pub id: String,
+    pub kind: ItemKind,
+    /// The display name: what a reference to the item reads as.
+    pub name: String,
+    /// Tags without their leading `#`, in declaration order.
+    pub tags: Vec<String>,
+    /// The body, with its values and references already replaced.
+    pub body: String,
+    /// `body` cut where its references stand: joined, the pieces are `body`.
+    pub pieces: Vec<Piece>,
+    /// The comment on the item itself.
+    pub comment: Option<String>,
+    /// Present on a figure: its image.
+    pub figure: Option<FigureContent>,
+    /// The nodes whose description refers to the item, in sorted id order.
+    pub referred_by: Vec<String>,
+    /// The nodes that reach the item only through the bodies of other
+    /// items, in sorted id order: it is contract content of theirs too.
+    pub reached_by: Vec<String>,
 }
 
 /// One node with everything any surface shows of it.
@@ -1811,7 +1842,7 @@ pub(crate) fn snapshot(
                 blamed_below: count(blamed_below),
                 status,
                 review: review.get(node.id.as_str()).cloned(),
-                local: LocalContent::of(view, evidence, node),
+                local: LocalContent::with_pieces(view, evidence, node, &argument.pieces),
                 side: node.side,
                 situation: takes_record
                     .contains(node.id.as_str())
@@ -1843,6 +1874,7 @@ pub(crate) fn snapshot(
         unregistered: reviewed.unregistered.clone(),
         uncovered: uncovered_places(reviewed),
         failing_holds: failing_holds(view, evaluation, reviewed, targets),
+        items: items_data(view, &argument.pieces),
         left_out: evaluation.left_out.clone(),
         policy_not_formal: evaluation.policy_not_formal.clone(),
         policy_version: (argument.policy_canonical.as_ref())
@@ -1852,6 +1884,46 @@ pub(crate) fn snapshot(
         project: None,
         listing: None,
     }
+}
+
+/// Every item of `view` with the nodes that refer to it, as the page lists
+/// them.
+fn items_data(view: &ArgumentView, pieces: &Pieces) -> Vec<ItemData> {
+    let mut referred: HashMap<&str, Vec<String>> = HashMap::new();
+    let mut reached: HashMap<&str, Vec<String>> = HashMap::new();
+    // The nodes are in sorted id order, and so is each list.
+    for node in &view.nodes {
+        for item in view.reached(&node.references) {
+            let through = if node.references.contains(&item.id) {
+                &mut referred
+            } else {
+                &mut reached
+            };
+            through
+                .entry(item.id.as_str())
+                .or_default()
+                .push(node.id.clone());
+        }
+    }
+    view.items
+        .iter()
+        .map(|item| ItemData {
+            id: item.id.clone(),
+            kind: item.kind,
+            name: item.name.clone(),
+            tags: item.tags.clone(),
+            body: item.body.clone(),
+            pieces: pieces.of(&item.id, &item.body),
+            comment: item.comment.clone(),
+            figure: item.figure.as_ref().map(|figure| FigureContent {
+                path: figure.path.clone(),
+                media_type: figure.media_type.clone(),
+                digest: figure.digest.to_string(),
+            }),
+            referred_by: referred.remove(item.id.as_str()).unwrap_or_default(),
+            reached_by: reached.remove(item.id.as_str()).unwrap_or_default(),
+        })
+        .collect()
 }
 
 /// The places a hold does not reach, as the page lists them.

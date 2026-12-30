@@ -78,4 +78,72 @@ describe('StoredText', () => {
     expect(container.textContent).not.toMatch(/[‪-‮⁦-⁩]/)
     expect(screen.getAllByRole('img')).toHaveLength(6)
   })
+
+  test('shows the items the stored view holds: kind, display name, comment, body, and the digest of the image of a figure', () => {
+    render(
+      <StoredText
+        view={{
+          kind: 'fiat',
+          description: 'each reaction wheel is mounted as in Figure 1',
+          deadline: null,
+          comments: {},
+          supporters: [],
+          defeaters: [],
+          interface_hash: null,
+          tags: [],
+          items: [
+            {
+              kind: 'term',
+              name: 'reaction wheel',
+              body: 'A **flywheel**.',
+              comment: 'As the supplier named it.',
+              image_hash: null,
+              references: [],
+            },
+            {
+              kind: 'figure',
+              name: 'Figure 1',
+              body: 'The layout as it was.',
+              comment: null,
+              image_hash: 'sha256:abc',
+              references: [],
+            },
+          ],
+          references: [0, 1],
+        }}
+      />,
+    )
+
+    const items = within(screen.getByRole('list', { name: 'items' })).getAllByRole('listitem')
+    expect(items).toHaveLength(2)
+    expect(items[0]).toHaveTextContent('// As the supplier named it.')
+    expect(items[0]).toHaveTextContent('term: reaction wheel')
+    expect(within(items[0]!).getByText('flywheel').tagName).toBe('STRONG')
+    expect(items[1]).toHaveTextContent('figure: Figure 1')
+    expect(items[1]).toHaveTextContent('The layout as it was.')
+    expect(items[1]).toHaveTextContent('image: sha256:abc')
+    // The stored view names no file: no image is asked for.
+    expect(document.querySelector('img')).toBeNull()
+  })
+
+  test('shows no list of items for a stored view without any', () => {
+    render(
+      <StoredText
+        view={{
+          kind: 'fiat',
+          description: 'a claim',
+          deadline: null,
+          comments: {},
+          supporters: [],
+          defeaters: [],
+          interface_hash: null,
+          tags: [],
+          items: [],
+          references: [],
+        }}
+      />,
+    )
+
+    expect(screen.queryByRole('list', { name: 'items' })).toBeNull()
+  })
 })

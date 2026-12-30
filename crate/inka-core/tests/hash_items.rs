@@ -509,6 +509,7 @@ fn the_local_view_of_a_target_holds_the_items_it_reaches() {
                 "kind": "term",
                 "name": "reaction wheel",
                 "body": "A flywheel, mounted as in Figure 1.",
+                "pieces": [{ "kind": "text", "text": "A flywheel, mounted as in Figure 1." }],
                 "comment": "As the supplier names it.",
                 "figure": null,
                 "references": [1],
@@ -518,6 +519,7 @@ fn the_local_view_of_a_target_holds_the_items_it_reaches() {
                 "kind": "figure",
                 "name": "Figure 1",
                 "body": "The pyramid layout.",
+                "pieces": [{ "kind": "text", "text": "The pyramid layout." }],
                 "comment": null,
                 "figure": {
                     "path": "figures/layout.svg",

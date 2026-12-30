@@ -118,7 +118,8 @@ export function NodePreview({ node }: { node: NodeData }) {
         <StatusBadge status={node.status} />
       </p>
       <p className="preview__namespace">{shownText(node.namespace)}</p>
-      <Markdown text={node.local.description} />
+      {/* A reference to an item is its display name here: the local view of the node links it. */}
+      <Markdown text={node.local.description} pieces={node.local.pieces} references="names" />
     </div>
   )
 }

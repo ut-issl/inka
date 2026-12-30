@@ -6,7 +6,8 @@
  * graph surface shows the whole argument as cards, explored from its roots. Both read the same page, so they
  * cannot disagree about what the project says. A project with a policy has a
  * third place, the policy page, where the parts of the policy are reviewed
- * apart from the argument.
+ * apart from the argument, and an argument that defines terms, figures or
+ * tables has a page that lists them with the nodes that refer to each.
  *
  * On a server started without an approver the whole application is read-only.
  * On one that records, a decision appends its records, a defeater is written
@@ -15,22 +16,26 @@
  * in the argument, the values, the evidence, or an existing record.
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { HashRouter, NavLink, Route, Routes } from 'react-router'
 
+import { FigureGate } from './components/Figure'
+import { type PageItems, PageItemsContext } from './components/ItemReference'
 import { PAGE_URL, SESSION_URL } from './config'
 import type { Finding } from './generated/Finding'
 import type { ReviewerSession } from './generated/ReviewerSession'
 import type { Snapshot } from './generated/Snapshot'
 import { GraphSurface } from './graph/GraphSurface'
+import { ItemsSurface } from './items/ItemsSurface'
 import { pageUrl } from './model/queueChoice'
+import { itemsOf } from './model/view'
 import { pruneDrafts } from './model/remembered'
 import { QueueChoiceContext, useChoiceState } from './hooks/useQueueChoice'
 import { Redirect } from './hooks/useRedirect'
 import { useSessionState } from './hooks/useSession'
 import { usePage } from './hooks/useView'
 import { leftOutCount, notFormalLines, person, policyNotFormal } from './model/wording'
-import { POLICY_PATH } from './paths'
+import { ITEMS_PATH, POLICY_PATH } from './paths'
 import { shownText } from './text/shown'
 import { PolicySurface } from './policy/PolicySurface'
 import { ReviewSurface } from './review/ReviewSurface'
@@ -51,6 +56,17 @@ export function App() {
   useEffect(() => {
     if (state.status === 'ready') pruneDrafts(state.snapshot.project, state.view.nodes)
   }, [state])
+
+  // Every item of the page, for the references that lead to one and the
+  // images read for the page in hand.
+  const snapshotNow = state.status === 'ready' ? state.snapshot : null
+  const pageItems = useMemo<PageItems>(
+    () => ({
+      page: snapshotNow,
+      items: new Map((snapshotNow === null ? [] : itemsOf(snapshotNow)).map((item) => [item.id, item])),
+    }),
+    [snapshotNow],
+  )
 
   if (state.status === 'loading') {
     return <p className="notice">Loading the argument…</p>
@@ -100,6 +116,9 @@ export function App() {
               <pre>{shownText(notFormalLines(notFormal).join('\n'))}</pre>
             </div>
           )}
+          <PageItemsContext.Provider value={pageItems}>
+          {/* The images of the figures on screen say whether they are shown: a target waits for its own. */}
+          <FigureGate>
           {/* Another project at the same address starts from its own remembered state. */}
           <Routes key={state.snapshot.project ?? ''}>
             {['/review/hold/:hold', '/review/:id?'].map((path) => (
@@ -135,8 +154,15 @@ export function App() {
               path={POLICY_PATH}
               element={<PolicySurface snapshot={state.snapshot} reviewer={reviewer} onReload={reload} />}
             />
+            {/* Every term, figure and table, with the nodes that refer to each. */}
+            <Route
+              path={`${ITEMS_PATH}/:id?`}
+              element={<ItemsSurface snapshot={state.snapshot} nodes={state.view.nodes} />}
+            />
             <Route path="*" element={<Redirect to="/review" />} />
           </Routes>
+          </FigureGate>
+          </PageItemsContext.Provider>
         </div>
       </HashRouter>
     </QueueChoiceContext.Provider>
@@ -169,6 +195,12 @@ function Masthead({
         <NavLink to="/graph" className="masthead__surface">
           Graph
         </NavLink>
+        {/* Only an argument that defines a term, a figure or a table has a page of them. */}
+        {itemsOf(snapshot).length === 0 ? null : (
+          <NavLink to={ITEMS_PATH} className="masthead__surface">
+            Items
+          </NavLink>
+        )}
         {/* Only a project with a policy has parts to review. */}
         {snapshot.policy_version === undefined ? null : (
           <NavLink to={POLICY_PATH} className="masthead__surface">

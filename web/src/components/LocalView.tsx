@@ -31,6 +31,15 @@
  * parent turned up before the claims under it. The status is not contract
  * content: no acceptance binds to it, and it is set apart inside the card.
  *
+ * The terms, figures and tables the node refers to are contract content as
+ * well: the view hash covers the display name, the body, the comment and
+ * the image of each, whether the description refers to it or the body of
+ * another item does. Each is shown in full, in the order the hash numbers
+ * them, and a reference in the description leads to it. A reference in the
+ * description of a listed node leads to the page that lists every item
+ * unless this node reaches the item too: the items of a listed node are
+ * not part of this local view.
+ *
  * Below the contract content, and set apart from it, come the records the
  * filters of the policy leave out on the node, or of a hold in force on it,
  * each with the reason, as `inka eval --verbose` lists them: none is dropped
@@ -38,12 +47,13 @@
  * whatever the surface adds.
  */
 
-import type { ReactNode } from 'react'
+import { type ReactNode, useId, useMemo } from 'react'
 
 import type { ChildrenContent } from '../generated/ChildrenContent'
 import type { LeftOutRecord } from '../generated/LeftOutRecord'
 import type { NodeData } from '../generated/NodeData'
 import { EVIDENCE_NOT_THERE } from '../model/review'
+import { itemsOn } from '../model/view'
 import {
   blockedReason,
   childStatusDetail,
@@ -56,6 +66,8 @@ import {
 import { shownText } from '../text/shown'
 import { plain } from '../text/standIn'
 import { Description } from './Description'
+import { ItemCard } from './ItemCard'
+import { type ItemsHere, ItemsHereContext } from './ItemReference'
 import { ReviewBadge, StatusBadge } from './StatusBadge'
 
 interface Props {
@@ -73,6 +85,13 @@ interface Props {
 export function LocalView({ node, nodes, reference = plainReference, actions, leftOut = [] }: Props) {
   const local = node.local
   const review = node.review
+  // Each item of the view is an anchor the references on the view lead to.
+  const anchors = useId()
+  const items = itemsOn(local)
+  const here = useMemo<ItemsHere>(
+    () => new Map(items.map((item, index) => [item.id, { anchor: `${anchors}item-${index}`, item }])),
+    [anchors, items],
+  )
   return (
     <article
       // Each side has a background of its own; the word in the header says
@@ -103,10 +122,11 @@ export function LocalView({ node, nodes, reference = plainReference, actions, le
         {node.without_evidence ? <li>{shownText(blockedReason(node.without_evidence))}</li> : null}
       </ul>
 
+      <ItemsHereContext.Provider value={here}>
       <section className="local__contract" aria-label="Contract content">
         <Comment text={local.comment} />
         <div className="local__subject">
-          <Description text={local.description} />
+          <Description text={local.description} pieces={local.pieces} />
         </div>
 
         {local.evidence ? (
@@ -141,7 +161,22 @@ export function LocalView({ node, nodes, reference = plainReference, actions, le
             ) : null}
           </>
         ) : null}
+
+        {/* Nothing is drawn for a node that refers to no item. */}
+        {items.length > 0 ? (
+          <div className="local__property">
+            <span className="local__key">items:</span>
+            <ul className="local__items" aria-label="items">
+              {items.map((item) => (
+                <li key={item.id}>
+                  <ItemCard item={item} anchor={here.get(item.id)!.anchor} />
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
       </section>
+      </ItemsHereContext.Provider>
 
       <LeftOut records={leftOutOn(node, leftOut)} />
 
@@ -202,7 +237,7 @@ function Listed({
               {entry.description === null ? (
                 <p className="local__missing">(not defined)</p>
               ) : (
-                <Description text={entry.description} />
+                <Description text={entry.description} pieces={entry.pieces} />
               )}
               <ChildStatusDetail child={nodes?.get(entry.id)} />
             </div>

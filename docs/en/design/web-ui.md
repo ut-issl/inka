@@ -4,7 +4,8 @@ Invariants the Web UI holds. It is one application with two surfaces, built on t
 other output: a **review surface**, where a reviewer walks the review queue and records decisions as
 `inka review` does, and a **graph surface**, where the whole argument is explored and a selected node can be
 judged under its local view. A project with a policy has, beside them, the **policy page**, where the parts of
-the policy are reviewed as `inka review --policy` reviews them.
+the policy are reviewed as `inka review --policy` reviews them. An argument that defines terms, figures or tables
+has the **page of the items**, which lists them with the nodes that refer to each.
 Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/design/web-ui/).
 
 ## Screens
@@ -62,8 +63,16 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
   - `GET /api/files/<path>`: one file inside the project, such as the image of a figure, and with
     `?sha256=<digest>` only while its bytes have that digest. Nothing outside the project's directory, once
     links are followed, and nothing in `.git` is served. A PNG, JPEG, GIF or WebP image, by its bytes, is
-    answered to be shown, under a policy that lets it load and run nothing (`default-src 'none'; sandbox`);
-    any other file is answered as a download, never as a page, a script or an SVG.
+    answered to be shown, under a policy that lets it load and run nothing (`default-src 'none'; sandbox`).
+    An SVG is answered to be shown, as `image/svg+xml`, only when it is one a figure may show: named `.svg`,
+    an SVG document by its content, of at most 5 MiB, and without a script, an event handler, a
+    `foreignObject` or a reference to anything outside the file (`spec.md`, Terms, figures and tables) —
+    the check a project is loaded with, made on the bytes that are answered. It is answered under a policy
+    that lets it draw with the styles and the data written in it and do nothing else
+    (`default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox`). Any other file is answered as
+    a download, never as a page, a script or an image that could run one. Every answer carries
+    `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`. The policy of the page itself lets it
+    show an image of this server and of no other origin (`img-src 'self'`).
   - `POST /api/sign`, on a server that signs: the records the page wrote for the session, signed with the key
     on the device. A record is held to its form, not decided on: it is the session reviewer's, made in
     `inka serve`, stamped within five minutes of the server's clock, and unsigned or addressed to this key —
@@ -264,6 +273,13 @@ The local view is the unit both surfaces present a node in. It is what an accept
   verbatim as source: its line breaks and indentation are kept, and nothing of it is folded away behind a click.
   An acceptance binds to the body through the interface hash (`test-evidence.md`), so a reviewer reads it like
   the description. A bind whose evidence is not there has no body to show, and says why instead.
+- A node that refers to terms, figures or tables shows them after the deadline annotations, under `items:`:
+  every item its description refers to and every item reached through the body of another, each once, in the
+  order the view hash numbers them (`spec.md`, Hashing). An item is shown with its kind, its display name, its
+  id, the comment on it, the image and the path of the file of a figure, and its body, rendered as a
+  description is: Markdown for a term and a table, the caption for a figure. All of it is on screen, and
+  nothing of it is folded away behind a click: an item is contract content of the node. The items a listed
+  node refers to are not part of this local view and are not shown in it.
 - The description under judgement is visually set apart from the descriptions of the listed nodes around it,
   and the defeaters are set apart from the supporters: which way a listed node points is never left to its
   wording.
@@ -350,7 +366,37 @@ The local view is the unit both surfaces present a node in. It is what an accept
   link shows where it leads.
 - A reference to a term, a figure or a table (`spec.md`, Terms, figures and tables) is rendered as its display
   name, linked to the item; pointing at it previews the item. The local view of a target shows the items it refers
-  to, and a page lists every item with the nodes that refer to it. The image of a figure is a file of the project,
+  to, and a page lists every item with the nodes that refer to it.
+  - The core hands a description, and the body of an item, to the page cut into pieces: runs of text, and the
+    display name of each reference with the id of its item. The pass that expands the references notes where
+    each stands, and the places are followed through the normalization, so no display name is ever looked
+    for in the text. The pieces joined are the text the hash is computed from, byte for byte, and the page
+    draws them only when they are: otherwise it draws the text without links.
+  - Only the places that carry the notation are links. The display name is shown as the text it is: Markdown
+    and HTML in a display name are not interpreted. Inside the text of a Markdown link a reference is the
+    display name and no link of its own, and so it is in a destination, in a title, in the alternative text
+    of an image and in raw HTML shown as text. A reference with a combining mark written right
+    after it — or any character that may join the one before it when the text is composed — has no place of
+    its own in the hashed text, whether or not the two compose, and is text.
+  - The link leads to the item where it is shown in full: on the local view being read when the item is among
+    its items, and otherwise on the page of the items, at `#/items/<id>`. A reference in the description of
+    a listed node leads to that page unless the node being read reaches the item too.
+  - The preview opens on hovering the link and on reaching it with the keyboard. It shows the kind, the
+    display name, the id, the comment and the body of the item, and for a figure where its image is shown;
+    it holds no link, no control and no image, and nothing is readable only through it. In it a reference
+    is its display name as text, and a Markdown link is its text, its title and its destination, none of
+    them followed. The preview of a node and a card of the graph draw a reference as its display name as
+    text too: the local view of the node is where it is a link.
+  - The page of the items is in the bar at the top when the argument defines an item. It lists every item in
+    id order, also one that nothing refers to, each in full as a local view shows it, with its tags. Under
+    each it names the nodes whose description refers to the item and, apart from them, the nodes that reach
+    it only through the body of another item; each node is a link to its local view on the review surface.
+    The list can be narrowed to the terms, the figures or the tables. Nothing is decided on this page, and
+    an image shown there stands for no acceptance: a target is accepted on its own local view.
+  - The stored view of a hold shows the items it holds — kind, display name, comment, body, and for a figure
+    the digest of its image — without links and without an image: a stored view holds neither the ids of
+    the items, nor where the references stood, nor the path of a file.
+- The image of a figure is a file of the project,
   not a remote resource, and it is fetched by the digest the local view holds: `inka serve` serves the file only
   while its bytes have that digest, and the Web UI opened directly in a browser reads it from the commit the page
   was built from. When the digest no longer matches, the page shows that the image has changed instead of an
@@ -359,6 +405,24 @@ The local view is the unit both surfaces present a node in. It is what an accept
   fails it says why and the target cannot be accepted until the page is reloaded. So the image a reviewer sees is
   the one the view they accept holds, and no figure is accepted unseen. It is served with the media type of its
   kind and shown only as an image element, so an SVG can run no script.
+  - Under `inka serve` the image element is given the address of the file with the digest
+    (`GET /api/files/<path>?sha256=<digest>`). When it shows nothing, the page asks the server once more to
+    say why: 409 is an image that has changed, and anything else is said as it was answered. Opened directly
+    in a browser, the page holds the bytes of the commit to the digest itself and gives the element an object
+    of the media type of the figure; a file the commit does not hold is said to be missing from it.
+  - While an image of the target's local view is not on screen, the step of the judgement does not offer
+    Accept or Mark resolved and says which image it waits for; a hold and an abstain are still offered. For
+    an image that has changed or could not be fetched it offers Reload, which reads the project again.
+    An accept or a resolved that waited for the holds on the node (step 5 of
+    [The order of one target](#the-order-of-one-target)) is held to the same when it is sent, and so is one
+    sent again with the reason the server asked for: it waits for an image that is being fetched, with what
+    the reviewer entered kept, and is recorded once the image is on screen; for an image that has changed
+    or could not be fetched it is dropped, the page says so, and the target stays on screen. Every decision
+    of a target is sent through one place that holds an acceptance to this, so no way of sending one is
+    without it.
+  - An image on screen stays when the page is read again and the figure still has the same file path, the
+    same media type and the same digest; when any of the three changed, the image is fetched afresh. One
+    that is not on screen is asked for again each time the page is read again.
 - The description's source — the interpolated, normalized text the hash is computed from — is one control away
   from its rendering. Rendering is for reading: every word of the description is on screen in it, but Markdown
   folds whitespace and line breaks, and those are contract content too. The source is where they are inspected,
@@ -1389,7 +1453,8 @@ the local view's contract content.
   file.
 - **Links between surfaces.** A local view on the review surface can be located in the graph, and a queued
   node selected in the graph can be opened in the review surface. The bar at the top of the page leads to
-  both, and to [the policy page](#the-policy-page) where the project has a policy.
+  both, to [the policy page](#the-policy-page) where the project has a policy, and to the page of the items
+  ([Contract text](#contract-text)) where the argument defines one.
 
 ## What the browser remembers
 

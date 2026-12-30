@@ -6,11 +6,19 @@
  * from the local view, and what a record says is shown as the text it is —
  * the description of the stored view as a description is, through the one
  * renderer that turns text from the argument into markup.
+ *
+ * The stored view holds the terms, figures and tables the node reached
+ * then, as its hash covers them: each is shown with its kind, its display
+ * name, the comment on it and its body, and a figure with the digest of
+ * the image it had. The stored view holds neither the ids of the items nor
+ * where the references stood, so its text has no links, and it names no
+ * file: the image is shown by the local view of the node as it is now.
  */
 
 import type { FailingHold } from '../generated/FailingHold'
 import type { HoldData } from '../generated/HoldData'
 import type { StoredEntry } from '../generated/StoredEntry'
+import type { StoredItem } from '../generated/StoredItem'
 import type { StoredView } from '../generated/StoredView'
 import { Description } from '../components/Description'
 import { EVIDENCE_NOT_THERE, holdLine, holdNotes } from '../model/review'
@@ -84,6 +92,7 @@ export function StoredText({ view }: { view: StoredView }) {
           ) : null}
         </>
       ) : null}
+      <Items items={view.items} />
       {Object.entries(view.comments)
         .filter(([anchor]) => !PLACED.includes(anchor))
         .map(([anchor, text]) => (
@@ -117,6 +126,30 @@ function Entries({ name, comment, entries }: { name: string; comment: string | n
           <li key={index} className="stored__entry">
             <Comment text={entry.comment} />
             <Description text={entry.description} />
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+/** The items the stored view holds, in the order its hash numbers them. */
+function Items({ items }: { items: readonly StoredItem[] }) {
+  if (items.length === 0) return null
+  return (
+    <div className="stored__list">
+      <p className="stored__property">items:</p>
+      <ul aria-label="items">
+        {items.map((item, index) => (
+          <li key={index} className="stored__entry">
+            <Comment text={item.comment} />
+            <p className="stored__item">
+              {item.kind}: {shownText(item.name)}
+            </p>
+            <Description text={item.body} />
+            {item.image_hash === null ? null : (
+              <p className="stored__property">image: {shownText(item.image_hash)}</p>
+            )}
           </li>
         ))}
       </ul>

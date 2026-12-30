@@ -12,6 +12,7 @@
 import type { Frontend } from '../generated/Frontend'
 import type { Judge } from '../generated/Judge'
 import type { NodeData } from '../generated/NodeData'
+import type { Piece } from '../generated/Piece'
 import type { Side } from '../generated/Side'
 import type { Snapshot } from '../generated/Snapshot'
 import { viewOf, type ArgumentView } from '../model/view'
@@ -88,6 +89,14 @@ export function defeater(source: string, target: string, comment?: string): Spec
   return { kind: 'defeater', source, target, comment: comment ?? null }
 }
 
+/** A text without a reference, as the core cuts it: one piece, or none when it is empty. */
+function piecesOf(text: string): Piece[]
+function piecesOf(text: string | undefined): Piece[] | null
+function piecesOf(text: string | undefined): Piece[] | null {
+  if (text === undefined) return null
+  return text === '' ? [] : [{ kind: 'text', text }]
+}
+
 /** The page for the listed nodes and entries; nodes are listed parents-first. */
 export function snapshot(specs: readonly Spec[]): Snapshot {
   const nodeSpecs = specs.filter((spec) => spec.kind === 'node')
@@ -126,6 +135,7 @@ export function snapshot(specs: readonly Spec[]): Snapshot {
         mode: spec.mode,
         comment: spec.comments.block ?? null,
         description: spec.description,
+        pieces: piecesOf(spec.description),
         evidence: evidence
           ? { ...evidence, comment: spec.comments[evidence.kind] ?? null, body: evidence.body ?? null }
           : null,
@@ -137,6 +147,7 @@ export function snapshot(specs: readonly Spec[]): Snapshot {
                   id: entry.target,
                   comment: entry.comment,
                   description: byId.get(entry.target)?.description ?? null,
+                  pieces: piecesOf(byId.get(entry.target)?.description),
                 })),
               }
             : null,
@@ -148,6 +159,7 @@ export function snapshot(specs: readonly Spec[]): Snapshot {
                   id: entry.target,
                   comment: entry.comment,
                   description: byId.get(entry.target)?.description ?? null,
+                  pieces: piecesOf(byId.get(entry.target)?.description),
                 })),
               }
             : null,
@@ -180,6 +192,7 @@ export function snapshot(specs: readonly Spec[]): Snapshot {
     unregistered: [],
     uncovered: [],
     failing_holds: [],
+    items: [],
     left_out: [],
     policy_not_formal: null,
     warnings: [],

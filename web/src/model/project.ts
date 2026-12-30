@@ -175,6 +175,11 @@ export function readFrom(given: ProjectSource): void {
   forgetProject()
 }
 
+/** Whether the project is read from `inka serve`, and not through another source ({@link readFrom}). */
+export function servedByInka(): boolean {
+  return source === null
+}
+
 /**
  * The event the page reads the project again on, besides coming back to the
  * window: the source says so when what it holds changed by itself.

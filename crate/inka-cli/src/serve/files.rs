@@ -9,9 +9,11 @@
 //!   image of a figure, read when the page shows it; with `?sha256=<hex>`,
 //!   only while its bytes have that digest — the one the local view holds.
 //!   A PNG, JPEG, GIF or WebP image, by its bytes, is answered to be shown,
-//!   under a policy that lets it do nothing else ([`PROJECT_FILE_POLICY`]);
-//!   any other file is answered as a download, never as a page, a script or
-//!   an image that could run one.
+//!   under a policy that lets it do nothing else ([`PROJECT_FILE_POLICY`]),
+//!   and so is an SVG a figure may show (`inka_core::items::shown_as`),
+//!   under a policy that lets it draw and nothing else
+//!   ([`PROJECT_SVG_POLICY`]); any other file is answered as a download,
+//!   never as a page, a script or an image that could run one.
 //! - `POST /api/sign`: on a server that signs, the records a page wrote for
 //!   the session, signed with the key on the device. What is signed is held
 //!   to its form, not decided on: a record of the session's reviewer, made
@@ -55,6 +57,7 @@ use axum::extract::{Path as RoutePath, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use inka_core::identity::{Device, Issuers, Signable, UNSIGNED_SIG};
+use inka_core::items::ImageType;
 use inka_core::policy::accounts::ConversionReport;
 use inka_core::policy::canonical::version_hash;
 use inka_core::record::Recorded;
@@ -166,6 +169,13 @@ pub(super) async fn file(
 /// server's can reach into.
 pub(super) const PROJECT_FILE_POLICY: &str = "default-src 'none'; sandbox";
 
+/// The policy an SVG of the project is answered under. An SVG draws with
+/// the styles written in it and the images written in it as data, which
+/// the policy of any other file would refuse; it still loads nothing from
+/// anywhere, runs nothing, and is a document of its own origin.
+pub(super) const PROJECT_SVG_POLICY: &str =
+    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox";
+
 /// The type of an image `bytes` is, by its first bytes: PNG, JPEG, GIF or
 /// WebP, which show and do nothing; `None` for anything else.
 fn raster_image(bytes: &[u8]) -> Option<&'static str> {
@@ -184,6 +194,14 @@ fn raster_image(bytes: &[u8]) -> Option<&'static str> {
 
 /// The answer with a file of the project: an image to be shown, or any
 /// other file to be saved, never as anything a browser runs.
+///
+/// An SVG is an image to be shown only when it is one a figure may show:
+/// named `.svg`, an SVG document by its content, and without a script, an
+/// event handler, a `foreignObject` or a reference outside the file — the
+/// check a project is loaded with, made on the bytes answered. The page
+/// shows it as an image element, where a browser runs no script anyway;
+/// the check and the policy hold the same line for an address opened by
+/// itself.
 fn project_file(path: &str, bytes: Vec<u8>) -> Response {
     let name = path.rsplit('/').next().unwrap_or(path);
     // A name in a header is kept to what needs no quoting.
@@ -197,11 +215,15 @@ fn project_file(path: &str, bytes: Vec<u8>) -> Response {
             }
         })
         .collect();
-    let (kind, disposition) = match raster_image(&bytes) {
-        Some(kind) => (kind, format!("inline; filename=\"{safe}\"")),
+    let inline = || format!("inline; filename=\"{safe}\"");
+    let svg = || inka_core::items::shown_as(name, &bytes) == Some(ImageType::Svg);
+    let (kind, disposition, policy) = match raster_image(&bytes) {
+        Some(kind) => (kind, inline(), PROJECT_FILE_POLICY),
+        None if svg() => (ImageType::Svg.media_type(), inline(), PROJECT_SVG_POLICY),
         None => (
             "application/octet-stream",
             format!("attachment; filename=\"{safe}\""),
+            PROJECT_FILE_POLICY,
         ),
     };
     let disposition = axum::http::HeaderValue::from_str(&disposition)
@@ -216,7 +238,7 @@ fn project_file(path: &str, bytes: Vec<u8>) -> Response {
             (header::CONTENT_DISPOSITION, disposition),
             (
                 header::CONTENT_SECURITY_POLICY,
-                axum::http::HeaderValue::from_static(PROJECT_FILE_POLICY),
+                axum::http::HeaderValue::from_static(policy),
             ),
             (
                 header::CACHE_CONTROL,

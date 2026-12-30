@@ -8,7 +8,22 @@
  *   and its destination;
  * - a link shows where it leads, beside its text — the destination as it was
  *   written, even one that is not safe to follow, which is then not a link;
- * - the title of a link or an image is shown as text, not left to a tooltip.
+ * - the title of a link or an image is shown as text, not left to a tooltip;
+ * - a reference to an item is its display name, as text: Markdown in a
+ *   display name is not interpreted, so every character of it is shown.
+ *
+ * A description that is handed over in pieces (`Piece`) has its references
+ * drawn as links to their items ({@link ItemReference}). The pieces joined
+ * are the text; a reference goes through the parser as a placeholder that
+ * text cannot write (`text/references.ts`) and is put back here, as an
+ * element where it stands by itself and as its display name alone inside
+ * the text of a Markdown link, in a destination and wherever else text is
+ * shown as text: the link written around it wins.
+ *
+ * A place that holds no link of its own — a preview, a card of the graph —
+ * draws every reference as its display name alone (`references="names"`),
+ * and a preview draws a Markdown link as its text and its destination
+ * without making it one (`anchors={false}`).
  *
  * This is the one function through which text from the argument becomes
  * markup. Everything else — a comment, an id, an evidence target, the comment
@@ -31,13 +46,24 @@
  * The stand-in is put into the tree as an element, never into the text that
  * is parsed, so no description can write one: `<U+202E>` typed in a
  * description is the text it is.
+ *
+ * The two kinds of mark do not meet. The characters are replaced by their
+ * marks first, in every piece and in every display name, and the
+ * placeholder of a reference is chosen for the text as it then is, from
+ * characters that neither that text nor the mark holds. In the tree the
+ * references are put back first, each display name still carrying its
+ * marks, and the stand-ins after, so a display name shows its stand-ins
+ * wherever it is drawn: in a link, in a destination, in a title.
  */
 
-import type { ReactNode } from 'react'
+import { type ReactNode, useMemo } from 'react'
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown'
 
+import type { Piece } from '../generated/Piece'
+import { mark, type Placed } from '../text/references'
 import { drawn, STAND_IN_CLASS, standInLabel } from '../text/shown'
 import { isStoodIn, type Run, runs, standIn } from '../text/standIn'
+import { ItemReference } from './ItemReference'
 
 /** A node of the tree the description is parsed into, as far as this file reads it. */
 interface TreeNode {
@@ -209,14 +235,121 @@ const components: Components = {
   },
 }
 
+/**
+ * How a link is drawn where nothing may be followed, as in a preview: its
+ * text, its title and where it leads, all as text.
+ */
+const unlinked: Components = {
+  ...components,
+  a({ href, title, children }) {
+    return (
+      <>
+        <span className="md-unlinked">{children}</span>
+        <Title title={title} />
+        <Destination pieces={typeof href === 'string' ? unmarkedDestination(href) : []} />
+      </>
+    )
+  },
+}
+
+/** The element a reference to an item is in the parsed tree. Text cannot write one: raw HTML is not parsed. */
+const REFERENCE = 'inka-item-reference'
+
+/**
+ * Puts the references of a description back where their placeholders are
+ * in the parsed tree: an element of its own in running text, and the
+ * display name alone inside a link, in an attribute, and in anything else
+ * that holds text. With `names`, every reference is its display name alone.
+ *
+ * A display name is put back as it was parsed around: with the marks of
+ * the characters that are drawn as stand-ins, which {@link standInsParsed}
+ * draws after, as it does for any other text.
+ */
+function placeReferences(placed: Placed, names: boolean) {
+  const plain = (value: unknown): unknown =>
+    typeof value === 'string' ? placed.plain(value) : Array.isArray(value) ? value.map(plain) : value
+  const visit = (node: TreeNode, linked: boolean): void => {
+    for (const [name, value] of Object.entries(node.properties ?? {})) {
+      ;(node.properties as Record<string, unknown>)[name] = plain(value)
+    }
+    if (node.children === undefined) {
+      node.value = plain(node.value)
+      return
+    }
+    const inLink = linked || (node.type === 'element' && node.tagName === 'a')
+    node.children = node.children.flatMap((child): TreeNode[] => {
+      if (child.type !== 'text' || typeof child.value !== 'string' || inLink) {
+        visit(child, inLink)
+        return [child]
+      }
+      return placed.split(child.value).map((part) =>
+        typeof part === 'string'
+          ? { type: 'text', value: part }
+          : {
+              type: 'element',
+              tagName: REFERENCE,
+              properties: { item: part.item },
+              children: [{ type: 'text', value: part.text }],
+            },
+      )
+    })
+  }
+  // Where references are names only, the whole text is read as the text of a link is.
+  return () => (tree: TreeNode) => visit(tree, names)
+}
+
+/** How a reference is drawn: the link to its item, around its display name. */
+const withReferences = {
+  ...components,
+  [REFERENCE]: ({ item, children }: { item?: unknown; children?: unknown }) => (
+    <ItemReference item={typeof item === 'string' ? item : ''}>{children as never}</ItemReference>
+  ),
+} as Components
+
 /** Destinations reach the renderers as written; each decides what is safe. */
 const asWritten = (url: string): string => url
 
-export function Markdown({ text }: { text: string }) {
+interface Props {
+  readonly text: string
+  /** `text` cut where its references to items stand. */
+  readonly pieces?: readonly Piece[] | null | undefined
+  /**
+   * What a reference is drawn as: a link to its item, or, with `names`, its
+   * display name alone — for a place that holds no link of its own, such
+   * as a preview or a card. Either way the display name is text, and
+   * Markdown in it is not interpreted.
+   */
+  readonly references?: 'links' | 'names'
+  /** Whether a Markdown link is followed; where not, it is its text and its destination. */
+  readonly anchors?: boolean
+}
+
+export function Markdown({ text, pieces, references = 'links', anchors = true }: Props) {
+  // The pieces are drawn only when they are the text: what is on screen is
+  // then the text with links, and never another text.
+  const placed = useMemo(() => {
+    if (pieces == null || !pieces.some((piece) => piece.kind === 'reference')) return null
+    if (pieces.map((piece) => piece.text).join('') !== text) return null
+    // The characters drawn as stand-ins are marked first, and the
+    // placeholders chosen for the text as it then is, with no character
+    // of the mark.
+    return mark(pieces, marked, MARK)
+  }, [text, pieces])
+  const names = references === 'names'
+  // The references are put back first, their display names still marked;
+  // the stand-ins are drawn after, in them as in the rest of the text.
+  const plugins = useMemo(
+    () => (placed === null ? [standInsParsed] : [placeReferences(placed, names), standInsParsed]),
+    [placed, names],
+  )
   return (
     <div className="md">
-      <ReactMarkdown components={components} rehypePlugins={[standInsParsed]} urlTransform={asWritten}>
-        {marked(text)}
+      <ReactMarkdown
+        components={!anchors ? unlinked : placed === null || names ? components : withReferences}
+        rehypePlugins={plugins}
+        urlTransform={asWritten}
+      >
+        {placed === null ? marked(text) : placed.source}
       </ReactMarkdown>
     </div>
   )
