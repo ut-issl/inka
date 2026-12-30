@@ -30,9 +30,11 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::ast::{
-    Block, Comment, Deadline as AstDeadline, FiatPromoteTarget, ObjectivePromoteTarget, SourceRef,
+    Block, Comment, Deadline as AstDeadline, FiatPromoteTarget, Item, ItemKind as AstItemKind,
+    ObjectivePromoteTarget, SourceRef,
 };
 use crate::graph::{EdgeKind, Graph, NodeId, Side};
+use crate::hash::ImageHash;
 use crate::interpolate::RenderedDescription;
 use crate::normalize;
 use crate::project::Project;
@@ -62,6 +64,29 @@ impl Mode {
             Mode::Structure => "structure",
             Mode::Bind => "bind",
             Mode::Fiat => "fiat",
+        }
+    }
+}
+
+/// What an item is: a term, a figure or a table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum ItemKind {
+    Term,
+    Figure,
+    Table,
+}
+
+impl ItemKind {
+    /// The kind's one spelling: the word its block opens with, the field of
+    /// the view hash, and the JSON serialization.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            ItemKind::Term => "term",
+            ItemKind::Figure => "figure",
+            ItemKind::Table => "table",
         }
     }
 }
@@ -184,6 +209,48 @@ pub struct ViewNode {
     /// both sides.
     pub side: Option<Side>,
     pub comments: NodeComments,
+    /// The full id of the item each `{@id}` of the description names, one
+    /// for each reference in the order they are written: an item referred
+    /// to twice is here twice.
+    pub references: Vec<String>,
+}
+
+/// One term, figure or table, projected. It is no node: it is in
+/// [`ArgumentView::items`], and a node reaches it through
+/// [`ViewNode::references`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ViewItem {
+    pub id: String,
+    pub kind: ItemKind,
+    /// The display name, NFC-normalized: what a `{@id}` expands to.
+    pub name: String,
+    /// The body with every `{$var}` and `{@id}` already replaced, in the
+    /// canonical form of a description.
+    pub body: String,
+    /// The comment on the item itself.
+    pub comment: Option<String>,
+    /// Tags without their leading `#`, in declaration order. They enter no
+    /// hash.
+    pub tags: Vec<String>,
+    /// Present on a figure: its image.
+    pub figure: Option<ViewFigure>,
+    /// The full id of the item each `{@id}` of the body names, in the order
+    /// they are written.
+    pub references: Vec<String>,
+}
+
+/// The image of a figure: where it is, what it is, and its digest. The
+/// bytes are not here: a front end reads the file by its path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ViewFigure {
+    /// The path of the file from the project root, with `/` and without `.`
+    /// or `..`.
+    pub path: String,
+    /// The media type the image is served under, such as `image/png`.
+    pub media_type: String,
+    /// The SHA-256 of the bytes of the file, which the view hash of a node
+    /// that reaches the figure holds.
+    pub digest: ImageHash,
 }
 
 /// One entry of a block's `defeaters:` list: the block it names and the
@@ -231,13 +298,25 @@ pub struct ArgumentView {
     /// is not part of the serialized view.
     #[serde(skip_serializing)]
     pub declared_at: BTreeMap<String, usize>,
+    /// Every term, figure and table, in sorted id order. Empty for a view
+    /// projected from a graph alone ([`ArgumentView::build`]).
+    pub items: Vec<ViewItem>,
 }
 
 impl ArgumentView {
     /// Projects the graph of a loaded project.
     #[must_use]
     pub fn of_project(project: &Project, graph: &Graph<'_>) -> Self {
-        Self::build(graph, &project.source_map)
+        let mut items: Vec<ViewItem> = project
+            .items
+            .iter()
+            .map(|item| project_item(project, item))
+            .collect();
+        items.sort_by(|a, b| a.id.cmp(&b.id));
+        Self {
+            items,
+            ..Self::build(graph, &project.source_map)
+        }
     }
 
     /// Projects a built graph.
@@ -282,7 +361,26 @@ impl ArgumentView {
             edges,
             roots,
             declared_at,
+            items: Vec::new(),
         }
+    }
+
+    /// The item with this id, or `None` when the argument has no such item.
+    #[must_use]
+    pub fn item(&self, id: &str) -> Option<&ViewItem> {
+        self.items.iter().find(|item| item.id == id)
+    }
+
+    /// Every item a text with these `references` reaches, once each, in the
+    /// order of the walk that numbers them ([`crate::items::walk`]): the
+    /// position of an item in the answer is its number in the table the
+    /// view hash writes. `references` are those of a node
+    /// ([`ViewNode::references`]) or of an item ([`ViewItem::references`]).
+    #[must_use]
+    pub fn reached<'a>(&'a self, references: &'a [String]) -> Vec<&'a ViewItem> {
+        crate::items::walk(references, |id| {
+            self.item(id).map(|item| (item, item.references.as_slice()))
+        })
     }
 
     /// The node with this id, or `None` when the argument has no such block.
@@ -319,6 +417,34 @@ fn project_node(graph: &Graph<'_>, source_map: &SourceMap, node: NodeId) -> View
             .collect(),
         side: graph.side(node),
         comments: comments_of(block),
+        references: common.description.references().to_vec(),
+    }
+}
+
+fn project_item(project: &Project, item: &Item<RenderedDescription>) -> ViewItem {
+    use unicode_normalization::UnicodeNormalization as _;
+    let (kind, figure) = match &item.kind {
+        AstItemKind::Term => (ItemKind::Term, None),
+        AstItemKind::Table => (ItemKind::Table, None),
+        AstItemKind::Figure(file) => (
+            ItemKind::Figure,
+            // A loaded project has the image of every figure.
+            project.images.get(&item.id.value).map(|image| ViewFigure {
+                path: crate::items::project_path(&file.path.value),
+                media_type: image.kind.media_type().to_owned(),
+                digest: ImageHash::from_bytes(image.digest()),
+            }),
+        ),
+    };
+    ViewItem {
+        id: item.id.value.clone(),
+        kind,
+        name: item.name.value.nfc().collect(),
+        body: normalize::description(item.body.rendered()),
+        comment: item.comment.as_ref().map(Comment::text),
+        tags: item.tags.iter().map(|tag| tag.value.clone()).collect(),
+        figure,
+        references: item.body.references().to_vec(),
     }
 }
 

@@ -3,6 +3,7 @@ import type { Deadline } from "./Deadline";
 import type { Mode } from "./Mode";
 import type { StoredEntry } from "./StoredEntry";
 import type { StoredEvidence } from "./StoredEvidence";
+import type { StoredItem } from "./StoredItem";
 
 /**
  * The components a view hash is computed from, as they are stored beside
@@ -58,4 +59,15 @@ evidence?: StoredEvidence,
  * The tags of the node without `#`, sorted bytewise: present even when
  * the node has no tags.
  */
-tags: Array<string>, };
+tags: Array<string>,
+/**
+ * The table of the items the node reaches, each once, in the order the
+ * walk from the description first meets them: present even when the
+ * node refers to no item.
+ */
+items: Array<StoredItem>,
+/**
+ * The positions in `items` the description refers to, in their order:
+ * present even when the node refers to no item.
+ */
+references: Array<number>, };

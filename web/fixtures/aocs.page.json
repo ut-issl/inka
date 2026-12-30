@@ -42,7 +42,9 @@
         },
         "children": null,
         "defeaters": null,
-        "deadline": null
+        "deadline": null,
+        "items": [],
+        "references": []
       },
       "side": "pro",
       "situation": "pro_without_evidence",
@@ -112,7 +114,9 @@
           ]
         },
         "defeaters": null,
-        "deadline": null
+        "deadline": null,
+        "items": [],
+        "references": []
       },
       "side": "pro",
       "situation": "pro",
@@ -157,7 +161,9 @@
         },
         "children": null,
         "defeaters": null,
-        "deadline": null
+        "deadline": null,
+        "items": [],
+        "references": []
       },
       "side": "pro",
       "situation": "pro_without_evidence",
@@ -205,7 +211,9 @@
         },
         "children": null,
         "defeaters": null,
-        "deadline": null
+        "deadline": null,
+        "items": [],
+        "references": []
       },
       "side": "pro",
       "situation": "pro_without_evidence",
@@ -253,7 +261,9 @@
         },
         "children": null,
         "defeaters": null,
-        "deadline": null
+        "deadline": null,
+        "items": [],
+        "references": []
       },
       "side": "pro",
       "situation": "pro_without_evidence",
@@ -321,7 +331,9 @@
           ]
         },
         "defeaters": null,
-        "deadline": null
+        "deadline": null,
+        "items": [],
+        "references": []
       },
       "side": "pro",
       "situation": "pro",
@@ -362,7 +374,9 @@
         "evidence": null,
         "children": null,
         "defeaters": null,
-        "deadline": null
+        "deadline": null,
+        "items": [],
+        "references": []
       },
       "side": "pro",
       "situation": "pro",
@@ -409,7 +423,9 @@
             "mode": "bind",
             "comment": null
           }
-        }
+        },
+        "items": [],
+        "references": []
       },
       "side": "pro",
       "situation": "pro",
@@ -456,7 +472,9 @@
             "mode": "bind",
             "comment": null
           }
-        }
+        },
+        "items": [],
+        "references": []
       },
       "side": "pro",
       "situation": "pro",
@@ -519,7 +537,9 @@
           ]
         },
         "defeaters": null,
-        "deadline": null
+        "deadline": null,
+        "items": [],
+        "references": []
       },
       "side": "pro",
       "situation": "pro",
@@ -566,7 +586,9 @@
             "mode": "bind",
             "comment": null
           }
-        }
+        },
+        "items": [],
+        "references": []
       },
       "side": "pro",
       "situation": "pro",
@@ -643,7 +665,9 @@
           ]
         },
         "defeaters": null,
-        "deadline": null
+        "deadline": null,
+        "items": [],
+        "references": []
       },
       "side": "pro",
       "situation": "pro",
@@ -683,7 +707,9 @@
         "evidence": null,
         "children": null,
         "defeaters": null,
-        "deadline": null
+        "deadline": null,
+        "items": [],
+        "references": []
       },
       "side": "pro",
       "situation": "pro",
@@ -748,7 +774,9 @@
           ]
         },
         "defeaters": null,
-        "deadline": null
+        "deadline": null,
+        "items": [],
+        "references": []
       },
       "side": "pro",
       "situation": "pro",
@@ -788,7 +816,9 @@
         "evidence": null,
         "children": null,
         "defeaters": null,
-        "deadline": null
+        "deadline": null,
+        "items": [],
+        "references": []
       },
       "side": "pro",
       "situation": "pro",
@@ -833,7 +863,9 @@
         },
         "children": null,
         "defeaters": null,
-        "deadline": null
+        "deadline": null,
+        "items": [],
+        "references": []
       },
       "side": "pro",
       "situation": "pro_without_evidence",
@@ -883,7 +915,9 @@
             "mode": "bind",
             "comment": null
           }
-        }
+        },
+        "items": [],
+        "references": []
       },
       "side": "pro",
       "situation": "pro",

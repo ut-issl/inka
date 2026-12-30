@@ -2,10 +2,11 @@
  * The form a defeater is written in from a review: Raise defeater, Answer
  * defeater and Turn into defeater, as `inka review` asks for one — the id of
  * the new block, its text, and the phase of its `until:` — with a preview of
- * the text as the local view will render it. A text with `{$` in it may name
- * values: the core puts them in, as it will in the block, and says of a name
- * the project does not define what `inka check` says; any other text is
- * previewed here as it is.
+ * the text as the local view will render it. A text with `{$` or `{@` in it
+ * may name values or refer to items: the core puts in the values and the
+ * display names, as it will in the block, and says of a name the project does
+ * not define what `inka check` says; any other text is previewed here as it
+ * is.
  *
  * The block is a `fiat`; nothing else about it is asked. The phases offered
  * are the ones the page carries: from the current one on, whose names an
@@ -35,6 +36,14 @@ interface Props {
   readonly onCancel: () => void
   /** Asks the core how a text that may name values would read as a block. */
   readonly resolve?: (text: string) => Promise<Preview>
+  /**
+   * The reading of the project `resolve` asks of: the snapshot on screen.
+   * A preview is of one reading, so when another one is given — the project
+   * was read again — what was answered for the earlier one is no longer
+   * shown, an answer still on its way for it is dropped, and the text is
+   * asked about again. What is typed stays.
+   */
+  readonly reading?: unknown
   /** Why nothing can be written on the node now; the form keeps what was typed. */
   readonly blocked?: string
 }
@@ -51,6 +60,7 @@ export function DefeaterForm({
   onWrite,
   onCancel,
   resolve,
+  reading,
   blocked,
 }: Props) {
   const [id, setId] = useState('')
@@ -64,26 +74,30 @@ export function DefeaterForm({
   const named = id.trim()
   const text = description.trim()
 
-  // A text that may name values is read by the core once typing rests; until
-  // the first answer it is previewed as it is, and then as the last answer
-  // has it.
-  const mayNameValues = resolve !== undefined && text.includes('{$')
-  const [read, setRead] = useState<Preview | null>(null)
+  // A text that may name values or refer to items is read by the core once
+  // typing rests; until the first answer it is previewed as it is, and then
+  // as the last answer has it.
+  const mayNameValues = resolve !== undefined && (text.includes('{$') || text.includes('{@'))
+  // An answer is kept with the reading it is of, and shown only while that
+  // reading is the one on screen: the display name of an item, or a value,
+  // may be another in the next one.
+  const [answered, setAnswered] = useState<{ of: unknown; preview: Preview } | null>(null)
+  const read = answered !== null && answered.of === reading ? answered.preview : null
   const resolveNow = useRef(resolve)
   resolveNow.current = resolve
   useEffect(() => {
     if (!mayNameValues) return
     let live = true
     const timer = setTimeout(() => {
-      void resolveNow.current?.(text).then((answer) => {
-        if (live) setRead(answer)
+      void resolveNow.current?.(text).then((preview) => {
+        if (live) setAnswered({ of: reading, preview })
       })
     }, SETTLE_MS)
     return () => {
       live = false
       clearTimeout(timer)
     }
-  }, [mayNameValues, text])
+  }, [mayNameValues, text, reading])
 
   const write = async () => {
     setBusy(true)

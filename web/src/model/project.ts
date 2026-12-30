@@ -665,15 +665,17 @@ export async function convertAccounts(
 }
 
 /**
- * The text of a new block as it would read in the project the page `shown`
- * was computed from. Never throws: what could not be computed is a `failed`
- * preview.
+ * The text of a new block of `namespace` as it would read in the project
+ * the page `shown` was computed from. Never throws: what could not be
+ * computed is a `failed` preview.
  */
-export async function preview(written: string, shown: object): Promise<Preview> {
+export async function preview(written: string, shown: object, namespace: string): Promise<Preview> {
   const read = readOf.get(shown)
   if (read === undefined) return failed('the page on screen was not read from the project')
   try {
-    return JSON.parse((await coreFor(read)).preview(read.files, written)) as Preview
+    return JSON.parse(
+      (await coreFor(read)).preview(read.files, written, namespace === '' ? undefined : namespace),
+    ) as Preview
   } catch (error) {
     return failed(message(error))
   }

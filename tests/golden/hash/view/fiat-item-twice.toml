@@ -1,0 +1,22 @@
+# A fiat whose description refers to one term twice and to another between
+# the two. The table holds each item once, and the positions of the
+# description hold one entry for each reference, in the order they are
+# written: 0, 1, 0. The second term refers to the first, which is in the
+# table already and is not entered again.
+kind = "fiat"
+description = "a reaction wheel in safe mode stays a reaction wheel"
+normalized = "a reaction wheel in safe mode stays a reaction wheel"
+tags = []
+references = [0, 1, 0]
+view_hash = "sha256:b5ae35e2f46df174b387e162dd8f958e5558fa051c4ee9a6b43268c03e2d295a"
+
+[[items]]
+kind = "term"
+name = "reaction wheel"
+body = "A flywheel whose speed is changed to exchange angular momentum with the body."
+
+[[items]]
+kind = "term"
+name = "safe mode"
+body = "The mode in which every reaction wheel is held at its bias speed."
+references = [0]

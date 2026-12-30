@@ -44,7 +44,8 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
   hash its file name is, which the server computes from the view's content.
   Its routes for a page that computes:
   - `GET /api/files`: the files the core reads — `inka.toml`, the policy files beside it, the `*.inka` files
-    under `argument/`, the values and evidence files the manifest names, the records and stored views, and
+    under `argument/`, the values and evidence files the manifest names, the image of every figure those
+    `*.inka` files define, which the core checks and hashes, the records and stored views, and
     the stored versions of the policy, `records/policies/*.inkapolicy`, so that a
     page reads whether the policy in the file is formal, and the roles a reviewer held, as the disk gives them —
     in one snapshot, with the state of that reading: the digest of every file read and the entries of every
@@ -877,7 +878,8 @@ with GitHub.
   repository it is made to.
 - **One commit, the files the core reads.** A reading is of one commit, the tip of the branch: its tree is listed
   once, and the files the core computes with are fetched blob by blob — the same files `GET /api/files` hands a page
-  for a checkout of that commit, chosen by the core from the listing and `inka.toml`. A link in the tree is not
+  for a checkout of that commit, chosen by the core from the listing and `inka.toml`, and then the images the
+  core finds the figures of the fetched argument files to name. A link in the tree is not
   followed, so a name of the manifest whose `..` comes after a link, or after a name that is not there, is refused
   and is to be named without `..`, as for a checkout. The tip is the state of the reading. Once the page drops a
   reading, it asks GitHub nothing more for it. What the page remembers of a project is kept per pull request, or

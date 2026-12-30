@@ -836,6 +836,12 @@ fn difference(
             before: before.interface_hash.clone(),
             now: now.interface_hash.clone(),
         }),
+        items: wire::ItemsChange::between(
+            &before.items,
+            &before.references,
+            &now.items,
+            &now.references,
+        ),
     })
 }
 
@@ -1647,6 +1653,7 @@ mod tests {
             defeaters: Vec::new(),
             side: Some(Side::Pro),
             comments: NodeComments::default(),
+            references: Vec::new(),
         }
     }
 
@@ -1676,6 +1683,7 @@ mod tests {
             edges,
             roots,
             declared_at: std::collections::BTreeMap::new(),
+            items: Vec::new(),
         }
     }
 

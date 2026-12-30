@@ -2,6 +2,7 @@
 import type { ChildrenContent } from "./ChildrenContent";
 import type { DeadlineContent } from "./DeadlineContent";
 import type { EvidenceContent } from "./EvidenceContent";
+import type { ItemContent } from "./ItemContent";
 import type { Mode } from "./Mode";
 
 /**
@@ -28,4 +29,16 @@ children: ChildrenContent | null,
  * Present when the node lists defeaters: the `defeaters:` property, in
  * the form of `children`.
  */
-defeaters: ChildrenContent | null, deadline: DeadlineContent | null, };
+defeaters: ChildrenContent | null, deadline: DeadlineContent | null,
+/**
+ * The table of the items the node reaches — those its description
+ * refers to and, through their bodies, every item further on — each
+ * once, in the order the view hash numbers them. Empty when the
+ * description refers to no item.
+ */
+items: Array<ItemContent>,
+/**
+ * The positions in `items` the description refers to, one for each
+ * reference in the order they are written.
+ */
+references: Array<number>, };

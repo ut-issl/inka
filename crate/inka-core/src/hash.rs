@@ -100,11 +100,31 @@
 //! the comment on it — so retagging a node asks for that node to be accepted
 //! again and no other.
 //!
-//! `items` is the table of the terms, figures and tables the node refers to,
-//! followed by the positions in it that its description refers to. Items are
-//! not read yet, so both are empty and the slot is the two counts `0`. It is
-//! framed now so that a node that refers to no item keeps its hash when items
-//! are read, and the golden vectors stay valid.
+//! `items` is the table of the terms, figures and tables the node reaches,
+//! followed by the positions in it that its description refers to:
+//!
+//! ```text
+//! items     = u64-LE(table.len()) ‖ item[0] ‖ item[1] ‖ ... ‖ positions(node)
+//! item      = field(kind) ‖ field(name) ‖ field(body) ‖ field(comment)
+//!             ‖ field(image) ‖ positions(body)
+//! positions = list(u64-LE(position[0]), u64-LE(position[1]), ...)
+//! ```
+//!
+//! The table holds each item once: those the description refers to and,
+//! through the bodies of these, every item further on, numbered from 0 in
+//! the order a walk first meets them ([`crate::items::walk`]). `kind` is
+//! `term`, `figure` or `table`; `name` is the display name, NFC-normalized;
+//! `body` is normalized as a description is; `comment` is the comment on the
+//! item, empty when there is none; `image` is the SHA-256 of a figure's
+//! file, its raw 32 bytes, and empty for a term or a table. A position is a
+//! field of its eight bytes. Ids and tags of items are not hashed, so
+//! renaming an item changes no hash, while two items of one display name
+//! cannot change places unseen. A node that refers to no item has an empty
+//! table and no positions: the slot is the two counts `0`.
+//!
+//! The items of a listed node are not in the hash of the node that lists
+//! it: an entry is the listed node's description, in which a reference is
+//! already the display name.
 //!
 //! The layout is frozen by the golden vectors under
 //! `tests/golden/hash/view/`: the domain tags are fixed strings of the
@@ -118,9 +138,12 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
+use unicode_normalization::UnicodeNormalization as _;
 
 use crate::normalize;
-use crate::view::{ArgumentView, Deadline, EvidenceKind, Mode, NodeComments, Property, ViewNode};
+use crate::view::{
+    ArgumentView, Deadline, EvidenceKind, ItemKind, Mode, NodeComments, Property, ViewNode,
+};
 
 /// Bytes in a SHA-256 digest.
 const DIGEST_LEN: usize = 32;
@@ -205,6 +228,47 @@ impl FromStr for InterfaceHash {
     }
 }
 
+/// The SHA-256 of the bytes of a figure's file: what a view hash holds of
+/// the image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ImageHash([u8; DIGEST_LEN]);
+
+impl ImageHash {
+    /// Wraps the digest of a file.
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; DIGEST_LEN]) -> Self {
+        Self(bytes)
+    }
+
+    /// The raw digest.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8; DIGEST_LEN] {
+        &self.0
+    }
+}
+
+impl fmt::Display for ImageHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_prefixed_hex(f, &self.0)
+    }
+}
+
+/// Reads the `sha256:<hex>` spelling a stored view uses.
+impl FromStr for ImageHash {
+    type Err = InvalidDigest;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        parse_digest(text).map(Self)
+    }
+}
+
+/// Serializes as the `sha256:<hex>` string.
+impl Serialize for ImageHash {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
 /// Reads `sha256:` followed by 64 hex digits into the raw digest.
 fn parse_digest(text: &str) -> Result<[u8; DIGEST_LEN], InvalidDigest> {
     let invalid = || InvalidDigest(text.to_owned());
@@ -258,6 +322,91 @@ pub struct LocalView<'a> {
     defeaters: Vec<ChildContract<'a>>,
     /// The node's tags without `#`, in any order: hashing sorts them.
     tags: Vec<&'a str>,
+    /// The table of the items the node reaches, in the order of the walk.
+    items: Vec<ItemContract<'a>>,
+    /// The positions in the table the node's description refers to, in
+    /// their order.
+    references: Vec<usize>,
+}
+
+/// One entry of the item table of a local view: what the hash holds of a
+/// term, a figure or a table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemContract<'a> {
+    pub kind: ItemKind,
+    /// The display name.
+    pub name: &'a str,
+    /// The body, after interpolation.
+    pub body: &'a str,
+    /// The comment on the item; empty when none.
+    pub comment: &'a str,
+    /// The digest of a figure's file; `None` for a term or a table.
+    pub image: Option<ImageHash>,
+    /// The positions in the table the body refers to, in their order.
+    pub references: Vec<usize>,
+}
+
+/// An item table and positions that are not those of any local view.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidItems {
+    #[error("a reference names the position {position} in an item table of {len}")]
+    OutOfRange { position: usize, len: usize },
+    #[error("the item at position {0} is a figure without the digest of its image")]
+    FigureWithoutImage(usize),
+    #[error("the item at position {0} is no figure and has the digest of an image")]
+    ImageWithoutFigure(usize),
+    #[error(
+        "the item at position {0} is not where the walk from the description first meets it: \
+         the items are numbered in the order they are reached"
+    )]
+    OutOfOrder(usize),
+    #[error("the item at position {0} is reached by nothing")]
+    Unreached(usize),
+}
+
+/// Checks that `table` is the item table of a description that refers to
+/// `references`: every position names an entry, a figure and only a figure
+/// has an image, and the entries stand in the order the walk meets them,
+/// each of them reached.
+fn check_items(table: &[ItemContract<'_>], references: &[usize]) -> Result<(), InvalidItems> {
+    let len = table.len();
+    for (position, item) in table.iter().enumerate() {
+        match (item.kind, item.image) {
+            (ItemKind::Figure, None) => return Err(InvalidItems::FigureWithoutImage(position)),
+            (ItemKind::Term | ItemKind::Table, Some(_)) => {
+                return Err(InvalidItems::ImageWithoutFigure(position));
+            }
+            _ => {}
+        }
+    }
+    let in_range = |position: usize| {
+        if position < len {
+            Ok(position)
+        } else {
+            Err(InvalidItems::OutOfRange { position, len })
+        }
+    };
+    // The walk again: the entry it meets next is the one numbered next.
+    let mut met = 0;
+    let mut pending = vec![references.iter()];
+    while let Some(positions) = pending.last_mut() {
+        let Some(&position) = positions.next() else {
+            pending.pop();
+            continue;
+        };
+        let position = in_range(position)?;
+        if position > met {
+            return Err(InvalidItems::OutOfOrder(position));
+        }
+        if position == met {
+            met += 1;
+            pending.push(table[position].references.iter());
+        }
+    }
+    if met < len {
+        return Err(InvalidItems::Unreached(met));
+    }
+    Ok(())
 }
 
 /// One entry of a list — a supporter or a defeater — as the local view of
@@ -320,6 +469,8 @@ impl<'a> LocalView<'a> {
             discharge: Discharge::Decomposition(children.into_iter().map(Into::into).collect()),
             defeaters: Vec::new(),
             tags: Vec::new(),
+            items: Vec::new(),
+            references: Vec::new(),
         }
     }
 
@@ -338,6 +489,8 @@ impl<'a> LocalView<'a> {
             discharge: Discharge::Decomposition(children.into_iter().map(Into::into).collect()),
             defeaters: Vec::new(),
             tags: Vec::new(),
+            items: Vec::new(),
+            references: Vec::new(),
         }
     }
 
@@ -356,6 +509,8 @@ impl<'a> LocalView<'a> {
             discharge: Discharge::Evidence(Interface::Delivered(interface)),
             defeaters: Vec::new(),
             tags: Vec::new(),
+            items: Vec::new(),
+            references: Vec::new(),
         }
     }
 
@@ -377,6 +532,8 @@ impl<'a> LocalView<'a> {
             discharge: Discharge::Evidence(Interface::Absent { kind, reference }),
             defeaters: Vec::new(),
             tags: Vec::new(),
+            items: Vec::new(),
+            references: Vec::new(),
         }
     }
 
@@ -401,6 +558,8 @@ impl<'a> LocalView<'a> {
             discharge: Discharge::Assertion,
             defeaters: Vec::new(),
             tags: Vec::new(),
+            items: Vec::new(),
+            references: Vec::new(),
         }
     }
 
@@ -439,6 +598,31 @@ impl<'a> LocalView<'a> {
         }
     }
 
+    /// Gives the view the items the node reaches: `table`, each item once
+    /// in the order the walk from the description first meets it, and
+    /// `references`, the positions in it the description refers to, in
+    /// their order. The constructors give the view of a node that refers to
+    /// no item.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvalidItems`] when the two are not the table and the
+    /// positions of any description: a position outside the table, an image
+    /// on anything but a figure or a figure without one, an entry out of
+    /// the order of the walk, or one nothing reaches.
+    pub fn with_items(
+        self,
+        table: Vec<ItemContract<'a>>,
+        references: Vec<usize>,
+    ) -> Result<Self, InvalidItems> {
+        check_items(&table, &references)?;
+        Ok(Self {
+            items: table,
+            references,
+            ..self
+        })
+    }
+
     /// Assembles the local view of one projected node.
     ///
     /// `interface` is the evidence interface hash and is consulted for bind
@@ -449,10 +633,13 @@ impl<'a> LocalView<'a> {
     /// # Errors
     ///
     /// Returns [`LocalViewError::MissingInterfaceHash`] when a bind node
-    /// without an evidence reference is given no interface hash, and [`LocalViewError::UndefinedChild`] when a
-    /// node names a child the view does not define. A view projected from a
-    /// built graph never contains an unresolved reference, so the latter says
-    /// the view was assembled by hand and is incomplete.
+    /// without an evidence reference is given no interface hash,
+    /// [`LocalViewError::UndefinedChild`] when a node names a child the view
+    /// does not define, and [`LocalViewError::UndefinedItem`] when a
+    /// description refers to an item the view does not hold. A view
+    /// projected from a loaded project never contains an unresolved
+    /// reference, so the last two say the view was assembled by hand and is
+    /// incomplete.
     pub fn of_node(
         view: &'a ArgumentView,
         node: &'a ViewNode,
@@ -482,10 +669,15 @@ impl<'a> LocalView<'a> {
                 }
             },
         };
-        Ok(local
-            .with_comments(&node.comments)
-            .with_defeaters(defeater_contracts(view, node)?)
-            .with_tags(node.tags.iter().map(String::as_str)))
+        let (table, references) = item_contracts(view, node)?;
+        Ok(Self {
+            items: table,
+            references,
+            ..local
+                .with_comments(&node.comments)
+                .with_defeaters(defeater_contracts(view, node)?)
+                .with_tags(node.tags.iter().map(String::as_str))
+        })
     }
 
     /// The components of this local view in the form they are stored in
@@ -529,6 +721,27 @@ impl<'a> LocalView<'a> {
             .into_iter()
             .map(|tag| (*tag).to_owned())
             .collect();
+        // A table of 2^32 entries is not written by anyone; a position that
+        // far would be stored as the last one and the view would not hash
+        // to its name.
+        let positions = |positions: &[usize]| -> Vec<u32> {
+            positions
+                .iter()
+                .map(|&position| u32::try_from(position).unwrap_or(u32::MAX))
+                .collect()
+        };
+        let items = self
+            .items
+            .iter()
+            .map(|item| StoredItem {
+                kind: item.kind,
+                name: item.name.nfc().collect(),
+                body: normalize::description(item.body),
+                comment: (!item.comment.is_empty()).then(|| item.comment.to_owned()),
+                image_hash: item.image.map(|image| image.to_string()),
+                references: positions(&item.references),
+            })
+            .collect();
         StoredView {
             kind: self.mode,
             description: normalize::description(self.description),
@@ -539,6 +752,8 @@ impl<'a> LocalView<'a> {
             interface_hash,
             evidence,
             tags,
+            items,
+            references: positions(&self.references),
         }
     }
 
@@ -556,12 +771,21 @@ impl<'a> LocalView<'a> {
         preimage.list(&annotations(self.deadline));
         preimage.list(&sorted_tags(&self.tags));
         // The items: the table of the terms, figures and tables the node
-        // refers to, and the positions in it its description refers to.
-        // Items are not read yet, so the node refers to none, and both
-        // lists are empty. Framed now so that reading them is not a
-        // layout change for a node that refers to no item.
-        preimage.list::<&[u8]>(&[]);
-        preimage.list::<&[u8]>(&[]);
+        // reaches, and the positions in it its description refers to. A
+        // node that refers to none has the two counts `0`.
+        preimage.count(self.items.len());
+        for item in &self.items {
+            preimage.field(item.kind.name().as_bytes());
+            preimage.field(item.name.nfc().collect::<String>().as_bytes());
+            preimage.field(normalize::description(item.body).as_bytes());
+            preimage.field(item.comment.as_bytes());
+            match &item.image {
+                Some(image) => preimage.field(image.as_bytes()),
+                None => preimage.field(&[]),
+            }
+            preimage.positions(&item.references);
+        }
+        preimage.positions(&self.references);
         preimage.list(&canonical_comments(self.comments));
 
         match &self.discharge {
@@ -624,6 +848,35 @@ pub struct StoredView {
     /// The tags of the node without `#`, sorted bytewise: present even when
     /// the node has no tags.
     pub tags: Vec<String>,
+    /// The table of the items the node reaches, each once, in the order the
+    /// walk from the description first meets them: present even when the
+    /// node refers to no item.
+    pub items: Vec<StoredItem>,
+    /// The positions in `items` the description refers to, in their order:
+    /// present even when the node refers to no item.
+    pub references: Vec<u32>,
+}
+
+/// One entry of the item table of a [`StoredView`]: what the hash holds of
+/// a term, a figure or a table. Its id and its tags are not kept: the hash
+/// does not cover them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct StoredItem {
+    /// `term`, `figure` or `table`.
+    pub kind: ItemKind,
+    /// The display name, NFC-normalized.
+    pub name: String,
+    /// The body, normalized.
+    pub body: String,
+    /// The comment on the item; `null` when it has none.
+    pub comment: Option<String>,
+    /// The SHA-256 of a figure's file, as `sha256:<hex>`: the digest, not
+    /// the image. `null` for a term or a table.
+    pub image_hash: Option<String>,
+    /// The positions in the table the body refers to, in their order.
+    pub references: Vec<u32>,
 }
 
 /// The reference of a bind whose evidence is not imported, as a
@@ -663,6 +916,8 @@ pub enum StoredViewError {
     InterfaceHash,
     #[error(transparent)]
     Digest(#[from] InvalidDigest),
+    #[error(transparent)]
+    Items(#[from] InvalidItems),
 }
 
 impl StoredView {
@@ -721,10 +976,30 @@ impl StoredView {
         if matches!(self.kind, Mode::Bind | Mode::Fiat) && !self.supporters.is_empty() {
             return Err(StoredViewError::UnexpectedSupporters(self.kind));
         }
+        let position = |&position: &u32| position as usize;
+        let table = self
+            .items
+            .iter()
+            .map(|item| {
+                Ok(ItemContract {
+                    kind: item.kind,
+                    name: &item.name,
+                    body: &item.body,
+                    comment: item.comment.as_deref().unwrap_or(""),
+                    image: item
+                        .image_hash
+                        .as_deref()
+                        .map(str::parse::<ImageHash>)
+                        .transpose()?,
+                    references: item.references.iter().map(position).collect(),
+                })
+            })
+            .collect::<Result<Vec<_>, StoredViewError>>()?;
         Ok(local
             .with_comments(&comments)
             .with_defeaters(stored_contracts(&self.defeaters))
             .with_tags(self.tags.iter().map(String::as_str))
+            .with_items(table, self.references.iter().map(position).collect())?
             .view_hash())
     }
 }
@@ -747,6 +1022,8 @@ pub enum LocalViewError {
     MissingInterfaceHash { id: String },
     #[error("node `{parent}` names a child `{child}` the view does not define")]
     UndefinedChild { parent: String, child: String },
+    #[error("`{from}` refers to an item `{item}` the view does not hold")]
+    UndefinedItem { from: String, item: String },
 }
 
 /// The domain tag separating the four kinds of hash: a fixed string of the
@@ -830,6 +1107,48 @@ fn canonical_comments(comments: Option<&NodeComments>) -> Vec<String> {
     canonical
 }
 
+/// The item table of a node and the positions its description refers to:
+/// the items the walk from the description reaches, in its order.
+fn item_contracts<'a>(
+    view: &'a ArgumentView,
+    node: &'a ViewNode,
+) -> Result<(Vec<ItemContract<'a>>, Vec<usize>), LocalViewError> {
+    let reached = view.reached(&node.references);
+    let numbers: std::collections::HashMap<&str, usize> = reached
+        .iter()
+        .enumerate()
+        .map(|(position, item)| (item.id.as_str(), position))
+        .collect();
+    let positions = |from: &str, references: &[String]| {
+        references
+            .iter()
+            .map(|id| {
+                numbers
+                    .get(id.as_str())
+                    .copied()
+                    .ok_or_else(|| LocalViewError::UndefinedItem {
+                        from: from.to_owned(),
+                        item: id.clone(),
+                    })
+            })
+            .collect::<Result<Vec<usize>, _>>()
+    };
+    let table = reached
+        .iter()
+        .map(|item| {
+            Ok(ItemContract {
+                kind: item.kind,
+                name: &item.name,
+                body: &item.body,
+                comment: item.comment.as_deref().unwrap_or(""),
+                image: item.figure.as_ref().map(|figure| figure.digest),
+                references: positions(&item.id, &item.references)?,
+            })
+        })
+        .collect::<Result<Vec<_>, LocalViewError>>()?;
+    Ok((table, positions(&node.id, &node.references)?))
+}
+
 /// A node's direct defeater entries, in declaration order.
 fn defeater_contracts<'a>(
     view: &'a ArgumentView,
@@ -896,6 +1215,17 @@ impl Preimage {
         for item in items {
             self.field(item.as_ref());
         }
+    }
+
+    /// Appends `u64-LE(count)`, the count of a list whose elements follow.
+    fn count(&mut self, count: usize) {
+        self.0.extend_from_slice(&length(count));
+    }
+
+    /// Appends a list of positions, each a field of its `u64-LE`.
+    fn positions(&mut self, positions: &[usize]) {
+        let fields: Vec<[u8; 8]> = positions.iter().map(|&position| length(position)).collect();
+        self.list(&fields);
     }
 
     /// Appends `u64-LE(count)` followed by each entry as two fields.
@@ -1281,6 +1611,7 @@ mod tests {
                     defeaters: Vec::new(),
                     side: None,
                     comments: NodeComments::default(),
+                    references: Vec::new(),
                 },
                 ViewNode {
                     id: "root".to_owned(),
@@ -1298,6 +1629,7 @@ mod tests {
                         children: BTreeMap::from([("leaf".to_owned(), "why".to_owned())]),
                         ..NodeComments::default()
                     },
+                    references: Vec::new(),
                 },
             ],
             edges: vec![ViewEdge {
@@ -1307,6 +1639,7 @@ mod tests {
             }],
             roots: Vec::new(),
             declared_at: std::collections::BTreeMap::new(),
+            items: Vec::new(),
         }
     }
 
@@ -1365,6 +1698,65 @@ mod tests {
             LocalViewError::UndefinedChild {
                 parent: "root".to_owned(),
                 child: "absent".to_owned(),
+            }
+        );
+    }
+
+    /// A term of a hand-built view, whose body refers to `references`.
+    fn term(id: &str, references: &[&str]) -> crate::view::ViewItem {
+        crate::view::ViewItem {
+            id: id.to_owned(),
+            kind: ItemKind::Term,
+            name: format!("the {id}"),
+            body: "its body".to_owned(),
+            comment: None,
+            tags: Vec::new(),
+            figure: None,
+            references: references.iter().map(|id| (*id).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn reports_an_item_a_description_refers_to_that_the_view_does_not_hold() {
+        // Arrange: a hand-built view; one projected from a loaded project
+        // cannot contain this. The description refers to an item that is
+        // held and to one that is not.
+        let mut view = view();
+        view.items = vec![term("held", &[])];
+        view.nodes[1].references = vec!["held".to_owned(), "absent".to_owned()];
+        let root = view.node("root").expect("the fixture defines root");
+
+        // Act
+        let error = LocalView::of_node(&view, root, None).expect_err("the item is not held");
+
+        // Assert: the node is named as what refers to it.
+        assert_eq!(
+            error,
+            LocalViewError::UndefinedItem {
+                from: "root".to_owned(),
+                item: "absent".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn reports_an_item_the_body_of_an_item_refers_to_that_the_view_does_not_hold() {
+        // Arrange: the description refers to an item the view holds, whose
+        // body refers to one it does not.
+        let mut view = view();
+        view.items = vec![term("held", &["absent"])];
+        view.nodes[1].references = vec!["held".to_owned()];
+        let root = view.node("root").expect("the fixture defines root");
+
+        // Act
+        let error = LocalView::of_node(&view, root, None).expect_err("the item is not held");
+
+        // Assert: the item whose body refers to it is named, not the node.
+        assert_eq!(
+            error,
+            LocalViewError::UndefinedItem {
+                from: "held".to_owned(),
+                item: "absent".to_owned(),
             }
         );
     }

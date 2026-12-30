@@ -27,7 +27,8 @@ export interface Core {
     certificate?: string,
     frontend?: Frontend,
   ): { response: string; writes: Map<string, Uint8Array> }
-  preview(files: Map<string, Uint8Array>, text: string): string
+  /** `text` as a new block of `namespace` (the root when left out) would read, as JSON text. */
+  preview(files: Map<string, Uint8Array>, text: string, namespace?: string): string
   /**
    * The review of the parts of the policy, as JSON text; `replaced` is the
    * version the reviewer stated as replaced, as JSON text. A core from before
@@ -67,6 +68,12 @@ export interface Core {
    * them, those a page computes with, `manifest` being `inka.toml`.
    */
   wantedFiles(manifest: Uint8Array | undefined, paths: string[]): string[]
+  /**
+   * The image files the figures of the project made of `files` name, by
+   * their path: what a page that reads a project file by file fetches once
+   * it has the argument files, for the core to check and hash.
+   */
+  figureFiles(files: Map<string, Uint8Array>): string[]
   /**
    * The check of one step `inka eval` makes, on the store of records of a
    * commit (`head`) and of its parents, against `files`: each thing missing

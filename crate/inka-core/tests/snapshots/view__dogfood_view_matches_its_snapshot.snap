@@ -1,5 +1,6 @@
 ---
 source: crate/inka-core/tests/view.rs
+assertion_line: 112
 expression: "view_of(\"dogfood\")"
 ---
 ArgumentView {
@@ -29,6 +30,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "approver_unforgeable",
@@ -58,6 +60,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "approvers_follow_norm",
@@ -78,6 +81,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "assumptions_surfaced",
@@ -105,6 +109,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "bind_validity_by_human",
@@ -125,6 +130,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "browser_review_sound",
@@ -152,6 +158,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "description_is_contract",
@@ -175,6 +182,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "edit_cost_proportional",
@@ -198,6 +206,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "eval_reproducible",
@@ -225,6 +234,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "git_hosting_intact",
@@ -245,6 +255,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "hash_vectors_replay",
@@ -272,6 +283,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "hold_survives_edits",
@@ -292,6 +304,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "id_not_in_contract",
@@ -312,6 +325,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "inka_ok",
@@ -337,6 +351,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "invalidation_exact",
@@ -362,6 +377,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "labels_cover_reality",
@@ -384,6 +400,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "lint_flags_leaky_contracts",
@@ -411,6 +428,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "local_view_binding",
@@ -440,6 +458,7 @@ ArgumentView {
                 },
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "local_view_hash_sound",
@@ -469,6 +488,7 @@ ArgumentView {
                 },
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "log_tamper_evident",
@@ -496,6 +516,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "policy_is_reviewable",
@@ -525,6 +546,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "queue_minimizes_friction",
@@ -554,6 +576,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "records_auditable",
@@ -580,6 +603,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "surface_edits_free",
@@ -603,6 +627,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "target_unswappable",
@@ -625,6 +650,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "truth_validity_separated",
@@ -649,6 +675,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "verification_truth_by_machine",
@@ -676,6 +703,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "web_binds_hash_on_screen",
@@ -705,6 +733,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "web_identity_is_servers",
@@ -732,6 +761,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "web_only_own_pages_record",
@@ -759,6 +789,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
         ViewNode {
             id: "web_shows_whole_local_view",
@@ -788,6 +819,7 @@ ArgumentView {
                 properties: {},
                 children: {},
             },
+            references: [],
         },
     ],
     edges: [
@@ -988,4 +1020,5 @@ ArgumentView {
         "web_only_own_pages_record": 3999,
         "web_shows_whole_local_view": 3254,
     },
+    items: [],
 }

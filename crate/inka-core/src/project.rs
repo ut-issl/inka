@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use crate::ast::{Block, Description, Item};
 use crate::evidence::{EvidenceError, EvidenceSet, load_files_noting};
 use crate::format::format_source;
-use crate::interpolate::{RenderedDescription, interpolate};
+use crate::interpolate::RenderedDescription;
 use crate::items::{self, Image};
 use crate::lexer::Lexer;
 use crate::manifest::{
@@ -169,28 +169,37 @@ pub fn load_project_with(project_dir: &Path, reader: &dyn ReadText) -> LoadOutco
 /// Why a text written for a block cannot be shown as the block would read.
 #[derive(Debug)]
 pub enum RenderTextError {
-    /// The text names values the project does not define: one message for
-    /// each, as `inka check` says it.
+    /// The text names values or items the project does not define: one
+    /// message for each, as `inka check` says it.
     Undefined(Vec<String>),
-    /// The manifest or the values files do not load: what the project would
-    /// put in the text is not known.
+    /// The manifest, the values files or, for a text that refers to an
+    /// item, the argument files do not load: what the project would put in
+    /// the text is not known.
     Values(LoadError),
 }
 
 /// `text`, written as the description of a new block of the project at
-/// `project_dir`, as the block would read once it is in the argument: every
-/// `{$name}` replaced by the value of the project, and put in the canonical
-/// form a local view shows. Only the manifest and the values files are read.
+/// `project_dir`, in `namespace` (`power::eps`, or empty at the root), as
+/// the block would read once it is in the argument: every `{$name}`
+/// replaced by the value of the project and every `{@id}` by the display
+/// name of its item, and put in the canonical form a local view shows.
+///
+/// The manifest and the values files are read. The argument files are read
+/// only for a text with `{@` in it, and only for what they define: the ids
+/// of the blocks and the display names of the items. A file among them
+/// that does not parse gives what it does define.
 ///
 /// # Errors
 ///
-/// [`RenderTextError::Undefined`] when the text names a value the project
-/// does not define, and [`RenderTextError::Values`] when the manifest or
-/// the values do not load.
+/// [`RenderTextError::Undefined`] when the text names a value or an item
+/// the project does not define, or refers to a node, and
+/// [`RenderTextError::Values`] when the manifest, the values or the
+/// argument files do not load.
 pub fn render_text(
     project_dir: &Path,
     reader: &dyn ReadText,
     text: &str,
+    namespace: &str,
 ) -> Result<String, RenderTextError> {
     let manifest = load_manifest(project_dir, reader).map_err(RenderTextError::Values)?;
     let values = load_values(project_dir, &manifest.values.files, reader)
@@ -209,7 +218,25 @@ pub fn render_text(
             end: text.len(),
         },
     };
-    match interpolate(&description, &values) {
+    let (mut blocks, mut defined) = (Vec::new(), Vec::new());
+    if text.contains("{@") {
+        let argument_dir = project_dir.join("argument");
+        for path in argument_files(&argument_dir, reader).map_err(RenderTextError::Values)? {
+            let content = read_file(&path, reader).map_err(RenderTextError::Values)?;
+            let namespace = namespace_of(&argument_dir, &path);
+            let mut parsed = lex_and_parse(&mut source_map, path, content);
+            for block in &mut parsed.blocks {
+                block.qualify(&namespace);
+            }
+            for item in &mut parsed.items {
+                item.qualify(&namespace);
+            }
+            blocks.extend(parsed.blocks);
+            defined.extend(parsed.items);
+        }
+    }
+    let named = items::names(&blocks, &defined);
+    match items::render_text(&description, namespace, &values, &named) {
         Ok(rendered) => Ok(crate::normalize::description(rendered.rendered())),
         Err(errors) => Err(RenderTextError::Undefined(
             errors.into_iter().map(|error| error.message).collect(),

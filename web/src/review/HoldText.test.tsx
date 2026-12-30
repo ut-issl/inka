@@ -23,6 +23,8 @@ describe('StoredText', () => {
           defeaters: [{ description: 'a doubt', comment: null }],
           interface_hash: 'sha256:abc',
           tags: [],
+          items: [],
+          references: [],
         }}
       />,
     )
@@ -61,6 +63,8 @@ describe('StoredText', () => {
           defeaters: [],
           interface_hash: 'sha256:abc',
           tags: [],
+          items: [],
+          references: [],
         }}
       />,
     )

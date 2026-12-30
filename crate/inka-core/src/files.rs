@@ -399,6 +399,8 @@ fn written_since(
 /// - every `*.inka` under `argument/`;
 /// - the values files and the evidence files the manifest names, when they
 ///   are inside the project;
+/// - the image of every figure the argument files define
+///   ([`figure_files`]), which the core checks and hashes;
 /// - every `*.jsonl` directly in the store of records and every `*.json` in
 ///   its `views/`;
 /// - in a project, every `*.inkapolicy` directly in the
@@ -455,6 +457,21 @@ pub fn snapshot(reader: &dyn ReadText, project_dir: &Path) -> Result<Files, Snap
         )
     };
     walk(&project_dir.join("argument"), "inka", true, &mut files)?;
+    // The images of the figures: the core reads each to check it and to
+    // hash the nodes that reach it. One that is not there is left out, and
+    // the page says so, as it does of the project on the disk.
+    // No more of a file is handed over than tells the core that it is
+    // too large for an image.
+    for image in figure_files(&files) {
+        take_up_to(
+            reader,
+            &bounds,
+            project_dir,
+            &project_dir.join(&image),
+            Some(crate::items::MAX_IMAGE_BYTES + 1),
+            &mut files,
+        )?;
+    }
     let store = crate::records::store_dir(project_dir);
     walk(&store, "jsonl", false, &mut files)?;
     walk(
@@ -481,6 +498,32 @@ pub fn snapshot(reader: &dyn ReadText, project_dir: &Path) -> Result<Files, Snap
         }
     }
     Ok(files)
+}
+
+/// The image files the figures of the project made of `files` name, by
+/// their path relative to the project, written with `/`, sorted, each once:
+/// the `file:` of every `figure` of every `*.inka` under `argument/`,
+/// resolved by name. A page that reads a project file by file fetches them
+/// once it has the argument files ([`wanted`] tells those from a listing),
+/// so that the core can check each image and hash the nodes that reach it.
+///
+/// A path that leads outside the project is left out, and so are the
+/// figures of an argument file that is not UTF-8 or does not lex: loading
+/// the project says what is wrong with them. Whether a file is there is not
+/// looked at.
+#[must_use]
+pub fn figure_files(files: &Files) -> Vec<String> {
+    crate::items::figure_files(
+        files
+            .iter()
+            .filter(|(path, _)| {
+                path.starts_with("argument/")
+                    && Path::new(path)
+                        .extension()
+                        .is_some_and(|extension| extension == "inka")
+            })
+            .map(|(_, bytes)| bytes.as_slice()),
+    )
 }
 
 /// The manifest `bytes` is, when it reads.
@@ -865,6 +908,19 @@ fn take(
     path: &Path,
     files: &mut Files,
 ) -> Result<Option<Vec<u8>>, SnapshotError> {
+    take_up_to(reader, bounds, project_dir, path, None, files)
+}
+
+/// [`take`], reading no more than `limit` bytes of the file when one is
+/// given ([`ReadText::read_up_to`]).
+fn take_up_to(
+    reader: &dyn ReadText,
+    bounds: &Bounds,
+    project_dir: &Path,
+    path: &Path,
+    limit: Option<usize>,
+    files: &mut Files,
+) -> Result<Option<Vec<u8>>, SnapshotError> {
     let Some(name) = named(project_dir, path) else {
         return Ok(None);
     };
@@ -875,7 +931,11 @@ fn take(
     if !metadata.is_file() {
         return Err(SnapshotError::of(path, "not a regular file"));
     }
-    match reader.read(path) {
+    let outcome = match limit {
+        Some(limit) => reader.read_up_to(path, limit),
+        None => reader.read(path),
+    };
+    match outcome {
         Ok(content) => {
             files.insert(name, content.clone());
             Ok(Some(content))

@@ -85,6 +85,16 @@ pub struct Image {
     pub bytes: Arc<[u8]>,
 }
 
+impl Image {
+    /// The SHA-256 of the bytes of the file: what the view hash of a node
+    /// that reaches the figure holds of the image.
+    #[must_use]
+    pub fn digest(&self) -> [u8; 32] {
+        use sha2::Digest as _;
+        sha2::Sha256::digest(&self.bytes).into()
+    }
+}
+
 /// Reads the image a figure of the project at `project_dir` names as
 /// `written`, a path relative to the project root.
 ///

@@ -88,12 +88,14 @@ fn bind_view() -> ArgumentView {
         defeaters: Vec::new(),
         side: Some(Side::Pro),
         comments: NodeComments::default(),
+        references: Vec::new(),
     };
     ArgumentView {
         nodes: vec![node],
         edges: Vec::new(),
         roots: Vec::new(),
         declared_at: std::collections::BTreeMap::new(),
+        items: Vec::new(),
     }
 }
 

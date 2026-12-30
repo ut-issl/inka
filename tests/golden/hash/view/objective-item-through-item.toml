@@ -1,0 +1,35 @@
+# An objective whose description refers to one term, whose body refers to a
+# figure, whose caption refers to a second term. The table holds all three,
+# numbered in the order the walk meets them — the references of the
+# description in order, each followed, depth first, by the references of the
+# item's body — and each entry ends with the positions its own body refers
+# to. The description itself refers to position 0 only.
+kind = "objective"
+description = "the reaction wheel assembly is fit for flight"
+normalized = "the reaction wheel assembly is fit for flight"
+tags = []
+references = [0]
+view_hash = "sha256:41cdef4d13a1323d12be09672477482ff315680523a8ff4d6988a7dd86999f13"
+
+[[items]]
+kind = "term"
+name = "reaction wheel assembly"
+body = "The four wheels of Figure 1 with their electronics."
+references = [1]
+
+[[items]]
+kind = "figure"
+name = "Figure 1"
+body = "The pyramid layout; each wheel is a reaction wheel."
+comment = "drawn from the mechanical model"
+image = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 4 4\"><path d=\"M0 4L2 0L4 4Z\"/></svg>\n"
+image_hash = "sha256:59c0d84df592a5dfcbf44dc8abae3869eb709521085d73f832441ac5f9d9f7f2"
+references = [2]
+
+[[items]]
+kind = "term"
+name = "reaction wheel"
+body = "A flywheel whose speed is changed to exchange angular momentum with the body."
+
+[[supporters]]
+description = "each reaction wheel keeps its margin"

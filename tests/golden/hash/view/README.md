@@ -20,11 +20,22 @@ Each file is one vector:
   with the `kind` and the `reference` for one whose evidence is not;
 - `[annotations]`: the deadline annotations, and `[comments]`: the comments
   on the node and on its properties, by anchor;
+- `[[items]]`: the item table of the node, in the order of the walk, each
+  entry with its `kind` (`term`, `figure` or `table`), its display `name` as
+  written, its `body` after interpolation, the `comment` on the item, for a
+  figure the text of its file as `image` and the SHA-256 of those bytes as
+  `image_hash`, and `references`, the positions in the table its body refers
+  to; and `references` at the top: the positions the description refers to.
+  A vector without them is of a node that refers to no item: the table and
+  the positions are framed, both empty;
 - `view_hash`: the resulting hash.
 
-No vector refers to an item (a term, a figure or a table): the item table and
-the positions of the description are framed, both empty. A vector that refers
-to items is added beside these when items are read.
+The vectors recorded before items were read refer to none, and hold as they
+are. Those that refer to items: `fiat-term.toml`, `structure-figure.toml`,
+`bind-table.toml`, `objective-item-through-item.toml`,
+`fiat-item-twice.toml`, and the pair `fiat-same-name-first.toml` and
+`fiat-same-name-swapped.toml`, two items of one display name in either
+order.
 
 The recorded hashes were computed from the text of the specification by a
 program other than inka, so the replay holds the implementation to that text.

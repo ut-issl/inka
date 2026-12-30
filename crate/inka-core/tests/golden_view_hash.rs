@@ -13,10 +13,13 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use inka_core::hash::{ChildContract, InterfaceHash, LocalView, StoredView};
+use inka_core::hash::{
+    ChildContract, ImageHash, InterfaceHash, ItemContract, LocalView, StoredView,
+};
 use inka_core::normalize;
-use inka_core::view::{Deadline, EvidenceKind, Mode, NodeComments, Property};
+use inka_core::view::{Deadline, EvidenceKind, ItemKind, Mode, NodeComments, Property};
 use serde::Deserialize;
+use sha2::{Digest as _, Sha256};
 
 mod common;
 use common::golden_dir;
@@ -47,7 +50,70 @@ struct Vector {
     annotations: Annotations,
     #[serde(default)]
     comments: Comments,
+    /// The item table of the node, in the order of the walk.
+    #[serde(default)]
+    items: Vec<Item>,
+    /// The positions in the table the description refers to, in their order.
+    #[serde(default)]
+    references: Vec<usize>,
     view_hash: String,
+}
+
+/// One entry of the item table: what the hash holds of a term, a figure or
+/// a table.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Item {
+    kind: String,
+    /// The display name, as written.
+    name: String,
+    /// The body after interpolation, before normalization.
+    body: String,
+    comment: Option<String>,
+    /// The text of a figure's file, and the SHA-256 of its bytes.
+    image: Option<String>,
+    image_hash: Option<String>,
+    /// The positions in the table the body refers to, in their order.
+    #[serde(default)]
+    references: Vec<usize>,
+}
+
+/// The item table a vector describes, as the hash reads it.
+fn items(vector: &Vector) -> Vec<ItemContract<'_>> {
+    vector
+        .items
+        .iter()
+        .map(|item| {
+            let image = item.image.as_ref().map(|image| {
+                let digest: [u8; 32] = Sha256::digest(image.as_bytes()).into();
+                let hash = ImageHash::from_bytes(digest);
+                assert_eq!(
+                    Some(hash.to_string()),
+                    item.image_hash,
+                    "the recorded digest of an image should be the SHA-256 of its bytes"
+                );
+                hash
+            });
+            assert_eq!(
+                item.image.is_some(),
+                item.image_hash.is_some(),
+                "an item records an image and its digest, or neither"
+            );
+            ItemContract {
+                kind: match item.kind.as_str() {
+                    "term" => ItemKind::Term,
+                    "figure" => ItemKind::Figure,
+                    "table" => ItemKind::Table,
+                    other => panic!("`{other}` is not a kind of item"),
+                },
+                name: &item.name,
+                body: &item.body,
+                comment: item.comment.as_deref().unwrap_or(""),
+                image,
+                references: item.references.clone(),
+            }
+        })
+        .collect()
 }
 
 /// The reference of a bind's evidence: its kind and its string.
@@ -216,6 +282,8 @@ fn local_view<'a>(
         .with_comments(comments)
         .with_defeaters(contracts(&vector.defeaters))
         .with_tags(vector.tags.iter().map(String::as_str))
+        .with_items(items(vector), vector.references.clone())
+        .expect("the items of a vector should be those of a local view")
 }
 
 #[test]

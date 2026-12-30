@@ -1,0 +1,20 @@
+# A fiat whose description refers to one term. The items come after the
+# tags: the table of one entry — the kind, the display name, the body, the
+# comment on the item, an empty field where a figure has the digest of its
+# image, and the empty list of the positions its body refers to — and then
+# the one position the description refers to, 0, as a field of its eight
+# little-endian bytes. The display name is written decomposed (`e` and
+# U+0301) and hashed composed, and the body is normalized as a description
+# is: its indent and its trailing spaces are not hashed.
+kind = "fiat"
+description = "each réaction wheel keeps its margin"
+normalized = "each réaction wheel keeps its margin"
+tags = []
+references = [0]
+view_hash = "sha256:b0de461401bc1927b7d026e46b2831eec94cf0b03585af63c9444ea8a9240ea7"
+
+[[items]]
+kind = "term"
+name = "réaction wheel"
+body = "    A flywheel whose speed is changed to exchange  \n    angular momentum with the body.\n"
+comment = "as the supplier names it"

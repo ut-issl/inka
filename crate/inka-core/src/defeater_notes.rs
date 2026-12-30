@@ -15,18 +15,27 @@ use crate::shell;
 /// it, or `None` when it can.
 ///
 /// A comment is plain text, and the text of a block is not: `{$name}` in it
-/// is read as the name of a value, so the defeater would not say what the
-/// hold said. Such a comment is not taken; the reviewer types the text.
+/// is read as the name of a value and `{@id}` as a reference to an item, so
+/// the defeater would not say what the hold said. Such a comment is not
+/// taken; the reviewer types the text.
 ///
-/// The check is conservative: any `{$` leaves the comment out, also one
-/// that is not the name of a value, such as `{$}`, which a block reads as it
-/// is.
+/// The check is conservative: any `{$` or `{@` leaves the comment out, also
+/// one that is neither, such as `{$}`, which a block reads as it is.
 #[must_use]
 pub fn comment_not_text(comment: &str) -> Option<&'static str> {
-    comment.contains("{$").then_some(
-        "the comment of the hold has `{$`, which the text of a block reads as the name of a \
-         value: it is not taken as the text of the defeater; type the text",
-    )
+    if comment.contains("{$") {
+        Some(
+            "the comment of the hold has `{$`, which the text of a block reads as the name of a \
+             value: it is not taken as the text of the defeater; type the text",
+        )
+    } else if comment.contains("{@") {
+        Some(
+            "the comment of the hold has `{@`, which the text of a block reads as a reference \
+             to an item: it is not taken as the text of the defeater; type the text",
+        )
+    } else {
+        None
+    }
 }
 
 /// What a write of a defeater that failed has left behind, in words for
@@ -242,5 +251,14 @@ mod tests {
             comment_not_text("the mass is {$mass}")
                 .is_some_and(|why| why.contains("type the text"))
         );
+    }
+
+    #[test]
+    fn a_comment_that_refers_to_an_item_is_not_the_text_of_a_defeater() {
+        assert!(
+            comment_not_text("each {@rw} is too heavy")
+                .is_some_and(|why| why.contains("`{@`") && why.contains("type the text"))
+        );
+        assert_eq!(comment_not_text("write to rw@example.org {now}"), None);
     }
 }

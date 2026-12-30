@@ -532,11 +532,11 @@ describe('a decision on the page on screen', () => {
     readings(STATE)
     const shown = await computePage(undefined)
 
-    await expect(preview('A text', structuredClone(shown))).resolves.toEqual({
+    await expect(preview('A text', structuredClone(shown), '')).resolves.toEqual({
       outcome: 'failed',
       message: 'the page on screen was not read from the project',
     })
-    await expect(preview('A text', shown)).resolves.toEqual(JSON.parse(wasm.preview(aocs(), 'A text')))
+    await expect(preview('A text', shown, '')).resolves.toEqual(JSON.parse(wasm.preview(aocs(), 'A text')))
   })
 })
 
@@ -544,7 +544,7 @@ test('a text is previewed as the core shows it in the project', async () => {
   server(aocs(), unsigned)
   const page = await computePage(undefined)
 
-  await expect(preview('A text of {$no_such_value}', page)).resolves.toEqual(
+  await expect(preview('A text of {$no_such_value}', page, '')).resolves.toEqual(
     JSON.parse(wasm.preview(aocs(), 'A text of {$no_such_value}')),
   )
 })
