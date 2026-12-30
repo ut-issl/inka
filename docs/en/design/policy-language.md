@@ -279,6 +279,12 @@ one node: this is provisional, and stops counting after the phase named. `fresh(
 policy, over every node selected: each has been confirmed at `p` or later. A record whose phase `phases` no longer
 lists, as after a phase was renamed or removed, cannot be shown to be at `p` or later, so `fresh(p)` leaves it out.
 
+A reviewer can put an `until` on their own accept, resolved or dismiss as well (`spec.md`, Records): that one
+record stops counting after the phase named, as the acceptances of a node do after its `until:`. It is not a
+filter and no rule writes it, but a record it leaves out is said with those the filters leave out, with its
+`until` and the current phase as the reason. A record whose `until` names a phase `phases` no longer lists
+cannot be shown to be within it, and is left out as `fresh(p)` leaves out a record whose phase is not listed.
+
 Which records count is decided per node and rule, not once for the whole project. eval and the review show how
 many records the filters left out; with `--verbose` they list each, with the reason. Leaving records out only
 ever reduces what counts, so the full list is an option.

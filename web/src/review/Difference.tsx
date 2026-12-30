@@ -16,7 +16,7 @@ import type { ItemsChange } from '../generated/ItemsChange'
 import type { LineDifference } from '../generated/LineDifference'
 import type { ListChange } from '../generated/ListChange'
 import type { ViewDifference } from '../generated/ViewDifference'
-import { neutralize } from '../text/neutralize'
+import { shownText } from '../text/shown'
 
 export function Difference({ changed }: { changed: ViewDifference }) {
   return (
@@ -41,8 +41,8 @@ export function Difference({ changed }: { changed: ViewDifference }) {
       {changed.interface_hash ? (
         <Item label="interface hash:">
           <p>
-            was {neutralize(changed.interface_hash.before ?? 'none')}, is now{' '}
-            {neutralize(changed.interface_hash.now ?? 'none')}
+            was {shownText(changed.interface_hash.before ?? 'none')}, is now{' '}
+            {shownText(changed.interface_hash.now ?? 'none')}
           </p>
         </Item>
       ) : null}
@@ -83,7 +83,7 @@ function Items({ changed }: { changed: ItemsChange }) {
 function Item({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="difference__item">
-      <p className="difference__label">{neutralize(label)}</p>
+      <p className="difference__label">{shownText(label)}</p>
       {children}
     </div>
   )
@@ -104,7 +104,8 @@ export function Lines({ difference }: { difference: LineDifference }) {
         const mark = line.change === 'removed' ? '-' : line.change === 'added' ? '+' : ' '
         return (
           <span key={index} className={`difference__line difference__line--${line.change}`}>
-            {`${mark} ${neutralize(line.text)}\n`}
+            {mark} {shownText(line.text)}
+            {'\n'}
           </span>
         )
       })}
@@ -115,7 +116,7 @@ export function Lines({ difference }: { difference: LineDifference }) {
 /** A phase as a difference names it: none for no deadline, and a phase named `none` in quotes. */
 function phase(until: string | undefined): string {
   if (until === undefined) return 'none'
-  return until === 'none' ? '`none`' : neutralize(until)
+  return until === 'none' ? '`none`' : until
 }
 
 function DeadlineLines({ before, now }: { before: Deadline | null; now: Deadline | null }) {
@@ -126,7 +127,7 @@ function DeadlineLines({ before, now }: { before: Deadline | null; now: Deadline
   return (
     <div className="difference__item">
       {lines.map((line) => (
-        <p key={line}>{line}</p>
+        <p key={line}>{shownText(line)}</p>
       ))}
     </div>
   )
@@ -140,14 +141,14 @@ function List({ name, list }: { name: string; list: ListChange }) {
       <ul className="difference__entries">
         {list.removed.map((entry, index) => (
           <li key={`removed-${index}`} className="difference__line--removed">
-            {`- "${neutralize(entry.description)}"${entry.comment === null ? '' : ` (comment: ${neutralize(entry.comment)})`}`}
+            - &quot;{shownText(entry.description)}&quot;
+            {entry.comment === null ? null : <> (comment: {shownText(entry.comment)})</>}
           </li>
         ))}
         {list.added.map((entry) => (
           <li key={`added-${entry.id}`} className="difference__line--added">
-            {`+ ${entry.kind}:${neutralize(entry.id)} "${neutralize(entry.description)}"${
-              entry.comment === null ? '' : ` (comment: ${neutralize(entry.comment)})`
-            }`}
+            + {entry.kind}:{shownText(entry.id)} &quot;{shownText(entry.description)}&quot;
+            {entry.comment === null ? null : <> (comment: {shownText(entry.comment)})</>}
           </li>
         ))}
       </ul>

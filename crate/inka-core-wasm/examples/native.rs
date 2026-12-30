@@ -528,6 +528,54 @@ fn previews(files: &Files, name: &str, dir: &Path) {
     );
 }
 
+/// The decisions of a fixture: the acceptance `request` of the page `page`
+/// as an unsigned session, a signed one and one whose key is held outside
+/// the core make it, with the reviewer's `until` on it, and on a view that
+/// is no longer the one shown.
+fn decisions(files: &Files, dir: &Path, page: &Value, certified: &Device, request: Value) {
+    decide(
+        files,
+        &request.to_string(),
+        &dir.join("decide-accepted"),
+        None,
+    );
+    decide(
+        files,
+        &request.to_string(),
+        &dir.join("decide-signed"),
+        Some(certified),
+    );
+    decide(
+        files,
+        &request.to_string(),
+        &dir.join("decide-keyed"),
+        Some(&keyed()),
+    );
+    // The same decision with the reviewer's `until` on it: the
+    // first phase a record may name, which is recorded, or, in a
+    // project without phases, a phase it does not have, which is
+    // refused.
+    let mut reserved = request.clone();
+    reserved["decision"]["until"] = page["deadlines"]["ahead"]
+        .get(0)
+        .cloned()
+        .unwrap_or_else(|| json!("M1"));
+    decide(
+        files,
+        &reserved.to_string(),
+        &dir.join("decide-until"),
+        None,
+    );
+    let mut outdated = request;
+    outdated["view_hash"] = json!(format!("sha256:{}", "0".repeat(64)));
+    decide(
+        files,
+        &outdated.to_string(),
+        &dir.join("decide-outdated"),
+        None,
+    );
+}
+
 fn main() {
     let out = PathBuf::from(std::env::args().nth(1).expect("the directory to write to"));
     let made = [new_defeater(&out), items(&out)];
@@ -588,32 +636,7 @@ fn main() {
         start(&files, &dir.join("start-e2e"), None);
         start(&files, &dir.join("start-signed"), Some(&certified));
         if let Some(request) = acceptance_of(&page) {
-            decide(
-                &files,
-                &request.to_string(),
-                &dir.join("decide-accepted"),
-                None,
-            );
-            decide(
-                &files,
-                &request.to_string(),
-                &dir.join("decide-signed"),
-                Some(&certified),
-            );
-            decide(
-                &files,
-                &request.to_string(),
-                &dir.join("decide-keyed"),
-                Some(&keyed()),
-            );
-            let mut outdated = request;
-            outdated["view_hash"] = json!(format!("sha256:{}", "0".repeat(64)));
-            decide(
-                &files,
-                &outdated.to_string(),
-                &dir.join("decide-outdated"),
-                None,
-            );
+            decisions(&files, &dir, &page, &certified, request);
         }
     }
 }

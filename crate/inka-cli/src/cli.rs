@@ -143,6 +143,7 @@ pub enum Command {
         "accept", "resolved", "hold", "abstain", "dismiss", "release", "reattach",
     ]))]
     #[command(group = ArgGroup::new("abstained").args(["target", "on"]))]
+    #[command(group = ArgGroup::new("reserved").args(["accept", "resolved", "dismiss"]).multiple(true))]
     Review {
         /// Project directory holding `inka.toml`; defaults to the current
         /// directory.
@@ -199,7 +200,7 @@ pub enum Command {
         /// part; with neither, the parts one at a time on a terminal. A
         /// part is named as a record names it: `role:<name>`, `phases`,
         /// `current`, `list` or `rule:<heading>`.
-        #[arg(long, conflicts_with_all = ["sign_holds", "tags", "states", "namespaces", "order", "resolved", "dismiss", "reattach", "to"])]
+        #[arg(long, conflicts_with_all = ["sign_holds", "tags", "states", "namespaces", "order", "resolved", "dismiss", "reattach", "to", "until"])]
         policy: bool,
         /// The version of the policy the one in the file replaces, which
         /// every record on a part names: `none` for a first version or a
@@ -382,6 +383,11 @@ pub struct ReviewFlags {
     /// and a release.
     #[arg(long, requires = "decision", value_parser = clap::builder::NonEmptyStringValueParser::new())]
     pub comment: Option<String>,
+    /// The phase an --accept, a --resolved or a --dismiss is given until:
+    /// once the project is past it the record no longer counts. One of the
+    /// phases of the policy, the current one or a later one.
+    #[arg(long, value_name = "PHASE", requires = "reserved", conflicts_with_all = ["hold", "abstain", "on", "release", "reattach", "to"], value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    pub until: Option<String>,
 }
 
 impl ReviewFlags {
@@ -396,6 +402,7 @@ impl ReviewFlags {
         use crate::review::Decision;
 
         let comment = self.comment;
+        let until = self.until;
         if let Some(hold) = self.release {
             return Some(Decision::Release { hold, comment });
         }
@@ -408,15 +415,27 @@ impl ReviewFlags {
         }
         let target = self.target?;
         Some(if self.accept {
-            Decision::Accept { target, comment }
+            Decision::Accept {
+                target,
+                comment,
+                until,
+            }
         } else if self.resolved {
-            Decision::Resolved { target, comment }
+            Decision::Resolved {
+                target,
+                comment,
+                until,
+            }
         } else if self.hold {
             Decision::Hold { target, comment }
         } else if self.abstain {
             Decision::Abstain { target, comment }
         } else if self.dismiss {
-            Decision::Dismiss { target, comment }
+            Decision::Dismiss {
+                target,
+                comment,
+                until,
+            }
         } else {
             unreachable!("clap makes a target require the flag of a decision")
         })

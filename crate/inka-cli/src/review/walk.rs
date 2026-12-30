@@ -39,7 +39,7 @@ use super::single::{covering_on, places_line, record_line, remaining_on, stays_i
 use super::{
     Frame, Group, Heading, Reading, Request, Screen, Session, blocked_line, every_hold, fail,
     filter_line, frame, has_changed, holds_in_force as holds_of_the_page, left_out_shown, listed,
-    prompt_comment, read_again, read_answer, remaining_line, sanitize, settled_line, state_detail,
+    prompt_comment, read_again, read_answer, remaining_line, settled_line, state_detail,
     status_name, statuses_of, untagged_line, wrap, write_failing_hold, write_failing_holds,
     write_policy_not_formal, write_sections, write_shown,
 };
@@ -66,6 +66,11 @@ const NOT_RESOLVED: Offer = offer("", 'n', "ot resolved");
 pub(super) const PLACE_HOLD: Offer = offer("place ", 'h', "old");
 pub(super) const ABSTAIN: Offer = offer("a", 'b', "stain");
 const DISMISS: Offer = offer("d", 'i', "smiss");
+// The acceptance of the situation, with the reviewer's `until` on it:
+// offered beside it in a project that has phases.
+const ACCEPT_UNTIL: Offer = offer("accept ", 'u', "ntil a phase");
+const RESOLVED_UNTIL: Offer = offer("resolved ", 'u', "ntil a phase");
+const DISMISS_UNTIL: Offer = offer("dismiss ", 'u', "ntil a phase");
 pub(super) const RELEASE_HOLD: Offer = offer("re", 'l', "ease hold");
 const REATTACH_HOLD: Offer = offer("r", 'e', "attach hold");
 const CHANGE_DECISION: Offer = offer("", 'c', "hange decision");
@@ -77,9 +82,11 @@ pub(super) const QUIT: Offer = offer("", 'q', "uit");
 
 /// The judgement chosen on a node in step 1.
 enum Judgement {
-    /// An accept or a resolved, by the side: recorded in step 5.
+    /// An accept or a resolved, by the side: recorded in step 5. `until`
+    /// is the phase the reviewer gives it until, when they name one.
     Accept {
         comment: Option<String>,
+        until: Option<String>,
     },
     /// A hold, with its reason: recorded in step 2.
     Hold {
@@ -90,9 +97,10 @@ enum Judgement {
         comment: Option<String>,
     },
     /// A dismissal of a counterclaim whose evidence is not there, with its
-    /// reason: recorded in step 2.
+    /// reason: recorded in step 2. `until` is as on an acceptance.
     Dismiss {
         comment: String,
+        until: Option<String>,
     },
     /// No judgement yet: a defeater is written on the node first, and the
     /// node is shown again with it.
@@ -221,6 +229,7 @@ pub(super) fn run(
         request.device.as_ref(),
         Frontend::Review,
         &(session.now)(),
+        session.screen,
     ) {
         Ok(lines) => {
             for line in lines {
@@ -328,6 +337,7 @@ pub fn register(
     device: Option<&inka_core::identity::Device>,
     frontend: Frontend,
     timestamp: &inka_core::record::Timestamp,
+    screen: Screen,
 ) -> Result<Vec<String>, StartFailed> {
     let storage = WorkingTree::new(project_dir);
     let line = |note: &core_review::StartNote| {
@@ -335,10 +345,10 @@ pub fn register(
             core_review::StartNote::Wrote(started) => started,
             // A defeater whose `hold` rules would leave this session's hold
             // out is not registered by it, and that is said.
-            core_review::StartNote::Skipped(skipped) => return sanitize(&skipped.to_string()),
+            core_review::StartNote::Skipped(skipped) => return screen.shown(&skipped.to_string()),
         };
         let record = &started.record;
-        let target = sanitize(&record.target().to_string());
+        let target = screen.shown(&record.target().to_string());
         let file = &started.file;
         match record
             .comment()
@@ -348,7 +358,7 @@ pub fn register(
                 let (hold, listers) = covered.split_once(" on ").unwrap_or((covered, ""));
                 format!(
                     "covered {target} under {} for hold {hold}: recorded a hold on it in {file}",
-                    sanitize(listers)
+                    screen.shown(listers)
                 )
             }
             _ => format!("registered {target} from source: recorded a hold on it in {file}"),
@@ -549,9 +559,10 @@ fn at_once(judgement: &Judgement, id: &str) -> Option<Operation> {
             target,
             comment: comment.clone(),
         }),
-        Judgement::Dismiss { comment } => Some(Operation::Dismiss {
+        Judgement::Dismiss { comment, until } => Some(Operation::Dismiss {
             target,
             comment: Some(comment.clone()),
+            until: until.clone(),
         }),
         Judgement::Accept { .. } | Judgement::None | Judgement::Quit => None,
         Judgement::Defeater(_) => unreachable!("a defeater is written before step 2"),
@@ -567,9 +578,10 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     /// project reads now, or with `--verbose` each with the reason, as
     /// `inka eval` does; nothing when there is none.
     fn left_out(&mut self) -> io::Result<()> {
+        let screen = self.screen();
         let left_out = left_out_shown(&self.reading.page, &self.choice.tags);
         for line in crate::eval::left_out_lines(&left_out, self.request.verbose) {
-            writeln!(self.out, "{}", sanitize(&line))?;
+            writeln!(self.out, "{}", screen.shown(&line))?;
         }
         Ok(())
     }
@@ -580,6 +592,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     fn policy_not_formal(&mut self) -> io::Result<()> {
         write_policy_not_formal(
             self.reading.page.snapshot.policy_not_formal.as_ref(),
+            self.session.screen,
             self.out,
         )
     }
@@ -791,11 +804,11 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         writeln!(
             self.out,
             "  {} by {} on {}: {} ({})",
-            sanitize(&hold.id),
-            sanitize(&hold.by.to_string()),
-            sanitize(&hold.target),
-            sanitize(&hold.comment),
-            sanitize(&crate::eval::place_of_a_hold(hold.without_target, on))
+            screen.shown(&hold.id),
+            screen.shown(&hold.by.to_string()),
+            screen.shown(&hold.target),
+            screen.shown(&hold.comment),
+            screen.shown(&crate::eval::place_of_a_hold(hold.without_target, on))
         )?;
         // The `hold` rules that leave it out are those of every node it is
         // in force on, not of the first alone.
@@ -808,7 +821,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                     crate::eval::hold_notes(&hold.unmet, found.left_out.iter().copied())
                 });
         for note in notes {
-            writeln!(self.out, "    {}", sanitize(&note))?;
+            writeln!(self.out, "    {}", screen.shown(&note))?;
         }
         self.text_as_it_was(hold.text.as_ref())?;
         writeln!(self.out)
@@ -859,6 +872,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         mut operation: Operation,
         expected: impl Into<Expected>,
     ) -> io::Result<Tried> {
+        let screen = self.screen();
         let expected = expected.into();
         loop {
             // Where a hold about to be released is in force, read before
@@ -902,14 +916,16 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                     }
                     // Said from the reading the next prompt is made on, so
                     // that the two agree.
-                    for line in remaining_on(&self.reading.page.snapshot.nodes, &released_on) {
+                    for line in
+                        remaining_on(&self.reading.page.snapshot.nodes, &released_on, screen)
+                    {
                         writeln!(self.out, "{line}")?;
                     }
                     if let Some(released) = &released {
                         let snapshot = &self.reading.page.snapshot;
-                        for line in stays_in_force(snapshot, released)
+                        for line in stays_in_force(snapshot, released, screen)
                             .into_iter()
-                            .chain(covering_on(snapshot, released))
+                            .chain(covering_on(snapshot, released, screen))
                         {
                             writeln!(self.out, "{line}")?;
                         }
@@ -922,7 +938,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 Err(DecideError::Refused(refusal @ Refusal::CommentRequiredAgain { .. }))
                     if comment_of(&operation).is_none() =>
                 {
-                    writeln!(self.out, "{}", sanitize(&refusal.to_string()))?;
+                    writeln!(self.out, "{}", screen.shown(&refusal.to_string()))?;
                     let Some(reason) = self.required_comment("a further record must say why")?
                     else {
                         return Ok(Tried::GivenUp);
@@ -936,6 +952,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
 
     /// Says what follows from an operation that was not recorded.
     fn not_recorded(&mut self, error: &DecideError) -> io::Result<Tried> {
+        let screen = self.screen();
         // Whether a refusal is a failure is known once the project is read
         // again: the rule may have read a record that landed after the
         // target was shown.
@@ -952,7 +969,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 self.out,
                 "{}; the project has changed since this was shown: showing it again as it \
                  reads now",
-                sanitize(&error.to_string())
+                screen.shown(&error.to_string())
             )?;
             return Ok(Tried::Again);
         }
@@ -969,6 +986,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     /// typed: the comment of the hold it is written from. `None`, which is
     /// said, when no id or no text is given.
     fn new_defeater(&mut self, initial: Option<&str>) -> io::Result<Option<Written>> {
+        let screen = self.screen();
         write!(self.out, "defeater id > ")?;
         self.out.flush()?;
         let Some(id) = read_answer(self.session)?.filter(|id| !id.is_empty()) else {
@@ -979,7 +997,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             writeln!(
                 self.out,
                 "text (an empty line ends it; none keeps the comment of the hold: {})",
-                sanitize(initial)
+                screen.shown(initial)
             )?;
         } else {
             writeln!(self.out, "text (an empty line ends it)")?;
@@ -1034,6 +1052,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     /// The end of the input before an answer is no answer, and not the
     /// empty one.
     fn deadline(&mut self) -> io::Result<Deadline> {
+        let screen = self.screen();
         // A deadline that has passed is none: a node past its `until:` takes
         // no record. The phases from the current one on are offered, as the
         // core gives them to every front end.
@@ -1041,10 +1060,11 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             offered: phases,
             passed,
             unnamable: left_out,
+            ..
         } = Deadlines::of(&self.reading.argument.manifest.phases);
         let passed: Vec<String> = passed
             .iter()
-            .map(|phase| format!("`{}`", sanitize(phase)))
+            .map(|phase| format!("`{}`", screen.shown(phase)))
             .collect();
         if !passed.is_empty() {
             writeln!(
@@ -1056,7 +1076,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         if !left_out.is_empty() {
             let named: Vec<String> = left_out
                 .iter()
-                .map(|phase| format!("`{}`", sanitize(phase)))
+                .map(|phase| format!("`{}`", screen.shown(phase)))
                 .collect();
             writeln!(
                 self.out,
@@ -1072,7 +1092,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 phases
                     .iter()
                     .enumerate()
-                    .map(|(index, phase)| format!("[{}] {}", index + 1, sanitize(phase))),
+                    .map(|(index, phase)| format!("[{}] {}", index + 1, screen.shown(phase))),
             )
             .collect();
         writeln!(self.out, "until: {}", choices.join("  "))?;
@@ -1080,6 +1100,45 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             write!(self.out, "until (a number; none when empty) > ")?;
             self.out.flush()?;
             let Some(answer) = read_answer(self.session)? else {
+                return Ok(Deadline::InputEnded);
+            };
+            if answer.is_empty() {
+                return Ok(Deadline::None);
+            }
+            match answer.parse::<usize>() {
+                Ok(0) => return Ok(Deadline::None),
+                Ok(chosen) if chosen <= phases.len() => {
+                    return Ok(Deadline::Phase(phases[chosen - 1].clone()));
+                }
+                _ => writeln!(
+                    self.out,
+                    "please answer a number from 0 to {}",
+                    phases.len()
+                )?,
+            }
+        }
+    }
+
+    /// Asks which phase the reviewer gives their acceptance until: one of
+    /// `phases`, those from the current one on, by its number, or none,
+    /// which an empty line is. The record then no longer counts once the
+    /// project is past the phase.
+    fn own_until(&mut self, phases: &[String]) -> io::Result<Deadline> {
+        let screen = self.screen();
+        let choices: Vec<String> = std::iter::once("[0] none".to_owned())
+            .chain(
+                phases
+                    .iter()
+                    .enumerate()
+                    .map(|(index, phase)| format!("[{}] {}", index + 1, screen.shown(phase))),
+            )
+            .collect();
+        writeln!(self.out, "until: {}", choices.join("  "))?;
+        loop {
+            write!(self.out, "until (a number; none when empty) > ")?;
+            self.out.flush()?;
+            let Some(answer) = read_answer(self.session)? else {
+                writeln!(self.out, "\nthe input ended; nothing is recorded")?;
                 return Ok(Deadline::InputEnded);
             };
             if answer.is_empty() {
@@ -1111,6 +1170,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         expected: Expected,
         from_hold: Option<RecordId>,
     ) -> io::Result<Tried> {
+        let screen = self.screen();
         let raise = core_review::Raise {
             on: on.to_owned(),
             id: written.id,
@@ -1168,7 +1228,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 })
             }
             Err(DecideError::Raise(error)) => {
-                writeln!(self.out, "{}", sanitize(&error.to_string()))?;
+                writeln!(self.out, "{}", screen.shown(&error.to_string()))?;
                 Ok(Tried::GivenUp)
             }
             Err(error) => {
@@ -1340,7 +1400,11 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             return writeln!(self.out, "    the text it was placed on is not stored");
         };
         writeln!(self.out, "    the text it was placed on:")?;
-        let lines = wrap(&text.description, screen.width.saturating_sub(4 + 4));
+        let lines = wrap(
+            &text.description,
+            screen.width.saturating_sub(4 + 4),
+            screen,
+        );
         for line in frame(&lines, None, &[], Frame::Child, screen) {
             writeln!(self.out, "    {line}")?;
         }
@@ -1354,6 +1418,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         &mut self,
         hold: &FailingHold,
     ) -> io::Result<Option<(String, Option<ViewHash>)>> {
+        let screen = self.screen();
         let offered: Vec<(String, Option<ViewHash>)> = {
             let page = &self.reading.page;
             page.targets
@@ -1376,7 +1441,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             self.out,
             "nodes of the {} side: {}",
             hold.side.name(),
-            sanitize(&ids.join(", "))
+            screen.shown(&ids.join(", "))
         )?;
         loop {
             write!(self.out, "reattach to > ")?;
@@ -1391,7 +1456,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             writeln!(
                 self.out,
                 "`{}` is not a node of the {} side",
-                sanitize(&named),
+                screen.shown(&named),
                 hold.side.name()
             )?;
         }
@@ -1512,7 +1577,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 Holds::Done => {}
             }
             // Step 5: the accept or the resolved, when no hold is left.
-            let Judgement::Accept { comment } = judgement else {
+            let Judgement::Accept { comment, until } = judgement else {
                 return Ok(Flow::On);
             };
             let label = shown.side.map_or(Label::Accept, Label::acceptance_on);
@@ -1574,6 +1639,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             let operation = Operation::Accept {
                 target: id.to_owned(),
                 comment,
+                until,
             };
             match self.record(operation, shown.expected())? {
                 // The local view is not the one the judgement was made on:
@@ -1594,11 +1660,14 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         }
         // One reason on the line, or each on a line of its own below it.
         self.blocked(id).map(|reasons| match reasons {
-            [reason] => format!("takes no decision now: {}", blocked_line(reason)),
+            [reason] => format!(
+                "takes no decision now: {}",
+                blocked_line(reason, self.screen())
+            ),
             _ => reasons
                 .iter()
                 .fold("takes no decision now:".to_owned(), |said, reason| {
-                    format!("{said}\n  {}", blocked_line(reason))
+                    format!("{said}\n  {}", blocked_line(reason, self.screen()))
                 }),
         })
     }
@@ -1645,6 +1714,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         passed: &mut HashSet<String>,
         shown: Expected,
     ) -> io::Result<Holds> {
+        let screen = self.screen();
         let placed = placed.map(|placed| placed.to_string());
         // The next hold is taken from the reading in hand, which is a new
         // one after every record that was tried: a hold another reviewer
@@ -1690,13 +1760,13 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             writeln!(
                 self.out,
                 "  hold {} by {} on {}: {}",
-                sanitize(&hold.id),
-                sanitize(&hold.by.to_string()),
-                sanitize(&hold.target),
-                sanitize(&hold.comment)
+                screen.shown(&hold.id),
+                screen.shown(&hold.by.to_string()),
+                screen.shown(&hold.target),
+                screen.shown(&hold.comment)
             )?;
             for note in hold_notes_here(&hold) {
-                writeln!(self.out, "    {}", sanitize(&note))?;
+                writeln!(self.out, "    {}", screen.shown(&note))?;
             }
             self.text_as_it_was(hold.text.as_ref())?;
             let offers = [RELEASE_HOLD, ABSTAIN, TURN_INTO_DEFEATER, SKIP, QUIT];
@@ -1811,7 +1881,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                     side: node.side,
                     state: group.name(),
                     group,
-                    detail: state_detail(&item.state),
+                    detail: state_detail(&item.state, screen),
                     rules_not_met: rules_not_met(&data.status),
                     without_evidence: data.without_evidence.clone(),
                 }
@@ -1839,19 +1909,21 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             self.out,
         )?;
         if let Some(own) = &data.own {
-            let comment = own
-                .comment
-                .as_ref()
-                .map_or_else(String::new, |comment| format!(": {}", sanitize(comment)));
+            let comment = own.comment.as_ref().map_or_else(String::new, |comment| {
+                format!(": {}", screen.shown(comment))
+            });
+            let until = own.until.as_ref().map_or_else(String::new, |until| {
+                format!(" until {}", screen.shown(until))
+            });
             writeln!(
                 self.out,
-                "  your judgement: {}{comment}\n",
+                "  your judgement: {}{until}{comment}\n",
                 own.label.name()
             )?;
         }
         if let Some(changed) = &data.changed_since_accepted {
             for line in difference(changed) {
-                writeln!(self.out, "  {}", sanitize(&line))?;
+                writeln!(self.out, "  {}", screen.shown(&line))?;
             }
             writeln!(self.out)?;
         }
@@ -1885,7 +1957,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 _ => return Ok(Judgement::Quit),
             }
         }
-        let offers: &[Offer] = match shown.side {
+        let plain: &[Offer] = match shown.side {
             // A bind whose evidence is not there takes nothing that agrees
             // to it; a counterclaim of that kind can be dismissed.
             Some(Side::Con) if shown.without_evidence => {
@@ -1905,9 +1977,37 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             Some(Side::Con) => &[PLACE_HOLD, ABSTAIN, ANSWER_DEFEATER, SKIP, QUIT],
             _ => &[ACCEPT, PLACE_HOLD, ABSTAIN, RAISE_DEFEATER, SKIP, QUIT],
         };
-        let chosen = self.choose(offers)?;
+        // In a project with phases, what agrees to the target can be given
+        // until one of them: offered directly after it, and out of the way
+        // of the keys there were.
+        let phases = Deadlines::of(&self.reading.argument.manifest.phases).ahead;
+        let mut offers = plain.to_vec();
+        let mut agreeing = None;
+        if !phases.is_empty() {
+            for (acceptance, until) in [
+                (ACCEPT, ACCEPT_UNTIL),
+                (MARK_RESOLVED, RESOLVED_UNTIL),
+                (DISMISS, DISMISS_UNTIL),
+            ] {
+                if let Some(at) = offers.iter().position(|offer| *offer == acceptance) {
+                    offers.insert(at + 1, until);
+                    agreeing = Some(acceptance.key);
+                }
+            }
+        }
+        let mut chosen = self.choose(&offers)?;
         if chosen == 'd' {
             return self.defeater();
+        }
+        // The phase first, then what the acceptance without one asks.
+        let mut until = None;
+        if chosen == 'u' {
+            match self.own_until(&phases)? {
+                Deadline::Phase(phase) => until = Some(phase),
+                Deadline::None => {}
+                Deadline::InputEnded => return Ok(Judgement::None),
+            }
+            chosen = agreeing.expect("offered with what agrees to the target");
         }
         let reason = |walk: &mut Self| -> io::Result<Option<Option<String>>> {
             match why {
@@ -1917,7 +2017,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         };
         Ok(match chosen {
             'a' | 'r' => match reason(self)? {
-                Some(comment) => Judgement::Accept { comment },
+                Some(comment) => Judgement::Accept { comment, until },
                 None => Judgement::None,
             },
             'h' | 'n' => match self.required_comment("a hold must say why")? {
@@ -1929,7 +2029,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 None => Judgement::None,
             },
             'i' => match self.required_comment("a dismissal must say why")? {
-                Some(comment) => Judgement::Dismiss { comment },
+                Some(comment) => Judgement::Dismiss { comment, until },
                 None => Judgement::None,
             },
             's' => Judgement::None,
@@ -1958,8 +2058,9 @@ pub(super) fn left_by(
     project: &Path,
     approver: &str,
 ) -> Option<String> {
+    // Written to standard error: no styling.
     inka_core::defeater_notes::left_by(error, raise, store, project, approver)
-        .map(|note| sanitize(&note))
+        .map(|note| Screen::UNSTYLED.shown(&note))
 }
 
 /// What step 1 showed of a target, for the steps that follow.

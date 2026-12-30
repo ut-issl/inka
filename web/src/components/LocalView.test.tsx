@@ -64,6 +64,30 @@ describe('LocalView', () => {
     expect(within(screen.getByRole('region', { name: 'Contract content' })).queryByText(/left out/)).toBeNull()
   })
 
+  test('lists a record past its own until on the node with the phase it names and the current one', () => {
+    // Arrange
+    const leftOut: LeftOutRecord[] = [
+      {
+        id: 'sha256:01',
+        label: 'accept',
+        by: unsigned('bob'),
+        target: 'structure:parent',
+        node: 'parent',
+        rules: [],
+        until: { phase: 'M1', current: 'M2', listed: true },
+      },
+    ]
+
+    // Act
+    render(<LocalView node={parent} leftOut={leftOut} />)
+
+    // Assert
+    const section = screen.getByRole('region', { name: 'Records left out by the policy' })
+    expect(within(section).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'accept by ? bob in inka serve on parent: left out by its own until:M1: the current phase `M2` is past it',
+    ])
+  })
+
   test('shows nothing of records left out when none is on the node', () => {
     render(<LocalView node={parent} leftOut={[]} />)
 
@@ -370,6 +394,124 @@ describe('LocalView', () => {
 
     expect(document.querySelector('pre')?.textContent).toBe('one\ntwo   three')
     expect(screen.getByRole('button', { name: 'Rendered' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  /** A bind every text of which carries a character that is not drawn as written. */
+  function bindWithControls(override = '‮') {
+    const built = snapshot([
+      node('bound', {
+        mode: 'bind',
+        description: `the margin ${override}holds`,
+        evidence: { kind: 'test', target: `t::${override}holds`, body: 'fn holds() {\r\n    clear("\u001b[2J");\rlone\n}' },
+        comments: { block: `on the ⁦block`, test: 'the rig ‭test', children: 'what it ‪stands on' },
+        deadline: { until: 'M‬1', promote: 'bind' },
+      }),
+      node('ground', { mode: 'fiat', description: 'a ⁧ground' }),
+      edge('bound', 'ground', 'why ⁩this one'),
+    ])
+    return built.nodes[0]!
+  }
+
+  const NOT_DRAWN = /[\0-\x08\x0B-\x1F\x7F-\x9F‪-‮⁦-⁩]/
+
+  test('draws every character that is not drawn as written as its code point, in every text of the local view', () => {
+    const { container } = render(<LocalView node={bindWithControls()} />)
+
+    // Assert: the description, the comments, the evidence target, the
+    // contract body, the entry and its comment, and the phase.
+    const contract = screen.getByRole('region', { name: 'Contract content' })
+    expect(contract).toHaveTextContent('the margin <U+202E>holds')
+    expect(contract).toHaveTextContent('// on the <U+2066>block')
+    expect(contract).toHaveTextContent('// the rig <U+202D>test')
+    expect(contract).toHaveTextContent('"t::<U+202E>holds"')
+    expect(contract).toHaveTextContent('// what it <U+202A>stands on')
+    expect(contract).toHaveTextContent('// why <U+2069>this one')
+    expect(contract).toHaveTextContent('a <U+2067>ground')
+    expect(contract).toHaveTextContent('until: M<U+202C>1')
+    const body = within(contract).getByRole('figure', { name: 'Contract body' })
+    expect(body.querySelector('code')?.textContent).toBe('fn holds() {\n    clear("<U+001B>[2J");<U+000D>lone\n}')
+    // Each is an element of its own, named, and none is on the page as itself.
+    expect(container.textContent).not.toMatch(NOT_DRAWN)
+    const standIns = [...container.querySelectorAll('.stand-in')]
+    expect(standIns).toHaveLength(10)
+    for (const standIn of standIns) {
+      expect(standIn).toHaveAttribute('role', 'img')
+      expect(standIn.getAttribute('aria-label')).toBe(`control character ${standIn.textContent?.slice(1, -1)}`)
+    }
+    expectInert(container)
+  })
+
+  test('ends a line of a contract body at CRLF as at a line feed, as its hash does', () => {
+    const bound = snapshot([
+      node('bound', { mode: 'bind', evidence: { kind: 'test', target: 't::holds', body: 'one\r\ntwo\r\n' } }),
+    ]).nodes[0]!
+
+    const { container } = render(<LocalView node={bound} />)
+
+    expect(container.querySelector('.local__body-text code')?.textContent).toBe('one\ntwo\n')
+    expect(container.querySelector('.stand-in')).toBeNull()
+  })
+
+  test('shows the same stand-ins in the source of a description as in its rendering', async () => {
+    const user = userEvent.setup()
+    const text = 'first ‮line\u001b[2J\n\n- an item⁦'
+    const shown = snapshot([node('shown', { description: text })]).nodes[0]!
+    const { container } = render(<LocalView node={shown} />)
+    const standIns = () => [...container.querySelectorAll('.description .stand-in')].map((standIn) => standIn.outerHTML)
+    const rendered = standIns()
+    expect(rendered).toHaveLength(3)
+    expect(container.querySelector('.description li')).toHaveTextContent('an item<U+2066>')
+
+    await user.click(screen.getByRole('button', { name: 'Source' }))
+
+    expect(container.querySelector('pre.description__source')?.textContent).toBe(
+      'first <U+202E>line<U+001B>[2J\n\n- an item<U+2066>',
+    )
+    expect(standIns()).toEqual(rendered)
+    expect(container.textContent).not.toMatch(NOT_DRAWN)
+  })
+
+  test('shows two local views that differ only in such a character differently', () => {
+    // What a reader gets of a view: its text, and its stand-ins as they are
+    // drawn. The whole markup is no measure: two renders of one view differ
+    // in the ids React gives their controls.
+    const read = (override: string) => {
+      const view = render(<LocalView node={bindWithControls(override)} />)
+      const text = view.container.textContent
+      const standIns = [...view.container.querySelectorAll('.stand-in')].map((standIn) => standIn.outerHTML)
+      view.unmount()
+      return { text, standIns }
+    }
+
+    expect(read('‮')).toEqual(read('‮'))
+    expect(read('‮').text).not.toBe(read('').text)
+    expect(read('‮').standIns).not.toEqual(read('').standIns)
+    expect(read('‮').text).not.toBe(read('‭').text)
+    expect(read('‮').standIns).not.toEqual(read('‭').standIns)
+  })
+
+  test('shows a character reference in the source of a description as it is written', async () => {
+    const user = userEvent.setup()
+    const shown = snapshot([node('shown', { description: 'abc&#x202E;def' })]).nodes[0]!
+    const { container } = render(<LocalView node={shown} />)
+    // Rendered, the reference is the character it names, drawn as its stand-in.
+    expect(container.querySelector('.description .md')).toHaveTextContent('abc<U+202E>def')
+    expect(container.querySelectorAll('.description .stand-in')).toHaveLength(1)
+
+    await user.click(screen.getByRole('button', { name: 'Source' }))
+
+    // The source is the text that was hashed: seven plain characters.
+    expect(container.querySelector('pre.description__source')?.textContent).toBe('abc&#x202E;def')
+    expect(container.querySelector('.description .stand-in')).toBeNull()
+  })
+
+  test('names a child whose id carries such a character by its code point, in the name of its status too', () => {
+    const built = snapshot([node('top', { mode: 'structure' }), node('le‮af', { mode: 'fiat' }), edge('top', 'le‮af')])
+    const nodes = new Map(built.nodes.map((candidate) => [candidate.id, candidate]))
+
+    render(<LocalView node={nodes.get('top')!} nodes={nodes} />)
+
+    expect(screen.getByRole('note', { name: 'Status of le<U+202E>af' })).toBeInTheDocument()
   })
 
   test('says where each child stands, and why a blamed one is blamed', () => {

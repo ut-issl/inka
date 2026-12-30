@@ -13,7 +13,7 @@ import { useId } from 'react'
 import type { Snapshot } from '../generated/Snapshot'
 import { useQueueChoice } from '../hooks/useQueueChoice'
 import { DEFAULT_CHOICE, filters, offered, ORDERS, type QueueChoice, STATES } from '../model/queueChoice'
-import { neutralize } from '../text/neutralize'
+import { shownText } from '../text/shown'
 
 export function QueueControls({ snapshot }: { snapshot: Snapshot }) {
   const { choice, choose } = useQueueChoice()
@@ -50,7 +50,7 @@ export function QueueControls({ snapshot }: { snapshot: Snapshot }) {
                 checked={choice.tags.includes(tag)}
                 onChange={() => set({ tags: toggled(choice.tags, tag) })}
               />
-              #{neutralize(tag)}
+              #{shownText(tag)}
             </label>
           ))}
         </fieldset>
@@ -65,7 +65,7 @@ export function QueueControls({ snapshot }: { snapshot: Snapshot }) {
                 checked={choice.namespaces.includes(namespace)}
                 onChange={() => set({ namespaces: toggled(choice.namespaces, namespace) })}
               />
-              {namespace === '::' ? ':: (the root)' : neutralize(namespace)}
+              {namespace === '::' ? ':: (the root)' : shownText(namespace)}
             </label>
           ))}
         </fieldset>

@@ -290,6 +290,7 @@ impl Project {
             Operation::Accept {
                 target: id.to_owned(),
                 comment: None,
+                until: None,
             },
         )
     }

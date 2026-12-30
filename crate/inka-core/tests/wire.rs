@@ -100,8 +100,10 @@ fn records_left_out_are_worded_as_the_front_ends_are_tested_on() {
         .as_array()
         .expect("left-out entries");
 
-    // Act & Assert: the count, and an acceptance, a release and a hold
-    // left out, the last by two rules.
+    // Act & Assert: the count; an acceptance, a release and a hold left
+    // out by rules, the last by two; and an accept, a resolved and a
+    // dismissal left out by their own `until`: past it, naming a phase
+    // that is not listed, and in a project without phases.
     assert_eq!(left_out_count(cases.len()), wording["left_out"]["count"]);
     for case in cases {
         let record: LeftOutRecord =
