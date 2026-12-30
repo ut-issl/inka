@@ -523,10 +523,7 @@ fn a_figure_whose_file_is_a_directory_is_an_error() {
     let errors = figure_errors("f.png", &[("f.png/inner.png", PNG)]);
 
     // Assert
-    assert_eq!(
-        errors,
-        ["the file of the figure cannot be read: `f.png`: Is a directory"]
-    );
+    assert_eq!(errors, ["the file of the figure is a directory: `f.png`"]);
 }
 
 #[test]

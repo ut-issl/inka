@@ -1996,7 +1996,7 @@ fn evaluated_of(
             read.files.insert(path, vec![0; limit + 1]);
         }
         // A directory was not entered. The loader is handed an empty file
-        // under it, which makes the path a directory for it too, and it
+        // under it, which makes the path one that lists for it too, and it
         // says of it what it says of a directory on the disk.
         for path in more.directories {
             read.files.insert(path.join(NOT_ENTERED), Vec::new());
