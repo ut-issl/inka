@@ -215,6 +215,13 @@ bind actuator_authority_ok {
     attribute, a `url(...)` in an attribute or a `style` element, an
     `@import`, an `xml:base`, an `xml-stylesheet` instruction. A CSS escape
     (`\`) is refused with them, since it can spell a reference unseen.
+- In an editor, the language server treats the id of an item as it treats
+  the id of a node: it completes the id after `{@`, as a reference from that
+  place writes it; on a reference it shows the kind, the display name and the
+  body of the item, and jumps to its block; it lists every `{@id}` that names
+  an item, and renames an item in its block and in every reference, each
+  keeping the form it was written in. On the block of an item it also lists
+  the nodes that use the item.
 
 ## Sides
 

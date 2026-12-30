@@ -236,6 +236,40 @@ fn next_marker(raw: &str, from: usize, items: bool) -> Option<(usize, Sigil)> {
     None
 }
 
+/// Every `{@id}` of `raw`, the text of a description or of the body of an
+/// item, in the order they are written: the byte range of the id between
+/// `{@` and `}`, and the id as written.
+///
+/// It reads the text as [`interpolate_with_items`] does and resolves
+/// nothing: what is not exactly a reference is passed over, and so is a
+/// `{$var}`. For a caller that has to say where in the source each reference
+/// stands — an editor that jumps from one, lists them, or renames their item.
+#[must_use]
+pub fn item_references(raw: &str) -> Vec<(std::ops::Range<usize>, &str)> {
+    let mut found = Vec::new();
+    let mut position = 0;
+    while let Some((marker, sigil)) = next_marker(raw, position, true) {
+        let start = marker + 2;
+        let exact = raw[start..]
+            .find('}')
+            .map(|close| start..start + close)
+            .filter(|range| match sigil {
+                Sigil::Value => is_value_path(&raw[range.clone()]),
+                Sigil::Item => is_item_reference(&raw[range.clone()]),
+            });
+        match exact {
+            Some(range) => {
+                position = range.end + 1;
+                if sigil == Sigil::Item {
+                    found.push((range.clone(), &raw[range]));
+                }
+            }
+            None => position = start,
+        }
+    }
+    found
+}
+
 /// Whether `path` is one or more `.`-joined names, the grammar inside `{$...}`.
 fn is_value_path(path: &str) -> bool {
     path.split('.').all(is_variable_name)
@@ -677,5 +711,42 @@ mod tests {
             "took {:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn the_references_of_a_text_are_found_where_they_are_written() {
+        // Arrange: a reference, a value, what is not exactly a reference,
+        // a qualified reference and one from the root.
+        let raw = "A {@rw} of {$mass}, {@ no}, {$a{@aocs::rw}} and {@::top}.";
+
+        // Act
+        let found = item_references(raw);
+
+        // Assert: the ids as written, each at its place between `{@` and `}`.
+        let ids: Vec<&str> = found.iter().map(|(_, id)| *id).collect();
+        assert_eq!(ids, ["rw", "aocs::rw", "::top"]);
+        for (range, id) in &found {
+            assert_eq!(&raw[range.clone()], *id);
+            assert_eq!(&raw[range.start - 2..range.start], "{@");
+            assert_eq!(&raw[range.end..=range.end], "}");
+        }
+    }
+
+    #[test]
+    fn the_references_found_are_the_ones_interpolation_expands() {
+        // Arrange
+        let raw = "{@rw} {$v} {@aocs::layout}{@rw} {@} {@c";
+        let description = description(raw, 0);
+        let values = values(&[("v", "{@hidden}")]);
+
+        // Act
+        let rendered = interpolate_with_items(&description, &values, &item)
+            .expect("every reference names an item");
+        let found: Vec<&str> = item_references(raw).into_iter().map(|(_, id)| id).collect();
+
+        // Assert: one for one, in order; the `{@hidden}` of the value is in
+        // neither.
+        assert_eq!(found, rendered.references());
+        assert_eq!(found, ["rw", "aocs::layout", "rw"]);
     }
 }

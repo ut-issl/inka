@@ -141,17 +141,22 @@ fn hover(overlays: &Overlays, params: HoverParams) -> Result<Option<Hover>, Stri
         return Ok(None);
     };
     // A definition hovers as itself, so a duplicated id still reads exactly;
-    // a reference resolves by name (ambiguity there is a check error).
-    let block = match symbol {
-        navigate::Symbol::Definition(block) => block,
-        navigate::Symbol::Reference(_) => {
-            let Some(block) = navigate::definition(&located.project, symbol.name()) else {
-                return Ok(None);
-            };
-            block
+    // a reference resolves by name (ambiguity there is a check error). The
+    // block of an item also names the nodes that use it, which a reference
+    // to it leaves out: there the reader is at one of them.
+    let markdown = match &symbol {
+        navigate::Symbol::Definition(block) => navigate::hover(block),
+        navigate::Symbol::Item(item) => navigate::item_hover(&located.project, item, true),
+        navigate::Symbol::Reference(_) | navigate::Symbol::ItemReference(_) => {
+            match navigate::defined(&located.project, symbol.name()).first() {
+                Some(navigate::Defined::Node(block)) => navigate::hover(block),
+                Some(navigate::Defined::Item(item)) => {
+                    navigate::item_hover(&located.project, item, false)
+                }
+                None => return Ok(None),
+            }
         }
     };
-    let markdown = navigate::hover(block);
     let Some(file) = located.project.source_map.file(located.file) else {
         return Ok(None);
     };
@@ -176,9 +181,9 @@ fn definition(
     let Some(symbol) = navigate::symbol_at(&located.project, located.file, located.offset) else {
         return Ok(None);
     };
-    let mut locations: Vec<Location> = navigate::definitions(&located.project, symbol.name())
+    let mut locations: Vec<Location> = navigate::defined(&located.project, symbol.name())
         .into_iter()
-        .filter_map(|block| location_of(&located.project.source_map, block.common().id.span))
+        .filter_map(|definition| location_of(&located.project.source_map, definition.id().span))
         .collect();
     // A duplicated id (a check error the user is about to fix) lists every
     // definition instead of silently picking the first.
@@ -204,9 +209,9 @@ fn references(
     let name = symbol.name().to_owned();
     let mut spans = navigate::references(&located.project, &name);
     if params.context.include_declaration
-        && let Some(block) = navigate::definition(&located.project, &name)
+        && let Some(definition) = navigate::defined(&located.project, &name).first()
     {
-        spans.push(block.common().id.span);
+        spans.push(definition.id().span);
     }
     let locations = spans
         .into_iter()
@@ -229,7 +234,7 @@ fn prepare_rename(
     // A dangling reference is fixed by editing it (not renamed), and a
     // duplicated id is ambiguous; refusing at prepare time keeps the editor
     // from even opening the rename box.
-    if navigate::definitions(&located.project, symbol.name()).len() != 1 {
+    if navigate::defined(&located.project, symbol.name()).len() != 1 {
         return Ok(None);
     }
     let Some(file) = located.project.source_map.file(located.file) else {
@@ -326,14 +331,15 @@ fn rename_to(overlays: &Overlays, params: RenameParams) -> Result<Option<Workspa
     let located = locate(overlays, &document.text_document, document.position)
         .ok_or("the document is not part of a loadable inka project")?;
     let symbol = navigate::symbol_at(&located.project, located.file, located.offset)
-        .ok_or("there is no block id or reference here")?;
+        .ok_or("there is no id of a block or an item, and no reference to one, here")?;
     let old = symbol.name().to_owned();
     let new = params.new_name;
     navigate::validate_rename(&located.project, &old, &new)?;
     if new == navigate::last_segment(&old) {
         return Ok(None);
     }
-    navigate::definition(&located.project, &old)
+    navigate::defined(&located.project, &old)
+        .first()
         .ok_or("the definition disappeared while renaming")?;
 
     // `Uri` hashes by its string; the interior mutability clippy sees is a

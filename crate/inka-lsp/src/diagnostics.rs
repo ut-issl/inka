@@ -279,6 +279,51 @@ mod tests {
     }
 
     #[test]
+    fn a_reference_to_a_node_a_cycle_and_a_shared_id_are_errors_at_their_positions() {
+        // Arrange: `{@root}` names a node; `a` and `b` refer to each other;
+        // `leaf` is a node and a term.
+        let text = format!(
+            "{ROOTED}fiat leaf {{\n  ```\n  See {{@root}} and {{@a}}\n  ```\n}}\n\n\
+             term a {{\n  ```\n  As {{@b}}\n  ```\n  name: \"A\"\n}}\n\n\
+             term b {{\n  ```\n  As {{@a}}\n  ```\n  name: \"B\"\n}}\n\n\
+             term leaf {{\n  ```\n  x\n  ```\n  name: \"L\"\n}}\n"
+        );
+        let temp = project_with(&[("argument/a.inka", &text)]);
+
+        // Act
+        let found = analyze(temp.path(), &DiskText);
+
+        // Assert
+        let diagnostics = found
+            .get(&temp.path().join("argument/a.inka"))
+            .expect("findings on the argument file");
+        let mut at: Vec<(u32, u32, &str)> = diagnostics
+            .iter()
+            .map(|diagnostic| {
+                assert_eq!(diagnostic.severity, Some(DiagnosticSeverity::ERROR));
+                (
+                    diagnostic.range.start.line,
+                    diagnostic.range.start.character,
+                    diagnostic.message.as_str(),
+                )
+            })
+            .collect();
+        at.sort_unstable();
+        assert_eq!(
+            at,
+            [
+                (
+                    9,
+                    6,
+                    "`root` is a node, not an item: `{@id}` refers to a term, a figure or a table"
+                ),
+                (13, 5, "cycle of references between items: a → b → a"),
+                (27, 5, "duplicate id `leaf`"),
+            ]
+        );
+    }
+
+    #[test]
     fn an_item_nothing_refers_to_is_a_warning_at_its_id() {
         // Arrange
         let text = format!(

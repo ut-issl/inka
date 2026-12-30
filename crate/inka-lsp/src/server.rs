@@ -403,7 +403,7 @@ mod tests {
             .expect("completion is advertised");
         assert_eq!(
             completion.trigger_characters,
-            Some([":", ",", "$", "(", "#"].map(str::to_owned).to_vec())
+            Some([":", ",", "$", "@", "(", "#"].map(str::to_owned).to_vec())
         );
     }
 

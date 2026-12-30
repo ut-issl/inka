@@ -9,6 +9,13 @@
 //! the one color for named nodes, definition and reference alike — with the
 //! `declaration` modifier marking the definition.
 //!
+//! The items — terms, figures and tables — are tokenized whole, since only
+//! the parser knows where one stands: the word that opens it is a `keyword`
+//! (`term`, `figure` and `table` are identifiers anywhere else), `name` and
+//! `file` are `property` tokens, its id is a `type` like that of a node, and
+//! so is the id of every `{@id}` in a description or in a body. A reference
+//! inside a piece of markup is cut out of it, so tokens still never overlap.
+//!
 //! Clients do not take multiline tokens, so every token is split per line
 //! before the protocol's delta encoding.
 
@@ -17,10 +24,11 @@ use lsp_types::{
 };
 use pulldown_cmark::{Event, Options, Parser, Tag};
 
+use inka_core::ast::ItemKind;
 use inka_core::project::Project;
 use inka_core::source::{FileId, SourceFile, Span};
 
-use crate::position;
+use crate::{navigate, position};
 
 /// Legend indices; [`legend`] lists the types in exactly this order.
 const TYPE_TOKEN: u32 = 0;
@@ -29,6 +37,8 @@ const BOLD_TOKEN: u32 = 2;
 const ITALIC_TOKEN: u32 = 3;
 const CODE_TOKEN: u32 = 4;
 const LINK_TOKEN: u32 = 5;
+const KEYWORD_TOKEN: u32 = 6;
+const PROPERTY_TOKEN: u32 = 7;
 
 /// Bit of the `declaration` modifier, set on a definition's id.
 const DECLARATION_BIT: u32 = 1;
@@ -44,12 +54,15 @@ pub fn legend() -> SemanticTokensLegend {
             SemanticTokenType::new("markupItalic"),
             SemanticTokenType::new("markupCode"),
             SemanticTokenType::new("markupLink"),
+            SemanticTokenType::KEYWORD,
+            SemanticTokenType::PROPERTY,
         ],
         token_modifiers: vec![SemanticTokenModifier::DECLARATION],
     }
 }
 
 /// A token before delta encoding: absolute UTF-16 line/column coordinates.
+#[derive(Clone, Copy)]
 struct Absolute {
     line: u32,
     start: u32,
@@ -77,11 +90,106 @@ pub fn full(project: &Project, file: FileId) -> Option<SemanticTokens> {
         }
         description_tokens(&mut found, source, file, common.description.span());
     }
+    for item in &project.items {
+        let keyword = item.kind.keyword();
+        let opening = Span {
+            end: item.span.start + keyword.len(),
+            ..item.span
+        };
+        if source.text.get(opening.start..opening.end) == Some(keyword) {
+            push(&mut found, source, file, opening, KEYWORD_TOKEN, 0);
+        }
+        push(
+            &mut found,
+            source,
+            file,
+            item.id.span,
+            TYPE_TOKEN,
+            DECLARATION_BIT,
+        );
+        let mut properties = vec![("name", item.name.span)];
+        if let ItemKind::Figure(figure) = &item.kind {
+            properties.push(("file", figure.path.span));
+        }
+        for (name, value) in properties {
+            if let Some(span) = property_name(source, file, name, value) {
+                push(&mut found, source, file, span, PROPERTY_TOKEN, 0);
+            }
+        }
+        description_tokens(&mut found, source, file, item.body.span());
+    }
+    // The id of each `{@id}`, cut out of the markup it stands in.
+    let mut references = Vec::new();
+    for reference in navigate::item_references(project) {
+        push(&mut references, source, file, reference.span, TYPE_TOKEN, 0);
+    }
+    let mut found = cut_out(found, &references);
+    found.extend(references);
     found.sort_unstable_by_key(|token| (token.line, token.start));
     Some(SemanticTokens {
         result_id: None,
         data: encode(&found),
     })
+}
+
+/// The span of the property name `name` whose quoted value stands at
+/// `value`: the word before the colon before the string. `None` when the
+/// text between them is anything but spaces, as with a comment there.
+fn property_name(source: &SourceFile, file: FileId, name: &str, value: Span) -> Option<Span> {
+    if value.file_id != file {
+        return None;
+    }
+    let before = source.text.get(..value.start)?.trim_end();
+    let before = before.strip_suffix(':')?.trim_end();
+    before.ends_with(name).then_some(Span {
+        file_id: file,
+        start: before.len() - name.len(),
+        end: before.len(),
+    })
+}
+
+/// `tokens` without the columns `holes` take: a token a hole lies in is
+/// split around it, so that the hole's own token overlaps nothing.
+///
+/// The holes are sorted once and each token looks up its first one, so the
+/// work grows with the tokens and the holes they hold, not with their
+/// product: a description may carry thousands of references.
+fn cut_out(tokens: Vec<Absolute>, holes: &[Absolute]) -> Vec<Absolute> {
+    // The holes do not overlap one another, so in the order of their starts
+    // their ends are in order too.
+    let mut holes: Vec<(u32, u32, u32)> = holes
+        .iter()
+        .map(|hole| (hole.line, hole.start, hole.start + hole.length))
+        .collect();
+    holes.sort_unstable();
+    let mut kept = Vec::with_capacity(tokens.len());
+    for token in tokens {
+        let mut start = token.start;
+        let end = token.start + token.length;
+        let first =
+            holes.partition_point(|&(line, _, hole_end)| (line, hole_end) <= (token.line, start));
+        for &(_, hole_start, hole_end) in holes[first..]
+            .iter()
+            .take_while(|&&(line, hole_start, _)| line == token.line && hole_start < end)
+        {
+            if hole_start > start {
+                kept.push(Absolute {
+                    start,
+                    length: hole_start - start,
+                    ..token
+                });
+            }
+            start = start.max(hole_end);
+        }
+        if start < end {
+            kept.push(Absolute {
+                start,
+                length: end - start,
+                ..token
+            });
+        }
+    }
+    kept
 }
 
 /// Appends `span` as tokens of `token_type`, one per line it touches.
@@ -361,6 +469,69 @@ mod tests {
         // Assert
         assert_eq!(dedented, "  spaced\n\ttabbed");
         assert_eq!(map_back(&lines, 0, 2), [(0, 2)]);
+    }
+
+    fn markup(line: u32, start: u32, length: u32) -> Absolute {
+        Absolute {
+            line,
+            start,
+            length,
+            token_type: BOLD_TOKEN,
+            modifiers: 0,
+        }
+    }
+
+    fn columns(tokens: &[Absolute]) -> Vec<(u32, u32, u32)> {
+        tokens
+            .iter()
+            .map(|token| (token.line, token.start, token.length))
+            .collect()
+    }
+
+    #[test]
+    fn a_hole_splits_the_token_it_lies_in_and_no_other() {
+        // Arrange: a token with two holes, one with a hole at its end, one
+        // on another line, and holes given out of order.
+        let tokens = vec![markup(0, 0, 10), markup(0, 20, 5), markup(1, 2, 4)];
+        let holes = [
+            markup(0, 22, 3),
+            markup(0, 6, 2),
+            markup(0, 2, 2),
+            markup(2, 2, 4),
+        ];
+
+        // Act
+        let kept = cut_out(tokens, &holes);
+
+        // Assert
+        assert_eq!(
+            columns(&kept),
+            [(0, 0, 2), (0, 4, 2), (0, 8, 2), (0, 20, 2), (1, 2, 4)]
+        );
+    }
+
+    #[test]
+    fn cutting_many_references_out_of_many_spans_of_markup_takes_time_in_their_number() {
+        // Arrange: 200,000 spans of markup on one line, each ten columns
+        // with a hole of two in it. Looking at every hole for every token
+        // is 4 × 10^10 steps, minutes of work; looking each one up is done
+        // at once.
+        let count: u32 = 200_000;
+        let tokens: Vec<Absolute> = (0..count).map(|index| markup(0, index * 10, 8)).collect();
+        let holes: Vec<Absolute> = (0..count)
+            .map(|index| markup(0, index * 10 + 3, 2))
+            .collect();
+
+        // Act
+        let started = std::time::Instant::now();
+        let kept = cut_out(tokens, &holes);
+        let taken = started.elapsed();
+
+        // Assert: each span is cut in two, well inside a bound no machine
+        // meets by the product.
+        assert_eq!(kept.len(), 2 * count as usize);
+        assert_eq!(columns(&kept[..2]), [(0, 0, 3), (0, 5, 3)]);
+        assert!(taken < std::time::Duration::from_secs(10), "took {taken:?}");
     }
 
     #[test]

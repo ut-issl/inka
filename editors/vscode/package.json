@@ -115,6 +115,12 @@
           ],
           "markupLink": [
             "markup.underline.link"
+          ],
+          "keyword": [
+            "keyword.control.item.inka"
+          ],
+          "property": [
+            "keyword.other.annotation.inka"
           ]
         }
       }

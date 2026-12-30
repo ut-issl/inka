@@ -259,7 +259,7 @@ fn a_project_of_another_version_offers_no_value_keys() {
 }
 
 #[test]
-fn between_blocks_the_mode_keywords_are_offered() {
+fn between_blocks_the_words_that_open_a_block_are_offered() {
     // Arrange
     let (_temp, uri) = project();
     let client = Client::start();
@@ -269,7 +269,18 @@ fn between_blocks_the_mode_keywords_are_offered() {
     let items = complete(&client, 2, &uri, Position::new(6, 2));
 
     // Assert
-    assert_eq!(labels(&items), ["bind", "fiat", "objective", "structure"]);
+    assert_eq!(
+        labels(&items),
+        [
+            "bind",
+            "fiat",
+            "figure",
+            "objective",
+            "structure",
+            "table",
+            "term"
+        ]
+    );
     client.shutdown();
 }
 
