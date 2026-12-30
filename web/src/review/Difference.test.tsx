@@ -11,6 +11,7 @@ const NOTHING: ViewDifference = {
   supporters: { removed: [], added: [] },
   defeaters: { removed: [], added: [] },
   interface_hash: null,
+  items: null,
 }
 
 describe('Difference', () => {
