@@ -527,6 +527,65 @@ describe('Markdown', () => {
       expect(container).toHaveTextContent('after')
     })
 
+    test('draws every cell a row writes, also those beyond the columns of the head', () => {
+      const { container } = render(<Markdown text={'| a | b |\n| --- | --: |\n| 1 | 2 | beyond | further |\n| 3 | 4 |'} />)
+
+      // Nothing written is left out, and every row has the cells of the widest.
+      expect(container).toHaveTextContent('beyond')
+      expect(container).toHaveTextContent('further')
+      const rows = [...container.querySelectorAll('tr')].map((row) => [...row.children].map((cell) => cell.textContent))
+      expect(rows).toEqual([
+        ['a', 'b', '', ''],
+        ['1', '2', 'beyond', 'further'],
+        ['3', '4', '', ''],
+      ])
+      // The head is filled with header cells, and a column the delimiter row does not name has no alignment.
+      expect(screen.getAllByRole('columnheader')).toHaveLength(4)
+      const second = container.querySelectorAll('tbody tr')[0]!
+      expect([...second.children].map((cell) => cell.className)).toEqual(['', 'md-align-right', '', ''])
+    })
+
+    test('fills a row that writes fewer cells than the head with empty ones', () => {
+      const { container } = render(<Markdown text={'| a | b | c |\n| --- | --- | --- |\n| 1 |\n| 2 | 3 |'} />)
+
+      const rows = [...container.querySelectorAll('tbody tr')].map((row) => [...row.children].map((cell) => cell.textContent))
+      expect(rows).toEqual([
+        ['1', '', ''],
+        ['2', '3', ''],
+      ])
+    })
+
+    test('a reference and a character that is not drawn as written are drawn in a cell beyond the head as in any cell', () => {
+      const pieces = [text('| a |\n| --- |\n| 1 | '), reference('rw', 'wh\u202Eeel | x'), text(' | c\u0007d |')]
+      const { container } = renderPieces(pieces)
+
+      const cells = screen.getAllByRole('cell')
+      expect(cells.map((cell) => cell.textContent)).toEqual(['1', 'wh<U+202E>eel | x', 'c<U+0007>d'])
+      expect(cells[1]).toContainElement(screen.getByRole('link'))
+      expect(screen.getByRole('link')).toHaveAttribute('href', '#/items/rw')
+      expect(container.querySelectorAll('.stand-in')).toHaveLength(2)
+    })
+
+    test.each(PAYLOADS)('never lets %s act in a cell beyond the head, where it is shown', (_name, payload) => {
+      const line = payload.replaceAll('\n', ' ')
+      const { container } = render(<Markdown text={`| a |\n| --- |\n| 1 | ${line} | shown beyond |\n\nafter`} />)
+
+      expectInert(container)
+      expect(container.querySelectorAll('tbody tr')).toHaveLength(1)
+      expect(container.querySelector('tbody tr')!.children.length).toBeGreaterThanOrEqual(3)
+      expect(container).toHaveTextContent('shown beyond')
+      expect(container).toHaveTextContent('after')
+    })
+
+    test('the box of a table takes the keyboard and has a name, so that a wide table is scrolled without a pointer', () => {
+      render(<Markdown text={'| a |\n| --- |\n| 1 |'} />)
+
+      const box = screen.getByRole('region', { name: 'Table' })
+      expect(box).toHaveClass('md-table')
+      expect(box).toHaveAttribute('tabindex', '0')
+      expect(box).toContainElement(screen.getByRole('table'))
+    })
+
     test('shows raw HTML in a cell whole, as the text it is', () => {
       const payload = '<img src="https://outside.invalid/x.png" onerror="steal()">'
       render(<Markdown text={`| a |\n| --- |\n| ${payload} |`} />)

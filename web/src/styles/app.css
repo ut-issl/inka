@@ -928,6 +928,11 @@ a.reference:hover {
   overflow-x: auto;
 }
 
+.md-table:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
 .md-table table {
   border-collapse: collapse;
   font-size: 0.95em;

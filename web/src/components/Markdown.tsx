@@ -216,11 +216,38 @@ function Destination({ pieces }: { pieces: readonly Run[] }) {
  * (`text/references.ts`) holds a `|`, a backslash or a line ending, so
  * neither ends a cell, and a display name is put back into its cell after
  * the table is read: a `|` in a display name is text of that cell.
+ *
+ * No cell that is written is left out. The parser keeps every cell of a
+ * row, but a row is drawn with as many cells as the table has columns by
+ * its delimiter row (`align`), and a row that writes more would lose the
+ * rest without a word. So the columns of a table are made as many as its
+ * widest row has cells: the head and every shorter row are then drawn
+ * with empty cells to that width, and the columns the delimiter row does
+ * not name say nothing of their alignment.
  */
 function tables(this: { data(): object }) {
   const data = this.data() as { micromarkExtensions?: unknown[]; fromMarkdownExtensions?: unknown[] }
   ;(data.micromarkExtensions ??= []).push(gfmTable())
   ;(data.fromMarkdownExtensions ??= []).push(gfmTableFromMarkdown())
+  return (tree: ParsedNode) => widen(tree)
+}
+
+/** A node of the Markdown the parser read, as far as {@link widen} reads it. */
+interface ParsedNode {
+  type: string
+  align?: Array<string | null> | null
+  children?: ParsedNode[]
+}
+
+/** Gives every table of `node` as many columns as its widest row has cells. */
+function widen(node: ParsedNode): void {
+  if (node.type === 'table') {
+    const widest = Math.max(0, ...(node.children ?? []).map((row) => row.children?.length ?? 0))
+    const align = [...(node.align ?? [])]
+    while (align.length < widest) align.push(null)
+    node.align = align
+  }
+  node.children?.forEach(widen)
 }
 
 const remarkPlugins = [tables]
@@ -231,10 +258,12 @@ function aligned(align: unknown): string | undefined {
 }
 
 const components: Components = {
-  // A table wider than the text around it scrolls in its own box.
+  // A table wider than the text around it scrolls in its own box. The box
+  // takes the keyboard, so that the columns out of sight are reached
+  // without a pointer: a table holds nothing else that would.
   table({ children }) {
     return (
-      <div className="md-table">
+      <div className="md-table" role="region" aria-label="Table" tabIndex={0}>
         <table>{children}</table>
       </div>
     )

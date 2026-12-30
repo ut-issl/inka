@@ -370,10 +370,13 @@ The local view is the unit both surfaces present a node in. It is what an accept
   columns are aligned as the delimiter row says. A cell is drawn as any other text is: Markdown in it is read,
   a reference to an item is its link, a character that is not drawn as written is its stand-in, and raw HTML
   is text. A display name is put back into its cell after the table is read, so a `|` in a display name is
-  text of that cell and makes no column. A table wider than the text around it scrolls sideways in a box of
-  its own and widens nothing; this is the one place where a description scrolls, and the source view shows
-  the rows as written. No other extension of that dialect is read: a bare URL is not made a link, which the
-  text would not show as one, and `~~text~~`, `- [ ]` and a footnote are the text they are.
+  text of that cell and makes no column. No cell that is written is left out: a row that
+  writes more cells than the head is drawn with all of them, and the head and every shorter row are filled
+  with empty cells to the width of the widest row. A table wider than the text around it scrolls sideways in
+  a box of its own, which takes the keyboard, and widens nothing; this is the one place where a description
+  scrolls, and the source view shows the rows as written. No other extension of that dialect is read: a bare
+  URL is not made a link, which the text would not show as one, and `~~text~~`, `- [ ]` and a footnote are
+  the text they are.
 - Rendering never hides or alters contract content. Raw HTML in a description is shown as text, not
   interpreted. No remote resource is loaded: an image is shown as its alternative text and destination, and a
   link shows where it leads.

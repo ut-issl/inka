@@ -199,11 +199,24 @@ test('the page of the items lists every item with the nodes that refer to it, an
   const table = list.getByRole('article', { name: 'table momentum budget' })
   await expect(table.getByRole('list', { name: 'Referred to by' }).getByRole('link')).toHaveText(['budget_ok'])
   // Its body is drawn as the table it is written as, and no row is left as text.
-  await expect(table.getByRole('columnheader')).toHaveText(['wheel', 'margin'])
-  await expect(table.getByRole('cell')).toHaveText(['1', '30 %'])
+  await expect(table.getByRole('columnheader')).toHaveCount(15)
+  await expect(table.getByRole('columnheader').first()).toHaveText('wheel')
+  await expect(table.getByRole('columnheader').last()).toHaveText('margin in month 14')
+  await expect(table.getByRole('cell').last()).toHaveText('16 %')
   await expect(table.locator('.item__body')).not.toContainText('|')
-  // In a box of its own, which is what would scroll: the page is no wider for it.
-  await expect(table.locator('.md-table')).toHaveCSS('overflow-x', 'auto')
+  // It is wider than its card: it scrolls in a box of its own, by the pointer
+  // and by the keyboard, and the page is no wider for it.
+  const box = table.getByRole('region', { name: 'Table' })
+  const sizes = await box.evaluate((element) => ({ whole: element.scrollWidth, seen: element.clientWidth }))
+  expect(sizes.whole).toBeGreaterThan(sizes.seen)
+  await expect(table.getByRole('columnheader').last()).not.toBeInViewport()
+  expect(await box.evaluate((element) => ((element.scrollLeft = element.scrollWidth), element.scrollLeft))).toBeGreaterThan(0)
+  await expect(table.getByRole('columnheader').last()).toBeInViewport()
+  await box.evaluate((element) => (element.scrollLeft = 0))
+  await box.focus()
+  await expect(box).toBeFocused()
+  await page.keyboard.press('ArrowRight')
+  await expect.poll(() => box.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 
   // Narrowed to one kind.
