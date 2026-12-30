@@ -984,6 +984,107 @@ fn explicit_color_overrides_no_color_env() {
         .stderr(predicate::str::contains(ANSI_ESCAPE));
 }
 
+/// A scratch project whose argument is `argument`, with the files `files`
+/// beside it, each by its path from the project root.
+fn project_with_items(argument: &str, files: &[(&str, &[u8])]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    std::fs::write(
+        dir.path().join("inka.toml"),
+        "[project]\nname = \"t\"\n\n[values]\nfiles = []\n",
+    )
+    .expect("the manifest is written");
+    std::fs::create_dir(dir.path().join("argument")).expect("the argument directory is created");
+    std::fs::write(dir.path().join("argument/main.inka"), argument)
+        .expect("the argument is written");
+    for (path, content) in files {
+        std::fs::write(dir.path().join(path), content).expect("the file is written");
+    }
+    dir
+}
+
+/// An objective over a fiat whose description is `text`, then `items`.
+fn argument_with_items(text: &str, items: &str) -> String {
+    format!(
+        "objective root {{\n    ```\n    The claim\n    ```\n    supporters: leaf\n}}\n\n\
+         fiat leaf {{\n    ```\n    {text}\n    ```\n}}\n\n{items}"
+    )
+}
+
+const WHEEL: &str =
+    "term rw {\n    ```\n    A flywheel.\n    ```\n    name: \"reaction wheel\"\n}\n";
+
+#[test]
+fn a_project_with_a_term_a_figure_and_a_table_checks_clean() {
+    // Arrange
+    let items = format!(
+        "{WHEEL}\nfigure layout {{\n    ```\n    Of each {{@rw}}.\n    ```\n    name: \"Figure 1\"\n    \
+         file: \"layout.svg\"\n}}\n\ntable budget {{\n    ```\n    | a |\n    ```\n    name: \"Budget\"\n}}\n"
+    );
+    let dir = project_with_items(
+        &argument_with_items("Each {@rw} in {@layout} keeps {@budget}", &items),
+        &[(
+            "layout.svg",
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"1\" height=\"1\"/></svg>",
+        )],
+    );
+
+    // Act & Assert
+    inka()
+        .current_dir(dir.path())
+        .args(["check", "."])
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("");
+}
+
+#[test]
+fn what_is_wrong_with_the_items_fails_the_check_and_is_shown_at_its_place() {
+    // Arrange: a reference to no item, a reference to a node, a cycle
+    // between two terms, a figure without its file, and an SVG with a
+    // script.
+    let items = "term a {\n    ```\n    See {@b}.\n    ```\n    name: \"A\"\n}\n\n\
+                 term b {\n    ```\n    See {@a}.\n    ```\n    name: \"B\"\n}\n\n\
+                 figure gone {\n    ```\n    x\n    ```\n    name: \"Gone\"\n    file: \"gone.png\"\n}\n\n\
+                 figure live {\n    ```\n    x\n    ```\n    name: \"Live\"\n    file: \"live.svg\"\n}\n";
+    let dir = project_with_items(
+        &argument_with_items("{@nothing} {@root} {@a} {@gone} {@live}", items),
+        &[(
+            "live.svg",
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>",
+        )],
+    );
+
+    // Act
+    let assert = inka()
+        .current_dir(dir.path())
+        .args(["check", "."])
+        .assert()
+        .failure()
+        .code(1);
+
+    // Assert: freeze the rendering, each finding with its snippet.
+    let stderr = String::from_utf8(assert.get_output().stderr.clone())
+        .expect("diagnostic output should be valid UTF-8");
+    insta::assert_snapshot!(common::with_forward_slashes(&stderr));
+}
+
+#[test]
+fn an_item_nothing_refers_to_is_a_warning_and_still_exits_zero() {
+    // Arrange
+    let dir = project_with_items(&argument_with_items("No reference", WHEEL), &[]);
+
+    // Act & Assert
+    inka()
+        .current_dir(dir.path())
+        .args(["check", "."])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "term `rw` is not referred to: no description and no item names it with `{@rw}`",
+        ));
+}
+
 /// A project whose argument carries an escape and a right-to-left override
 /// on one line, and whose imported evidence carries an override written as
 /// itself and an escape written `\u001b`.

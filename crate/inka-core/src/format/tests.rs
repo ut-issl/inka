@@ -1003,3 +1003,93 @@ fiat leaf {
         }
     }
 }
+
+#[test]
+fn lays_out_a_term_a_figure_and_a_table_as_any_block() {
+    let input = concat!(
+        "term   rw  #aocs   {\n",
+        "name: \"reaction wheel\" // The name a reader sees.\n",
+        "      ```\n",
+        "      A reaction wheel: see {@wheel_layout}.\n",
+        "      ```\n",
+        "}\n",
+        "// The layout.\n",
+        "figure wheel_layout {\n",
+        "file: \"figures/wheel-layout.svg\" // Drawn by hand.\n",
+        "name: \"Figure: wheel layout\"\n",
+        "```md\n",
+        "The pyramid layout of the four wheels.\n",
+        "```\n",
+        "}\n",
+        "\n\n\n",
+        "table budget {\n",
+        "```\n",
+        "| wheel | margin |\n",
+        "```\n",
+        "name: \"Momentum budget\" }\n",
+    );
+    let expected = concat!(
+        "term rw #aocs {\n",
+        "    ```\n",
+        "    A reaction wheel: see {@wheel_layout}.\n",
+        "    ```\n",
+        "    // The name a reader sees.\n",
+        "    name: \"reaction wheel\"\n",
+        "}\n",
+        "\n",
+        "// The layout.\n",
+        "figure wheel_layout {\n",
+        "    ```md\n",
+        "    The pyramid layout of the four wheels.\n",
+        "    ```\n",
+        "    name: \"Figure: wheel layout\"\n",
+        "    // Drawn by hand.\n",
+        "    file: \"figures/wheel-layout.svg\"\n",
+        "}\n",
+        "\n",
+        "table budget {\n",
+        "    ```\n",
+        "    | wheel | margin |\n",
+        "    ```\n",
+        "    name: \"Momentum budget\"\n",
+        "}\n",
+    );
+
+    assert_formats(input, expected);
+}
+
+#[test]
+fn keeps_items_and_blocks_in_the_order_they_are_written() {
+    let input = concat!(
+        "term first {\n```\na\n```\nname: \"A\"\n}\n",
+        "fiat second {\n```\nUses {@first} and {@third}\n```\n}\n",
+        "term third {\n```\nc\n```\nname: \"C\"\n}\n",
+        "fiat fourth {\n```\nd\n```\n}\n",
+    );
+    let expected = concat!(
+        "term first {\n    ```\n    a\n    ```\n    name: \"A\"\n}\n",
+        "\n",
+        "fiat second {\n    ```\n    Uses {@first} and {@third}\n    ```\n}\n",
+        "\n",
+        "term third {\n    ```\n    c\n    ```\n    name: \"C\"\n}\n",
+        "\n",
+        "fiat fourth {\n    ```\n    d\n    ```\n}\n",
+    );
+
+    assert_formats(input, expected);
+}
+
+#[test]
+fn a_file_of_items_only_keeps_its_file_comment() {
+    let input = "// The glossary.\n\nterm a {\n```\na\n```\nname: \"A\"\n}\n";
+    let expected = "// The glossary.\n\nterm a {\n    ```\n    a\n    ```\n    name: \"A\"\n}\n";
+
+    assert_formats(input, expected);
+}
+
+#[test]
+fn an_item_that_does_not_parse_is_not_formatted() {
+    let errors = try_format("term a {\n```\na\n```\n}\n").expect_err("the name is missing");
+
+    assert_eq!(errors, ["error: a term requires `name:`"]);
+}

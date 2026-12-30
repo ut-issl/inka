@@ -921,6 +921,263 @@ fn a_commit_that_evaluates_clean_passes_whoever_wrote_the_acceptance() {
 }
 
 #[test]
+fn a_commit_whose_argument_has_a_figure_is_evaluated_with_the_image_of_the_commit() {
+    // Arrange: the argument refers to a figure whose image is outside
+    // `argument/`. The nodes are accepted in the commit that advances the
+    // phase, with an acceptance of the chief written by hand.
+    let mut project = founded();
+    let first = project.policy_version();
+    fs::create_dir(project.dir.path().join("figures")).expect("the directory creates");
+    let image = project.dir.path().join("figures/cell.svg");
+    fs::write(
+        &image,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"1\" height=\"1\"/></svg>",
+    )
+    .expect("the image writes");
+    let argument = ARGUMENT.replace("    the cell\n", "    the cell of {@cell_figure}\n")
+        + "\nfigure cell_figure {\n    ```\n    The cell.\n    ```\n    name: \"Figure 1\"\n    \
+           file: \"figures/cell.svg\"\n}\n";
+    assert_ne!(argument.matches("{@cell_figure}").count(), 0);
+    project.write(&[argument]);
+    let base = Snapshot::of(&commit(&project));
+    project.accept("alice", "cell");
+    project.accept("alice", "root");
+    write(&project, &advanced(FIRST));
+    accept_current_by_hand(&project, "carol", first);
+    let added = Snapshot::of(&commit(&project));
+    let without = added.clone().and_without(&image);
+
+    // Act
+    let by_eval = one_step(&project, &added, &base);
+    let since = over(&project, &base, &[("bbbbbbb", &added)]);
+    let of_none = one_step(&project, &without, &base);
+
+    // Assert: the commit evaluates clean with its image; without it, the
+    // step is said not to be checked, for the file that is missing.
+    assert_eq!(by_eval, []);
+    assert_eq!(since, []);
+    assert_eq!(
+        of_none,
+        [(
+            "records/carol.jsonl: line 1, which HEAD adds, is an acceptance of the part \
+             `current` of the policy under a version whose rule asks for a clean evaluation \
+             (`eval-clean`), and HEAD cannot be evaluated (what it holds does not load as a \
+             project: the file of the figure is missing: `figures/cell.svg`), so the acceptance \
+             was not checked against the history"
+                .to_owned(),
+            true
+        )]
+    );
+}
+
+/// A reader of the history `inner` holds that notes what is asked of a
+/// commit: the paths read whole, and the paths read within a limit, with
+/// the limit.
+struct Noting<'a> {
+    inner: &'a InMemory,
+    whole: std::cell::RefCell<Vec<PathBuf>>,
+    within: std::cell::RefCell<Vec<(PathBuf, usize)>>,
+}
+
+impl inka_core::storage::ReadText for Noting<'_> {
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        self.inner.read(path)
+    }
+
+    fn list(&self, dir: &Path) -> std::io::Result<Vec<inka_core::storage::Entry>> {
+        self.inner.list(dir)
+    }
+
+    fn committed(
+        &self,
+        project: &Path,
+        paths: &[&Path],
+    ) -> Result<Committed, inka_core::storage::Unread> {
+        self.inner.committed(project, paths)
+    }
+
+    fn tree_at(
+        &self,
+        project: &Path,
+        paths: &[&Path],
+        commit: &str,
+    ) -> Result<inka_core::storage::Tree, inka_core::storage::Unread> {
+        (self.whole.borrow_mut()).extend(paths.iter().map(|path| path.to_path_buf()));
+        self.inner.tree_at(project, paths, commit)
+    }
+
+    fn tree_at_within(
+        &self,
+        project: &Path,
+        paths: &[&Path],
+        commit: &str,
+        limit: usize,
+    ) -> Result<inka_core::storage::Tree, inka_core::storage::Unread> {
+        (self.within.borrow_mut()).extend(paths.iter().map(|path| (path.to_path_buf(), limit)));
+        self.inner.tree_at_within(project, paths, commit, limit)
+    }
+}
+
+#[test]
+fn a_commit_whose_figure_is_too_large_is_not_checked_and_its_image_is_read_within_the_limit() {
+    // Arrange: the image of the figure of the commit that adds the
+    // acceptance is one byte larger than an image may be.
+    let project = founded();
+    let first = project.policy_version();
+    let limit = inka_core::items::MAX_IMAGE_BYTES;
+    fs::create_dir(project.dir.path().join("figures")).expect("the directory creates");
+    // On the disk the image is one the project loads with, so that the
+    // acceptance can be written; the commit holds the large one.
+    let image = project.dir.path().join("figures/cell.png");
+    fs::write(&image, b"\x89PNG\r\n\x1a\n").expect("the image writes");
+    let argument = ARGUMENT.replace("    the cell\n", "    the cell of {@cell_figure}\n")
+        + "\nfigure cell_figure {\n    ```\n    The cell.\n    ```\n    name: \"Figure 1\"\n    \
+           file: \"figures/cell.png\"\n}\n";
+    fs::write(project.dir.path().join("argument/a.inka"), &argument).expect("the argument writes");
+    let base = Snapshot::of(&commit(&project));
+    write(&project, &advanced(FIRST));
+    accept_current_by_hand(&project, "carol", first);
+    let added = Snapshot::of(&commit(&project)).and_with(&image, &"0".repeat(limit + 1));
+    let storage = InMemory::new();
+    for (path, content) in &added.files {
+        storage.put(path.clone(), content.clone());
+    }
+    storage.set_history(Ok(Committed {
+        id: "ccccccc".to_owned(),
+        full_id: String::new(),
+        head: added.files.clone(),
+        links: added.links.clone(),
+        submodules: BTreeSet::new(),
+        parents: vec![parent("bbbbbbb", &base)],
+    }));
+    let reader = Noting {
+        inner: &storage,
+        whole: std::cell::RefCell::default(),
+        within: std::cell::RefCell::default(),
+    };
+
+    // Act
+    let found: Vec<(String, bool)> = check(project.dir.path(), &reader, Issuers::shipped())
+        .expect("the history is read")
+        .iter()
+        .map(|missing| {
+            (
+                said(&project, &missing.to_string()),
+                missing.what.is_not_checked(),
+            )
+        })
+        .collect();
+
+    // Assert: the step is said not to be checked, for the image that is
+    // too large, as the project on the disk is refused for it.
+    assert_eq!(
+        found,
+        [(
+            "records/carol.jsonl: line 1, which HEAD adds, is an acceptance of the part \
+             `current` of the policy under a version whose rule asks for a clean evaluation \
+             (`eval-clean`), and HEAD cannot be evaluated (what it holds does not load as a \
+             project: the file of the figure is larger than 5 MiB: `figures/cell.png`), so the \
+             acceptance was not checked against the history"
+                .to_owned(),
+            true
+        )]
+    );
+    // The image was asked for within the limit of an image, and never
+    // whole: only the argument was.
+    assert_eq!(
+        *reader.within.borrow(),
+        [(PathBuf::from("figures/cell.png"), limit)]
+    );
+    assert_eq!(*reader.whole.borrow(), [PathBuf::from("argument")]);
+}
+
+#[test]
+fn a_commit_whose_figure_names_a_directory_is_not_checked_and_nothing_under_it_is_given() {
+    // Arrange: in the commit that adds the acceptance, the path the figure
+    // names is a directory, with a small file and one larger than an image
+    // may be under it.
+    let project = founded();
+    let first = project.policy_version();
+    let limit = inka_core::items::MAX_IMAGE_BYTES;
+    fs::create_dir(project.dir.path().join("figures")).expect("the directory creates");
+    let image = project.dir.path().join("figures/cell.png");
+    fs::write(&image, b"\x89PNG\r\n\x1a\n").expect("the image writes");
+    let argument = ARGUMENT.replace("    the cell\n", "    the cell of {@cell_figure}\n")
+        + "\nfigure cell_figure {\n    ```\n    The cell.\n    ```\n    name: \"Figure 1\"\n    \
+           file: \"figures/cell.png\"\n}\n";
+    fs::write(project.dir.path().join("argument/a.inka"), &argument).expect("the argument writes");
+    let base = Snapshot::of(&commit(&project));
+    write(&project, &advanced(FIRST));
+    accept_current_by_hand(&project, "carol", first);
+    let added = Snapshot::of(&commit(&project))
+        .and_without(&image)
+        .and_with(&image.join("small.png"), "small")
+        .and_with(&image.join("deeper/large.png"), &"0".repeat(limit + 1));
+    let storage = InMemory::new();
+    for (path, content) in &added.files {
+        storage.put(path.clone(), content.clone());
+    }
+    storage.set_history(Ok(Committed {
+        id: "ccccccc".to_owned(),
+        full_id: String::new(),
+        head: added.files.clone(),
+        links: added.links.clone(),
+        submodules: BTreeSet::new(),
+        parents: vec![parent("bbbbbbb", &base)],
+    }));
+    let reader = Noting {
+        inner: &storage,
+        whole: std::cell::RefCell::default(),
+        within: std::cell::RefCell::default(),
+    };
+
+    // Act
+    let found: Vec<(String, bool)> = check(project.dir.path(), &reader, Issuers::shipped())
+        .expect("the history is read")
+        .iter()
+        .map(|missing| {
+            (
+                said(&project, &missing.to_string()),
+                missing.what.is_not_checked(),
+            )
+        })
+        .collect();
+    let read = inka_core::storage::ReadText::tree_at_within(
+        &storage,
+        project.dir.path(),
+        &[Path::new("figures/cell.png")],
+        "ccccccc",
+        limit,
+    )
+    .expect("the commit is read");
+
+    // Assert: the step is not checked, for a figure whose file is a
+    // directory, as the project on the disk is refused for it.
+    assert_eq!(
+        found,
+        [(
+            "records/carol.jsonl: line 1, which HEAD adds, is an acceptance of the part \
+             `current` of the policy under a version whose rule asks for a clean evaluation \
+             (`eval-clean`), and HEAD cannot be evaluated (what it holds does not load as a \
+             project: the file of the figure is a directory: `figures/cell.png`), so the \
+             acceptance was not checked against the history"
+                .to_owned(),
+            true
+        )]
+    );
+    // The path was asked for as one file within the limit, and what the
+    // reading gives of it is that it is a directory: no file under it, and
+    // none named as too long.
+    assert_eq!(
+        *reader.within.borrow(),
+        [(PathBuf::from("figures/cell.png"), limit)]
+    );
+    assert_eq!(*reader.whole.borrow(), [PathBuf::from("argument")]);
+    assert_eq!(read.directories.iter().collect::<Vec<_>>(), [&image]);
+    assert!(read.files.is_empty() && read.too_long.is_empty());
+}
+
+#[test]
 fn a_commit_whose_argument_cannot_be_read_is_reported_as_not_checked() {
     // Arrange: the commit that adds the acceptance holds its argument file
     // as a symbolic link; another holds no argument at all.

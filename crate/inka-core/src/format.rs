@@ -17,8 +17,8 @@ use std::collections::HashMap;
 use std::hash::BuildHasher;
 
 use crate::ast::{
-    Block, BlockCommon, Comment, Deadline, FiatPromoteTarget, ListEntry, ObjectivePromoteTarget,
-    SourceRef,
+    Block, BlockCommon, Comment, Deadline, Description, FiatPromoteTarget, Item, ItemKind,
+    ListEntry, ObjectivePromoteTarget, SourceRef,
 };
 use crate::lexer::{Lexer, Token, TokenKind};
 use crate::parser::{Parse, parse};
@@ -69,19 +69,46 @@ fn lex_and_parse(file_id: FileId, text: &str) -> Result<Parse, Vec<Error>> {
 /// Prints an error-free parse in the canonical layout.
 fn print<S: BuildHasher>(parsed: &Parse, values: &HashMap<String, String, S>) -> String {
     let mut out = Printer::default();
+    // The blocks and the items, in the order they are written.
+    let mut entries: Vec<Entry<'_>> = parsed
+        .blocks
+        .iter()
+        .map(Entry::Block)
+        .chain(parsed.items.iter().map(Entry::Item))
+        .collect();
+    entries.sort_by_key(Entry::start);
     if let Some(comment) = &parsed.comment {
         out.comment(0, Some(comment));
-        if !parsed.blocks.is_empty() {
+        if !entries.is_empty() {
             out.blank_line();
         }
     }
-    for (index, block) in parsed.blocks.iter().enumerate() {
+    for (index, entry) in entries.iter().enumerate() {
         if index > 0 {
             out.blank_line();
         }
-        out.block(&Body::of(block), values);
+        match entry {
+            Entry::Block(block) => out.block(&Body::of(block), values),
+            Entry::Item(item) => out.item(item, values),
+        }
     }
     out.text
+}
+
+/// One block of a file: a node of the argument, or an item.
+enum Entry<'a> {
+    Block(&'a Block),
+    Item(&'a Item),
+}
+
+impl Entry<'_> {
+    /// Where the entry begins in its file.
+    fn start(&self) -> usize {
+        match self {
+            Self::Block(block) => block.common().span.start,
+            Self::Item(item) => item.span.start,
+        }
+    }
 }
 
 /// A block's printable parts, whatever its mode.
@@ -215,7 +242,7 @@ impl Printer {
         header.push_str(" {");
         self.line(0, &header);
 
-        self.description(common, values);
+        self.description(&common.description, values);
         if let Some(supporters) = &body.supporters {
             self.list("supporters", supporters);
         }
@@ -241,12 +268,33 @@ impl Printer {
         self.line(0, "}");
     }
 
+    /// Writes a term, a figure or a table: its body, then `name:`, then
+    /// `file:`.
+    fn item<S: BuildHasher>(&mut self, item: &Item, values: &HashMap<String, String, S>) {
+        self.comment(0, item.comment.as_ref());
+        let mut header = format!("{} {}", item.kind.keyword(), item.id.value);
+        for tag in &item.tags {
+            header.push_str(" #");
+            header.push_str(&tag.value);
+        }
+        header.push_str(" {");
+        self.line(0, &header);
+
+        self.description(&item.body, values);
+        self.comment(1, item.name_comment.as_ref());
+        self.line(1, &format!("name: \"{}\"", item.name.value));
+        if let ItemKind::Figure(file) = &item.kind {
+            self.comment(1, file.comment.as_ref());
+            self.line(1, &format!("file: \"{}\"", file.path.value));
+        }
+        self.line(0, "}");
+    }
+
     fn description<S: BuildHasher>(
         &mut self,
-        common: &BlockCommon,
+        description: &Description,
         values: &HashMap<String, String, S>,
     ) {
-        let description = &common.description;
         let fence = "`".repeat(description.fence_length);
         // The info string follows the fence directly, except that one which
         // itself starts with a backtick would otherwise read as part of a

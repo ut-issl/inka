@@ -73,6 +73,10 @@ bind control_law_ok {
 - **Block body.** The description, then `supporters:` / `test:` / `veriq:`,
   then `defeaters:`, then `until:`, then `promote:`. One property per line,
   written `key: value`. No blank lines inside a block.
+- **Items.** A `term`, a `figure` or a `table` is laid out as a block is:
+  the header `<kind> <id> #tag ... {`, then the body, laid out as a
+  description, then `name:`, then `file:`. Items and blocks keep their source
+  order among one another.
 - **Description.** The fences sit at level 1. The opening fence keeps its
   length and info string, and the closing fence takes the opening fence's
   length. The content loses its common leading-space indent and every

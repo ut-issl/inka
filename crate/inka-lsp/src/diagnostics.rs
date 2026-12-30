@@ -239,6 +239,74 @@ mod tests {
         );
     }
 
+    const ROOTED: &str = "objective root {\n  ```\n  ok\n  ```\n  supporters: leaf\n}\n\n";
+
+    #[test]
+    fn what_the_check_finds_about_an_item_is_an_error_at_its_position() {
+        // Arrange: a reference to no item, and a figure whose file is
+        // missing.
+        let text = format!(
+            "{ROOTED}fiat leaf {{\n  ```\n  See {{@missing}} and {{@f}}\n  ```\n}}\n\n\
+             figure f {{\n  ```\n  x\n  ```\n  name: \"F\"\n  file: \"f.png\"\n}}\n"
+        );
+        let temp = project_with(&[("argument/a.inka", &text)]);
+
+        // Act
+        let found = analyze(temp.path(), &crate::state::Overlays::default());
+
+        // Assert
+        let diagnostics = found
+            .get(&temp.path().join("argument/a.inka"))
+            .expect("findings on the argument file");
+        let at: Vec<(u32, u32, &str)> = diagnostics
+            .iter()
+            .map(|diagnostic| {
+                assert_eq!(diagnostic.severity, Some(DiagnosticSeverity::ERROR));
+                (
+                    diagnostic.range.start.line,
+                    diagnostic.range.start.character,
+                    diagnostic.message.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            at,
+            [
+                (9, 6, "undefined item `missing`"),
+                (18, 8, "the file of the figure is missing: `f.png`"),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_item_nothing_refers_to_is_a_warning_at_its_id() {
+        // Arrange
+        let text = format!(
+            "{ROOTED}fiat leaf {{\n  ```\n  ok\n  ```\n}}\n\n\
+             term spare {{\n  ```\n  x\n  ```\n  name: \"Spare\"\n}}\n"
+        );
+        let temp = project_with(&[("argument/a.inka", &text)]);
+
+        // Act
+        let found = analyze(temp.path(), &DiskText);
+
+        // Assert
+        let diagnostics = found
+            .get(&temp.path().join("argument/a.inka"))
+            .expect("a finding on the argument file");
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(diagnostics[0].severity, Some(DiagnosticSeverity::WARNING));
+        assert_eq!(diagnostics[0].range.start.line, 13);
+        assert_eq!(diagnostics[0].range.start.character, 5);
+        assert!(
+            diagnostics[0]
+                .message
+                .contains("term `spare` is not referred to"),
+            "{}",
+            diagnostics[0].message
+        );
+    }
+
     #[test]
     fn a_policy_syntax_error_is_reported_beside_an_argument_that_does_not_load() {
         // Arrange: an argument file with a syntax error, and a broken policy.

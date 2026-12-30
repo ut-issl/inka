@@ -765,7 +765,8 @@ fn reach(graph: &DiGraph<&Block<RenderedDescription>, EdgeKind>) -> Vec<Reached>
 /// objective, cycles, a node on both sides, unreachable nodes) come back as
 /// one [`Diagnostics`] either way, together with every `until:` naming a
 /// phase the manifest does not declare, every tag a block writes
-/// twice, every warning the sources raised when they were read, and, for a
+/// twice, every warning the sources raised when they were read, a warning
+/// for every item nothing refers to, and, for a
 /// project with a policy, what the policy check finds. A project with no
 /// blocks has no objective, so an empty
 /// argument is rejected here too.
@@ -785,7 +786,12 @@ pub fn check_with(project: &Project, single_points: bool) -> Diagnostics {
     } = check_blocks(&project.blocks);
     errors.extend(deadline::check(&project.blocks, &project.manifest.phases));
     errors.extend(tags::check(&project.blocks));
-    let mut warnings = [project.source_warnings.clone(), warnings].concat();
+    let mut warnings = [
+        project.source_warnings.clone(),
+        warnings,
+        crate::items::unused(&project.blocks, &project.items),
+    ]
+    .concat();
     // The policy of the project is checked against the argument it applies
     // to. The sides are those the errors of the graph leave
     // certain: a block on both sides, on none, or with a duplicated id has

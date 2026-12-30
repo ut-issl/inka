@@ -16,8 +16,8 @@
 
 use crate::ast::{
     BindBlock, Block, BlockCommon, Comment, Deadline, Defeaters, Description, FiatBlock,
-    FiatDeadline, FiatPromoteTarget, ListEntry, ObjectiveBlock, ObjectiveDeadline,
-    ObjectivePromoteTarget, Promotion, SourceRef, StructureBlock,
+    FiatDeadline, FiatPromoteTarget, FigureFile, Item, ItemKind, ListEntry, ObjectiveBlock,
+    ObjectiveDeadline, ObjectivePromoteTarget, Promotion, SourceRef, StructureBlock,
 };
 use crate::attach::{
     Anchor, AnchorRange, CommentQueue, CommentSlots, PendingComment, Position, distribute,
@@ -25,13 +25,18 @@ use crate::attach::{
 use crate::lexer::{Token, TokenKind};
 use crate::source::{Error, FileId, Span, Spanned, Warning};
 
-/// The outcome of a parse: every block that could be constructed, plus every
-/// error collected along the way. A non-empty `errors` does not imply
-/// an empty `blocks`; recovery keeps producing well-formed blocks.
+/// The outcome of a parse: every block and every item that could be
+/// constructed, plus every error collected along the way. A non-empty
+/// `errors` does not imply an empty `blocks`; recovery keeps producing
+/// well-formed blocks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parse {
     /// Every block that assembled cleanly enough to be represented in the AST.
     pub blocks: Vec<Block>,
+    /// Every term, figure and table that assembled cleanly, in source order.
+    /// They are no blocks of the argument, so they are kept apart from them;
+    /// spans tell where one stands among the blocks.
+    pub items: Vec<Item>,
     /// The comment attached to the file rather than to any block.
     pub comment: Option<Comment>,
     /// Every problem found, in source order.
@@ -54,6 +59,70 @@ enum Mode {
     Structure,
     Bind,
     Fiat,
+}
+
+/// The word an item's block opens with. It is an identifier to the lexer —
+/// a block or a namespace may be called `table` — and opens an item only
+/// where a block begins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ItemWord {
+    Term,
+    Figure,
+    Table,
+}
+
+impl ItemWord {
+    fn of(kind: &TokenKind) -> Option<Self> {
+        let TokenKind::Ident(name) = kind else {
+            return None;
+        };
+        match name.as_str() {
+            "term" => Some(Self::Term),
+            "figure" => Some(Self::Figure),
+            "table" => Some(Self::Table),
+            _ => None,
+        }
+    }
+
+    const fn text(self) -> &'static str {
+        match self {
+            Self::Term => "term",
+            Self::Figure => "figure",
+            Self::Table => "table",
+        }
+    }
+}
+
+/// What a block's opening word makes of it: a node of the argument in one of
+/// the four modes, or an item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Head {
+    Node(Mode),
+    Item(ItemWord),
+}
+
+impl Head {
+    const fn text(self) -> &'static str {
+        match self {
+            Self::Node(Mode::Objective) => "objective",
+            Self::Node(Mode::Structure) => "structure",
+            Self::Node(Mode::Bind) => "bind",
+            Self::Node(Mode::Fiat) => "fiat",
+            Self::Item(word) => word.text(),
+        }
+    }
+}
+
+/// What one block of the file was read as.
+enum Entry {
+    Block(Block),
+    Item(Item),
+}
+
+/// A quoted property as read: the span of its name and its value.
+struct RawQuoted {
+    name_span: Span,
+    value: Spanned<String>,
 }
 
 /// A `promote:` target before it is validated against the enclosing mode.
@@ -124,6 +193,10 @@ struct RawBlock {
     source: Option<Spanned<SourceRef>>,
     until: Option<Spanned<String>>,
     promote: Option<Spanned<PromoteMode>>,
+    /// The `name:` of an item.
+    name: Option<RawQuoted>,
+    /// The `file:` of a figure.
+    file: Option<RawQuoted>,
     /// The token range of every property and list entry that was accepted.
     anchors: Vec<AnchorRange>,
 }
@@ -200,18 +273,24 @@ impl<'a> Parser<'a> {
 
     fn parse_file(mut self) -> Parse {
         let mut blocks = Vec::new();
+        let mut items = Vec::new();
         let mut file_lines = self.comments.take_file_header();
 
         while !self.at_eof() {
-            if self.at_mode_keyword() {
-                if let Some(block) = self.parse_block() {
-                    blocks.push(block);
+            // At the top level an item's word opens an item whatever
+            // follows it, so that a missing id is said of the item.
+            if self.head().is_some() {
+                match self.parse_block() {
+                    Some(Entry::Block(block)) => blocks.push(block),
+                    Some(Entry::Item(item)) => items.push(item),
+                    None => {}
                 }
             } else {
                 let span = self.current_span();
                 self.error(
                     span,
-                    "expected a block (`objective`, `structure`, `bind`, or `fiat`)",
+                    "expected a block (`objective`, `structure`, `bind`, `fiat`, `term`, \
+                     `figure`, or `table`)",
                 );
                 self.recover_to_next_block();
             }
@@ -226,6 +305,7 @@ impl<'a> Parser<'a> {
 
         Parse {
             blocks,
+            items,
             comment: Comment::from_lines(file_lines),
             errors: self.errors,
             warnings: self.warnings,
@@ -234,15 +314,13 @@ impl<'a> Parser<'a> {
 
     // --- Block structure -------------------------------------------------
 
-    fn parse_block(&mut self) -> Option<Block> {
+    fn parse_block(&mut self) -> Option<Entry> {
         let first = self.pos;
-        let (mode, start) = {
-            let token = self.peek()?;
-            (mode_of(&token.value)?, token.span.start)
-        };
+        let head = self.head()?;
+        let start = self.peek()?.span.start;
         self.pos += 1;
 
-        let Some(id) = self.parse_block_id() else {
+        let Some(id) = self.parse_block_id(head) else {
             self.recover_to_next_block();
             return None;
         };
@@ -285,10 +363,17 @@ impl<'a> Parser<'a> {
             start,
             end,
         };
-        self.assemble(mode, id, tags, span, raw, comments)
+        match head {
+            Head::Node(mode) => self
+                .assemble(mode, id, tags, span, raw, comments)
+                .map(Entry::Block),
+            Head::Item(word) => self
+                .build_item(word, id, tags, span, raw, comments)
+                .map(Entry::Item),
+        }
     }
 
-    fn parse_block_id(&mut self) -> Option<Spanned<String>> {
+    fn parse_block_id(&mut self, head: Head) -> Option<Spanned<String>> {
         if let Some(Spanned {
             span,
             value: TokenKind::Ident(name),
@@ -302,7 +387,15 @@ impl<'a> Parser<'a> {
             Some(id)
         } else {
             let span = self.current_span();
-            self.error(span, "expected a block identifier after the mode keyword");
+            match head {
+                Head::Node(_) => {
+                    self.error(span, "expected a block identifier after the mode keyword");
+                }
+                Head::Item(word) => self.error(
+                    span,
+                    format!("expected an identifier after `{}`", word.text()),
+                ),
+            }
             None
         }
     }
@@ -337,7 +430,7 @@ impl<'a> Parser<'a> {
                     self.pos += 1;
                     return end;
                 }
-                Some(kind) if is_mode_keyword(kind) => {
+                Some(_) if self.at_block_start() => {
                     let span = self.current_span();
                     self.error(span, "unclosed block: expected `}` before the next block");
                     return span.start;
@@ -409,6 +502,8 @@ impl<'a> Parser<'a> {
             "test" => self.parse_source(raw, name_span, SourceScheme::Test),
             "veriq" => self.parse_source(raw, name_span, SourceScheme::Veriq),
             "until" => self.parse_until(raw, name_span),
+            "name" => self.parse_quoted(raw, name_span, Anchor::Name),
+            "file" => self.parse_quoted(raw, name_span, Anchor::File),
             "promote" => self.parse_promote(raw, name_span),
             _ => {
                 self.error(name_span, format!("unknown property `{name}`"));
@@ -445,8 +540,11 @@ impl<'a> Parser<'a> {
             // is left to be read as what it is. A namespace is joined by
             // `::`, which is another token, so a qualified reference is not
             // taken for one.
-            if matches!(self.peek_kind(), Some(TokenKind::Ident(_)))
-                && matches!(self.peek_kind_at(1), Some(TokenKind::Colon))
+            // The header of an item is no entry either: the entry is
+            // missing, and the item is left to be read as what it is.
+            if (matches!(self.peek_kind(), Some(TokenKind::Ident(_)))
+                && matches!(self.peek_kind_at(1), Some(TokenKind::Colon)))
+                || self.at_item_header()
             {
                 self.error(name_span, message.clone());
                 break;
@@ -557,7 +655,44 @@ impl<'a> Parser<'a> {
         Some(Anchor::Source)
     }
 
+    /// Parses the quoted value of `name:` or `file:`, the properties of an
+    /// item, into the slot `anchor` names.
+    fn parse_quoted(
+        &mut self,
+        raw: &mut RawBlock,
+        name_span: Span,
+        anchor: Anchor,
+    ) -> Option<Anchor> {
+        let property = if anchor == Anchor::File {
+            "file"
+        } else {
+            "name"
+        };
+        let Some(value) =
+            self.expect_string(&format!("expected a quoted string after `{property}:`"))
+        else {
+            self.skip_to_entry_boundary();
+            return None;
+        };
+        let slot = if anchor == Anchor::File {
+            &mut raw.file
+        } else {
+            &mut raw.name
+        };
+        if slot.is_some() {
+            self.error(name_span, format!("duplicate property `{property}`"));
+            return None;
+        }
+        *slot = Some(RawQuoted { name_span, value });
+        Some(anchor)
+    }
+
     fn parse_until(&mut self, raw: &mut RawBlock, name_span: Span) -> Option<Anchor> {
+        // The header of an item is not a phase name: the phase is missing.
+        if self.at_item_header() {
+            self.error(name_span, "expected a phase name after `until:`");
+            return None;
+        }
         let Some(phase) = self.expect_ident("expected a phase name after `until:`") else {
             self.skip_to_entry_boundary();
             return None;
@@ -571,6 +706,11 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_promote(&mut self, raw: &mut RawBlock, name_span: Span) -> Option<Anchor> {
+        // The header of an item is not a target: the target is missing.
+        if self.at_item_header() {
+            self.error(name_span, "expected a promote target after `promote:`");
+            return None;
+        }
         let (target_span, mode) = match self.peek() {
             Some(Spanned {
                 span,
@@ -623,7 +763,19 @@ impl<'a> Parser<'a> {
         mut raw: RawBlock,
         mut comments: CommentSlots,
     ) -> Option<Block> {
-        let description = self.resolve_description(&mut raw, id.span);
+        let description = self.resolve_description(&mut raw, id.span, None);
+        let mode_text = Head::Node(mode).text();
+        for (property, quoted) in [("name", &raw.name), ("file", &raw.file)] {
+            if let Some(quoted) = quoted {
+                self.error(
+                    quoted.name_span,
+                    format!(
+                        "a {mode_text} cannot have `{property}:`; it is a property of a term, a \
+                         figure or a table"
+                    ),
+                );
+            }
+        }
 
         let deadline = raw.until.take().map(|until| Deadline {
             until,
@@ -665,10 +817,23 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn resolve_description(&mut self, raw: &mut RawBlock, header: Span) -> Option<Description> {
+    /// The one fence of a block: the description of a node, or the body of
+    /// the item `item` names.
+    fn resolve_description(
+        &mut self,
+        raw: &mut RawBlock,
+        header: Span,
+        item: Option<ItemWord>,
+    ) -> Option<Description> {
         match raw.descriptions.len() {
             0 => {
-                self.error(header, "a block must contain exactly one description");
+                match item {
+                    None => self.error(header, "a block must contain exactly one description"),
+                    Some(word) => self.error(
+                        header,
+                        format!("a {} must contain exactly one fenced body", word.text()),
+                    ),
+                }
                 None
             }
             1 => Some(raw.descriptions.remove(0)),
@@ -680,7 +845,15 @@ impl<'a> Parser<'a> {
                     .map(|description| description.span)
                     .collect();
                 for extra in extra_spans {
-                    self.error(extra, "duplicate description; a block has exactly one");
+                    match item {
+                        None => {
+                            self.error(extra, "duplicate description; a block has exactly one");
+                        }
+                        Some(word) => self.error(
+                            extra,
+                            format!("duplicate body; a {} has exactly one", word.text()),
+                        ),
+                    }
                 }
                 Some(raw.descriptions.remove(0))
             }
@@ -799,6 +972,75 @@ impl<'a> Parser<'a> {
             ),
             deadline,
         }))
+    }
+
+    /// Builds a term, a figure or a table from what its block holds. An
+    /// item takes its body, `name:` and, on a figure, `file:`; every
+    /// property of a node is refused.
+    fn build_item(
+        &mut self,
+        word: ItemWord,
+        id: Spanned<String>,
+        tags: Vec<Spanned<String>>,
+        span: Span,
+        mut raw: RawBlock,
+        comments: CommentSlots,
+    ) -> Option<Item> {
+        let kind = word.text();
+        let body = self.resolve_description(&mut raw, id.span, Some(word));
+        self.forbid_supporters(raw.supporters.as_ref(), kind);
+        self.forbid_supporters(raw.defeaters.as_ref(), kind);
+        self.forbid_source(raw.source.as_ref(), kind);
+        if let Some(until) = &raw.until {
+            self.error(until.span, format!("a {kind} cannot have `until:`"));
+        }
+        self.forbid_promote(raw.promote.as_ref(), kind);
+
+        if raw.name.is_none() {
+            self.error(id.span, format!("a {kind} requires `name:`"));
+        }
+        if let Some(name) = &raw.name
+            && name.value.value.trim().is_empty()
+        {
+            self.error(
+                name.value.span,
+                format!("the `name:` of a {kind} must not be empty"),
+            );
+            raw.name = None;
+        }
+        let kind = match (word, raw.file.take()) {
+            (ItemWord::Figure, Some(file)) if file.value.value.trim().is_empty() => {
+                self.error(file.value.span, "the `file:` of a figure must not be empty");
+                None
+            }
+            (ItemWord::Figure, Some(file)) => Some(ItemKind::Figure(FigureFile {
+                path: file.value,
+                comment: Comment::from_lines(comments.file),
+            })),
+            (ItemWord::Figure, None) => {
+                self.error(id.span, "a figure requires `file:`");
+                None
+            }
+            (ItemWord::Term | ItemWord::Table, Some(file)) => {
+                self.error(
+                    file.name_span,
+                    format!("a {kind} cannot have `file:`; only a figure has one"),
+                );
+                None
+            }
+            (ItemWord::Term, None) => Some(ItemKind::Term),
+            (ItemWord::Table, None) => Some(ItemKind::Table),
+        };
+        Some(Item {
+            kind: kind?,
+            id,
+            tags,
+            body: body?,
+            name: raw.name?.value,
+            name_comment: Comment::from_lines(comments.name),
+            comment: Comment::from_lines(comments.block),
+            span,
+        })
     }
 
     // --- Mode-specific validation helpers --------------------------------
@@ -937,7 +1179,7 @@ impl<'a> Parser<'a> {
         loop {
             let at_boundary = match self.peek_kind() {
                 None | Some(TokenKind::RightBrace | TokenKind::FenceBlock { .. }) => true,
-                Some(kind) if is_mode_keyword(kind) => true,
+                Some(_) if self.at_block_start() => true,
                 Some(TokenKind::Ident(_)) => {
                     matches!(self.peek_kind_at(1), Some(TokenKind::Colon))
                 }
@@ -951,7 +1193,7 @@ impl<'a> Parser<'a> {
     }
 
     fn recover_to_next_block(&mut self) {
-        while !self.at_eof() && !self.at_mode_keyword() {
+        while !self.at_eof() && !self.at_block_start() {
             self.pos += 1;
         }
     }
@@ -989,8 +1231,37 @@ impl<'a> Parser<'a> {
         self.pos >= self.tokens.len()
     }
 
-    fn at_mode_keyword(&self) -> bool {
-        self.peek_kind().is_some_and(is_mode_keyword)
+    /// What the current token opens when a block begins here: a node for a
+    /// mode keyword, an item for `term`, `figure` or `table`.
+    fn head(&self) -> Option<Head> {
+        let kind = self.peek_kind()?;
+        mode_of(kind)
+            .map(Head::Node)
+            .or_else(|| ItemWord::of(kind).map(Head::Item))
+    }
+
+    /// Whether a block begins at the current token, as told from inside
+    /// another block or from text that did not parse: a mode keyword, or
+    /// the header of an item.
+    fn at_block_start(&self) -> bool {
+        matches!(self.head(), Some(Head::Node(_))) || self.at_item_header()
+    }
+
+    /// Whether the header of an item begins at the current token: `term`,
+    /// `figure` or `table`, an identifier, any tags, and `{`. The word of
+    /// an item is an identifier, and without the rest it may be a
+    /// reference or a phase name; with it, nothing else is written so.
+    fn at_item_header(&self) -> bool {
+        if !matches!(self.head(), Some(Head::Item(_)))
+            || !matches!(self.peek_kind_at(1), Some(TokenKind::Ident(_)))
+        {
+            return false;
+        }
+        let mut offset = 2;
+        while matches!(self.peek_kind_at(offset), Some(TokenKind::Tag(_))) {
+            offset += 1;
+        }
+        matches!(self.peek_kind_at(offset), Some(TokenKind::LeftBrace))
     }
 }
 
@@ -1030,10 +1301,6 @@ fn mode_of(kind: &TokenKind) -> Option<Mode> {
         TokenKind::Fiat => Some(Mode::Fiat),
         _ => None,
     }
-}
-
-fn is_mode_keyword(kind: &TokenKind) -> bool {
-    keyword_text(kind).is_some()
 }
 
 /// The source text of a mode keyword token, for use in diagnostics.
@@ -1932,5 +2199,363 @@ structure s {
             Some("on d1\nalso on d1")
         );
         assert_eq!(defeaters.entries[1].comment, None);
+    }
+
+    // --- Items -----------------------------------------------------------
+
+    const TERM: &str =
+        "term rw #aocs #wheel {\n```\nA reaction wheel.\n```\nname: \"reaction wheel\"\n}\n";
+
+    #[test]
+    fn parses_a_term_with_its_tags_body_and_name() {
+        // Act
+        let parse = parse_str(TERM);
+
+        // Assert
+        assert_eq!(messages(&parse), Vec::<&str>::new());
+        let [item] = parse.items.as_slice() else {
+            panic!("expected one item, got {:?}", parse.items);
+        };
+        assert_eq!(item.kind, ItemKind::Term);
+        assert_eq!(item.id.value, "rw");
+        let tags: Vec<&str> = item.tags.iter().map(|tag| tag.value.as_str()).collect();
+        assert_eq!(tags, ["aocs", "wheel"]);
+        assert_eq!(item.body.raw, "A reaction wheel.\n");
+        assert_eq!(item.name.value, "reaction wheel");
+        assert_eq!(item.span.start, 0);
+        assert_eq!(item.span.end, TERM.len() - 1);
+    }
+
+    #[test]
+    fn an_item_is_not_among_the_blocks() {
+        // Act
+        let parse = parse_str(&format!("{TERM}fiat f {{\n```\nx\n```\n}}\n"));
+
+        // Assert: the term is an item and the fiat a block, each only once.
+        assert_eq!(messages(&parse), Vec::<&str>::new());
+        assert_eq!(parse.items.len(), 1);
+        let ids: Vec<&str> = parse
+            .blocks
+            .iter()
+            .map(|block| block.common().id.value.as_str())
+            .collect();
+        assert_eq!(ids, ["f"]);
+    }
+
+    #[test]
+    fn parses_a_figure_with_its_file() {
+        // Act
+        let parse = parse_str(
+            "figure layout {\n```\nThe layout.\n```\nname: \"Figure: layout\"\nfile: \"figures/layout.svg\"\n}\n",
+        );
+
+        // Assert
+        assert_eq!(messages(&parse), Vec::<&str>::new());
+        let ItemKind::Figure(file) = &parse.items[0].kind else {
+            panic!("expected a figure, got {:?}", parse.items[0].kind);
+        };
+        assert_eq!(file.path.value, "figures/layout.svg");
+        assert_eq!(parse.items[0].name.value, "Figure: layout");
+    }
+
+    #[test]
+    fn parses_a_table() {
+        // Act
+        let parse = parse_str("table budget {\n```\n| a | b |\n```\nname: \"Budget\"\n}\n");
+
+        // Assert
+        assert_eq!(messages(&parse), Vec::<&str>::new());
+        assert_eq!(parse.items[0].kind, ItemKind::Table);
+    }
+
+    #[test]
+    fn the_name_of_an_item_is_kept_as_written_without_escapes() {
+        // Act: a backslash and braces are ordinary characters of the string.
+        let parse = parse_str("term t {\n```\nx\n```\nname: \"a\\n {$v} {@t}\"\n}\n");
+
+        // Assert
+        assert_eq!(messages(&parse), Vec::<&str>::new());
+        assert_eq!(parse.items[0].name.value, "a\\n {$v} {@t}");
+    }
+
+    #[test]
+    fn every_item_requires_a_name() {
+        for word in ["term", "figure", "table"] {
+            // Act
+            let parse = parse_str(&format!("{word} x {{\n```\nx\n```\nfile: \"a.png\"\n}}\n"));
+
+            // Assert
+            assert!(
+                has_message(&parse, &format!("a {word} requires `name:`")),
+                "{word}: {:?}",
+                messages(&parse)
+            );
+            assert_eq!(parse.items, []);
+        }
+    }
+
+    #[test]
+    fn the_name_of_an_item_must_not_be_empty() {
+        // Act
+        let parse = parse_str("term x {\n```\nx\n```\nname: \"  \"\n}\n");
+
+        // Assert
+        assert_eq!(
+            messages(&parse),
+            ["the `name:` of a term must not be empty"]
+        );
+    }
+
+    #[test]
+    fn a_figure_requires_a_file() {
+        // Act
+        let parse = parse_str("figure x {\n```\nx\n```\nname: \"X\"\n}\n");
+
+        // Assert
+        assert_eq!(messages(&parse), ["a figure requires `file:`"]);
+        assert_eq!(parse.items, []);
+    }
+
+    #[test]
+    fn the_file_of_a_figure_must_not_be_empty() {
+        // Act
+        let parse = parse_str("figure x {\n```\nx\n```\nname: \"X\"\nfile: \"\"\n}\n");
+
+        // Assert
+        assert_eq!(
+            messages(&parse),
+            ["the `file:` of a figure must not be empty"]
+        );
+    }
+
+    #[test]
+    fn a_file_is_allowed_on_a_figure_only() {
+        for word in ["term", "table"] {
+            // Act
+            let parse = parse_str(&format!(
+                "{word} x {{\n```\nx\n```\nname: \"X\"\nfile: \"a.png\"\n}}\n"
+            ));
+
+            // Assert
+            assert_eq!(
+                messages(&parse),
+                [format!(
+                    "a {word} cannot have `file:`; only a figure has one"
+                )]
+            );
+        }
+    }
+
+    #[test]
+    fn a_node_takes_neither_a_name_nor_a_file() {
+        // Act
+        let parse = parse_str("fiat x {\n```\nx\n```\nname: \"X\"\nfile: \"a.png\"\n}\n");
+
+        // Assert
+        assert_eq!(
+            messages(&parse),
+            [
+                "a fiat cannot have `name:`; it is a property of a term, a figure or a table",
+                "a fiat cannot have `file:`; it is a property of a term, a figure or a table",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_item_takes_no_property_of_a_node() {
+        // Act
+        let parse = parse_str(
+            "term x {\n```\nx\n```\nname: \"X\"\nsupporters: a\ndefeaters: b\ntest: \"t\"\nuntil: M1\npromote: bind\n}\n",
+        );
+
+        // Assert
+        assert_eq!(
+            messages(&parse),
+            [
+                "a term cannot have `supporters:`",
+                "a term cannot have `defeaters:`",
+                "a term cannot have a source",
+                "a term cannot have `until:`",
+                "a term cannot declare `promote:`",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_item_has_exactly_one_body() {
+        // Act
+        let none = parse_str("term x {\nname: \"X\"\n}\n");
+        let two = parse_str("term x {\n```\na\n```\n```\nb\n```\nname: \"X\"\n}\n");
+
+        // Assert
+        assert_eq!(
+            messages(&none),
+            ["a term must contain exactly one fenced body"]
+        );
+        assert_eq!(messages(&two), ["duplicate body; a term has exactly one"]);
+    }
+
+    #[test]
+    fn a_repeated_name_is_a_duplicate_property() {
+        // Act
+        let parse = parse_str("term x {\n```\nx\n```\nname: \"X\"\nname: \"Y\"\n}\n");
+
+        // Assert
+        assert_eq!(messages(&parse), ["duplicate property `name`"]);
+    }
+
+    #[test]
+    fn the_name_of_an_item_is_a_quoted_string() {
+        // Act
+        let parse = parse_str("term x {\n```\nx\n```\nname: wheel\n}\n");
+
+        // Assert
+        assert!(
+            has_message(&parse, "expected a quoted string after `name:`"),
+            "{:?}",
+            messages(&parse)
+        );
+    }
+
+    #[test]
+    fn an_item_without_an_id_is_said_of_the_item() {
+        // Act
+        let parse = parse_str("term {\n```\nx\n```\nname: \"X\"\n}\n");
+
+        // Assert
+        assert!(
+            has_message(&parse, "expected an identifier after `term`"),
+            "{:?}",
+            messages(&parse)
+        );
+    }
+
+    #[test]
+    fn the_words_of_the_items_are_still_identifiers() {
+        // Act: a block, a supporter and a phase may be called by them.
+        let parse = parse_str(
+            "structure table {\n```\nx\n```\nsupporters: term, figure\nuntil: table\n}\n",
+        );
+
+        // Assert
+        assert_eq!(messages(&parse), Vec::<&str>::new());
+        assert_eq!(parse.items, []);
+        assert_eq!(parse.blocks[0].common().id.value, "table");
+        assert_eq!(ids(parse.blocks[0].supporters()), ["term", "figure"]);
+    }
+
+    #[test]
+    fn an_item_after_an_unclosed_block_still_parses() {
+        // Act
+        let parse = parse_str(&format!("fiat f {{\n```\nx\n```\n{TERM}"));
+
+        // Assert
+        assert_eq!(
+            messages(&parse),
+            ["unclosed block: expected `}` before the next block"]
+        );
+        assert_eq!(parse.items.len(), 1);
+        assert_eq!(parse.blocks.len(), 1);
+    }
+
+    #[test]
+    fn an_item_after_a_list_without_an_entry_is_not_taken_for_the_entry() {
+        for list in ["supporters:", "supporters: a,", "defeaters:"] {
+            // Act: the list ends where the header of a term begins.
+            let parse = parse_str(&format!(
+                "structure s {{\n```\nx\n```\n{list}\nterm t #tag {{\n```\nA term.\n```\nname: \"T\"\n}}\n"
+            ));
+
+            // Assert: the term is read as a term, with its body and name.
+            assert!(
+                has_message(&parse, "unclosed block: expected `}` before the next block"),
+                "{list}: {:?}",
+                messages(&parse)
+            );
+            let [item] = parse.items.as_slice() else {
+                panic!("{list}: expected the term, got {:?}", parse.items);
+            };
+            assert_eq!(item.id.value, "t");
+            assert_eq!(item.name.value, "T");
+            assert_eq!(item.body.raw, "A term.\n");
+        }
+    }
+
+    #[test]
+    fn an_item_after_an_until_or_a_promote_without_a_value_is_not_taken_for_the_value() {
+        for (property, expected) in [
+            ("until:", "expected a phase name after `until:`"),
+            (
+                "until: M1\npromote:",
+                "expected a promote target after `promote:`",
+            ),
+        ] {
+            // Act
+            let parse = parse_str(&format!(
+                "fiat f {{\n```\nx\n```\n{property}\nfigure g {{\n```\nA figure.\n```\nname: \"G\"\nfile: \"g.png\"\n}}\n"
+            ));
+
+            // Assert
+            assert_eq!(
+                messages(&parse),
+                [
+                    expected,
+                    "unclosed block: expected `}` before the next block"
+                ],
+                "{property}"
+            );
+            assert_eq!(parse.items.len(), 1, "{property}");
+            assert_eq!(parse.items[0].id.value, "g");
+        }
+    }
+
+    #[test]
+    fn the_word_of_an_item_before_a_property_is_still_an_entry_or_a_phase() {
+        // Act: `term` is a supporter and `table` a phase, each directly
+        // before the name of the next property.
+        let parse = parse_str(
+            "structure s {\n```\nx\n```\nsupporters: term\nuntil: table\ndefeaters: figure\n}\n",
+        );
+
+        // Assert
+        assert_eq!(messages(&parse), Vec::<&str>::new());
+        assert_eq!(ids(parse.blocks[0].supporters()), ["term"]);
+        assert_eq!(ids(parse.blocks[0].defeaters()), ["figure"]);
+    }
+
+    #[test]
+    fn comments_attach_to_an_item_and_to_its_properties() {
+        // Act
+        let parse = parse_str(
+            "// (1) item
+figure f { // (2) item
+    ```
+    // not a comment
+    ```
+    // (3) name
+    name: \"F\" // (4) name
+    // (5) file
+    file: \"f.png\"
+    // (6) item
+}
+",
+        );
+
+        // Assert
+        assert_eq!(messages(&parse), Vec::<&str>::new());
+        let item = &parse.items[0];
+        assert_eq!(
+            text(item.comment.as_ref()).as_deref(),
+            Some("(1) item\n(2) item\n(6) item")
+        );
+        assert_eq!(
+            text(item.name_comment.as_ref()).as_deref(),
+            Some("(3) name\n(4) name")
+        );
+        let ItemKind::Figure(file) = &item.kind else {
+            panic!("expected a figure");
+        };
+        assert_eq!(text(file.comment.as_ref()).as_deref(), Some("(5) file"));
+        assert_eq!(item.body.raw, "    // not a comment\n");
     }
 }

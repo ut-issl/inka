@@ -1,0 +1,39 @@
+---
+source: crate/inka-cli/tests/check.rs
+expression: "common::with_forward_slashes(&stderr)"
+---
+Error: undefined item `nothing`
+    ╭─[ ./argument/main.inka:10:5 ]
+    │
+ 10 │     {@nothing} {@root} {@a} {@gone} {@live}
+    │     ─────┬────  
+    │          ╰────── undefined item `nothing`
+────╯
+Error: `root` is a node, not an item: `{@id}` refers to a term, a figure or a table
+    ╭─[ ./argument/main.inka:10:16 ]
+    │
+ 10 │     {@nothing} {@root} {@a} {@gone} {@live}
+    │                ───┬───  
+    │                   ╰───── `root` is a node, not an item: `{@id}` refers to a term, a figure or a table
+────╯
+Error: cycle of references between items: a → b → a
+    ╭─[ ./argument/main.inka:14:6 ]
+    │
+ 14 │ term a {
+    │      ┬  
+    │      ╰── cycle of references between items: a → b → a
+────╯
+Error: the file of the figure is missing: `gone.png`
+    ╭─[ ./argument/main.inka:33:11 ]
+    │
+ 33 │     file: "gone.png"
+    │           ─────┬────  
+    │                ╰────── the file of the figure is missing: `gone.png`
+────╯
+Error: the SVG of the figure contains a `script` element: `live.svg`
+    ╭─[ ./argument/main.inka:41:11 ]
+    │
+ 41 │     file: "live.svg"
+    │           ─────┬────  
+    │                ╰────── the SVG of the figure contains a `script` element: `live.svg`
+────╯

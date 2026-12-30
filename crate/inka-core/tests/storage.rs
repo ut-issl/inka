@@ -1129,3 +1129,120 @@ fn decisions_from_a_page_one_after_another_through_one_storage_are_all_recorded(
     .expect("the records load");
     assert_eq!(stored.len(), 2);
 }
+
+// --- Bounded reads -------------------------------------------------------------
+
+/// A project directory with a file of ten bytes beside a record file.
+fn tree_with_a_file() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let file = dir.path().join("figure.png");
+    let record = dir.path().join("record.jsonl");
+    fs::write(&file, b"0123456789").expect("the file is written");
+    (dir, file, record)
+}
+
+/// Writes `record` through `storage` on the state `state`.
+fn write_on<S: Storage>(storage: &S, state: &S::State, record: &Path) -> Result<(), WriteError> {
+    storage.write(
+        state,
+        &[FileWrite {
+            path: record,
+            content: b"{}\n",
+            within: None,
+        }],
+    )
+}
+
+#[test]
+fn a_bounded_read_of_a_whole_file_is_in_the_state_of_a_working_tree() {
+    // Arrange
+    let (dir, file, record) = tree_with_a_file();
+    let storage = WorkingTree::new(dir.path());
+
+    // Act: the limit is above the length of the file, so the read is of
+    // the whole file; the file then changes.
+    let read = storage.read_up_to(&file, 11).expect("the file reads");
+    let observed = storage.state().observed(&file);
+    fs::write(&file, b"changed").expect("the file is written");
+    let written = write_on(&storage, &storage.state(), &record);
+
+    // Assert: the write is conditional on it, as after an ordinary read.
+    assert_eq!(read, b"0123456789");
+    assert!(observed);
+    assert!(
+        matches!(&written, Err(WriteError::Changed { path }) if *path == file),
+        "{written:?}"
+    );
+    assert!(!record.exists());
+}
+
+#[test]
+fn a_bounded_read_cut_short_is_not_in_the_state_of_a_working_tree() {
+    // Arrange
+    let (dir, file, record) = tree_with_a_file();
+    let storage = WorkingTree::new(dir.path());
+
+    // Act: the limit is at and below the length of the file: what is read
+    // may not be all of it. The file then changes.
+    let at_the_length = storage.read_up_to(&file, 10).expect("the file reads");
+    let below = storage.read_up_to(&file, 4).expect("the file reads");
+    let observed = storage.state().observed(&file);
+    fs::write(&file, b"changed").expect("the file is written");
+    let written = write_on(&storage, &storage.state(), &record);
+
+    // Assert: the cut content is not noted as the content of the file, so
+    // no write is held to it.
+    assert_eq!(at_the_length, b"0123456789");
+    assert_eq!(below, b"0123");
+    assert!(!observed);
+    written.expect("the write is not conditional on a file that was not read whole");
+}
+
+#[test]
+fn a_bounded_read_through_a_pin_is_held_as_an_ordinary_read_is_when_it_is_whole() {
+    // Arrange: one pin reads the file whole, another reads it cut short.
+    let (dir, file, record) = tree_with_a_file();
+    let storage = WorkingTree::new(dir.path());
+    let whole = Pinned::new(&storage);
+    let cut = Pinned::new(&storage);
+
+    // Act
+    let read_whole = whole.read_up_to(&file, 11).expect("the file reads");
+    let read_cut = cut.read_up_to(&file, 4).expect("the file reads");
+    let (held_whole, held_cut) = (whole.state().observed(&file), cut.state().observed(&file));
+    fs::write(&file, b"changed").expect("the file is written");
+    let after_whole = write_on(&whole, &whole.state(), &record);
+    let after_cut = write_on(&cut, &cut.state(), &record);
+
+    // Assert: the pin that read the file whole holds its write to it; the
+    // one that read it cut short holds no content of it.
+    assert_eq!(read_whole, b"0123456789");
+    assert_eq!(read_cut, b"0123");
+    assert!(held_whole);
+    assert!(!held_cut);
+    assert!(
+        matches!(&after_whole, Err(WriteError::Changed { path }) if *path == file),
+        "{after_whole:?}"
+    );
+    after_cut.expect("the write is not conditional on a file that was not read whole");
+}
+
+#[test]
+fn a_bounded_read_of_the_disk_reads_no_more_than_the_limit() {
+    // Arrange
+    let (_dir, file, _) = tree_with_a_file();
+
+    // Act
+    let reader = inka_core::storage::DiskText;
+    let cut = reader.read_up_to(&file, 3).expect("the file reads");
+    let whole = reader.read_up_to(&file, 100).expect("the file reads");
+    let missing = reader.read_up_to(&file.with_extension("gone"), 3);
+
+    // Assert
+    assert_eq!(cut, b"012");
+    assert_eq!(whole, b"0123456789");
+    assert_eq!(
+        missing.expect_err("no such file").kind(),
+        io::ErrorKind::NotFound
+    );
+}

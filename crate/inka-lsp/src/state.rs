@@ -42,6 +42,17 @@ impl ReadText for Overlays {
         }
     }
 
+    fn read_up_to(&self, path: &Path, limit: usize) -> std::io::Result<Vec<u8>> {
+        match self.texts.get(path) {
+            Some(text) => {
+                let mut content = text.clone().into_bytes();
+                content.truncate(limit);
+                Ok(content)
+            }
+            None => DiskText.read_up_to(path, limit),
+        }
+    }
+
     /// Which files exist is the disk's to say: an unsaved buffer always
     /// shadows a file that already has a path.
     fn list(&self, dir: &Path) -> std::io::Result<Vec<Entry>> {
@@ -73,5 +84,30 @@ mod tests {
         assert_eq!(overlays.read_text(&path).expect("overlaid read"), "buffer");
         overlays.close(&path);
         assert_eq!(overlays.read_text(&path).expect("disk read"), "disk");
+    }
+
+    #[test]
+    fn a_bounded_read_answers_the_open_buffer_up_to_the_limit_and_the_disk_once_closed() {
+        // Arrange: the disk and the buffer hold different text, both longer
+        // than the smaller limit.
+        let temp = tempfile::tempdir().expect("temp dir");
+        let path = temp.path().join("a.inka");
+        std::fs::write(&path, "on the disk").expect("write file");
+        let mut overlays = Overlays::default();
+        overlays.open(path.clone(), "in the buffer".to_owned());
+
+        // Act
+        let whole = overlays.read_up_to(&path, 100).expect("the buffer reads");
+        let cut = overlays.read_up_to(&path, 6).expect("the buffer reads");
+        overlays.close(&path);
+        let closed = overlays.read_up_to(&path, 100).expect("the disk reads");
+        let closed_cut = overlays.read_up_to(&path, 6).expect("the disk reads");
+
+        // Assert: the buffer while it is open, whole under the limit and cut
+        // at it; the bytes on the disk once it is closed, cut alike.
+        assert_eq!(whole, b"in the buffer");
+        assert_eq!(cut, b"in the");
+        assert_eq!(closed, b"on the disk");
+        assert_eq!(closed_cut, b"on the");
     }
 }

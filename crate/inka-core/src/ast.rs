@@ -12,6 +12,10 @@
 //! to — a block, one of its properties, or one entry of a `supporters:` or
 //! `defeaters:` list — as a [`Comment`].
 //!
+//! Beside the blocks stand the *items* — terms, figures and tables — which a
+//! description refers to with `{@id}`. An [`Item`] is not a [`Block`]: it is
+//! no node of the argument, so nothing that walks the blocks meets one.
+//!
 //! Block types are generic over their description type `D`, which encodes the
 //! processing stage: [`Description`] (the default) holds the raw fence text
 //! straight from the parser, and interpolation rebuilds the block around a
@@ -73,15 +77,7 @@ impl<D> Block<D> {
     /// names a block at the root. Spans are left as they are, so a finding
     /// still points at the text as written.
     pub fn qualify(&mut self, namespace: &str) {
-        let full = |name: &str| -> String {
-            if let Some(root) = name.strip_prefix("::") {
-                root.to_owned()
-            } else if name.contains("::") || namespace.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{namespace}::{name}")
-            }
-        };
+        let full = |name: &str| qualified(namespace, name);
         let (common, supporters): (&mut BlockCommon<D>, &mut [ListEntry]) = match self {
             Block::Objective(b) => (&mut b.common, &mut b.supporters),
             Block::Structure(b) => (&mut b.common, &mut b.supporters),
@@ -152,6 +148,32 @@ impl<D> Block<D> {
             }),
         }
     }
+}
+
+/// The full name of `name`, a reference written in `namespace` (`power::eps`,
+/// or empty at the root).
+///
+/// A reference without `::` names a block of the same namespace. One with
+/// `::` is already the full name from the root, and a leading `::` (`::x`)
+/// names a block at the root.
+#[must_use]
+pub fn qualified(namespace: &str, name: &str) -> String {
+    if let Some(root) = name.strip_prefix("::") {
+        root.to_owned()
+    } else if name.contains("::") || namespace.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{namespace}::{name}")
+    }
+}
+
+/// The namespace a full name lies in: what stands before its last `::`, or
+/// empty for a name at the root.
+#[must_use]
+pub fn namespace_of(full_name: &str) -> &str {
+    full_name
+        .rsplit_once("::")
+        .map_or("", |(namespace, _)| namespace)
 }
 
 /// Fields shared by every block, including its header, description, and span.
@@ -372,4 +394,92 @@ pub struct BindBlock<D = Description> {
 pub struct FiatBlock<D = Description> {
     pub common: BlockCommon<D>,
     pub deadline: Option<FiatDeadline>,
+}
+
+/// What an item is: a term, a figure or a table.
+///
+/// A figure is the only kind with a file, so the file lives on the variant:
+/// a term with a `file:` is not representable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ItemKind {
+    Term,
+    Figure(FigureFile),
+    Table,
+}
+
+impl ItemKind {
+    /// The word the item's block opens with.
+    #[must_use]
+    pub const fn keyword(&self) -> &'static str {
+        match self {
+            Self::Term => "term",
+            Self::Figure(_) => "figure",
+            Self::Table => "table",
+        }
+    }
+}
+
+/// The `file:` property of a figure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FigureFile {
+    /// The path of the image, relative to the project root, as written. The
+    /// span is that of the quoted string.
+    pub path: Spanned<String>,
+    /// The comment attached to the `file:` property.
+    pub comment: Option<Comment>,
+}
+
+/// A term, a figure or a table: something descriptions refer to with
+/// `{@id}`.
+///
+/// An item is not a node. It shares the id space, the namespaces, the tags
+/// and the comments of the blocks, and nothing else: it has no supporters,
+/// no defeaters and no deadline.
+///
+/// Like a block, it is generic over the stage of its fenced body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item<D = Description> {
+    pub kind: ItemKind,
+    pub id: Spanned<String>,
+    /// Tags without the leading `#`. They enter no hash and select nothing.
+    pub tags: Vec<Spanned<String>>,
+    /// The fenced body: Markdown for a term and a table, the caption for a
+    /// figure.
+    pub body: D,
+    /// The display name, which a `{@id}` expands to, exactly as written
+    /// between the quotes. The span is that of the quoted string.
+    pub name: Spanned<String>,
+    /// The comment attached to the `name:` property.
+    pub name_comment: Option<Comment>,
+    /// The comment attached to the item itself.
+    pub comment: Option<Comment>,
+    /// Span covering the entire item, from its keyword through the closing
+    /// brace.
+    pub span: Span,
+}
+
+impl<D> Item<D> {
+    /// Puts the item in `namespace`: its id becomes the full name. The
+    /// references of its body are in its text, and are resolved against the
+    /// namespace when the body is interpolated.
+    pub fn qualify(&mut self, namespace: &str) {
+        if !namespace.is_empty() {
+            self.id.value = format!("{namespace}::{}", self.id.value);
+        }
+    }
+
+    /// Rebuilds the item around a new body, moving every other field.
+    #[must_use]
+    pub fn with_body<D2>(self, body: D2) -> Item<D2> {
+        Item {
+            kind: self.kind,
+            id: self.id,
+            tags: self.tags,
+            body,
+            name: self.name,
+            name_comment: self.name_comment,
+            comment: self.comment,
+            span: self.span,
+        }
+    }
 }

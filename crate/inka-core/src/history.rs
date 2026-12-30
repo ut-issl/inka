@@ -1713,7 +1713,10 @@ fn versions_of(
     issuers: &Issuers,
 ) -> Vec<(PathBuf, What)> {
     let parents: Vec<State> = committed.parents.iter().map(State::of_parent).collect();
-    let tree = |paths: &[&Path]| reader.tree_at(project_dir, paths, &committed.full_id);
+    let tree = |paths: &[&Path], limit: Option<usize>| match limit {
+        Some(limit) => reader.tree_at_within(project_dir, paths, &committed.full_id, limit),
+        None => reader.tree_at(project_dir, paths, &committed.full_id),
+    };
     versions_held(project_dir, State::of(committed), &parents, issuers, &tree)
 }
 
@@ -1779,11 +1782,16 @@ fn versions_held(
 
 /// A reading of more of the commit of a step than every step is read for:
 /// what it holds at the paths given, paths inside the project
-/// ([`ReadText::tree_at`]).
-type ReadTree<'a> = dyn Fn(&[&Path]) -> Result<Tree, Unread> + 'a;
+/// ([`ReadText::tree_at`]), and, with a limit, with the content of no file
+/// longer than it read ([`ReadText::tree_at_within`]).
+type ReadTree<'a> = dyn Fn(&[&Path], Option<usize>) -> Result<Tree, Unread> + 'a;
 
 /// The part `current` of a policy, as a record names it.
 const CURRENT: &str = "current";
+
+/// The name of the file that stands, for the loader, under a directory of
+/// a commit that was not entered ([`evaluated_of`]).
+const NOT_ENTERED: &str = ".not-entered";
 
 /// The directory of the argument of a project, by its path inside it.
 const ARGUMENT_DIR: &str = "argument";
@@ -1905,7 +1913,8 @@ fn file_of(project_dir: &Path, head: State) -> Option<canonical::Canonical> {
 /// records, verified under `issuers`. The manifest, the policy file and
 /// the records are those the step was read with; the directory of the
 /// argument and the values and evidence files the manifest names are read
-/// by `tree`, from the same commit.
+/// by `tree`, from the same commit, and then the images the figures of
+/// that argument name.
 ///
 /// An error, in the words a step is said not to be checked with, when
 /// something of it cannot be read from the commit: a reading that fails,
@@ -1947,11 +1956,54 @@ fn evaluated_of(
         paths.push(inside);
     }
     let asked: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
-    let read = tree(&asked).map_err(|reason| {
+    let read = tree(&asked, None).map_err(|reason| {
         format!(
             "its argument, its values or its evidence cannot be read from the history: {reason}"
         )
     })?;
+    // The images of the figures, which only the argument files name: the
+    // core checks each when the project loads. One the commit does not
+    // hold is said by the loader, as a file that is missing.
+    let argument_dir = project_dir.join(ARGUMENT_DIR);
+    let images: Vec<PathBuf> = crate::items::figure_files(
+        (read.files.iter())
+            .filter(|(path, _)| {
+                path.starts_with(&argument_dir)
+                    && path
+                        .extension()
+                        .is_some_and(|extension| extension == "inka")
+            })
+            .map(|(_, content)| content.as_slice()),
+    )
+    .into_iter()
+    .map(PathBuf::from)
+    .collect();
+    let mut read = read;
+    if !images.is_empty() {
+        let asked: Vec<&Path> = images.iter().map(PathBuf::as_path).collect();
+        // No more of an image is read than a figure may hold: a commit may
+        // name any file of the repository as one.
+        let limit = crate::items::MAX_IMAGE_BYTES;
+        let more = tree(&asked, Some(limit)).map_err(|reason| {
+            format!("the images of its figures cannot be read from the history: {reason}")
+        })?;
+        read.files.extend(more.files);
+        // A file that is longer was not read. The loader is handed one byte
+        // more than an image may have in its place, and no byte of the
+        // file: it says that the file is too large, as it does of the file
+        // on the disk, and looks at nothing else of it.
+        for path in more.too_long {
+            read.files.insert(path, vec![0; limit + 1]);
+        }
+        // A directory was not entered. The loader is handed an empty file
+        // under it, which makes the path one that lists for it too, and it
+        // says of it what it says of a directory on the disk.
+        for path in more.directories {
+            read.files.insert(path.join(NOT_ENTERED), Vec::new());
+        }
+        read.links.extend(more.links);
+        read.submodules.extend(more.submodules);
+    }
     if let Some(path) = read.links.iter().chain(&read.submodules).next() {
         let path = path.strip_prefix(project_dir).unwrap_or(path);
         return Err(format!(

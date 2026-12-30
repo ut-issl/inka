@@ -171,7 +171,9 @@ bind actuator_authority_ok {
   three: the display name, since an id is ASCII only and a term often is not.
   `file:` is required on a figure and allowed nowhere else: the path of an
   image file, relative to the project root. Both take a double-quoted,
-  single-line string with no escape sequences.
+  single-line string with no escape sequences, and neither is empty.
+  `term`, `figure` and `table` are not reserved words: one opens an item only
+  where a block begins, so a block, a namespace or a phase may be named by one.
 - Items are not nodes. They are not in the graph, have no side and no status,
   and are not evaluated or reviewed as targets. Their ids share the id space of
   the nodes: namespaces, `::` resolution, comments and the formatter apply to
@@ -201,6 +203,18 @@ bind actuator_authority_ok {
   contains a `script` element, an `on*` attribute, a `foreignObject`, or a
   reference to anything outside the file. An item that nothing refers to is a
   warning.
+  - The errors keep the project from loading, as an undefined `{$var}` does,
+    so every command that loads the project reports them. `inka fmt` does
+    not: it reads the syntax only, and neither resolves a reference nor reads
+    the file of a figure. The warning is reported by `check` alone.
+  - An SVG is read as XML. One that does not parse, is not UTF-8, has another
+    root element than `svg`, or has a document type declaration is refused:
+    a declaration can define entities and name a file outside.
+  - Inside the file are a fragment of the document (`#id`) and a `data:` URL.
+    Any other target is outside it, wherever it is written: an `href` or `src`
+    attribute, a `url(...)` in an attribute or a `style` element, an
+    `@import`, an `xml:base`, an `xml-stylesheet` instruction. A CSS escape
+    (`\`) is refused with them, since it can spell a reference unseen.
 
 ## Sides
 

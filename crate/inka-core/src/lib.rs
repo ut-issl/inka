@@ -17,6 +17,7 @@ pub mod hash;
 pub mod history;
 pub mod identity;
 pub mod interpolate;
+pub mod items;
 pub mod judge;
 pub mod lexer;
 pub mod lines;
