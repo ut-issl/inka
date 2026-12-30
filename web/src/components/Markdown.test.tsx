@@ -406,4 +406,230 @@ describe('Markdown', () => {
       expect(container.querySelector('a')).toBeNull()
     })
   })
+
+  describe('a table in the syntax of GitHub Flavored Markdown', () => {
+    const BUDGET = '| wheel | margin | note |\n| :-- | --: | :-: |\n| 1 | 30 % | **spare** |\n| 2 | 25 % | `ok` |'
+
+    test('is drawn as a table, with a head, a body and a cell for each column', () => {
+      const { container } = render(<Markdown text={`The budget:\n\n${BUDGET}\n\nAs measured.`} />)
+
+      const table = screen.getByRole('table')
+      expect(table.querySelectorAll('thead tr')).toHaveLength(1)
+      expect(table.querySelectorAll('tbody tr')).toHaveLength(2)
+      expect(screen.getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual(['wheel', 'margin', 'note'])
+      expect(screen.getAllByRole('cell').map((cell) => cell.textContent)).toEqual(['1', '30 %', 'spare', '2', '25 %', 'ok'])
+      // Markdown inside a cell is read as anywhere.
+      expect(screen.getByText('spare').tagName).toBe('STRONG')
+      expect(screen.getByText('ok').tagName).toBe('CODE')
+      // The text around it is as it was, and no `|` of the table is left as text.
+      expect(container).toHaveTextContent('The budget:')
+      expect(container).toHaveTextContent('As measured.')
+      expect(container.textContent).not.toContain('|')
+    })
+
+    test('lays each column out as it is aligned, by a class and never by a style of its own', () => {
+      const { container } = render(<Markdown text={`${BUDGET}\n\n| plain |\n| --- |\n| cell |`} />)
+
+      const [budget, plain] = screen.getAllByRole('table')
+      const classes = (row: Element) => [...row.children].map((cell) => cell.className)
+      expect(classes(budget!.querySelector('thead tr')!)).toEqual(['md-align-left', 'md-align-right', 'md-align-center'])
+      for (const row of budget!.querySelectorAll('tbody tr')) {
+        expect(classes(row)).toEqual(['md-align-left', 'md-align-right', 'md-align-center'])
+      }
+      // A column that says nothing of its alignment has no class.
+      expect(classes(plain!.querySelector('thead tr')!)).toEqual([''])
+      // The policy of the page allows no style attribute, and none is written.
+      expect(container.querySelector('[style], [align]')).toBeNull()
+    })
+
+    test('stands in a box of its own, which is what scrolls when the table is wide', () => {
+      const wide = `| ${Array.from({ length: 40 }, (_, index) => `column ${index}`).join(' | ')} |\n|${' --- |'.repeat(40)}\n`
+      const { container } = render(<Markdown text={wide} />)
+
+      const box = container.querySelector('.md-table')
+      expect(box).not.toBeNull()
+      expect(box!.firstElementChild).toBe(screen.getByRole('table'))
+      expect(box!.parentElement).toHaveClass('md')
+      expect(screen.getAllByRole('columnheader')).toHaveLength(40)
+    })
+
+    test('lines with a `|` that are no table stay the paragraph they are', () => {
+      const { container } = render(<Markdown text={'a | b\nc | d'} />)
+
+      expect(container.querySelector('table')).toBeNull()
+      expect(container.textContent).toBe('a | b\nc | d')
+    })
+
+    test('a reference in a cell is the link to its item, and its display name stays in its cell', () => {
+      // The display name holds what would end a cell, start a row and escape, were it read as part of the table.
+      const name = 'wheel | spare \\| x'
+      const pieces = [
+        text('| item | margin |\n| --- | --- |\n| '),
+        reference('rw', name),
+        text(' | 30 % |\n| the '),
+        reference('layout', 'Figure 1'),
+        text(' | 25 % |'),
+      ]
+      const { container } = renderPieces(pieces)
+
+      // Two columns in every row: the name forged none.
+      for (const row of container.querySelectorAll('tr')) expect(row.children).toHaveLength(2)
+      const cells = screen.getAllByRole('cell')
+      expect(cells.map((cell) => cell.textContent)).toEqual([name, '30 %', 'the Figure 1', '25 %'])
+      const link = screen.getByRole('link', { name })
+      expect(link).toHaveAttribute('href', '#/items/rw')
+      expect(cells[0]).toContainElement(link)
+      expect(cells[2]).toContainElement(screen.getByRole('link', { name: 'Figure 1' }))
+      expect(container.textContent).not.toMatch(/[\uE000-\uF8FF]/u)
+    })
+
+    test('where references are names only, or no link is followed, a cell is drawn as any other text is', () => {
+      const pieces = [text('| item |\n| --- |\n| '), reference('rw', '**wheel**'), text(' of [the set](https://example.com/set) |')]
+      const written = pieces.map((piece) => piece.text).join('')
+      const names = render(<Markdown text={written} pieces={pieces} references="names" />)
+
+      expect(screen.getByRole('cell')).toHaveTextContent('**wheel** of the set')
+      expect(names.container.querySelector('.item-reference, strong')).toBeNull()
+      expect(screen.getByRole('link', { name: 'the set' })).toHaveAttribute('href', 'https://example.com/set')
+      names.unmount()
+
+      const inert = render(<Markdown text={written} pieces={pieces} references="names" anchors={false} />)
+      expect(screen.getByRole('cell')).toHaveTextContent('**wheel** of the set')
+      expect(screen.getByRole('cell')).toHaveTextContent('https://example.com/set')
+      expect(inert.container.querySelector('a')).toBeNull()
+    })
+
+    test('a character that is not drawn as written is its stand-in in a cell, in the text and in a display name', () => {
+      const pieces = [text('| a\u202Eb | c |\n| --- | --- |\n| '), reference('rw', 'wh\u202Deel'), text(' | d\u0007 &#x202C; |')]
+      const { container } = renderPieces(pieces)
+
+      expect(screen.getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual(['a<U+202E>b', 'c'])
+      expect(screen.getAllByRole('cell').map((cell) => cell.textContent)).toEqual(['wh<U+202D>eel', 'd<U+0007> <U+202C>'])
+      expect(screen.getByRole('link')).toHaveTextContent('wh<U+202D>eel')
+      expect(container.querySelectorAll('.stand-in')).toHaveLength(4)
+      expect(container.textContent).not.toMatch(/[\u202A-\u202E\uE000-\uF8FF\u{F0000}-\u{FFFFD}]/u)
+    })
+
+    test.each(PAYLOADS)('never lets %s act in a cell: it runs nothing and loads nothing', (_name, payload) => {
+      // Each line of the payload in a cell of its own row, and the whole of it in one cell.
+      const rows = payload
+        .split('\n')
+        .map((line) => `| ${line} | beside |`)
+        .join('\n')
+      const { container } = render(
+        <Markdown text={`| payload | other |\n| --- | --- |\n${rows}\n| ${payload.replaceAll('\n', ' ')} | whole |\n\nafter`} />,
+      )
+
+      expectInert(container)
+      expect(screen.getByRole('table')).toBeInTheDocument()
+      expect(container).toHaveTextContent('beside')
+      expect(container).toHaveTextContent('whole')
+      expect(container).toHaveTextContent('after')
+    })
+
+    test('draws every cell a row writes, also those beyond the columns of the head', () => {
+      const { container } = render(<Markdown text={'| a | b |\n| --- | --: |\n| 1 | 2 | beyond | further |\n| 3 | 4 |'} />)
+
+      // Nothing written is left out, and every row has the cells of the widest.
+      expect(container).toHaveTextContent('beyond')
+      expect(container).toHaveTextContent('further')
+      const rows = [...container.querySelectorAll('tr')].map((row) => [...row.children].map((cell) => cell.textContent))
+      expect(rows).toEqual([
+        ['a', 'b', '', ''],
+        ['1', '2', 'beyond', 'further'],
+        ['3', '4', '', ''],
+      ])
+      // The head is filled with header cells, and a column the delimiter row does not name has no alignment.
+      expect(screen.getAllByRole('columnheader')).toHaveLength(4)
+      const second = container.querySelectorAll('tbody tr')[0]!
+      expect([...second.children].map((cell) => cell.className)).toEqual(['', 'md-align-right', '', ''])
+    })
+
+    test('fills a row that writes fewer cells than the head with empty ones', () => {
+      const { container } = render(<Markdown text={'| a | b | c |\n| --- | --- | --- |\n| 1 |\n| 2 | 3 |'} />)
+
+      const rows = [...container.querySelectorAll('tbody tr')].map((row) => [...row.children].map((cell) => cell.textContent))
+      expect(rows).toEqual([
+        ['1', '', ''],
+        ['2', '3', ''],
+      ])
+    })
+
+    test('a reference and a character that is not drawn as written are drawn in a cell beyond the head as in any cell', () => {
+      const pieces = [text('| a |\n| --- |\n| 1 | '), reference('rw', 'wh\u202Eeel | x'), text(' | c\u0007d |')]
+      const { container } = renderPieces(pieces)
+
+      const cells = screen.getAllByRole('cell')
+      expect(cells.map((cell) => cell.textContent)).toEqual(['1', 'wh<U+202E>eel | x', 'c<U+0007>d'])
+      expect(cells[1]).toContainElement(screen.getByRole('link'))
+      expect(screen.getByRole('link')).toHaveAttribute('href', '#/items/rw')
+      expect(container.querySelectorAll('.stand-in')).toHaveLength(2)
+    })
+
+    test.each(PAYLOADS)('never lets %s act in a cell beyond the head, where it is shown', (_name, payload) => {
+      const line = payload.replaceAll('\n', ' ')
+      const { container } = render(<Markdown text={`| a |\n| --- |\n| 1 | ${line} | shown beyond |\n\nafter`} />)
+
+      expectInert(container)
+      expect(container.querySelectorAll('tbody tr')).toHaveLength(1)
+      expect(container.querySelector('tbody tr')!.children.length).toBeGreaterThanOrEqual(3)
+      expect(container).toHaveTextContent('shown beyond')
+      expect(container).toHaveTextContent('after')
+    })
+
+    test('the box of a table takes the keyboard and has a name, so that a wide table is scrolled without a pointer', () => {
+      render(<Markdown text={'| a |\n| --- |\n| 1 |'} />)
+
+      const box = screen.getByRole('region', { name: 'Table' })
+      expect(box).toHaveClass('md-table')
+      expect(box).toHaveAttribute('tabindex', '0')
+      expect(box).toContainElement(screen.getByRole('table'))
+    })
+
+    test('shows raw HTML in a cell whole, as the text it is', () => {
+      const payload = '<img src="https://outside.invalid/x.png" onerror="steal()">'
+      render(<Markdown text={`| a |\n| --- |\n| ${payload} |`} />)
+
+      expect(screen.getByRole('cell').textContent).toBe(payload)
+      expect(screen.getByRole('cell').querySelector('img')).toBeNull()
+    })
+  })
+
+  describe('the rest of GitHub Flavored Markdown', () => {
+    test('a bare URL is not made a link: the text does not show it as one', () => {
+      const { container } = render(<Markdown text={'see https://example.com/page and www.example.com'} />)
+
+      expect(container.querySelector('a')).toBeNull()
+      expect(container.textContent).toBe('see https://example.com/page and www.example.com')
+    })
+
+    test('strikethrough is not taken: the tildes are text', () => {
+      const { container } = render(<Markdown text={'~~gone~~ and ~one~'} />)
+
+      expect(container.querySelector('del, s')).toBeNull()
+      expect(container.textContent).toBe('~~gone~~ and ~one~')
+    })
+
+    test('a task list is a list whose items start with the brackets as text', () => {
+      const { container } = render(<Markdown text={'- [ ] to do\n- [x] done'} />)
+
+      expect(container.querySelector('input')).toBeNull()
+      expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual(['[ ] to do', '[x] done'])
+    })
+
+    test('a footnote is not taken: its mark and its definition are text', () => {
+      const { container } = render(<Markdown text={'a claim[^1]\n\n[^1]: the note'} />)
+
+      expect(container.querySelector('sup, section, a')).toBeNull()
+      expect(container).toHaveTextContent('a claim[^1]')
+      expect(container).toHaveTextContent('[^1]: the note')
+    })
+
+    test('none of them is taken inside a cell either', () => {
+      const { container } = render(<Markdown text={'| a |\n| --- |\n| ~~gone~~ https://example.com [^1] |'} />)
+
+      expect(screen.getByRole('cell').textContent).toBe('~~gone~~ https://example.com [^1]')
+      expect(container.querySelector('a, del, sup')).toBeNull()
+    })
+  })
 })

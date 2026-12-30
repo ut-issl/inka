@@ -1,5 +1,10 @@
 /**
- * A description, rendered as CommonMark.
+ * A description, rendered as CommonMark with one addition: a table written
+ * in the syntax of GitHub Flavored Markdown is drawn as a table.
+ *
+ * Only the table is added ({@link tables}). The other extensions of that
+ * dialect stay off: a bare URL is not made a link the text does not show
+ * as one, and `~~text~~`, `- [ ]` and a footnote are the text they are.
  *
  * Rendering is for reading and must not hide or alter contract content:
  *
@@ -9,6 +14,8 @@
  * - a link shows where it leads, beside its text — the destination as it was
  *   written, even one that is not safe to follow, which is then not a link;
  * - the title of a link or an image is shown as text, not left to a tooltip;
+ * - a table is drawn whole, in a box of its own that scrolls sideways when
+ *   the table is wider than the text around it, so that it widens nothing;
  * - a reference to an item is its display name, as text: Markdown in a
  *   display name is not interpreted, so every character of it is shown.
  *
@@ -57,6 +64,8 @@
  */
 
 import { type ReactNode, useMemo } from 'react'
+import { gfmTableFromMarkdown } from 'mdast-util-gfm-table'
+import { gfmTable } from 'micromark-extension-gfm-table'
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown'
 
 import type { Piece } from '../generated/Piece'
@@ -197,7 +206,77 @@ function Destination({ pieces }: { pieces: readonly Run[] }) {
   return <code className="md-destination">{drawn(pieces)}</code>
 }
 
+/**
+ * Has the parser read the table syntax of GitHub Flavored Markdown, and
+ * nothing else of that dialect: the two pieces the whole extension is made
+ * of for tables, registered by themselves.
+ *
+ * A cell is read after the marks are in the text. Neither a mark of a
+ * character (`marked`) nor the placeholder of a reference
+ * (`text/references.ts`) holds a `|`, a backslash or a line ending, so
+ * neither ends a cell, and a display name is put back into its cell after
+ * the table is read: a `|` in a display name is text of that cell.
+ *
+ * No cell that is written is left out. The parser keeps every cell of a
+ * row, but a row is drawn with as many cells as the table has columns by
+ * its delimiter row (`align`), and a row that writes more would lose the
+ * rest without a word. So the columns of a table are made as many as its
+ * widest row has cells: the head and every shorter row are then drawn
+ * with empty cells to that width, and the columns the delimiter row does
+ * not name say nothing of their alignment.
+ */
+function tables(this: { data(): object }) {
+  const data = this.data() as { micromarkExtensions?: unknown[]; fromMarkdownExtensions?: unknown[] }
+  ;(data.micromarkExtensions ??= []).push(gfmTable())
+  ;(data.fromMarkdownExtensions ??= []).push(gfmTableFromMarkdown())
+  return (tree: ParsedNode) => widen(tree)
+}
+
+/** A node of the Markdown the parser read, as far as {@link widen} reads it. */
+interface ParsedNode {
+  type: string
+  align?: Array<string | null> | null
+  children?: ParsedNode[]
+}
+
+/** Gives every table of `node` as many columns as its widest row has cells. */
+function widen(node: ParsedNode): void {
+  if (node.type === 'table') {
+    const widest = Math.max(0, ...(node.children ?? []).map((row) => row.children?.length ?? 0))
+    const align = [...(node.align ?? [])]
+    while (align.length < widest) align.push(null)
+    node.align = align
+  }
+  node.children?.forEach(widen)
+}
+
+const remarkPlugins = [tables]
+
+/** The class that lays a cell out as its column is aligned; none for a column that says nothing. */
+function aligned(align: unknown): string | undefined {
+  return align === 'left' || align === 'center' || align === 'right' ? `md-align-${align}` : undefined
+}
+
 const components: Components = {
+  // A table wider than the text around it scrolls in its own box. The box
+  // takes the keyboard, so that the columns out of sight are reached
+  // without a pointer: a table holds nothing else that would.
+  table({ children }) {
+    return (
+      <div className="md-table" role="region" aria-label="Table" tabIndex={0}>
+        <table>{children}</table>
+      </div>
+    )
+  },
+  // The alignment is read from the parsed cell and written as a class: the
+  // library would write it as a style of the element, and the page keeps
+  // its styles in its style sheet.
+  th({ children, node }) {
+    return <th className={aligned(node?.properties.align)}>{children}</th>
+  },
+  td({ children, node }) {
+    return <td className={aligned(node?.properties.align)}>{children}</td>
+  },
   img({ alt, src, title }) {
     return (
       <span className="md-image">
@@ -346,6 +425,7 @@ export function Markdown({ text, pieces, references = 'links', anchors = true }:
     <div className="md">
       <ReactMarkdown
         components={!anchors ? unlinked : placed === null || names ? components : withReferences}
+        remarkPlugins={remarkPlugins}
         rehypePlugins={plugins}
         urlTransform={asWritten}
       >

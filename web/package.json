@@ -23,6 +23,8 @@
     "@radix-ui/react-hover-card": "^1.2.1",
     "@xyflow/react": "^13.0.3",
     "elkjs": "^0.12.2",
+    "mdast-util-gfm-table": "^2.0.1",
+    "micromark-extension-gfm-table": "^2.1.2",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "react-markdown": "^10.1.0",

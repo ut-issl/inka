@@ -31,9 +31,9 @@ term rw #aocs {
 
 table budget {
     ```
-    | wheel | margin |
-    | ----- | ------ |
-    | 1     | 30 %   |
+    | wheel | margin in month 1 | margin in month 2 | margin in month 3 | margin in month 4 | margin in month 5 | margin in month 6 | margin in month 7 | margin in month 8 | margin in month 9 | margin in month 10 | margin in month 11 | margin in month 12 | margin in month 13 | margin in month 14 |
+    | ----- | ----------------: | ----------------: | ----------------: | ----------------: | ----------------: | ----------------: | ----------------: | ----------------: | ----------------: | -----------------: | -----------------: | -----------------: | -----------------: | -----------------: |
+    | 1     |              29 % |              28 % |              27 % |              26 % |              25 % |              24 % |              23 % |              22 % |              21 % |               20 % |               19 % |               18 % |               17 % |               16 % |
     ```
     name: "momentum budget"
 }
