@@ -9,7 +9,7 @@
 import { useId, useState } from 'react'
 
 import type { Piece } from '../generated/Piece'
-import { neutralize } from '../text/neutralize'
+import { shownText } from '../text/shown'
 import { Markdown } from './Markdown'
 
 /**
@@ -22,7 +22,7 @@ export function Description({ text, pieces }: { text: string; pieces?: readonly 
   return (
     <div className="description">
       <div id={id} className="description__body">
-        {source ? <pre className="description__source">{neutralize(text)}</pre> : <Markdown text={text} pieces={pieces} />}
+        {source ? <pre className="description__source">{shownText(text)}</pre> : <Markdown text={text} pieces={pieces} />}
       </div>
       <button
         type="button"

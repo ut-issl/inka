@@ -35,7 +35,7 @@ import { useNarrow } from '../hooks/useNarrow'
 import { useRedirect } from '../hooks/useRedirect'
 import { leftOutEntry, whyAHoldFails } from '../model/wording'
 import { graphPath, holdPath, reviewPath } from '../paths'
-import { neutralize } from '../text/neutralize'
+import { shownText } from '../text/shown'
 import { LeftLine, OutcomeLine, useLeftJudgement, useOutcome, useRecord, useReleasedNote } from './deciding'
 import { Difference } from './Difference'
 import { FailingHoldScreen } from './FailingHoldScreen'
@@ -233,7 +233,7 @@ export function ReviewSurface({
           </>
         ) : currentId !== undefined ? (
           <p className="notice" role="alert">
-            The argument has no block named <code>{neutralize(currentId)}</code>.
+            The argument has no block named <code>{shownText(currentId)}</code>.
           </p>
         ) : null}
         {/* Kept while the target is shown, also once it is gone or blocked: a judgement waiting on it is then said not to be recorded. */}
@@ -287,7 +287,7 @@ function Folded({
   if (!when) return <>{children}</>
   return (
     <details className="local__folded" open={open} onToggle={(event) => onOpen(event.currentTarget.open)}>
-      <summary>{neutralize(`The local view of ${target}, folded while a hold is taken: open it to read it`)}</summary>
+      <summary>{shownText(`The local view of ${target}, folded while a hold is taken: open it to read it`)}</summary>
       {children}
     </details>
   )
@@ -341,7 +341,7 @@ function HoldsInForce({ node }: { node: NodeData }) {
   return (
     <section className="holds" aria-label="Holds in force">
       <h3 className="holds__heading">
-        {holds.length === 1 ? '1 hold in force' : `${holds.length} holds in force`} on {neutralize(targetOf(node))}
+        {holds.length === 1 ? '1 hold in force' : `${holds.length} holds in force`} on {shownText(targetOf(node))}
       </h3>
       {holds.map((hold) => (
         <HoldCard key={hold.id} hold={hold} />
@@ -355,7 +355,7 @@ function Unregistered({ ids }: { ids: readonly string[] }) {
   if (ids.length === 0) return null
   return (
     <p className="notice" role="note">
-      {ids.length === 1 ? 'A defeater is' : `${ids.length} defeaters are`} not registered: {neutralize(ids.join(', '))}.
+      {ids.length === 1 ? 'A defeater is' : `${ids.length} defeaters are`} not registered: {shownText(ids.join(', '))}.
       No hold names {ids.length === 1 ? 'it' : 'them'} yet; `inka review`, or `inka serve` with --as, registers{' '}
       {ids.length === 1 ? 'it' : 'them'} when it starts.
     </p>
@@ -388,7 +388,7 @@ function Uncovered({ places }: { places: readonly UncoveredPlace[] }) {
       <ul>
         {places.map((place, index) => (
           <li key={`${index} ${place.hold} ${place.node}`}>
-            {neutralize(
+            {shownText(
               `hold ${place.hold} does not cover ${place.node} under ${place.listers.join(', ')}${
                 place.text_not_stored === true ? ' (text not stored)' : ''
               }`,
@@ -413,9 +413,9 @@ function FailingHolds({ holds, leftOut }: { holds: readonly FailingHold[]; leftO
         {holds.map((hold) => (
           <li key={hold.id}>
             <Link to={holdPath(hold.id)}>{failingHoldName(hold)}</Link>{' '}
-            <span>{neutralize(`${hold.id} ${holdLine(hold)}`)}</span>
+            <span>{shownText(`${hold.id} ${holdLine(hold)}`)}</span>
             <br />
-            <span>{neutralize(whyAHoldFails(hold))}</span>
+            <span>{shownText(whyAHoldFails(hold))}</span>
             {hold.abstained ? <span> (you abstained on it)</span> : null}
             {hold.released ? <span> (you released it: it stays in force)</span> : null}
             {/* A release left out of a hold in force on no node is on no node's panel: it is said here. One
@@ -426,7 +426,7 @@ function FailingHolds({ holds, leftOut }: { holds: readonly FailingHold[]; leftO
               .map((record) => (
                 <span key={record.id}>
                   <br />
-                  {neutralize(leftOutEntry(record))}
+                  {shownText(leftOutEntry(record))}
                 </span>
               ))}
           </li>

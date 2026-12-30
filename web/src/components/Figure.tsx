@@ -17,7 +17,8 @@ import type { FigureContent } from '../generated/FigureContent'
 import type { NodeData } from '../generated/NodeData'
 import { figureAddress, whyNotShown, type NotShown } from '../model/figures'
 import { itemsOn } from '../model/view'
-import { neutralize } from '../text/neutralize'
+import { shownText } from '../text/shown'
+import { plain } from '../text/standIn'
 import { PageItemsContext } from './ItemReference'
 
 type State = { readonly kind: 'fetching' } | { readonly kind: 'shown' } | NotShown
@@ -95,7 +96,8 @@ function notOnScreen(node: NodeData | undefined, reported: ReadonlyMap<string, R
     const key = keyOf(item.figure)
     const states = [...reported.values()].filter((one) => one.item === item.id && one.key === key)
     if (states.some((one) => one.state === 'shown')) continue
-    const name = `“${neutralize(item.name)}”`
+    // Said as text of the argument is: what shows the reason draws its stand-ins.
+    const name = `“${item.name}”`
     if (states.some((one) => one.state === 'changed')) {
       return { reason: `The image of ${name} has changed since the page was read`, fetching: false }
     }
@@ -222,7 +224,7 @@ export function FigureImage({ item, name, figure }: { item: string; name: string
           key={asking}
           className="figure__image"
           src={address.url}
-          alt={neutralize(name)}
+          alt={plain(name)}
           onLoad={() => learn(asking, { kind: 'shown' }, address)}
           onError={() => {
             if (!address.served) {
@@ -237,7 +239,7 @@ export function FigureImage({ item, name, figure }: { item: string; name: string
       ) : null}
       {said === null ? null : (
         <p className="figure__state" role={state.kind === 'fetching' ? 'status' : 'alert'}>
-          {neutralize(said)}
+          {shownText(said)}
         </p>
       )}
     </div>

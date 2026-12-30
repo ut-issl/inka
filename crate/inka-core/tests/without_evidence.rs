@@ -187,6 +187,7 @@ fn dismiss(target: &str, comment: Option<&str>) -> Operation {
     Operation::Dismiss {
         target: target.to_owned(),
         comment: comment.map(str::to_owned),
+        until: None,
     }
 }
 
@@ -267,6 +268,7 @@ fn a_bind_without_its_evidence_takes_a_hold_and_an_abstain_and_no_acceptance() {
     let acceptance = |target: &str| Operation::Accept {
         target: target.to_owned(),
         comment: Some("fine".to_owned()),
+        until: None,
     };
     // The project imports no test evidence yet, which is said.
     let accept = refusal(apply(&storage, "carol", acceptance("shown"), 3).expect_err("refused"));
@@ -364,6 +366,7 @@ fn a_counterclaim_without_its_evidence_that_is_dismissed_no_longer_stops_its_par
             Operation::Accept {
                 target: id.to_owned(),
                 comment: None,
+                until: None,
             },
             second,
         );
@@ -441,6 +444,7 @@ fn a_dismissal_stops_counting_once_the_evidence_is_imported_and_the_test_decides
         Operation::Accept {
             target: "contrary".to_owned(),
             comment: Some("the test fails".to_owned()),
+            until: None,
         },
         11,
     )
@@ -500,6 +504,7 @@ fn a_hold_on_a_bind_stays_in_force_after_its_evidence_is_imported_and_only_the_s
         Operation::Accept {
             target: "shown".to_owned(),
             comment: None,
+            until: None,
         },
         1,
     )
@@ -796,5 +801,65 @@ fn a_dismissal_of_a_veriq_bind_no_longer_counts_past_its_deadline() {
             "acceptances no longer count: the current phase is past until:M1",
             "veriq evidence is not evaluated yet",
         ]
+    );
+}
+
+#[test]
+fn a_dismissal_given_until_a_phase_no_longer_counts_past_it_and_is_listed_as_left_out() {
+    // Arrange: two phases; the registration hold of the counterclaim is
+    // released, and bob dismisses it in M1, until M1. The node has no
+    // deadline of its own.
+    let storage = project();
+    storage.put(
+        Path::new(PROJECT).join("inka.toml"),
+        format!(
+            "{}\n[policy]\nfile = \"project.inkapolicy\"\n",
+            manifest(false)
+        ),
+    );
+    let in_phase = |current: &str| {
+        storage.put(
+            Path::new(PROJECT).join("project.inkapolicy"),
+            format!("phases {{ M1, M2 }}\ncurrent {current}\n"),
+        );
+    };
+    in_phase("M1");
+    registered_and_released(&storage);
+    let written = apply(
+        &storage,
+        "bob",
+        Operation::Dismiss {
+            target: "contrary".to_owned(),
+            comment: Some("the test cannot be run before the model is built".to_owned()),
+            until: Some("M1".to_owned()),
+        },
+        10,
+    )
+    .expect("a dismissal");
+    assert_eq!(written[0].label(), Label::Dismiss);
+    assert_eq!(written[0].until(), Some("M1"));
+    assert_eq!(
+        node(&page(&storage, "bob"), "contrary")["status"]["state"],
+        "defeater_resolved"
+    );
+    assert_eq!(evaluation(&storage).left_out, []);
+
+    // Act: the project moves on to M2.
+    in_phase("M2");
+
+    // Assert: a dismissal counts as a resolved does, and so does its
+    // `until`: the counterclaim stands again, and the record is listed.
+    assert_eq!(
+        node(&page(&storage, "bob"), "contrary")["status"]["state"],
+        "defeater_standing"
+    );
+    let evaluated = evaluation(&storage);
+    let [left_out] = evaluated.left_out.as_slice() else {
+        panic!("one record is left out: {:?}", evaluated.left_out);
+    };
+    assert_eq!(
+        inka_core::eval::left_out_entry(left_out),
+        "dismiss by ? bob on the command line on contrary: left out by its own until:M1: the \
+         current phase `M2` is past it"
     );
 }

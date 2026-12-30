@@ -36,7 +36,7 @@ import { useSessionState } from './hooks/useSession'
 import { usePage } from './hooks/useView'
 import { leftOutCount, notFormalLines, person, policyNotFormal } from './model/wording'
 import { ITEMS_PATH, POLICY_PATH } from './paths'
-import { neutralize } from './text/neutralize'
+import { shownText } from './text/shown'
 import { PolicySurface } from './policy/PolicySurface'
 import { ReviewSurface } from './review/ReviewSurface'
 
@@ -113,7 +113,7 @@ export function App() {
           {/* Every verdict below is computed with a policy that is not accepted: what it lacks is said above them. */}
           {notFormal === null ? null : (
             <div className="notice notice--policy" role="status" aria-label="The policy is not accepted">
-              <pre>{neutralize(notFormalLines(notFormal).join('\n'))}</pre>
+              <pre>{shownText(notFormalLines(notFormal).join('\n'))}</pre>
             </div>
           )}
           <PageItemsContext.Provider value={pageItems}>
@@ -211,7 +211,7 @@ function Masthead({
       <span className="masthead__reviewer">
         {reviewer ? (
           <>
-            recording as <strong>{neutralize(person(reviewer.approver, reviewer.display_name))}</strong>
+            recording as <strong>{shownText(person(reviewer.approver, reviewer.display_name))}</strong>
           </>
         ) : unsaid ? null : (
           'read-only'

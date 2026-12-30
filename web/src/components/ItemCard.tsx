@@ -11,7 +11,8 @@
 
 import type { ReactNode } from 'react'
 
-import { neutralize } from '../text/neutralize'
+import { shownText } from '../text/shown'
+import { plain } from '../text/standIn'
 import { Description } from './Description'
 import { FigureImage } from './Figure'
 import type { ItemShown } from './ItemReference'
@@ -32,30 +33,28 @@ export function ItemCard({
       id={anchor}
       tabIndex={-1}
       className={`item item--${item.kind}`}
-      aria-label={`${item.kind} ${neutralize(item.name)}`}
+      aria-label={`${item.kind} ${plain(item.name)}`}
     >
       {item.comment === null ? null : (
         <p className="local__comment">
           <span className="visually-hidden">Comment: </span>
-          {neutralize(item.comment)
-            .split('\n')
-            .map((line, index) => (
-              <span key={index} className="local__comment-line">
-                {line === '' ? '//' : `// ${line}`}
-              </span>
-            ))}
+          {item.comment.split('\n').map((line, index) => (
+            <span key={index} className="local__comment-line">
+              {line === '' ? '//' : <>// {shownText(line)}</>}
+            </span>
+          ))}
         </p>
       )}
       <h3 className="item__heading">
         <span className="item__kind">{item.kind}:</span>
-        <span className="item__name">{neutralize(item.name)}</span>
-        <code className="item__id">{neutralize(item.id)}</code>
+        <span className="item__name">{shownText(item.name)}</span>
+        <code className="item__id">{shownText(item.id)}</code>
       </h3>
       {item.figure ? (
         <>
           <FigureImage item={item.id} name={item.name} figure={item.figure} />
           <p className="item__file">
-            <span className="local__key">file:</span> <code>&quot;{neutralize(item.figure.path)}&quot;</code>
+            <span className="local__key">file:</span> <code>&quot;{shownText(item.figure.path)}&quot;</code>
           </p>
         </>
       ) : null}

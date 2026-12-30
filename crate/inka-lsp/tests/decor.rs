@@ -689,10 +689,14 @@ fn a_lens_follows_the_hash_that_covers_the_direct_defeaters() {
                 view_hash: Some(hash.to_string()),
                 side: node.side,
                 decision: match node.side {
-                    Some(inka_core::graph::Side::Con) => {
-                        inka_core::wire::DecisionData::Resolved { comment: None }
-                    }
-                    _ => inka_core::wire::DecisionData::Accept { comment: None },
+                    Some(inka_core::graph::Side::Con) => inka_core::wire::DecisionData::Resolved {
+                        comment: None,
+                        until: None,
+                    },
+                    _ => inka_core::wire::DecisionData::Accept {
+                        comment: None,
+                        until: None,
+                    },
                 },
             },
             "2026-11-04T00:00:00Z".parse().expect("valid timestamp"),
@@ -782,9 +786,15 @@ fn a_lens_follows_a_hold_from_its_record_to_its_release() {
     for id in ["root", "leaf", "doubt", "answer"] {
         // The counterclaim is on the con side, and takes a resolved.
         let decision = if id == "doubt" {
-            DecisionData::Resolved { comment: None }
+            DecisionData::Resolved {
+                comment: None,
+                until: None,
+            }
         } else {
-            DecisionData::Accept { comment: None }
+            DecisionData::Accept {
+                comment: None,
+                until: None,
+            }
         };
         decide(temp.path(), "alice", id, decision);
     }
@@ -1083,7 +1093,10 @@ fn a_signed_record_that_does_not_verify_is_one_loud_lens_until_it_is_replaced() 
         temp.path(),
         "zed",
         "answer",
-        inka_core::wire::DecisionData::Accept { comment: None },
+        inka_core::wire::DecisionData::Accept {
+            comment: None,
+            until: None,
+        },
     );
     let zed = temp.path().join("records/zed.jsonl");
     let unsigned = std::fs::read_to_string(&zed).expect("zed's file");
@@ -1300,10 +1313,14 @@ fn accept_all(root: &Path, approver: &str) {
                 view_hash: Some(hash.to_string()),
                 side: node.side,
                 decision: match node.side {
-                    Some(inka_core::graph::Side::Con) => {
-                        inka_core::wire::DecisionData::Resolved { comment: None }
-                    }
-                    _ => inka_core::wire::DecisionData::Accept { comment: None },
+                    Some(inka_core::graph::Side::Con) => inka_core::wire::DecisionData::Resolved {
+                        comment: None,
+                        until: None,
+                    },
+                    _ => inka_core::wire::DecisionData::Accept {
+                        comment: None,
+                        until: None,
+                    },
                 },
             },
             "2026-11-04T00:00:00Z".parse().expect("valid timestamp"),

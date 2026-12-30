@@ -20,7 +20,7 @@ import type { ReviewerSession } from '../generated/ReviewerSession'
 import type { Side } from '../generated/Side'
 import { failingHoldName } from '../model/review'
 import { whyAHoldFails } from '../model/wording'
-import { neutralize } from '../text/neutralize'
+import { shownText } from '../text/shown'
 import { HoldCard } from './HoldText'
 import { Choices, ReasonNeeded, useReason } from './Steps'
 
@@ -81,8 +81,8 @@ export function FailingHoldScreen({ hold, nodes, reviewer, record, reload, say, 
         {failingHoldName(hold)}
       </h2>
       <HoldCard hold={hold} />
-      <p className="hold__place">{neutralize(place)}</p>
-      <p className="hold__why">{neutralize(whyAHoldFails(hold))}</p>
+      <p className="hold__place">{shownText(place)}</p>
+      <p className="hold__why">{shownText(whyAHoldFails(hold))}</p>
       {hold.abstained ? <p className="steps__note">You abstained on it: it stays listed while it stands.</p> : null}
       {hold.released ? (
         <p className="steps__note">You released it, and it stays in force: it stays listed while it stands.</p>
@@ -205,7 +205,7 @@ function Destinations({
       <input id={searchId} type="search" value={query} onChange={(event) => setQuery(event.target.value)} />
       {choice !== null && target === undefined ? (
         <p className="decision__hint" role="status">
-          {neutralize(`${choice.name} reads differently now, or is no longer offered: choose again.`)}
+          {shownText(`${choice.name} reads differently now, or is no longer offered: choose again.`)}
         </p>
       ) : null}
       <ul className="destinations" aria-label="Nodes it can be reattached to">
@@ -221,7 +221,7 @@ function Destinations({
                   setChoice({ id: node.id, hash: node.view_hash, side: node.side, name: `${node.mode}:${node.id}` })
                 }}
               />{' '}
-              {node.mode}:{neutralize(node.id)} — {neutralize(node.local.description.split('\n')[0] ?? '')}
+              {node.mode}:{shownText(node.id)} — {shownText(node.local.description.split('\n')[0] ?? '')}
             </label>
           </li>
         ))}
@@ -243,7 +243,7 @@ function Destinations({
             void onReattach(target, reason === '' ? null : reason).finally(() => setBusy(false))
           }}
         >
-          {target ? `Reattach hold to ${neutralize(target.name)}` : 'Reattach hold'}
+          {target ? <>Reattach hold to {shownText(target.name)}</> : 'Reattach hold'}
         </button>
         <button type="button" className="button" disabled={busy} onClick={onCancel}>
           Back

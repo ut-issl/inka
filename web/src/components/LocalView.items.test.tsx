@@ -124,6 +124,26 @@ describe('the items of a local view', () => {
     window.location.hash = before
   })
 
+  test('draws a character that is not drawn as written as its stand-in, in every text of an item', () => {
+    const odd = item('odd', 'figure', 'Lay\u202Eout', [text('The \u202Dlayout.')], {
+      comment: 'as \u2066named',
+      figure: image('figures/lay\u202Eout.svg'),
+    })
+    const node = referring(page.nodes.find((one) => one.id === 'wheels')!, [reference('odd', 'Lay\u202Eout')], [odd])
+    render(<LocalView node={node} />)
+
+    // The name of the card, an attribute, holds the stand-in as text.
+    const card = screen.getByRole('article', { name: 'figure Lay<U+202E>out' })
+    expect(within(card).getByRole('heading')).toHaveTextContent('figure:Lay<U+202E>outodd')
+    expect(card).toHaveTextContent('// as <U+2066>named')
+    expect(card).toHaveTextContent('The <U+202D>layout.')
+    expect(card).toHaveTextContent('file: "figures/lay<U+202E>out.svg"')
+    expect(card.textContent).not.toMatch(/[\u202A-\u202E\u2066-\u2069]/)
+    // And so does the link to it in the description.
+    const subject = screen.getByRole('region', { name: 'Contract content' }).querySelector('.local__subject') as HTMLElement
+    expect(within(subject).getByRole('link')).toHaveTextContent('Lay<U+202E>out')
+  })
+
   test('a node that refers to no item shows no list of items', () => {
     render(<LocalView node={root} />)
 

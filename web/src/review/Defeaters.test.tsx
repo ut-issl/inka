@@ -33,7 +33,7 @@ function page(hash: string, holds: HoldData[] = []): Snapshot {
   const leaf = find(built, 'leaf')
   leaf.view_hash = hash
   leaf.holds = holds
-  built.deadlines = { offered: ['M1', 'M2'], passed: ['M0'], unnamable: ['phase two'] }
+  built.deadlines = { offered: ['M1', 'M2'], passed: ['M0'], unnamable: ['phase two'], ahead: ['M1', 'phase two', 'M2'] }
   built.queue = { walk: ['leaf', 'doubt', 'root'], groups: [{ state: 'not_accepted', targets: ['leaf', 'doubt', 'root'] }] }
   return built
 }

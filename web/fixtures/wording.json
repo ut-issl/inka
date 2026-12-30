@@ -34,7 +34,7 @@
     "left_out": "left out by the rule `hold * #power` of the policy: it stops nothing here"
   },
   "left_out": {
-    "count": "records left out by the policy: 3",
+    "count": "records left out by the policy: 6",
     "entries": [
       {
         "record": {
@@ -71,6 +71,42 @@
           ]
         },
         "text": "hold by ? sato on the command line on cell: left out by the rule `hold * #power` of the policy: not signed; left out by the rule `hold fiat *` of the policy: not fresh(pdr)"
+      },
+      {
+        "record": {
+          "id": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+          "label": "accept",
+          "by": { "reviewer": "bob", "display_name": null, "frontend": "review" },
+          "target": "fiat:cell",
+          "node": "cell",
+          "rules": [],
+          "until": { "phase": "pdr", "current": "cdr", "listed": true }
+        },
+        "text": "accept by ? bob in inka review on cell: left out by its own until:pdr: the current phase `cdr` is past it"
+      },
+      {
+        "record": {
+          "id": "sha256:6666666666666666666666666666666666666666666666666666666666666666",
+          "label": "resolved",
+          "by": { "reviewer": "iwata", "display_name": "Iwata Taro", "frontend": "browser" },
+          "target": "fiat:doubt",
+          "node": "doubt",
+          "rules": [],
+          "until": { "phase": "review-1", "current": "cdr", "listed": false }
+        },
+        "text": "resolved by ✓ Iwata Taro <iwata> in the browser on doubt: left out by its own until:review-1: the `phases` of the policy does not list it, and the current phase is `cdr`"
+      },
+      {
+        "record": {
+          "id": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+          "label": "dismiss",
+          "by": { "reviewer": "sato", "display_name": null, "frontend": "review-args" },
+          "target": "bind:tested",
+          "node": "tested",
+          "rules": [],
+          "until": { "phase": "pdr", "current": null, "listed": false }
+        },
+        "text": "dismiss by ? sato on the command line on tested: left out by its own until:pdr: the project has no phases"
       }
     ]
   },
