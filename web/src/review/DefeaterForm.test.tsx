@@ -9,7 +9,7 @@ import type { Deadlines } from '../generated/Deadlines'
 import type { Preview } from '../generated/Preview'
 import { DefeaterForm } from './DefeaterForm'
 
-const DEADLINES: Deadlines = { offered: [], passed: [], unnamable: [], ahead: [] }
+const DEADLINES: Deadlines = { offered: [], ahead: [], passed: [], unnamable: [] }
 
 /** The form on a reading of the project, with `resolve` to ask about a text. */
 function form(reading: object, resolve: (text: string) => Promise<Preview>) {
