@@ -15,7 +15,7 @@ preview_urls = false
 logpush = false
 
 [build]
-command = "cargo install --quiet --locked worker-build@0.9.0 && worker-build --release worker"
+command = "cargo install --quiet --locked worker-build@0.10.0 && worker-build --release worker"
 
 [observability]
 enabled = false

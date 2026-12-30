@@ -377,7 +377,7 @@ describe('App', () => {
     expect(screen.queryByText(/started without --as/)).not.toBeInTheDocument()
   })
 
-  test('names who records as the text it is, without the controls a display name may carry', async () => {
+  test('names who records as the text it is, with the controls a display name may carry as their code points', async () => {
     // Arrange: a server that signs under a display name with a right-to-left
     // override in it, and a hold that opens the walk.
     window.location.hash = ''
@@ -416,12 +416,13 @@ describe('App', () => {
     await waitFor(() => expect(window.location.hash).toBe('#/review/hold/sha256%3Aff'))
 
     // Assert: the masthead and the decision say who records, with the
-    // override dropped.
+    // override drawn as its code point and not sent to the page.
     const banner = screen.getByRole('banner')
-    expect(banner).toHaveTextContent('recording as ✓ Iwata Taro <iwata>')
+    expect(banner).toHaveTextContent('recording as ✓ Iwata <U+202E>Taro <iwata>')
     expect(banner.textContent).not.toContain('‮')
+    expect(within(banner).getByRole('img', { name: 'control character U+202E' })).toHaveClass('stand-in')
     const decision = await screen.findByRole('group', { name: 'Decision' })
-    expect(decision).toHaveTextContent('Recording as ✓ Iwata Taro <iwata>')
+    expect(decision).toHaveTextContent('Recording as ✓ Iwata <U+202E>Taro <iwata>')
     expect(decision.textContent).not.toContain('‮')
   })
 

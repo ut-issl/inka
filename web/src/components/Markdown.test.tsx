@@ -3,6 +3,7 @@ import { describe, expect, test } from 'vitest'
 
 import type { Piece } from '../generated/Piece'
 import { expectInert, PAYLOADS } from '../test/hostile'
+import { shownText } from '../text/shown'
 import { Markdown } from './Markdown'
 
 const text = (written: string): Piece => ({ kind: 'text', text: written })
@@ -88,13 +89,14 @@ describe('Markdown', () => {
     expect(container.querySelector('[title]')).toBeNull()
   })
 
-  test('neutralizes controls written as character references, which parsing turns into the characters', () => {
+  test('draws controls written as character references, which parsing turns into the characters, as stand-ins', () => {
     const { container } = render(<Markdown text={'abc&#x202e;def&#x202c; [x&#x202e;y](https://example.com "t&#x202e;u")'} />)
 
     expect(container.textContent).not.toMatch(/[\u202A-\u202E\u2066-\u2069]/)
-    expect(container.textContent).toContain('abcdef')
-    expect(screen.getByRole('link')).toHaveTextContent('xy')
-    expect(screen.getByText('“tu”')).toBeInTheDocument()
+    expect(container.textContent).toContain('abc<U+202E>def<U+202C>')
+    expect(screen.getByRole('link')).toHaveTextContent('x<U+202E>y')
+    expect(container.querySelector('.md-title')).toHaveTextContent('“t<U+202E>u”')
+    expect(screen.getAllByRole('img', { name: 'control character U+202E' })).toHaveLength(3)
   })
 
   test.each(PAYLOADS)('never lets %s act: it runs nothing and loads nothing', (_name, payload) => {
@@ -127,10 +129,83 @@ describe('Markdown', () => {
     }
   })
 
-  test('neutralizes control and bidirectional characters before rendering', () => {
-    const { container } = render(<Markdown text={'abc‮def\u001b[31m'} />)
+  test('draws control and bidirectional characters as stand-ins, the elements the source shows', () => {
+    const text = 'abc\u202edef\u001b[31m'
+    const { container } = render(<Markdown text={text} />)
+    const source = render(<pre>{shownText(text)}</pre>).container
 
-    expect(container.textContent).toBe('abcdef[31m')
+    expect(container.textContent).toBe('abc<U+202E>def<U+001B>[31m')
+    const html = (from: Element) => [...from.querySelectorAll('.stand-in')].map((standIn) => standIn.outerHTML)
+    expect(html(container)).toEqual(html(source))
+    expect(html(container)).toHaveLength(2)
+  })
+
+  test.each([
+    ['a null character', '\u0000', 'U+0000'],
+    ['a form feed at the end of a line', '\u000c', 'U+000C'],
+    ['a carriage return', '\r', 'U+000D'],
+    ['a delete', '\u007f', 'U+007F'],
+    ['a next line', '\u0085', 'U+0085'],
+    ['an isolate', '\u2067', 'U+2067'],
+  ])('keeps %s, which parsing would fold, replace or take for a line ending', (_name, character, code) => {
+    const { container } = render(<Markdown text={`one${character}\ntwo`} />)
+
+    expect(container.textContent).toBe(`one<${code}>\ntwo`)
+    expect(screen.getByRole('img', { name: `control character ${code}` })).toBeInTheDocument()
+  })
+
+  test('draws the stand-ins inside code, emphasis, a heading and raw HTML', () => {
+    const { container } = render(
+      <Markdown text={'# h\u202e\n\n`c\u001bd` **b\u2066** <b>\u202d</b>\n\n```\nfenced\u0007\n```'} />,
+    )
+
+    expect(container.querySelector('h1')).toHaveTextContent('h<U+202E>')
+    expect(container.querySelector('p code')).toHaveTextContent('c<U+001B>d')
+    expect(container.querySelector('strong')).toHaveTextContent('b<U+2066>')
+    expect(container.querySelector('b')).toBeNull()
+    expect(container).toHaveTextContent('<b><U+202D></b>')
+    expect(container.querySelector('pre code')).toHaveTextContent('fenced<U+0007>')
+    expect(container.querySelectorAll('.stand-in')).toHaveLength(5)
+  })
+
+  test('does not take a code point typed in a description for a stand-in, nor an element written to look like one', () => {
+    const forged = '<span class="stand-in" role="img" aria-label="control character U+202E">forged</span>'
+    const { container } = render(<Markdown text={`typed <U+202E> and ${forged}`} />)
+
+    expect(container.querySelector('.stand-in')).toBeNull()
+    expect(screen.queryByRole('img')).toBeNull()
+    expect(container.textContent).toBe(`typed <U+202E> and ${forged}`)
+  })
+
+  test('shows a destination that holds such a character with its stand-in, and does not follow it', () => {
+    const { container } = render(<Markdown text={'[pay](https://example.com/\u202egpj.exe "t\u001b") ![a\u202elt](https://example.com/\u0007.png)'} />)
+
+    expect(container.querySelector('a')).toBeNull()
+    expect(screen.getByText('pay')).toHaveClass('md-unlinked')
+    const [link, image] = [...container.querySelectorAll('.md-destination')]
+    expect(link).toHaveTextContent('https://example.com/<U+202E>gpj.exe')
+    expect(image).toHaveTextContent('https://example.com/<U+0007>.png')
+    expect(container.querySelector('.md-title')).toHaveTextContent('“t<U+001B>”')
+    expect(container.querySelector('.md-image__alt')).toHaveTextContent('a<U+202E>lt')
+    expect(container.querySelectorAll('.stand-in')).toHaveLength(4)
+    expect(container.textContent).not.toMatch(/[\uE000-\uF8FF]|[\u{F0000}-\u{FFFFD}]|%EE|%F3/u)
+  })
+
+  test('shows two descriptions that differ only in such a character differently', () => {
+    const one = render(<Markdown text={'accept this\u202e'} />).container.innerHTML
+    const other = render(<Markdown text={'accept this'} />).container.innerHTML
+    const another = render(<Markdown text={'accept this\u202d'} />).container.innerHTML
+
+    expect(one).not.toBe(other)
+    expect(one).not.toBe(another)
+  })
+
+  test('shows private-use characters a description holds as the text they are', () => {
+    const text = 'a\ue000\u{f202e}b'
+    const { container } = render(<Markdown text={text} />)
+
+    expect(container.textContent).toBe(text)
+    expect(container.querySelector('.stand-in')).toBeNull()
   })
 
   describe('a description handed over in pieces', () => {
@@ -204,10 +279,43 @@ describe('Markdown', () => {
       expectInert(container)
     })
 
-    test('neutralizes control and bidirectional characters in a display name', () => {
-      renderPieces([text('see '), reference('rw', 'wh\u202Eeel')])
+    test('draws control and bidirectional characters in a display name as stand-ins, wherever the name is drawn', () => {
+      const name = 'wh\u202Eeel'
+      const { container } = renderPieces([
+        text('see '),
+        reference('rw', name),
+        text(', [the '),
+        reference('rw', name),
+        text(' set](https://example.com/'),
+        reference('rw', name),
+        text(' "of '),
+        reference('rw', name),
+        text('")'),
+      ])
 
-      expect(screen.getByRole('link').textContent).toBe('wheel')
+      // In the link to the item, in the text of a Markdown link, in its destination and in its title.
+      expect(screen.getByRole('link', { name: /^wh.*eel$/ })).toHaveTextContent('wh<U+202E>eel')
+      expect(container.querySelector('.md-unlinked')).toHaveTextContent('the wh<U+202E>eel set')
+      expect(container.querySelector('.md-destination')).toHaveTextContent('https://example.com/wh<U+202E>eel')
+      expect(container.querySelector('.md-title')).toHaveTextContent('“of wh<U+202E>eel”')
+      expect(screen.getAllByRole('img', { name: 'control character U+202E' })).toHaveLength(4)
+      // No character is dropped, and no mark of either kind is left on screen.
+      expect(container.textContent).not.toMatch(/[\u202E\uE000-\uF8FF\u{F0000}-\u{FFFFD}]/u)
+      // A destination that holds a stand-in is not followed.
+      expect(container.querySelectorAll('a')).toHaveLength(1)
+    })
+
+    test('draws the stand-ins of the text beside a reference, and of a display name where references are names only', () => {
+      const pieces = [text('a\u202Db '), reference('rw', 'wh\u202Eeel'), text(' c\u0007d &#x202C;')]
+      const { container, unmount } = renderPieces(pieces)
+
+      expect(container.textContent).toBe('a<U+202D>b wh<U+202E>eel c<U+0007>d <U+202C>')
+      expect(screen.getByRole('link')).toHaveTextContent('wh<U+202E>eel')
+      unmount()
+
+      const names = render(<Markdown text={pieces.map((piece) => piece.text).join('')} pieces={pieces} references="names" />)
+      expect(names.container.textContent).toBe('a<U+202D>b wh<U+202E>eel c<U+0007>d <U+202C>')
+      expect(names.container.querySelector('a')).toBeNull()
     })
 
     test('text cannot write a reference: private use characters in it are shown as they are', () => {

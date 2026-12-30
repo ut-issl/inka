@@ -92,7 +92,7 @@ describe.each(fixtures)("%s", (fixture) => {
     expect(said.failed).toBeNull();
   });
 
-  for (const decision of ["decide-accepted", "decide-signed", "decide-outdated"]) {
+  for (const decision of ["decide-accepted", "decide-signed", "decide-until", "decide-outdated"]) {
     const decided = join(dir, decision);
     const signed = decision === "decide-signed";
     test.runIf(existsSync(decided))(
@@ -115,6 +115,28 @@ describe.each(fixtures)("%s", (fixture) => {
         }
       },
     );
+  }
+});
+
+test("an until is recorded where the project has phases and refused where it has none", () => {
+  const outcomes = fixtures
+    .filter((fixture) => existsSync(join(native, fixture, "decide-until")))
+    .map((fixture) => {
+      const decided = join(native, fixture, "decide-until");
+      const request = JSON.parse(text(join(decided, "request.json")));
+      const files = filesOf(resolve(repository, text(join(native, fixture, "fixture"))));
+      const answer = core.decide(files, "e2e", JSON.stringify(request), "2026-12-15T09:00:00Z");
+      const response = JSON.parse(answer.response);
+      const lines = [...answer.writes]
+        .filter(([path]) => path.endsWith(".jsonl"))
+        .flatMap(([, content]) => Buffer.from(content).toString("utf8").trim().split("\n"));
+      const until = lines.length === 0 ? undefined : JSON.parse(lines.at(-1)!).until;
+      return { outcome: response.outcome, asked: request.decision.until, until };
+    });
+  // Both happen among the fixtures, and a record carries what was asked.
+  expect(outcomes.map((each) => each.outcome)).toEqual(expect.arrayContaining(["recorded", "refused"]));
+  for (const each of outcomes) {
+    expect(each.until).toBe(each.outcome === "recorded" ? each.asked : undefined);
   }
 });
 

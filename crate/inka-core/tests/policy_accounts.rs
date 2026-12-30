@@ -105,6 +105,7 @@ fn accept(project: &mut Project, reviewer: &str, device: Option<&Device>, target
     let operation = Operation::Accept {
         target: target.to_owned(),
         comment: None,
+        until: None,
     };
     project
         .apply_signed(reviewer, device, operation, timestamp)

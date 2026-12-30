@@ -6,7 +6,10 @@ import { describe, expect, test } from 'vitest'
  * A description is rendered by `Markdown` (`components/Markdown.tsx`) and by
  * nothing else; every other piece of text — a comment, an id, an evidence
  * target, the comment of a record — is handed to React as a string, which
- * React writes as a text node. So there is one function to test with text
+ * React writes as a text node. The one element such text gets is the
+ * stand-in of a character that is not drawn as written (`text/shown.tsx`),
+ * which this code makes itself: its content is a code point, never text of
+ * the argument. So there is one function to test with text
  * that tries to act, and these tests keep it that way: they read the sources
  * and fail when a second way from text to markup appears.
  */

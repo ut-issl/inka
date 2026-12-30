@@ -17,7 +17,8 @@ import type { FigureContent } from '../generated/FigureContent'
 import type { ItemKind } from '../generated/ItemKind'
 import type { Piece } from '../generated/Piece'
 import { itemPath } from '../paths'
-import { neutralize } from '../text/neutralize'
+import { shownText } from '../text/shown'
+import { plain } from '../text/standIn'
 import { Markdown } from './Markdown'
 
 /** What every surface shows of an item, wherever it read it. */
@@ -122,17 +123,17 @@ export function ItemReference({ item: id, children }: { item: string; children?:
 /** What a preview shows of an item. */
 export function ItemPreview({ item }: { item: ItemShown }) {
   return (
-    <div className="preview__body" role="note" aria-label={`Preview of ${neutralize(item.name)}`}>
+    <div className="preview__body" role="note" aria-label={`Preview of ${plain(item.name)}`}>
       <p className="preview__target">
         <span className="preview__mode">{item.kind}:</span>
-        <span className="preview__id">{neutralize(item.name)}</span>
+        <span className="preview__id">{shownText(item.name)}</span>
       </p>
-      <p className="preview__namespace">{neutralize(item.id)}</p>
-      {item.comment === null ? null : <p className="preview__comment">{neutralize(`// ${item.comment}`)}</p>}
+      <p className="preview__namespace">{shownText(item.id)}</p>
+      {item.comment === null ? null : <p className="preview__comment">{shownText(`// ${item.comment}`)}</p>}
       {/* A preview holds no link and no preview of its own: a reference is its display name, and a link its text. */}
       <Markdown text={item.body} pieces={item.pieces} references="names" anchors={false} />
       {item.figure ? (
-        <p className="preview__namespace">{neutralize(`image: ${item.figure.path}, shown with the item`)}</p>
+        <p className="preview__namespace">{shownText(`image: ${item.figure.path}, shown with the item`)}</p>
       ) : null}
     </div>
   )

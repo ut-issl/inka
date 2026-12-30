@@ -23,7 +23,8 @@ objective hostile_root {
         // <iframe src="https://outside.invalid/entry-comment.html"></iframe>
         hostile_markdown,
         hostile_handlers,
-        hostile_deadline
+        hostile_deadline,
+        hostile_controls
 }
 
 structure hostile_markdown {
@@ -80,4 +81,14 @@ fiat hostile_deadline {
     until: M2
     // <script>window.__inka_ran = 'promote comment'</script>
     promote: bind
+}
+
+// The controls below are in this file as themselves: an escape (U+001B) and
+// a right-to-left override (U+202E). reviewed ‮backwards
+fiat hostile_controls {
+    ```
+    Controls are drawn, not sent: pay ‮gpj.exe and clear [2J the screen.
+
+    `code ‮too` and a [link ‮text](https://outside.invalid/‮gpj.exe).
+    ```
 }

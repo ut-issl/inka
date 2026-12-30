@@ -118,6 +118,29 @@ body {
   background: var(--surface-soft);
 }
 
+/*
+ * A character that is not drawn as written, as its code point: a colour and a
+ * frame of its own, so it is not read as text of the argument, and always
+ * left to right, whatever the text around it does.
+ */
+.stand-in {
+  display: inline-block;
+  padding: 0 3px;
+  border: 1px solid currentcolor;
+  border-radius: 3px;
+  background: var(--surface);
+  color: var(--state-held);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85em;
+  font-style: normal;
+  font-weight: 600;
+  line-height: 1.2;
+  text-decoration: none;
+  white-space: nowrap;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
 .reference {
   color: var(--id);
   font-weight: 600;

@@ -27,7 +27,8 @@ import type { NodeData } from '../generated/NodeData'
 import type { Snapshot } from '../generated/Snapshot'
 import { itemsOf } from '../model/view'
 import { reviewPath } from '../paths'
-import { neutralize } from '../text/neutralize'
+import { shownText } from '../text/shown'
+import { plain } from '../text/standIn'
 
 const KINDS: readonly ItemKind[] = ['term', 'figure', 'table']
 
@@ -114,7 +115,7 @@ export function ItemsSurface({ snapshot, nodes }: Props) {
           </div>
           {requested !== undefined && asked === undefined ? (
             <p className="notice" role="alert">
-              The argument has no item named <code>{neutralize(requested)}</code>.
+              The argument has no item named <code>{shownText(requested)}</code>.
             </p>
           ) : null}
           <ul className="items__list" aria-label="Items">
@@ -136,9 +137,9 @@ export function ItemsSurface({ snapshot, nodes }: Props) {
 function Uses({ item, nodes }: { item: ItemData; nodes: ReadonlyMap<string, NodeData> }) {
   const unused = item.referred_by.length === 0 && item.reached_by.length === 0
   return (
-    <aside className="item__uses" aria-label={`Where ${neutralize(item.name)} is used`}>
+    <aside className="item__uses" aria-label={`Where ${plain(item.name)} is used`}>
       {item.tags.length > 0 ? (
-        <p className="item__tags">{neutralize(item.tags.map((tag) => `#${tag}`).join(' '))}</p>
+        <p className="item__tags">{shownText(item.tags.map((tag) => `#${tag}`).join(' '))}</p>
       ) : null}
       {unused ? <p className="item__unused">No node refers to it.</p> : null}
       <Nodes label="Referred to by" ids={item.referred_by} nodes={nodes} />

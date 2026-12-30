@@ -95,3 +95,24 @@ fn canon_reports_a_file_it_cannot_read_and_fails() {
         .stdout("")
         .stderr(predicate::str::contains("cannot read"));
 }
+
+#[test]
+fn canon_names_a_file_it_cannot_read_with_the_escape_of_its_name_as_a_code_point() {
+    // Arrange: no such file; its name carries an escape sequence.
+    let dir = TempDir::new().expect("create a temp dir");
+
+    // Act
+    let assert = inka()
+        .args(["policy", "canon"])
+        .arg(dir.path().join("no\u{1b}[2J.inkapolicy"))
+        .assert()
+        .failure()
+        .code(1)
+        .stdout("");
+    let stderr = String::from_utf8(assert.get_output().stderr.clone()).expect("UTF-8");
+
+    // Assert: the name is read, not run.
+    assert!(stderr.starts_with("error: cannot read "), "{stderr:?}");
+    assert!(stderr.contains("no<U+001B>[2J.inkapolicy: "), "{stderr:?}");
+    assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
+}
