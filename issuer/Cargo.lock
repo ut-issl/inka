@@ -615,7 +615,7 @@ dependencies = [
 
 [[package]]
 name = "inka-core"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "inka-evidence",
  "jiff",
@@ -632,7 +632,7 @@ dependencies = [
 
 [[package]]
 name = "inka-evidence"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "serde",
  "serde_json",
@@ -641,7 +641,7 @@ dependencies = [
 
 [[package]]
 name = "inka-issuer"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "hmac",
  "inka-core",
@@ -655,7 +655,7 @@ dependencies = [
 
 [[package]]
 name = "inka-issuer-worker"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "futures-util",
  "getrandom",
